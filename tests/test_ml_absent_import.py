@@ -7,6 +7,7 @@ torch blocked and only fail, with an actionable message, when the feature is use
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -60,6 +61,13 @@ _SCRIPT = textwrap.dedent(
 )
 
 
+# The subprocess inherits conftest's autouse display env (DISPLAY=:99 with an
+# empty XAUTHORITY), which the CI Xvfb rejects, so importing qontinui would fail
+# in pynput's X backend before the torch path is ever reached. These tests are
+# about torch, not input devices: use pynput's dummy backend.
+_ENV = {**os.environ, "PYNPUT_BACKEND": "dummy"}
+
+
 @pytest.mark.parametrize("module", TORCH_MODULES)
 def test_module_imports_without_torch(module: str) -> None:
     result = subprocess.run(
@@ -67,6 +75,7 @@ def test_module_imports_without_torch(module: str) -> None:
         capture_output=True,
         text=True,
         timeout=180,
+        env=_ENV,
     )
     assert result.returncode == 0, result.stderr[-2000:]
 
@@ -92,6 +101,10 @@ def test_require_torch_names_the_extra() -> None:
         """
     )
     result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=180
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env=_ENV,
     )
     assert result.returncode == 0, result.stderr[-2000:]
