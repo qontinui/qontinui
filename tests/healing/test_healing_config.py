@@ -267,3 +267,14 @@ class TestLLMMode:
         assert LLMMode.DISABLED != LLMMode.LOCAL
         assert LLMMode.LOCAL != LLMMode.REMOTE
         assert LLMMode.DISABLED != LLMMode.REMOTE
+
+
+def test_from_env_context_mode_stays_off_when_not_listed():
+    """Context mode needs its own model id listed; the base id does not satisfy it."""
+    with _models_server(["Aria-UI/Aria-UI-base"]) as endpoint:
+        env = _env_with(endpoint)
+        env["QONTINUI_ARIA_UI_MODE"] = "context"
+        with patch.dict(os.environ, env, clear=True):
+            config = HealingConfig.from_env()
+
+    assert config.llm_mode == LLMMode.DISABLED

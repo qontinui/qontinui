@@ -229,3 +229,30 @@ class TestGlobalHealer:
 
         assert healer.config.llm_mode == LLMMode.LOCAL
         assert get_vision_healer() is healer
+
+
+class TestVisionHealerAriaGate:
+    """VisionHealer's Aria path is gated on the endpoint serving the Aria model."""
+
+    @staticmethod
+    def _serve(model_ids):
+        from tests.healing.test_healing_config import _models_server
+
+        return _models_server(model_ids)
+
+    def test_healer_stays_off_when_endpoint_lacks_aria(self, monkeypatch):
+        with self._serve(["UI-TARS-2B-SFT"]) as endpoint:
+            monkeypatch.delenv("QONTINUI_ARIA_UI_ENABLED", raising=False)
+            monkeypatch.setenv("QONTINUI_ENV", "development")
+            monkeypatch.setenv("QONTINUI_ARIA_UI_ENDPOINT", endpoint)
+            healer = VisionHealer()
+        assert healer.config.llm_mode == LLMMode.DISABLED
+
+    def test_llm_healing_unavailable_when_model_not_listed(self):
+        screenshot = np.zeros((20, 20, 3), dtype=np.uint8)
+        context = HealingContext(original_description="x", screenshot_shape=(20, 20))
+        with self._serve(["UI-TARS-2B-SFT"]) as endpoint:
+            healer = VisionHealer(HealingConfig.with_aria_ui(endpoint=endpoint))
+            location, message = healer._try_llm_healing(screenshot, context)
+        assert location is None
+        assert message == "LLM client not available"
