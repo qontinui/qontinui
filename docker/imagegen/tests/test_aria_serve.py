@@ -46,3 +46,10 @@ def test_hub_model_needs_a_commit_sha(serve):
 def test_local_model_path_needs_no_revision(serve, tmp_path):
     args = serve.parse_args(["--model", str(tmp_path)])
     assert args.revision is None
+
+
+def test_both_loaders_take_the_pinned_revision(serve):
+    import inspect
+
+    for loader in (serve.load_model_bnb, serve.load_model_exl3):
+        assert "revision" in inspect.signature(loader).parameters, loader.__name__

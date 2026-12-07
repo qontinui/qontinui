@@ -153,7 +153,10 @@ RUN pip install --no-cache-dir vllm==0.19.0
 ARG IMAGEGEN_PYTHON
 COPY --from=imagegen-python /opt/python /opt/python
 COPY aria-ui/requirements-aria.txt /tmp/aria-requirements.txt
-RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m venv /opt/venvs/aria-ui &&     /opt/venvs/aria-ui/bin/pip install --no-cache-dir --require-hashes         -r /tmp/aria-requirements.txt &&     rm /tmp/aria-requirements.txt
+RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m venv /opt/venvs/aria-ui && \
+    /opt/venvs/aria-ui/bin/pip install --no-cache-dir --require-hashes \
+        -r /tmp/aria-requirements.txt && \
+    rm /tmp/aria-requirements.txt
 
 # --- PaddleOCR virtualenv ---
 # Phase 4 of the UI Bridge Vision Pipeline plan: runner's OcrClient routes
@@ -220,7 +223,8 @@ COPY --from=llama-cpp-build /install/llama-cpp-version /etc/llama-cpp-version
 # requirements-runtime.txt, whose library versions and wheel sha256s
 # docker/imagegen/tests/test_facade_config.py checks against docker/imagegen/manifest.yaml.
 # After the weight layers, like llama-server, so a facade lock change never re-pulls them.
-# The interpreter COPY sits above them with the Aria venv, so an IMAGEGEN_PYTHON bump rebuilds them. The image weights are NOT baked in (PD11): docker-compose.yml mounts them at
+# The interpreter COPY sits above them with the Aria venv, so an IMAGEGEN_PYTHON bump rebuilds them.
+# The image weights are NOT baked in (PD11): docker-compose.yml mounts them at
 # /weights/imagegen.
 COPY imagegen/requirements-runtime.txt /tmp/imagegen-requirements.txt
 RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m venv /opt/venvs/imagegen && \

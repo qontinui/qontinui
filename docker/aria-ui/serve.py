@@ -156,7 +156,7 @@ class _BnbMultiheadAttention(torch.nn.Module):
 # ---------------------------------------------------------------------------
 
 
-def load_model_exl3(name: str):
+def load_model_exl3(name: str, revision: str | None = None):
     """Load Aria-UI with ExLlamaV3 EXL3 quantization.
 
     Requires:
@@ -228,7 +228,7 @@ async def lifespan(app: FastAPI):
     global model, processor, model_name, model_revision, backend
     backend = os.environ.get("ARIA_UI_BACKEND", "bnb").lower()
     if backend == "exl3":
-        model, processor = load_model_exl3(model_name)
+        model, processor = load_model_exl3(model_name, model_revision)
     else:
         model, processor = load_model_bnb(model_name, model_revision)
     yield
