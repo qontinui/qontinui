@@ -426,12 +426,11 @@ jobs:
       # to this file as to every other (plan
       # 2026-11-05-dependency-advisory-followups-after-the-pillow-13-lift, Phase 5).
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec # master as of 2026-11-13 (default Trivy 0.76.2; overridden below)
+        uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec # master as of 2026-11-13 (default Trivy 0.76.2; unused -- skip-setup-trivy runs the FPB_* pinned binary from the Install Trivy step)
         env:
           TRIVY_FILE_PATTERNS: 'pip:requirements-runtime\.txt'
         with:
           skip-setup-trivy: true
-          version: v0.75.0
           scan-type: 'fs'
           scan-ref: '.'
           format: 'sarif'
