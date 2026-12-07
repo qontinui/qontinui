@@ -56,26 +56,19 @@ def _request(url: str) -> dict:
 
 
 def test_http_image_url_is_refused_without_a_socket(serve, monkeypatch):
-    urls = ("http://example.com/a.png", "https://example.com/a.png", "file:///etc/passwd")
+    # No outbound connection can start: name resolution and connect both raise. (The
+    # test client's own event loop only needs socketpair, which this leaves alone.)
+    def no_network(*_a, **_k):
+        raise AssertionError("serve.py opened a connection")
 
-    # Over HTTP: 400 with the documented message. (The test client's event loop needs
-    # real sockets, so the patch below comes after it.)
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    monkeypatch.setattr(socket, "create_connection", no_network)
     client = TestClient(serve.app)  # no `with`: the model-loading lifespan never runs
-    for url in urls:
+
+    for url in ("http://example.com/a.png", "https://example.com/a.png", "file:///etc/passwd"):
         response = client.post("/v1/chat/completions", json=_request(url))
         assert response.status_code == 400, url
         assert "only data: image URLs are accepted" in response.text
-
-    # The extractor itself never opens a connection: any attempt raises.
-    def no_network(*_a, **_k):
-        raise AssertionError("serve.py opened a socket")
-
-    monkeypatch.setattr(socket, "socket", no_network)
-    monkeypatch.setattr(socket, "create_connection", no_network)
-    for url in urls:
-        messages = [serve.Message(**_request(url)["messages"][0])]
-        with pytest.raises(serve.ImageUrlError):
-            serve._extract_images_and_text(messages)
 
 
 def test_data_url_decodes(serve):

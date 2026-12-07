@@ -252,7 +252,9 @@ class TestVisionHealerAriaGate:
         screenshot = np.zeros((20, 20, 3), dtype=np.uint8)
         context = HealingContext(original_description="x", screenshot_shape=(20, 20))
         with self._serve(["UI-TARS-2B-SFT"]) as endpoint:
-            healer = VisionHealer(HealingConfig.with_aria_ui(endpoint=endpoint))
+            healer = VisionHealer(
+                HealingConfig(llm_mode=LLMMode.ARIA_UI, aria_ui_endpoint=endpoint)
+            )
             location, message = healer._try_llm_healing(screenshot, context)
         assert location is None
         assert message == "LLM client not available"
