@@ -337,6 +337,15 @@ class HealingConfig:
                 else AriaUIClient.MODEL_NAME
             )
             if not cls._endpoint_serves_model(endpoint, wanted):
+                if wanted == AriaUIContextClient.MODEL_NAME:
+                    import logging
+
+                    logging.getLogger(__name__).warning(
+                        "QONTINUI_ARIA_UI_MODE=context but %s does not list %s "
+                        "(the llama-swap image no longer serves it); Aria stays off",
+                        endpoint,
+                        wanted,
+                    )
                 return cls.disabled()
 
         endpoint = os.environ.get("QONTINUI_ARIA_UI_ENDPOINT", "http://127.0.0.1:8100")
