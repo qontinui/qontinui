@@ -10,7 +10,7 @@ Measures:
 
 Prerequisites:
 - Aria-UI Docker service running on localhost:8100
-  (see docker/aria-ui/docker-compose.yml)
+  (see docker/llama-swap/)
 - UI-TARS provider configured (see extraction/runtime/uitars/)
 - Screenshot fixtures in benchmarks/screenshots/
 

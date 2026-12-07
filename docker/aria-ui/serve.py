@@ -1,12 +1,13 @@
 """OpenAI-compatible API server for Aria-UI.
 
 Supports two quantization backends (controlled by ARIA_UI_BACKEND env var):
-  - "bnb" (default): bitsandbytes NF4, ~13GB VRAM. Works with any GPU.
+  - "bnb" (default): bitsandbytes NF4. The 64 experts (45.8 GB in bf16) stay unquantized,
+    so no 32 GB card holds the model.
   - "exl3": ExLlamaV3 EXL3 quantization, ~8-9GB VRAM, 30-50% faster inference.
     Requires pre-quantized EXL3 weights (--model points to EXL3 directory).
 
 Exposes a POST /v1/chat/completions endpoint that accepts image_url
-messages (base64 or URL) and returns grounding coordinates.
+messages (data: URLs only) and returns grounding coordinates.
 """
 
 import argparse
@@ -17,7 +18,6 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
-from urllib.parse import urlparse
 
 import torch
 import uvicorn
@@ -257,29 +257,12 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
 
 
-def _validate_image_url(url: str) -> None:
-    """Validate an image URL to prevent SSRF attacks.
-
-    Only allows http:// and https:// URLs with non-empty hostnames.
-    Rejects private/internal addresses is best done at the network level
-    (e.g., Docker network policies), but scheme and host validation catches
-    the most common SSRF vectors (file://, ftp://, gopher://, bare paths, etc.).
-
-    Raises:
-        ValueError: If the URL is not a safe http/https URL.
-    """
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError(
-            f"Unsupported image URL scheme '{parsed.scheme}': only http/https allowed"
-        )
-    if not parsed.netloc:
-        raise ValueError("Image URL must include a hostname")
+class ImageUrlError(ValueError):
+    """The request carried an image URL that is not a base64 data: image URL."""
 
 
 def _extract_images_and_text(messages: list[Message]):
     """Parse OpenAI-format messages into text + PIL images."""
-    import requests
     from PIL import Image
 
     images = []
@@ -294,14 +277,11 @@ def _extract_images_and_text(messages: list[Message]):
                 text_parts.append(part.text)
             elif part.type == "image_url" and part.image_url:
                 url = part.image_url.url
-                if url.startswith("data:"):
-                    header, data = url.split(",", 1)
-                    img_bytes = base64.b64decode(data)
-                    images.append(Image.open(io.BytesIO(img_bytes)).convert("RGB"))
-                else:
-                    _validate_image_url(url)
-                    resp = requests.get(url, timeout=30)
-                    images.append(Image.open(io.BytesIO(resp.content)).convert("RGB"))
+                header, sep, data = url.partition(",")
+                if not (sep and header.startswith("data:image/") and header.endswith(";base64")):
+                    raise ImageUrlError("only data: image URLs are accepted")
+                img_bytes = base64.b64decode(data)
+                images.append(Image.open(io.BytesIO(img_bytes)).convert("RGB"))
 
     MAX_DIM = 1024
     resized = []
@@ -397,6 +377,11 @@ async def chat_completions(req: ChatCompletionRequest):
             }
         )
 
+    except ImageUrlError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": str(exc), "type": "invalid_request_error"}},
+        )
     except Exception:
         logger.exception("Error processing chat completion")
         return JSONResponse(
@@ -429,7 +414,7 @@ async def list_models():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Aria-UI/Aria-UI-base")
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8100)
     args = parser.parse_args()
 

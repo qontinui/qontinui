@@ -1,7 +1,11 @@
 """Tests for HealingConfig."""
 
+import json
 import os
 import sys
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +16,46 @@ sys.path.insert(0, str(src_path))
 # Import directly to avoid circular import issues
 from qontinui.healing.healing_config import HealingConfig
 from qontinui.healing.healing_types import LLMMode
+
+
+@contextmanager
+def _models_server(model_ids):
+    """A loopback server answering GET /v1/models with the given ids."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"data": [{"id": m} for m in model_ids]}).encode()
+            self.send_response(200 if self.path == "/v1/models" else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+_ARIA_ENV_KEYS = [
+    "QONTINUI_ENV",
+    "QONTINUI_ARIA_UI_ENABLED",
+    "QONTINUI_ARIA_UI_ENDPOINT",
+    "QONTINUI_ARIA_UI_MODE",
+    "QONTINUI_ARIA_UI_MAX_HISTORY",
+]
+
+
+def _env_with(endpoint):
+    env = {k: v for k, v in os.environ.items() if k not in _ARIA_ENV_KEYS}
+    env["QONTINUI_ARIA_UI_ENDPOINT"] = endpoint
+    return env
 
 
 class TestHealingConfig:
@@ -122,7 +166,7 @@ class TestHealingConfigAriaUI:
         config = HealingConfig.with_aria_ui()
 
         assert config.llm_mode == LLMMode.ARIA_UI
-        assert config.aria_ui_endpoint == "http://localhost:8100"
+        assert config.aria_ui_endpoint == "http://127.0.0.1:8100"
 
     def test_with_aria_ui_context(self):
         """Should create ARIA_UI_CONTEXT mode with max_history."""
@@ -168,17 +212,27 @@ class TestHealingConfigAriaUI:
 
     def test_from_env_disabled(self):
         """Should return disabled config when no env vars are set."""
-        env_keys = [
-            "QONTINUI_ARIA_UI_ENABLED",
-            "QONTINUI_ARIA_UI_ENDPOINT",
-            "QONTINUI_ARIA_UI_MODE",
-            "QONTINUI_ARIA_UI_MAX_HISTORY",
-        ]
-        clean_env = {k: v for k, v in os.environ.items() if k not in env_keys}
-        with patch.dict(os.environ, clean_env, clear=True):
-            config = HealingConfig.from_env()
+        with _models_server(["UI-TARS-2B-SFT"]) as endpoint:
+            with patch.dict(os.environ, _env_with(endpoint), clear=True):
+                config = HealingConfig.from_env()
 
         assert config.llm_mode == LLMMode.DISABLED
+
+    def test_from_env_dev_needs_the_model_listed(self):
+        """A reachable endpoint that does not list Aria leaves healing off."""
+        with _models_server(["UI-TARS-2B-SFT"]) as endpoint:
+            with patch.dict(os.environ, _env_with(endpoint), clear=True):
+                config = HealingConfig.from_env()
+
+        assert config.llm_mode == LLMMode.DISABLED
+
+    def test_from_env_dev_enables_when_listed(self):
+        """An endpoint listing Aria-UI/Aria-UI-base enables ARIA_UI in dev."""
+        with _models_server(["Aria-UI/Aria-UI-base"]) as endpoint:
+            with patch.dict(os.environ, _env_with(endpoint), clear=True):
+                config = HealingConfig.from_env()
+
+        assert config.llm_mode == LLMMode.ARIA_UI
 
     def test_get_client_aria_ui(self):
         """Should create an AriaUIClient instance."""

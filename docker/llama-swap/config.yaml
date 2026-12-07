@@ -9,7 +9,7 @@
 #   - OmniParser (custom /parse endpoint, port 8080)
 #   - PRM (custom /v1/score endpoint, port 8400)
 
-healthCheckTimeout: 900  # AriaUI 25B MoE: ~3min cached, ~12min first download (12 shards x ~50s each)
+healthCheckTimeout: 900  # AriaUI 25B MoE (50.6 GB on disk): ~3min cached, ~12min first download (12 shards x ~50s each)
 logLevel: info
 logToStdout: both  # Show backend stdout/stderr in container logs
 startPort: 5800
@@ -28,18 +28,6 @@ models:
     ttl: 300
     aliases:
       - aria-ui-base
-
-  Aria-UI/Aria-UI-context-aware:
-    cmd: >
-      /opt/venvs/aria-ui/bin/python3 /opt/backends/aria-ui/serve.py
-      --model Aria-UI/Aria-UI-context-aware
-      --host 127.0.0.1
-      --port ${PORT}
-    proxy: "http://127.0.0.1:${PORT}"
-    checkEndpoint: /health
-    ttl: 300
-    aliases:
-      - aria-ui-context
 
   # --- UI-TARS: Visual grounding for GUI automation ---
   # Used by uitars provider.py VLLMProvider -> /v1/chat/completions
@@ -325,8 +313,7 @@ models:
       - real-esrgan-x2plus
       - real-esrgan-general-x4v3
 
-# AriaUI variants are mutually exclusive (same architecture, different weights).
-# UI-TARS sizes are mutually exclusive (only one loaded at a time).
+# One Aria entry (Aria-UI/Aria-UI-base). UI-TARS sizes are mutually exclusive (only one loaded at a time).
 # Default swap behavior: loading one model unloads any other.
 #
 # To co-load AriaUI + UI-TARS-2B simultaneously (requires ~17GB VRAM):

@@ -10,9 +10,6 @@
 #   (a host using a loopback override or the GGUF LLM entries: follow README.md
 #   "Local LLM candidates" instead -- this single -f drops the override)
 #
-# To use standalone containers instead (original behavior):
-#   docker compose -f docker/aria-ui/docker-compose.yml --profile standalone up
-#
 # Models not managed here (run separately if needed):
 #   - OmniParser: docker compose -f docker/omniparser/docker-compose.yml up
 #   - PRM: cd ../qontinui-prm && docker compose -f docker/docker-compose.yml up
