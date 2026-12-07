@@ -14,6 +14,7 @@ import base64
 import io
 import logging
 import os
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -32,6 +33,7 @@ logging.basicConfig(level=logging.INFO)
 model = None
 processor = None
 model_name = None
+model_revision = None
 backend = None
 
 
@@ -40,12 +42,12 @@ backend = None
 # ---------------------------------------------------------------------------
 
 
-def load_model_bnb(name: str):
+def load_model_bnb(name: str, revision: str | None = None):
     """Load Aria-UI with bitsandbytes 4-bit NF4 quantization."""
     from transformers import AutoModelForCausalLM, AutoProcessor, BitsAndBytesConfig
 
     logger.info("Loading processor from %s", name)
-    proc = AutoProcessor.from_pretrained(name, trust_remote_code=True)
+    proc = AutoProcessor.from_pretrained(name, trust_remote_code=True, revision=revision)
 
     quant_config = BitsAndBytesConfig(
         load_in_4bit=True,
@@ -57,6 +59,7 @@ def load_model_bnb(name: str):
     logger.info("Loading model from %s with bnb 4-bit quantization", name)
     mdl = AutoModelForCausalLM.from_pretrained(
         name,
+        revision=revision,
         quantization_config=quant_config,
         trust_remote_code=True,
         device_map="auto",
@@ -171,7 +174,7 @@ def load_model_exl3(name: str):
     from transformers import AutoProcessor
 
     logger.info("Loading processor from %s", name)
-    proc = AutoProcessor.from_pretrained(name, trust_remote_code=True)
+    proc = AutoProcessor.from_pretrained(name, trust_remote_code=True, revision=revision)
 
     logger.info("Loading model from %s with EXL3 quantization", name)
     config = ExLlamaV3Config()
@@ -222,12 +225,12 @@ def generate_exl3(mdl, inputs, max_new_tokens, temperature):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global model, processor, model_name, backend
+    global model, processor, model_name, model_revision, backend
     backend = os.environ.get("ARIA_UI_BACKEND", "bnb").lower()
     if backend == "exl3":
         model, processor = load_model_exl3(model_name)
     else:
-        model, processor = load_model_bnb(model_name)
+        model, processor = load_model_bnb(model_name, model_revision)
     yield
 
 
@@ -426,12 +429,37 @@ async def list_models():
     }
 
 
-if __name__ == "__main__":
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the command line. A Hub model id must come with a 40-hex commit revision.
+
+    trust_remote_code runs the repo's Python while the model is built, so an unpinned branch
+    would run whatever upstream last pushed. A local path needs no revision.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Aria-UI/Aria-UI-base")
+    parser.add_argument(
+        "--revision",
+        default=None,
+        help="40-hex commit sha of the Hub repo (weights and remote code); required for a Hub id",
+    )
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8100)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    is_local = os.path.exists(args.model)
+    if not is_local and not (args.revision and _SHA_RE.fullmatch(args.revision)):
+        parser.error(
+            "--revision must be a 40-hex commit sha when --model is a Hub id "
+            f"(got {args.revision!r} for {args.model!r})"
+        )
+    return args
+
+
+if __name__ == "__main__":
+    args = parse_args()
 
     model_name = args.model
+    model_revision = args.revision
     uvicorn.run(app, host=args.host, port=args.port)

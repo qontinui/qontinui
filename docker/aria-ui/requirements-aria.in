@@ -1,0 +1,19 @@
+# Aria-UI backend venv (docker/llama-swap/Dockerfile). Compile with:
+#   uv pip compile requirements-aria.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 \
+#     --generate-hashes --index-strategy unsafe-best-match \
+#     --extra-index-url https://download.pytorch.org/whl/cu128 --emit-index-url \
+#     --exclude-newer <run date minus 14 days>T00:00:00Z -o requirements-aria.txt
+# transformers stays 4.45.0 only because the Hub model code imports LLAMA_ATTENTION_CLASSES,
+# which transformers removed in 4.48.0 (plan phase 3 removes that need).
+transformers==4.45.0
+accelerate==1.15.0
+bitsandbytes
+sentencepiece
+huggingface_hub
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128
+pillow>=13
+fastapi==0.142.2
+starlette==1.7.0
+uvicorn==0.54.0
+requests
