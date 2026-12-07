@@ -3,7 +3,7 @@
 # One-command bring-up of every qontinui AI service behind a single
 # Caddy reverse proxy (see ./Caddyfile for routing). Use this instead
 # of the per-service docker-compose files when you want one URL
-# (http://localhost:8888) for:
+# (http://127.0.0.1:8888) for:
 #
 #   * OmniParser element detection  (POST /parse)
 #   * AriaUI + UI-TARS LLM inference (llama-swap routes /v1/*)
@@ -11,20 +11,25 @@
 #
 # Usage:
 #     docker compose -f docker/ai-proxy/docker-compose.yml up -d
-#     curl http://localhost:8888/health
+#     curl http://127.0.0.1:8888/health
 #
 # The per-service composes under docker/omniparser/ and
 # docker/llama-swap/ remain as alternatives for focused dev / debug.
 # If you run both this stack and a standalone service simultaneously,
 # expect port conflicts on the backend ports (the proxy stack does not
 # expose backend ports to the host, but the standalone files do).
+#
+# Host ports are published on loopback by default (AI_PROXY_BIND=127.0.0.1).
+# Binding any other interface is a port exposure -- a security-surface change
+# under served policy security-and-autonomy, never a casual override. (Other containers on the
+# same compose network can still reach the container ports.)
 
 services:
   proxy:
     image: caddy:2-alpine
     container_name: qontinui-ai-proxy
     ports:
-      - "8888:8888"
+      - "${AI_PROXY_BIND:-127.0.0.1}:8888:8888"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

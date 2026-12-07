@@ -1,6 +1,6 @@
 # ai-proxy — unified AI services reverse proxy
 
-One HTTP entry point (`http://localhost:8888`) in front of every qontinui
+One HTTP entry point (`http://127.0.0.1:8888`) in front of every qontinui
 AI service. Path-based routing via Caddy:
 
 | Path           | Backend          | Protocol                          |
@@ -17,13 +17,13 @@ AI service. Path-based routing via Caddy:
 the JSON body and dispatches by `model` field, so it cannot front
 OmniParser (`POST /parse` with multipart image) or PRM (`/v1/score`).
 Before this stack, a caller wanting to use all three had to hit three
-different `localhost:XXXX` ports. This proxy consolidates them.
+different `127.0.0.1:XXXX` ports. This proxy consolidates them.
 
 ## Bring it up
 
 ```bash
 docker compose -f docker/ai-proxy/docker-compose.yml up -d
-curl http://localhost:8888/health
+curl http://127.0.0.1:8888/health
 ```
 
 Set qontinui env vars to point at the proxy:
@@ -31,8 +31,8 @@ Set qontinui env vars to point at the proxy:
 ```bash
 export QONTINUI_OMNIPARSER_ENABLED=true
 export QONTINUI_OMNIPARSER_PROVIDER=service
-export QONTINUI_OMNIPARSER_SERVICE_URL=http://localhost:8888
-export QONTINUI_UITARS_VLLM_SERVER_URL=http://localhost:8888
+export QONTINUI_OMNIPARSER_SERVICE_URL=http://127.0.0.1:8888
+export QONTINUI_UITARS_VLLM_SERVER_URL=http://127.0.0.1:8888
 ```
 
 ## Relation to the standalone composes

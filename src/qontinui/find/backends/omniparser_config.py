@@ -25,7 +25,7 @@ class OmniParserSettings(BaseSettings):
 
         # Use remote service instead of local models
         QONTINUI_OMNIPARSER_PROVIDER=service
-        QONTINUI_OMNIPARSER_SERVICE_URL=http://localhost:8080
+        QONTINUI_OMNIPARSER_SERVICE_URL=http://127.0.0.1:8080
     """
 
     model_config = SettingsConfigDict(
@@ -89,7 +89,7 @@ class OmniParserSettings(BaseSettings):
 
     # Service provider settings
     service_url: str = Field(
-        default="http://localhost:8080",
+        default="http://127.0.0.1:8080",
         description="URL of remote OmniParser HTTP endpoint.",
     )
     service_timeout: float = Field(

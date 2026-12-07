@@ -32,13 +32,18 @@
 # The runner reads `scripted_output.gemma_local_endpoint` from settings
 # (default http://localhost:8200) — no runner restart needed when the server
 # comes up, the provider probes on demand.
+#
+# Host ports are published on loopback by default (GEMMA_SERVER_BIND=127.0.0.1).
+# Binding any other interface is a port exposure -- a security-surface change
+# under served policy security-and-autonomy, never a casual override. (Other containers on the
+# same compose network can still reach the container ports.)
 
 services:
   gemma-server:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
     container_name: qontinui-gemma-server
     ports:
-      - "8200:8200"
+      - "${GEMMA_SERVER_BIND:-127.0.0.1}:8200:8200"
     deploy:
       resources:
         reservations:

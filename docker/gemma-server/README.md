@@ -40,7 +40,7 @@ docker compose up -d
 docker logs -f qontinui-gemma-server
 ```
 
-Server is ready when `curl http://localhost:8200/health` returns
+Server is ready when `curl http://127.0.0.1:8200/health` returns
 `{"status":"ok"}`.
 
 ## Runner integration
@@ -50,7 +50,9 @@ has:
 
 - `provider: auto` — the emitter tries Claude warm first, falls through to
   Gemma local only if no Claude credential is configured.
-- `gemma_local_endpoint: "http://localhost:8200"`
+- `gemma_local_endpoint: "http://localhost:8200"` — the compose publishes on
+  IPv4 loopback only, so set it to `http://127.0.0.1:8200` to skip a refused
+  `::1` attempt before the IPv4 fallback
 - `gemma_local_model_alias: "gemma-4-26b-a4b"`
 
 To **force** Gemma regardless of Claude credentials, set

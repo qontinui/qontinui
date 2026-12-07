@@ -31,11 +31,11 @@ docker compose -f llama-swap/docker-compose.yml up --build
 "Local LLM candidates" bring-up below instead — this single `-f` drops the
 override and publishes `0.0.0.0:8100`.)
 
-AriaUI clients (`aria_ui_client.py`) continue to POST to `http://localhost:8100/v1/chat/completions` with no changes needed (default endpoint is already 8100).
+AriaUI clients (`aria_ui_client.py`) continue to POST to `http://127.0.0.1:8100/v1/chat/completions` with no changes needed (the default endpoint is already port 8100).
 
 For UI-TARS VLLMProvider, set the server URL to point at llama-swap instead of a standalone vLLM instance:
 ```bash
-export QONTINUI_UITARS_VLLM_SERVER_URL=http://localhost:8100
+export QONTINUI_UITARS_VLLM_SERVER_URL=http://127.0.0.1:8100
 ```
 
 llama-swap routes by the `model` field in the request body and auto-loads the correct backend.

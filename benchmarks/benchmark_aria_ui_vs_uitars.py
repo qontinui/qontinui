@@ -9,7 +9,7 @@ Measures:
 - VRAM footprint (reported from nvidia-smi)
 
 Prerequisites:
-- Aria-UI Docker service running on localhost:8100
+- Aria-UI Docker service running on 127.0.0.1:8100
   (see docker/llama-swap/)
 - UI-TARS provider configured (see extraction/runtime/uitars/)
 - Screenshot fixtures in benchmarks/screenshots/
@@ -161,7 +161,7 @@ class BenchmarkResults:
 async def ground_with_aria_ui(
     screenshot_bytes: bytes,
     task: GroundingTask,
-    endpoint: str = "http://localhost:8100",
+    endpoint: str = "http://127.0.0.1:8100",
     screen_width: int = 1920,
     screen_height: int = 1080,
 ) -> GroundingAttempt:
@@ -278,7 +278,7 @@ async def ground_with_uitars(
 async def run_benchmark(
     run_aria: bool = True,
     run_uitars: bool = True,
-    aria_endpoint: str = "http://localhost:8100",
+    aria_endpoint: str = "http://127.0.0.1:8100",
 ) -> dict[str, BenchmarkResults]:
     """Run the full benchmark suite.
 
@@ -448,7 +448,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--aria-endpoint",
-        default="http://localhost:8100",
+        default="http://127.0.0.1:8100",
         help="Aria-UI vLLM server endpoint",
     )
     parser.add_argument(

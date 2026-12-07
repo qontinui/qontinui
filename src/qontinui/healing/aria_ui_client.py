@@ -4,7 +4,7 @@ Aria-UI is a 25B MoE vision model (3.9B activated) that performs
 element grounding on screenshots. It returns normalized [x, y]
 coordinates in 0-1000 scale.
 
-Requires a running Aria-UI server (see docker/aria-ui/).
+Requires a running Aria-UI server (served through docker/llama-swap/).
 """
 
 import base64

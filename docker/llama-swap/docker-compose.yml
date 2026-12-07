@@ -32,7 +32,7 @@ services:
       - HF_HOME=/root/.cache/huggingface
       - CUDA_VISIBLE_DEVICES=0
       # UI-TARS VLLMProvider defaults to port 8000. When using llama-swap,
-      # set QONTINUI_UITARS_VLLM_SERVER_URL=http://localhost:8100 on the
+      # set QONTINUI_UITARS_VLLM_SERVER_URL=http://127.0.0.1:8100 on the
       # host/runner side so UI-TARS requests go through the proxy.
       # The image facade's machine switch (plan 2026-10-13-image-generation-and-visual-
       # judgment, Phase 12 step 4): QONTINUI_IMAGEGEN=0 on the host turns image generation

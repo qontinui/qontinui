@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 # Use the unified ai-proxy stack by default so the live suite also
 # exercises the Caddy reverse proxy routing. The proxy fronts
-# OmniParser at http://localhost:8888/parse. Override to the
+# OmniParser at http://127.0.0.1:8888/parse. Override to the
 # standalone compose by setting QONTINUI_E2E_OMNIPARSER_STACK=standalone.
 _STACK = os.environ.get("QONTINUI_E2E_OMNIPARSER_STACK", "proxy").lower()
 if _STACK == "standalone":
@@ -38,8 +38,8 @@ if _STACK == "standalone":
         / "docker-compose.yml"
     )
     OMNIPARSER_COMPOSE_SERVICES: list[str] = []  # bring up everything
-    OMNIPARSER_BASE_URL = "http://localhost:8080"
-    OMNIPARSER_HEALTH_URL = "http://localhost:8080/health"
+    OMNIPARSER_BASE_URL = "http://127.0.0.1:8080"
+    OMNIPARSER_HEALTH_URL = "http://127.0.0.1:8080/health"
 else:
     OMNIPARSER_COMPOSE_FILE = (
         Path(__file__).resolve().parents[3]
@@ -50,8 +50,8 @@ else:
     # Start only proxy + omniparser — llama-swap is behind the ``full``
     # profile and not needed for the broken-accessibility suite.
     OMNIPARSER_COMPOSE_SERVICES = ["proxy", "omniparser"]
-    OMNIPARSER_BASE_URL = "http://localhost:8888"
-    OMNIPARSER_HEALTH_URL = "http://localhost:8888/health/omniparser"
+    OMNIPARSER_BASE_URL = "http://127.0.0.1:8888"
+    OMNIPARSER_HEALTH_URL = "http://127.0.0.1:8888/health/omniparser"
 OMNIPARSER_STARTUP_TIMEOUT_S = 300  # first pull + model load can be slow
 OMNIPARSER_POLL_INTERVAL_S = 3.0
 
