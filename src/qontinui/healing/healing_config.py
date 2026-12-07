@@ -63,7 +63,7 @@ class HealingConfig:
     """Optional base URL override for remote API."""
 
     # Aria-UI settings (only used if llm_mode == ARIA_UI or ARIA_UI_CONTEXT)
-    aria_ui_endpoint: str = "http://localhost:8100"
+    aria_ui_endpoint: str = "http://127.0.0.1:8100"
     """Base URL of the Aria-UI vLLM server."""
 
     aria_ui_max_history: int = 3
@@ -250,7 +250,7 @@ class HealingConfig:
     @classmethod
     def with_aria_ui(
         cls,
-        endpoint: str = "http://localhost:8100",
+        endpoint: str = "http://127.0.0.1:8100",
     ) -> "HealingConfig":
         """Create configuration for Aria-UI base model.
 
@@ -269,7 +269,7 @@ class HealingConfig:
     @classmethod
     def with_aria_ui_context(
         cls,
-        endpoint: str = "http://localhost:8100",
+        endpoint: str = "http://127.0.0.1:8100",
         max_history: int = 3,
     ) -> "HealingConfig":
         """Create configuration for Aria-UI context-aware model.
@@ -296,7 +296,8 @@ class HealingConfig:
         explicitly enabled via QONTINUI_ARIA_UI_ENABLED=true.
 
         In development (default), healing auto-enables when the Aria-UI
-        endpoint is reachable, unless explicitly disabled.
+        endpoint is reachable and its /v1/models lists the mode's model id,
+        unless explicitly disabled.
 
         Reads:
             QONTINUI_ENV: "development" (default) or "production"
@@ -321,12 +322,24 @@ class HealingConfig:
                 return cls.disabled()
             # Dev mode: auto-enable if endpoint is reachable (quick probe)
             endpoint = os.environ.get(
-                "QONTINUI_ARIA_UI_ENDPOINT", "http://localhost:8100"
+                "QONTINUI_ARIA_UI_ENDPOINT", "http://127.0.0.1:8100"
             )
             if not cls._is_endpoint_reachable(endpoint):
                 return cls.disabled()
+            # Reachable is not enough: port 8100 also fronts other models. The
+            # endpoint must list the Aria model this mode would send.
+            from .aria_ui_client import AriaUIClient
+            from .aria_ui_context_client import AriaUIContextClient
 
-        endpoint = os.environ.get("QONTINUI_ARIA_UI_ENDPOINT", "http://localhost:8100")
+            wanted = (
+                AriaUIContextClient.MODEL_NAME
+                if os.environ.get("QONTINUI_ARIA_UI_MODE", "base").lower() == "context"
+                else AriaUIClient.MODEL_NAME
+            )
+            if not cls._endpoint_serves_model(endpoint, wanted):
+                return cls.disabled()
+
+        endpoint = os.environ.get("QONTINUI_ARIA_UI_ENDPOINT", "http://127.0.0.1:8100")
         mode = os.environ.get("QONTINUI_ARIA_UI_MODE", "base").lower()
         try:
             max_history = int(os.environ.get("QONTINUI_ARIA_UI_MAX_HISTORY", "3"))
@@ -337,6 +350,27 @@ class HealingConfig:
             return cls.with_aria_ui_context(endpoint=endpoint, max_history=max_history)
         else:
             return cls.with_aria_ui(endpoint=endpoint)
+
+    @staticmethod
+    def _endpoint_serves_model(
+        endpoint: str, model_id: str, timeout: float = 2.0
+    ) -> bool:
+        """True when ``GET <endpoint>/v1/models`` lists ``model_id``.
+
+        Any failure (refused, timeout, non-200, bad JSON) is False.
+        """
+        try:
+            import json
+            import urllib.request
+
+            url = endpoint.rstrip("/") + "/v1/models"
+            with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
+                if resp.status != 200:
+                    return False
+                data = json.loads(resp.read().decode("utf-8"))
+            return model_id in [m.get("id") for m in data.get("data", [])]
+        except Exception:
+            return False
 
     @staticmethod
     def _is_endpoint_reachable(endpoint: str, timeout: float = 0.5) -> bool:

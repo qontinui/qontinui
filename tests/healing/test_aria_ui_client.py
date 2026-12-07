@@ -122,7 +122,7 @@ class TestParseAriaResponse:
     """Tests for AriaUIClient._parse_aria_response."""
 
     def setup_method(self):
-        self.client = AriaUIClient(endpoint="http://localhost:8100")
+        self.client = AriaUIClient(endpoint="http://127.0.0.1:8100")
 
     def test_valid_coords_absolute_conversion(self):
         """Should convert 0-1000 scale to absolute pixels using screenshot_shape."""
@@ -316,38 +316,51 @@ class TestAriaUIClientIsAvailable:
     """Tests for AriaUIClient.is_available property."""
 
     def test_available_when_healthy(self):
-        """Should return True when /health returns 200."""
+        """Should return True when /v1/models returns 200 and lists the model."""
         mock_httpx, mock_http_client = _make_mock_httpx()
         mock_response = Mock()
         mock_response.status_code = 200
+        mock_response.json.return_value = {"data": [{"id": "Aria-UI/Aria-UI-base"}]}
         mock_http_client.get.return_value = mock_response
 
-        client = AriaUIClient(endpoint="http://localhost:8100")
+        client = AriaUIClient(endpoint="http://127.0.0.1:8100")
         with patch.dict("sys.modules", {"httpx": mock_httpx}):
             result = client.is_available
 
         assert result is True
-        mock_http_client.get.assert_called_once_with("http://localhost:8100/health")
+        mock_http_client.get.assert_called_once_with("http://127.0.0.1:8100/v1/models")
+
+    def test_is_available_needs_the_model_listed(self):
+        """A healthy server serving a different model is not an Aria backend."""
+        mock_httpx, mock_http_client = _make_mock_httpx()
+        mock_response = Mock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {"data": [{"id": "UI-TARS-2B-SFT"}]}
+        mock_http_client.get.return_value = mock_response
+
+        client = AriaUIClient(endpoint="http://127.0.0.1:8100")
+        with patch.dict("sys.modules", {"httpx": mock_httpx}):
+            assert client.is_available is False
 
     def test_unavailable_on_connection_error(self):
         """Should return False when connection fails."""
         mock_httpx, mock_http_client = _make_mock_httpx()
         mock_http_client.get.side_effect = ConnectionError("refused")
 
-        client = AriaUIClient(endpoint="http://localhost:8100")
+        client = AriaUIClient(endpoint="http://127.0.0.1:8100")
         with patch.dict("sys.modules", {"httpx": mock_httpx}):
             result = client.is_available
 
         assert result is False
 
     def test_unavailable_on_non_200(self):
-        """Should return False when /health returns non-200."""
+        """Should return False when /v1/models returns non-200."""
         mock_httpx, mock_http_client = _make_mock_httpx()
         mock_response = Mock()
         mock_response.status_code = 503
         mock_http_client.get.return_value = mock_response
 
-        client = AriaUIClient(endpoint="http://localhost:8100")
+        client = AriaUIClient(endpoint="http://127.0.0.1:8100")
         with patch.dict("sys.modules", {"httpx": mock_httpx}):
             result = client.is_available
 
@@ -360,7 +373,7 @@ class TestAriaUIClientInit:
     def test_default_endpoint(self):
         """Should use default endpoint."""
         client = AriaUIClient()
-        assert client._endpoint == "http://localhost:8100"
+        assert client._endpoint == "http://127.0.0.1:8100"
 
     def test_custom_endpoint_strips_trailing_slash(self):
         """Should strip trailing slash from endpoint."""
@@ -416,7 +429,7 @@ class TestBuildContextMessages:
 
     def setup_method(self):
         self.client = AriaUIContextClient(
-            endpoint="http://localhost:8100", max_history=3
+            endpoint="http://127.0.0.1:8100", max_history=3
         )
 
     def test_no_history_just_current(self):
@@ -540,7 +553,7 @@ class TestAriaUIContextClientFindElement:
     """Tests for AriaUIContextClient.find_element dispatch logic."""
 
     def setup_method(self):
-        self.client = AriaUIContextClient(endpoint="http://localhost:8100")
+        self.client = AriaUIContextClient(endpoint="http://127.0.0.1:8100")
 
     @patch.object(AriaUIContextClient, "find_element_with_history")
     def test_delegates_to_history_when_action_history_present(self, mock_find_hist):

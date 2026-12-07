@@ -10,7 +10,7 @@
 # Ports:
 #   8100 - llama-swap proxy (OpenAI-compatible API)
 #
-# VRAM usage: peak = largest single model (~13GB AriaUI with NF4, or ~6GB UI-TARS 7B)
+# VRAM usage: peak = largest single model (AriaUI: its 64 experts alone are 45.8 GB in bf16 and bitsandbytes leaves them unquantized, so no 32 GB card holds it; or ~6GB UI-TARS 7B)
 # vs. previous: ~31GB when all models loaded simultaneously.
 #
 # Note: AriaUI and vLLM require different transformers versions.
@@ -189,23 +189,22 @@ RUN python3 -m venv /opt/venvs/paddleocr --system-site-packages && \
 COPY --from=llama-swap-download /install/bin/llama-swap /usr/local/bin/llama-swap
 COPY --from=llama-swap-download /install/llama-swap-version /etc/llama-swap-version
 
-# --- Stable, expensive layers FIRST: pre-download model weights (~29GB) ---
+# --- Stable, expensive layers FIRST: pre-download model weights (~55GB) ---
 # Layer-order discipline: these large RUN layers must precede the volatile
 # build-context COPYs below. Otherwise editing any serve.py or config.yaml
-# invalidates the downstream weight layers and re-pulls all ~29GB on rebuild.
-# Pre-download AriaUI model weights (~25GB)
+# invalidates the downstream weight layers and re-pulls all ~55GB on rebuild.
+# Pre-download AriaUI model weights (50.6 GB on disk)
 RUN /opt/venvs/aria-ui/bin/python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Aria-UI/Aria-UI-base')"
 
 # Pre-download UI-TARS 2B weights (~4GB)
 RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-2B-SFT')"
 
 # Uncomment to pre-download additional models:
-# RUN /opt/venvs/aria-ui/bin/python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Aria-UI/Aria-UI-context-aware')"
 # RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-7B-SFT')"
 # RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-1.5-7B')"
 
 # llama-server (GGUF LLM backend) — placed AFTER the weight downloads so adding
-# or bumping it never invalidates the ~29GB weight layers above. Its runtime
+# or bumping it never invalidates the ~55GB weight layers above. Its runtime
 # libraries: libcudart/libcublas/libnccl (this base image), libcuda.so.1 (the
 # host driver) and libgomp.so.1 — installed explicitly here rather than relied
 # on via the PaddleOCR layer, so removing that layer cannot break llama-server.
@@ -235,7 +234,7 @@ RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m ven
 # --- Volatile layers LAST: backend scripts + config change on every repo edit ---
 # Build context is docker/ (parent dir), set in docker-compose.yml. Kept after
 # the weight downloads so a code/config edit rebuilds only these cheap layers,
-# never the 29GB of model weights above.
+# never the 55GB of model weights above.
 COPY aria-ui/serve.py /opt/backends/aria-ui/serve.py
 COPY paddleocr/serve.py /opt/backends/paddleocr/serve.py
 COPY llama-swap/config.yaml /etc/llama-swap/config.yaml

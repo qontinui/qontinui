@@ -23,8 +23,11 @@ from qontinui.healing.vision_healer import (
 class TestVisionHealer:
     """Tests for VisionHealer class."""
 
-    def test_default_disabled(self):
-        """Test healer is disabled by default."""
+    def test_default_disabled(self, monkeypatch):
+        """Test healer is disabled by default (no endpoint listing an Aria model)."""
+        # from_env() probes http://127.0.0.1:8100, so a box that runs llama-swap
+        # there would otherwise decide this test. Force the explicit opt-out.
+        monkeypatch.setenv("QONTINUI_ARIA_UI_ENABLED", "false")
         healer = VisionHealer()
 
         assert healer.config.llm_mode == LLMMode.DISABLED

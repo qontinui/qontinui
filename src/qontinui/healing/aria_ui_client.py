@@ -31,7 +31,7 @@ class AriaUIClient(VisionLLMClient):
     the returned [x, y] coordinates (0-1000 normalized scale).
 
     Example:
-        client = AriaUIClient("http://localhost:8100")
+        client = AriaUIClient("http://127.0.0.1:8100")
         if client.is_available:
             location = client.find_element(screenshot_bytes, context)
     """
@@ -41,7 +41,7 @@ class AriaUIClient(VisionLLMClient):
 
     def __init__(
         self,
-        endpoint: str = "http://localhost:8100",
+        endpoint: str = "http://127.0.0.1:8100",
         timeout: float = 120.0,
         model: str | None = None,
     ) -> None:
@@ -195,13 +195,20 @@ class AriaUIClient(VisionLLMClient):
 
     @property
     def is_available(self) -> bool:
-        """Check if the vLLM server is healthy."""
+        """Check that the server answers and lists this client's model.
+
+        ``/v1/models`` must name ``self._model``: a healthy server that serves a
+        different model (UI-TARS, say) is not an Aria backend.
+        """
         try:
             import httpx
 
             with httpx.Client(timeout=5.0) as client:
-                response = client.get(f"{self._endpoint}/health")
-                return response.status_code == 200
+                response = client.get(f"{self._endpoint}/v1/models")
+                if response.status_code != 200:
+                    return False
+                ids = [m.get("id") for m in response.json().get("data", [])]
+                return self._model in ids
         except Exception as e:
             logger.debug(f"Aria-UI server not available: {e}")
             return False

@@ -30,7 +30,7 @@ Enable Remote LLM (requires API key):
     >>> config = HealingConfig.with_anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
 
 Enable Aria-UI (requires Docker service):
-    >>> config = HealingConfig.with_aria_ui(endpoint="http://localhost:8100")
+    >>> config = HealingConfig.with_aria_ui(endpoint="http://127.0.0.1:8100")
     >>> healer = VisionHealer(config=config)
     >>>
     >>> # Or context-aware variant with action history

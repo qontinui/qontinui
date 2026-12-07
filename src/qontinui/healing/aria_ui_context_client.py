@@ -25,7 +25,7 @@ class AriaUIContextClient(AriaUIClient):
     so the model can disambiguate elements that are identical without context.
 
     Example:
-        client = AriaUIContextClient("http://localhost:8100")
+        client = AriaUIContextClient("http://127.0.0.1:8100")
         history = [
             (prev_screenshot_bytes, "Clicked 'File' menu"),
             (prev_screenshot_bytes_2, "Clicked 'Save As'"),
@@ -39,7 +39,7 @@ class AriaUIContextClient(AriaUIClient):
 
     def __init__(
         self,
-        endpoint: str = "http://localhost:8100",
+        endpoint: str = "http://127.0.0.1:8100",
         timeout: float = 120.0,
         max_history: int = 3,
         model: str | None = None,

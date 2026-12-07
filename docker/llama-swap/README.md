@@ -12,7 +12,7 @@ Routed by the `model` field in the request body (see `config.yaml`):
 | `ByteDance-Seed/UI-TARS-{2B,7B,1.5-7B}` | `uitars` provider | GUI grounding; sizes are mutually exclusive |
 | `Zery/CUA_World_State_Model` | runner `WorldStateVerifier` | 7B action-verification judge (2 images/call) |
 | `paddleocr` | runner `OcrClient` (Vision Pipeline Phase 4) | classical PP-OCR behind an OpenAI-compatible shim |
-| `Aria-UI/Aria-UI-base` / `-context-aware` | healing (opt-in) | 25B MoE — **does not fit a 32GB GPU**, see VRAM note |
+| `Aria-UI/Aria-UI-base` | healing (opt-in) | 25B MoE — **does not fit a 32GB GPU**, see VRAM note |
 | `gemma-4-26b-a4b` / `qwen3-coder-30b-a3b` / `gpt-oss-20b` | local-LLM evaluation (see below) | GGUF via llama.cpp `llama-server`; weights bind-mounted under `/models/gguf/` |
 | `qwen-image-2512` / `qwen-image-edit-2511` / `z-image-turbo` / `flux-1-schnell` / `real-esrgan-x2plus` / `real-esrgan-general-x4v3` | image provider (`/v1/images/*`, see "Image generation" below) | ONE entry, `qontinui-imagegen`: the image facade (`docker/imagegen`), FastAPI over diffusers; weights on a mounted volume at `/weights/imagegen` |
 
@@ -100,7 +100,7 @@ Key settings:
 The Dockerfile pre-downloads the HF-hosted models into the image's HF cache
 (reused at runtime via the `llama-swap-hf-cache` volume). Local fine-tuned
 checkpoints (`qontinui-grounding-v1/v5`) are bind-mounted from `/models`, not
-baked in. `Aria-UI/Aria-UI-base` (~25GB on disk) is pre-downloadable but will
+baked in. `Aria-UI/Aria-UI-base` (50.6 GB on disk: `total_size` 50,614,617,824 bytes at revision `3de27f50…`) is pre-downloadable but will
 not load on a 32GB GPU — see VRAM Reality.
 
 For additional models, uncomment lines in the Dockerfile and rebuild.
@@ -324,22 +324,16 @@ These use non-OpenAI APIs and must run as separate containers:
 - **OmniParser** (port 8080): `docker compose -f omniparser/docker-compose.yml up`
 - **PRM** (port 8400): `cd ../../qontinui-prm && docker compose -f docker/docker-compose.yml up`
 
-## Standalone Mode (Without llama-swap)
-
-To revert to individual containers (original behavior):
-```bash
-docker compose -f aria-ui/docker-compose.yml --profile standalone up
-```
-
 ## VRAM Reality (read before enabling Aria-UI)
 
 The 7B-class models — `qontinui-grounding-v1/v5`, `UI-TARS-{2B,7B,1.5-7B}`, and
 `CUA_World_State_Model` — load comfortably and time-share fine on a 24–32GB GPU.
 
-`Aria-UI/Aria-UI-base` is a **25B MoE**. With its vision-attention activations it
-**OOMs even on a 32GB GPU** in this configuration, so it does not load on the
-canonical 32GB host. It is an **opt-in** healing backend only (used solely when
-`QONTINUI_ARIA_UI_ENABLED=true` and `llm_mode=ARIA_UI`), not on the default path;
+`Aria-UI/Aria-UI-base` is a **25B MoE**. Its 64 experts alone are 45.8 GB in
+bf16 and bitsandbytes leaves them unquantized, so no 32 GB card holds the model
+and it does not load on the canonical 32GB host. Healing enables it only when
+the endpoint's `/v1/models` lists `Aria-UI/Aria-UI-base` (or when
+`QONTINUI_ARIA_UI_ENABLED=true` forces it on), not on the default path;
 healing's default grounding uses the 7B `qontinui-grounding-*` models instead.
 Leave Aria-UI out of `config.yaml` (or expect a load failure) unless you are on a
 GPU with materially more than 32GB.
