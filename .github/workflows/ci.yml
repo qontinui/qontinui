@@ -396,6 +396,28 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Trivy is pinned to 0.75.0 by sha256 (the release's own
+      # trivy_0.75.0_checksums.txt entry for trivy_0.75.0_Linux-64bit.tar.gz) and
+      # fetched by the vendored .github/scripts/fetch-pinned-binary.sh — a
+      # byte-identical copy of qontinui-web's — which checks the sha256 on every
+      # path and puts the binary on PATH. The scan step below then skips
+      # setup-trivy so it runs this verified binary rather than the action's
+      # default (0.76.2), an unpinned CDN download. 0.75.0 is a deliberate move
+      # DOWN to the version the fetch-pin manifest carries. Plan
+      # 2026-12-07-ci-scanners-and-host-sccache-pins-move-under-the-fetch-pin-manifest.
+      - name: Install Trivy
+        id: trivy_install
+        working-directory: ${{ github.workspace }}
+        timeout-minutes: 8
+        env:
+          FPB_TOOL: trivy
+          FPB_VERSION: 0.75.0
+          FPB_SHA256: c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f
+          FPB_URL: https://github.com/aquasecurity/trivy/releases/download/v0.75.0/trivy_0.75.0_Linux-64bit.tar.gz
+          FPB_MEMBER: trivy
+          FPB_ADD_TO_PATH: '1'
+        run: bash .github/scripts/fetch-pinned-binary.sh
+
       # TRIVY_FILE_PATTERNS makes Trivy read docker/imagegen/requirements-runtime.txt, the
       # hash-locked runtime the llama-swap image installs into the image facade's venv. Trivy's
       # pip analyzer otherwise matches only files named requirements.txt, so the shipped
@@ -404,10 +426,12 @@ jobs:
       # to this file as to every other (plan
       # 2026-11-05-dependency-advisory-followups-after-the-pillow-13-lift, Phase 5).
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec # master as of 2026-11-13 (Trivy 0.76.2)
+        uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec # master as of 2026-11-13 (default Trivy 0.76.2; overridden below)
         env:
           TRIVY_FILE_PATTERNS: 'pip:requirements-runtime\.txt'
         with:
+          skip-setup-trivy: true
+          version: v0.75.0
           scan-type: 'fs'
           scan-ref: '.'
           format: 'sarif'
