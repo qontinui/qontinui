@@ -4,6 +4,7 @@ These tests verify the state machine integration works correctly
 with mock UI Bridge client.
 """
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -20,16 +21,22 @@ from qontinui.state_machine import (
     UIBridgeStateDiscovery,
     UIBridgeTransition,
     generate_state_id,
+    ui_bridge_runtime,
 )
 
 
 class MockUIBridgeClient:
-    """Mock UI Bridge client for testing."""
+    """Mock UI Bridge client for testing.
+
+    Its two action verbs record every call and answer ``result``: by default a
+    plain dict, the shape the runner's HTTP client returns (an envelope's
+    ``data``), not an object with a ``success`` attribute.
+    """
 
     def __init__(self) -> None:
         self._visible_elements: set[str] = set()
-        self._click_results: dict[str, bool] = {}
-        self._type_results: dict[str, bool] = {}
+        self.calls: list[tuple[Any, ...]] = []
+        self.result: Any = {"success": True}
 
     def set_visible_elements(self, elements: list[str]) -> None:
         """Set which elements are visible."""
@@ -65,15 +72,73 @@ class MockUIBridgeClient:
         """Mock navigate_to - raises to fall back to pathfinding."""
         raise NotImplementedError("Use pathfinding")
 
+    def execute_action(self, element_id: str, action: str, params: dict[str, Any]) -> Any:
+        """Record an element action."""
+        self.calls.append(("execute_action", element_id, action, params))
+        return self.result
+
+    def page_navigate(self, url: str) -> Any:
+        """Record a page navigation."""
+        self.calls.append(("page_navigate", url))
+        return self.result
+
+
+class PrePhase1RunnerClient:
+    """The runner bridge's client as it was before this plan's Phase 1.
+
+    It has ``click`` and ``type``, and neither ``execute_action`` nor
+    ``page_navigate``: the published executor can pair this runtime with it.
+    """
+
+    def find(self, *, interactive_only: bool = False, include_hidden: bool = False) -> Any:
+        return SimpleNamespace(elements=[])
+
+    def get_active_states(self) -> list[str]:
+        return []
+
+    def execute_transition(self, transition_id: str) -> Any:
+        raise NotImplementedError
+
+    def navigate_to(self, target_states: list[str]) -> Any:
+        raise NotImplementedError
+
     def click(self, element_id: str, **kwargs: Any) -> Any:
-        """Mock click action."""
-        success = self._click_results.get(element_id, True)
-        return MagicMock(success=success)
+        return {"success": True}
 
     def type(self, element_id: str, text: str, **kwargs: Any) -> Any:
-        """Mock type action."""
-        success = self._type_results.get(element_id, True)
-        return MagicMock(success=success)
+        return {"success": True}
+
+
+def _machine(
+    *actions: Any,
+    transition_id: str = "open_settings",
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A stored machine of one transition holding ``actions``, as from_dict reads it."""
+    return {
+        "states": {
+            "dashboard": {"id": "dashboard", "name": "Dashboard", "element_ids": ["nav"]},
+            "settings": {"id": "settings", "name": "Settings", "element_ids": ["panel"]},
+        },
+        "transitions": {
+            transition_id: {
+                "id": transition_id,
+                "name": "Open settings",
+                "from_states": ["dashboard"],
+                "activate_states": ["settings"],
+                "exit_states": [],
+                "actions": list(actions),
+            }
+        },
+        "config": {"state_activation_delay_ms": 0} if config is None else config,
+    }
+
+
+def _record_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Replace the runtime's ``time.sleep`` with a recorder; return what it records."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(ui_bridge_runtime.time, "sleep", sleeps.append)
+    return sleeps
 
 
 class TestUIBridgeState:
@@ -137,7 +202,7 @@ class TestUIBridgeTransition:
             from_states=["dashboard"],
             activate_states=["settings_panel"],
             exit_states=[],
-            actions=[{"type": "click", "elementId": "settings-btn"}],
+            actions=[{"type": "click", "target": "settings-btn"}],
         )
 
         assert transition.id == "open_settings"
@@ -205,7 +270,7 @@ class TestUIBridgeRuntime:
             from_states=["state_a"],
             activate_states=["state_b"],
             exit_states=["state_a"],
-            actions=[{"type": "click", "elementId": "btn"}],
+            actions=[{"type": "click", "target": "btn"}],
         )
 
         runtime.register_transition(transition)
@@ -258,7 +323,7 @@ class TestUIBridgeRuntime:
                 from_states=["login"],
                 activate_states=["dashboard"],
                 exit_states=["login"],
-                actions=[{"type": "click", "elementId": "submit-btn"}],
+                actions=[{"type": "click", "target": "submit-btn"}],
             )
         )
 
@@ -267,6 +332,7 @@ class TestUIBridgeRuntime:
         assert result.success is True
         assert "dashboard" in result.activated_states
         assert "login" in result.deactivated_states
+        assert client.calls == [("execute_action", "submit-btn", "click", {})]
 
     def test_execute_transition_not_found(self) -> None:
         """Test transition execution with unknown transition."""
@@ -277,6 +343,650 @@ class TestUIBridgeRuntime:
 
         assert result.success is False
         assert "not registered" in result.error
+
+
+# The nineteen action types the web API stores: qontinui-web
+# ``UIBridgeTransitionActionCreate`` (backend/app/schemas/ui_bridge_state.py).
+STORED_ACTION_TYPES = [
+    "click",
+    "doubleClick",
+    "rightClick",
+    "type",
+    "clear",
+    "select",
+    "focus",
+    "blur",
+    "hover",
+    "scroll",
+    "check",
+    "uncheck",
+    "toggle",
+    "setValue",
+    "drag",
+    "submit",
+    "reset",
+    "wait",
+    "navigate",
+]
+
+# One stored action per type, carrying every field its type reads, with the
+# exact client calls and runtime sleeps (in seconds) it must produce.
+STORED_ACTION_CALLS = [
+    pytest.param(
+        {"type": "click", "target": "save", "position": {"x": 3, "y": 4}},
+        [("execute_action", "save", "click", {"position": {"x": 3, "y": 4}})],
+        [],
+        id="click",
+    ),
+    pytest.param(
+        {"type": "doubleClick", "target": "row-1", "position": {"x": 1, "y": 2}},
+        [("execute_action", "row-1", "doubleClick", {"position": {"x": 1, "y": 2}})],
+        [],
+        id="doubleClick",
+    ),
+    pytest.param(
+        {"type": "rightClick", "target": "row-1", "position": {"x": 5, "y": 6}},
+        [("execute_action", "row-1", "rightClick", {"position": {"x": 5, "y": 6}})],
+        [],
+        id="rightClick",
+    ),
+    pytest.param(
+        {
+            "type": "type",
+            "target": "email",
+            "text": "a@b.c",
+            "clear_first": True,
+            "type_delay": 15,
+        },
+        [("execute_action", "email", "type", {"text": "a@b.c", "clear": True, "delay": 15})],
+        [],
+        id="type",
+    ),
+    pytest.param(
+        {"type": "clear", "target": "email"},
+        [("execute_action", "email", "clear", {})],
+        [],
+        id="clear",
+    ),
+    pytest.param(
+        {"type": "select", "target": "country", "value": "Canada", "select_by_label": True},
+        [("execute_action", "country", "select", {"value": "Canada", "byLabel": True})],
+        [],
+        id="select",
+    ),
+    pytest.param(
+        {"type": "focus", "target": "email"},
+        [("execute_action", "email", "focus", {})],
+        [],
+        id="focus",
+    ),
+    pytest.param(
+        {"type": "blur", "target": "email"},
+        [("execute_action", "email", "blur", {})],
+        [],
+        id="blur",
+    ),
+    pytest.param(
+        {"type": "hover", "target": "menu", "position": {"x": 7, "y": 8}},
+        [("execute_action", "menu", "hover", {"position": {"x": 7, "y": 8}})],
+        [],
+        id="hover",
+    ),
+    pytest.param(
+        {"type": "scroll", "target": "list", "scroll_direction": "down", "scroll_amount": 300},
+        [("execute_action", "list", "scroll", {"direction": "down", "amount": 300})],
+        [],
+        id="scroll",
+    ),
+    pytest.param(
+        {"type": "check", "target": "terms"},
+        [("execute_action", "terms", "check", {})],
+        [],
+        id="check",
+    ),
+    pytest.param(
+        {"type": "uncheck", "target": "terms"},
+        [("execute_action", "terms", "uncheck", {})],
+        [],
+        id="uncheck",
+    ),
+    pytest.param(
+        {"type": "toggle", "target": "dark-mode"},
+        [("execute_action", "dark-mode", "toggle", {})],
+        [],
+        id="toggle",
+    ),
+    pytest.param(
+        {"type": "setValue", "target": "date", "value": "2026-12-08"},
+        [("execute_action", "date", "setValue", {"value": "2026-12-08"})],
+        [],
+        id="setValue",
+    ),
+    pytest.param(
+        {
+            "type": "drag",
+            "target": "card",
+            "drag_target": "done-column",
+            "drag_target_position": '{"x": 10, "y": 20}',
+            "drag_steps": 5,
+            "drag_hold_delay": 150,
+            "drag_html5": False,
+        },
+        [
+            (
+                "execute_action",
+                "card",
+                "drag",
+                {
+                    "target": {"elementId": "done-column"},
+                    "targetOffset": {"x": 10, "y": 20},
+                    "steps": 5,
+                    "holdDelay": 150,
+                    "html5": False,
+                },
+            )
+        ],
+        [],
+        id="drag",
+    ),
+    pytest.param(
+        {"type": "submit", "target": "login-form"},
+        [("execute_action", "login-form", "submit", {})],
+        [],
+        id="submit",
+    ),
+    pytest.param(
+        {"type": "reset", "target": "login-form"},
+        [("execute_action", "login-form", "reset", {})],
+        [],
+        id="reset",
+    ),
+    pytest.param({"type": "wait", "delay_ms": 250}, [], [0.25], id="wait"),
+    pytest.param(
+        {"type": "navigate", "url": "/settings"},
+        [("page_navigate", "/settings")],
+        [],
+        id="navigate",
+    ),
+]
+
+# Actions from_dict must refuse, each with a fragment of the reason it gives.
+UNRUNNABLE_ACTIONS = [
+    pytest.param({"target": "save"}, "no type", id="no-type"),
+    pytest.param(
+        # A spec-compiled action: an ElementQuery target and no type.
+        {
+            "target": {"role": "tab", "id": "tab-debug-22"},
+            "action": "click",
+            "params": {},
+            "waitAfter": 100,
+        },
+        "no type",
+        id="spec-compiled-action",
+    ),
+    pytest.param({"type": "bogus", "target": "x"}, "unknown type 'bogus'", id="unknown-type"),
+    pytest.param(
+        {"type": "click", "target": {"role": "tab", "id": "tab-debug-22"}},
+        "'click' has a dict target",
+        id="non-string-target",
+    ),
+    pytest.param({"type": "click"}, "'click' needs a target", id="click-without-target"),
+    pytest.param(
+        # The qontinui recording pipeline's shape: a fingerprint, no target.
+        {"type": "click", "targetFingerprint": "fp-1", "actionId": "a-1"},
+        "'click' needs a target",
+        id="recorded-action-without-target",
+    ),
+    pytest.param({"type": "type", "target": "email"}, "'type' needs text", id="type-without-text"),
+    pytest.param(
+        {"type": "select", "target": "country"}, "'select' needs value", id="select-without-value"
+    ),
+    pytest.param(
+        {"type": "setValue", "target": "date"},
+        "'setValue' needs value",
+        id="setValue-without-value",
+    ),
+    pytest.param({"type": "navigate"}, "'navigate' needs url", id="navigate-without-url"),
+    pytest.param({"type": "wait"}, "'wait' needs delay_ms", id="wait-without-delay_ms"),
+    pytest.param(
+        {"type": "drag", "target": "card"},
+        "'drag' needs drag_target or a JSON {x, y} drag_target_position",
+        id="drag-without-target-or-position",
+    ),
+    pytest.param(
+        {"type": "drag", "target": "card", "drag_target_position": "center"},
+        "'drag' needs drag_target or a JSON {x, y} drag_target_position",
+        id="drag-to-the-center-of-nothing",
+    ),
+    pytest.param(
+        {"type": "click", "target": "save", "button": "side"},
+        "'click' has button 'side'; a button is left, right or middle",
+        id="unknown-button",
+    ),
+    pytest.param(
+        {"type": "doubleClick", "target": "row-1", "button": "right"},
+        "right and middle are valid on click only",
+        id="right-button-off-click",
+    ),
+    pytest.param(
+        {"type": "drag", "target": "card", "drag_target": "done", "drag_target_position": "top"},
+        "drag_target_position 'top'",
+        id="named-drag-position",
+    ),
+]
+
+
+class TestStoredActionTypes:
+    """The runtime runs all nineteen stored types, read in the API's spelling."""
+
+    def test_the_case_table_covers_the_nineteen_stored_types(self) -> None:
+        """Guard: the mapping test below covers every stored type, once."""
+        covered = [case.values[0]["type"] for case in STORED_ACTION_CALLS]
+        assert sorted(covered) == sorted(STORED_ACTION_TYPES)
+
+    @pytest.mark.parametrize(("action", "expected_calls", "expected_sleeps"), STORED_ACTION_CALLS)
+    def test_each_stored_action_type_issues_its_mapped_client_call(
+        self,
+        action: dict[str, Any],
+        expected_calls: list[tuple[Any, ...]],
+        expected_sleeps: list[float],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A stored action loads, runs, and makes exactly its D2 client call."""
+        sleeps = _record_sleeps(monkeypatch)
+        client = MockUIBridgeClient()
+        runtime = UIBridgeRuntime.from_dict(_machine(action), client)
+
+        result = runtime.execute_transition("open_settings")
+
+        assert result.success is True, result.error
+        assert client.calls == expected_calls
+        assert sleeps == expected_sleeps
+
+    def test_wait_sleeps_delay_ms(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sleeps = _record_sleeps(monkeypatch)
+        client = MockUIBridgeClient()
+        runtime = UIBridgeRuntime.from_dict(_machine({"type": "wait", "delay_ms": 40}), client)
+
+        assert runtime.execute_transition("open_settings").success is True
+        assert sleeps == [0.04]
+        assert client.calls == []
+
+    def test_type_sends_clear_from_clear_first_and_delay_from_type_delay(self) -> None:
+        client = MockUIBridgeClient()
+        action = {
+            "type": "type",
+            "target": "email",
+            "text": "a@b.c",
+            "clear_first": True,
+            "type_delay": 25,
+        }
+        runtime = UIBridgeRuntime.from_dict(_machine(action), client)
+
+        assert runtime.execute_transition("open_settings").success is True
+        assert client.calls == [
+            ("execute_action", "email", "type", {"text": "a@b.c", "clear": True, "delay": 25})
+        ]
+
+    def test_select_sends_by_label(self) -> None:
+        client = MockUIBridgeClient()
+        action = {"type": "select", "target": "country", "value": "Canada", "select_by_label": True}
+        runtime = UIBridgeRuntime.from_dict(_machine(action), client)
+
+        assert runtime.execute_transition("open_settings").success is True
+        assert client.calls == [
+            ("execute_action", "country", "select", {"value": "Canada", "byLabel": True})
+        ]
+
+    def test_drag_sends_a_stored_html5_false(self) -> None:
+        """A stored False is sent: dropped, the React relay's default (true) applies."""
+        client = MockUIBridgeClient()
+        action = {"type": "drag", "target": "card", "drag_target": "done", "drag_html5": False}
+        runtime = UIBridgeRuntime.from_dict(_machine(action), client)
+
+        assert runtime.execute_transition("open_settings").success is True
+        assert client.calls == [
+            ("execute_action", "card", "drag", {"target": {"elementId": "done"}, "html5": False})
+        ]
+
+    @pytest.mark.parametrize(
+        ("drag_fields", "expected_params"),
+        [
+            pytest.param(
+                {"drag_target": "done"},
+                {"target": {"elementId": "done"}},
+                id="target-without-position",
+            ),
+            pytest.param(
+                {"drag_target": "done", "drag_target_position": "center"},
+                {"target": {"elementId": "done"}},
+                id="center-sends-no-position",
+            ),
+            pytest.param(
+                {"drag_target": "done", "drag_target_position": '{"x": 4, "y": 9}'},
+                {"target": {"elementId": "done"}, "targetOffset": {"x": 4, "y": 9}},
+                id="point-on-a-target-is-a-target-offset",
+            ),
+            pytest.param(
+                {"drag_target_position": '{"x": 640.5, "y": 360}'},
+                {"targetPosition": {"x": 640.5, "y": 360}},
+                id="point-without-a-target-is-a-target-position",
+            ),
+        ],
+    )
+    def test_drag_maps_drag_target_position(
+        self, drag_fields: dict[str, Any], expected_params: dict[str, Any]
+    ) -> None:
+        client = MockUIBridgeClient()
+        runtime = UIBridgeRuntime.from_dict(
+            _machine({"type": "drag", "target": "card", **drag_fields}), client
+        )
+
+        assert runtime.execute_transition("open_settings").success is True
+        assert client.calls == [("execute_action", "card", "drag", expected_params)]
+
+    @pytest.mark.parametrize(
+        ("button", "verb"),
+        [("left", "click"), ("right", "rightClick"), ("middle", "middleClick")],
+    )
+    def test_click_button_chooses_the_verb(self, button: str, verb: str) -> None:
+        """The UI Bridge has a verb per button, not a button param."""
+        client = MockUIBridgeClient()
+        action = {"type": "click", "target": "row-1", "button": button}
+        runtime = UIBridgeRuntime.from_dict(_machine(action), client)
+
+        assert runtime.execute_transition("open_settings").success is True
+        assert client.calls == [("execute_action", "row-1", verb, {})]
+
+    def test_the_legacy_keys_are_not_read(self) -> None:
+        """elementId, delayMs, delay and clear are not the stored spelling."""
+        for legacy, reason in [
+            ({"type": "click", "elementId": "save"}, "'click' needs a target"),
+            ({"type": "wait", "delayMs": 5}, "'wait' needs delay_ms"),
+            ({"type": "wait", "delay": 5}, "'wait' needs delay_ms"),
+        ]:
+            with pytest.raises(ValueError) as refused:
+                UIBridgeRuntime.from_dict(_machine(legacy), MockUIBridgeClient())
+            assert reason in str(refused.value)
+
+        client = MockUIBridgeClient()
+        action = {"type": "type", "target": "email", "text": "x", "clear": True}
+        runtime = UIBridgeRuntime.from_dict(_machine(action), client)
+
+        assert runtime.execute_transition("open_settings").success is True
+        assert client.calls == [("execute_action", "email", "type", {"text": "x"})]
+
+
+class TestLoadChecks:
+    """from_dict refuses what the runtime cannot run; register_transition does not."""
+
+    @pytest.mark.parametrize(("action", "reason"), UNRUNNABLE_ACTIONS)
+    def test_from_dict_refuses_an_unrunnable_action_naming_the_transition(
+        self, action: dict[str, Any], reason: str
+    ) -> None:
+        runnable = {"type": "click", "target": "nav"}
+
+        with pytest.raises(ValueError) as refused:
+            UIBridgeRuntime.from_dict(_machine(runnable, action), MockUIBridgeClient())
+
+        message = str(refused.value)
+        assert "transition 'open_settings', action 2 of 2" in message
+        assert reason in message
+
+    def test_from_dict_names_every_refused_transition(self) -> None:
+        data = _machine({"type": "select", "target": "country"}, transition_id="pick_country")
+        data["transitions"]["go_home"] = {
+            "id": "go_home",
+            "name": "Go home",
+            "from_states": ["settings"],
+            "activate_states": ["dashboard"],
+            "exit_states": ["settings"],
+            "actions": [{"type": "navigate"}],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            UIBridgeRuntime.from_dict(data, MockUIBridgeClient())
+
+        message = str(refused.value)
+        assert "2 action(s) cannot run" in message
+        assert "transition 'pick_country', action 1 of 1: 'select' needs value" in message
+        assert "transition 'go_home', action 1 of 1: 'navigate' needs url" in message
+
+    @pytest.mark.parametrize(
+        ("action", "verb"),
+        [
+            pytest.param({"type": "click", "target": "save"}, "execute_action", id="element"),
+            pytest.param({"type": "navigate", "url": "/settings"}, "page_navigate", id="navigate"),
+        ],
+    )
+    def test_from_dict_refuses_an_action_whose_client_verb_is_missing(
+        self, action: dict[str, Any], verb: str
+    ) -> None:
+        with pytest.raises(ValueError) as refused:
+            UIBridgeRuntime.from_dict(_machine(action), PrePhase1RunnerClient())
+
+        message = str(refused.value)
+        assert "transition 'open_settings', action 1 of 1" in message
+        assert f"needs the client verb {verb}" in message
+
+    @pytest.mark.parametrize(
+        "export_config",
+        [
+            pytest.param(
+                # qontinui-web build_export_response
+                # (backend/app/api/v1/endpoints/ui_bridge_states/_presenters.py).
+                {"name": "Shop", "description": None, "render_count": 12, "element_count": 40},
+                id="web-export",
+            ),
+            pytest.param(
+                # qontinui-workflow-utils buildExportConfig adds include_html_ids.
+                {
+                    "name": "Shop",
+                    "description": "Checkout flow",
+                    "render_count": 12,
+                    "element_count": 40,
+                    "include_html_ids": False,
+                },
+                id="workflow-utils-export",
+            ),
+        ],
+    )
+    def test_from_dict_loads_the_web_export_shape(
+        self, export_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The exact build_export_response shape loads, its config block ignored."""
+        _record_sleeps(monkeypatch)
+        state_fields = {
+            "blocking": False,
+            "blocks": [],
+            "group": None,
+            "path_cost": 1.0,
+            "metadata": {},
+        }
+        export = {
+            "states": {
+                "login": {
+                    "id": "login",
+                    "name": "Login",
+                    "element_ids": ["login-form"],
+                    **state_fields,
+                },
+                "dashboard": {
+                    "id": "dashboard",
+                    "name": "Dashboard",
+                    "element_ids": ["dashboard"],
+                    **state_fields,
+                },
+            },
+            "transitions": {
+                "do_login": {
+                    "id": "do_login",
+                    "name": "Log in",
+                    "from_states": ["login"],
+                    "activate_states": ["dashboard"],
+                    "exit_states": ["login"],
+                    "actions": [
+                        {"type": "type", "target": "email", "text": "a@b.c"},
+                        {"type": "click", "target": "submit-btn"},
+                    ],
+                    "path_cost": 1.0,
+                    "stays_visible": False,
+                    "metadata": {},
+                },
+            },
+            "config": export_config,
+        }
+        client = MockUIBridgeClient()
+
+        runtime = UIBridgeRuntime.from_dict(export, client)
+
+        assert set(runtime._ui_states) == {"login", "dashboard"}
+        assert set(runtime._ui_transitions) == {"do_login"}
+        assert runtime.config == UIBridgeRuntimeConfig()
+        assert runtime.execute_transition("do_login").success is True
+        assert client.calls == [
+            ("execute_action", "email", "type", {"text": "a@b.c"}),
+            ("execute_action", "submit-btn", "click", {}),
+        ]
+
+    def test_from_dict_refuses_an_unknown_config_key_naming_it(self) -> None:
+        data = _machine(
+            {"type": "click", "target": "nav"},
+            config={"state_activation_delay_ms": 0, "max_retries": 3},
+        )
+
+        with pytest.raises(ValueError) as refused:
+            UIBridgeRuntime.from_dict(data, MockUIBridgeClient())
+
+        assert "config has unknown key(s) 'max_retries'" in str(refused.value)
+
+    def test_register_transition_does_not_check_actions(self) -> None:
+        """The runner's pathfind registers stored actions it never runs."""
+        client = MockUIBridgeClient()
+        runtime = UIBridgeRuntime(client, UIBridgeRuntimeConfig(state_activation_delay_ms=0))
+        runtime.register_state(UIBridgeState(id="dashboard", name="Dashboard", element_ids=["nav"]))
+        runtime.register_state(UIBridgeState(id="settings", name="Settings", element_ids=["panel"]))
+        spec_compiled = {
+            "target": {"role": "tab", "id": "tab-debug-22"},
+            "action": "click",
+            "params": {},
+            "waitAfter": 100,
+        }
+
+        runtime.register_transition(
+            UIBridgeTransition(
+                id="open_settings",
+                name="Open settings",
+                from_states=["dashboard"],
+                activate_states=["settings"],
+                exit_states=[],
+                actions=[spec_compiled],
+            )
+        )
+        result = runtime.execute_transition("open_settings")
+
+        assert "open_settings" in runtime._ui_transitions
+        assert result.success is False
+        assert result.error == "action 1 of 1 failed: no type"
+        assert client.calls == []
+
+
+class TestActionResults:
+    """D1's result contract: a verb raises on failure, or answers success: false."""
+
+    def test_a_plain_dict_result_is_read_by_its_success_key(self) -> None:
+        """{"success": true} passes; {"success": false} fails and stops the transition."""
+        passing = MockUIBridgeClient()
+        runtime = UIBridgeRuntime.from_dict(_machine({"type": "click", "target": "save"}), passing)
+        assert runtime.execute_transition("open_settings").success is True
+
+        failing = MockUIBridgeClient()
+        failing.result = {"success": False, "error": "element 'save' is disabled"}
+        first = {"type": "click", "target": "save"}
+        second = {"type": "click", "target": "close"}
+        runtime = UIBridgeRuntime.from_dict(_machine(first, second), failing)
+
+        result = runtime.execute_transition("open_settings")
+
+        assert result.success is False
+        assert "element 'save' is disabled" in result.error
+        assert failing.calls == [("execute_action", "save", "click", {})]
+        assert result.action_results == [
+            {
+                "action": first,
+                "success": False,
+                "error": "execute_action answered success: false: element 'save' is disabled",
+            }
+        ]
+
+    def test_a_result_is_a_success_unless_it_carries_success_false(self) -> None:
+        outcomes: dict[str, bool] = {}
+        for label, answer in [
+            ("None", None),
+            ("dict without success", {"elementId": "save", "durationMs": 12}),
+            ("attribute success true", SimpleNamespace(success=True)),
+            ("attribute success false", SimpleNamespace(success=False)),
+        ]:
+            client = MockUIBridgeClient()
+            client.result = answer
+            runtime = UIBridgeRuntime.from_dict(
+                _machine({"type": "click", "target": "save"}), client
+            )
+            outcomes[label] = runtime.execute_transition("open_settings").success
+
+        assert outcomes == {
+            "None": True,
+            "dict without success": True,
+            "attribute success true": True,
+            "attribute success false": False,
+        }
+
+    def test_a_raising_verb_fails_the_action_with_its_message_in_action_results(self) -> None:
+        class RaisingClient(MockUIBridgeClient):
+            def execute_action(self, element_id: str, action: str, params: dict[str, Any]) -> Any:
+                raise RuntimeError("UI Bridge API error: element 'save' is not visible")
+
+        action = {"type": "click", "target": "save"}
+        runtime = UIBridgeRuntime.from_dict(_machine(action), RaisingClient())
+
+        result = runtime.execute_transition("open_settings")
+
+        assert result.success is False
+        assert result.error == (
+            "action 1 of 1 failed: UI Bridge API error: element 'save' is not visible"
+        )
+        assert result.action_results == [
+            {
+                "action": action,
+                "success": False,
+                "error": "UI Bridge API error: element 'save' is not visible",
+            }
+        ]
+
+    def test_navigate_fails_on_a_client_with_no_page_navigate(self) -> None:
+        """A missing verb is a failure at run, and a refusal at load."""
+        client = PrePhase1RunnerClient()
+        navigate = {"type": "navigate", "url": "/settings"}
+        runtime = UIBridgeRuntime(client, UIBridgeRuntimeConfig(state_activation_delay_ms=0))
+        runtime.register_state(UIBridgeState(id="dashboard", name="Dashboard", element_ids=["nav"]))
+        runtime.register_state(UIBridgeState(id="settings", name="Settings", element_ids=["panel"]))
+        runtime.register_transition(
+            UIBridgeTransition(
+                id="open_settings",
+                name="Open settings",
+                from_states=["dashboard"],
+                activate_states=["settings"],
+                exit_states=[],
+                actions=[navigate],
+            )
+        )
+
+        result = runtime.execute_transition("open_settings")
+
+        assert result.success is False
+        assert "needs the client verb page_navigate" in result.error
+        with pytest.raises(ValueError, match="needs the client verb page_navigate"):
+            UIBridgeRuntime.from_dict(_machine(navigate), client)
 
 
 class TestStateDiscovery:

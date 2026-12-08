@@ -36,7 +36,7 @@ Example:
         from_states=["dashboard"],
         activate_states=["settings_panel"],
         exit_states=[],
-        actions=[{"type": "click", "elementId": "settings-btn"}],
+        actions=[{"type": "click", "target": "settings-btn"}],
     ))
 
     # Navigate using pathfinding

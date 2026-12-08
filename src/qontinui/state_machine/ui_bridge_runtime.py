@@ -24,14 +24,25 @@ Example:
 
     # Execute a specific transition
     result = runtime.execute_transition("open_settings")
+
+Transition actions use the spelling the web API stores (qontinui-web
+``UIBridgeTransitionActionCreate``): a ``type``, a string ``target`` (the
+element id) and snake_case per-type fields. The runtime runs all nineteen
+stored types: the seventeen element types through the client's
+``execute_action``, ``navigate`` through its ``page_navigate``, and ``wait`` by
+sleeping itself. :meth:`UIBridgeRuntime.from_dict` refuses, naming the
+transition, any action it cannot run.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import json
 import logging
+import math
 import time
-from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
@@ -147,7 +158,16 @@ logger = logging.getLogger(__name__)
 
 
 class UIBridgeClientProtocol(Protocol):
-    """Protocol for UI Bridge client to allow dependency injection."""
+    """Protocol for UI Bridge client to allow dependency injection.
+
+    The two action verbs carry the names and signatures of ui-bridge's own
+    Python ``UIBridgeClient``, so that client satisfies the protocol unchanged.
+
+    Result contract for ``execute_action`` and ``page_navigate``: a verb RAISES
+    on failure. A return is a success unless it carries a ``success`` that is
+    explicitly ``False``, read as an attribute or as a mapping key, so a client
+    may return the envelope's ``data`` dict, a response model, or ``None``.
+    """
 
     def find(
         self,
@@ -170,13 +190,288 @@ class UIBridgeClientProtocol(Protocol):
         """Navigate to target states."""
         ...
 
-    def click(self, element_id: str, **kwargs: Any) -> Any:
-        """Click an element."""
+    def execute_action(self, element_id: str, action: str, params: dict[str, Any]) -> Any:
+        """Run one UI Bridge element verb on an element.
+
+        Posts ``{action, params}`` to the element's ``/element/{id}/action``
+        route. ``action`` is a UI Bridge verb (``click``, ``rightClick``,
+        ``type``, ``drag``, ...) and ``params`` its UI Bridge params.
+        """
         ...
 
-    def type(self, element_id: str, text: str, **kwargs: Any) -> Any:
-        """Type into an element."""
+    def page_navigate(self, url: str) -> Any:
+        """Navigate the driven page to ``url`` (``POST .../page/navigate``)."""
         ...
+
+
+# =============================================================================
+# Stored transition actions: the API's spelling, translated once
+# =============================================================================
+
+# The seventeen element action types the web API stores. Each is a UI Bridge
+# element verb, run through the client's ``execute_action``.
+_ELEMENT_ACTION_TYPES = frozenset(
+    {
+        "click",
+        "doubleClick",
+        "rightClick",
+        "type",
+        "clear",
+        "select",
+        "focus",
+        "blur",
+        "hover",
+        "scroll",
+        "check",
+        "uncheck",
+        "toggle",
+        "setValue",
+        "drag",
+        "submit",
+        "reset",
+    }
+)
+
+# The two workflow types: ``navigate`` is the client's ``page_navigate``, and
+# ``wait`` is slept by the runtime itself.
+_NAVIGATE_ACTION_TYPE = "navigate"
+_WAIT_ACTION_TYPE = "wait"
+
+# All nineteen types the API stores, and so all the runtime runs.
+_STORED_ACTION_TYPES = _ELEMENT_ACTION_TYPES | {_NAVIGATE_ACTION_TYPE, _WAIT_ACTION_TYPE}
+
+# Stored field -> UI Bridge param, per element type (ui-bridge
+# ``packages/ui-bridge/src/control/types.ts``). A field is sent whenever it is
+# stored, ``False`` included, and never when it is absent or ``None`` (the API
+# stores ``model_dump(exclude_none=True)``). A type not listed sends no params.
+# ``drag``'s ``drag_target`` / ``drag_target_position`` and ``click``'s
+# ``button`` are translated by :func:`_translate_action` itself.
+_STORED_FIELD_PARAMS: dict[str, tuple[tuple[str, str], ...]] = {
+    "click": (("position", "position"),),
+    "doubleClick": (("position", "position"),),
+    "rightClick": (("position", "position"),),
+    "hover": (("position", "position"),),
+    "type": (("text", "text"), ("clear_first", "clear"), ("type_delay", "delay")),
+    "select": (("value", "value"), ("select_by_label", "byLabel")),
+    "setValue": (("value", "value"),),
+    "scroll": (("scroll_direction", "direction"), ("scroll_amount", "amount")),
+    "drag": (
+        ("drag_steps", "steps"),
+        ("drag_hold_delay", "holdDelay"),
+        ("drag_html5", "html5"),
+    ),
+}
+
+# The UI Bridge has no ``button`` param, only a verb per button. A stored
+# ``button`` picks the verb, and only ``click`` may name a non-primary button.
+_CLICK_VERB_BY_BUTTON = {"left": "click", "right": "rightClick", "middle": "middleClick"}
+
+# The one named ``drag_target_position`` that runs: it sends no position, and
+# the UI Bridge drops on the target's centre.
+_DRAG_CENTER = "center"
+
+# Keys of the web export's ``config`` block (qontinui-web
+# ``build_export_response``, and qontinui-workflow-utils ``buildExportConfig``'s
+# ``include_html_ids``) that describe the machine rather than configure the
+# runtime. ``from_dict`` ignores them; any other undeclared key is refused.
+_EXPORT_DISPLAY_CONFIG_KEYS = frozenset(
+    {"name", "description", "render_count", "element_count", "include_html_ids"}
+)
+
+
+class _UnrunnableActionError(ValueError):
+    """A stored transition action the runtime cannot run; the message says why."""
+
+
+@dataclass(frozen=True)
+class _ActionCall:
+    """The single effect one stored action has when it runs."""
+
+    client_verb: str | None
+    """``"execute_action"`` or ``"page_navigate"``; ``None`` for a ``wait``."""
+
+    args: tuple[Any, ...] = ()
+    """The positional arguments ``client_verb`` is called with."""
+
+    sleep_ms: float = 0.0
+    """A ``wait``'s ``delay_ms``, slept by the runtime itself."""
+
+
+def _is_number(value: Any) -> bool:
+    """True for an int or a finite float (a bool is not a number here)."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
+
+
+def _is_string_value(value: Any) -> bool:
+    """True for the stored ``value`` shape: a string or a list of strings."""
+    return isinstance(value, str) or (
+        isinstance(value, list) and all(isinstance(v, str) for v in value)
+    )
+
+
+def _drag_point(raw: Any) -> dict[str, Any] | None:
+    """Read a stored ``drag_target_position`` as a point.
+
+    Returns ``None`` when it is absent or ``"center"``, which send no position,
+    and the ``{x, y}`` it encodes when it is a JSON object of two numbers.
+    Raises for anything else: a named position (``top``, ``left`` ...) would need
+    the target's size, which load cannot know.
+    """
+    if raw is None or raw == _DRAG_CENTER:
+        return None
+    point: Any = None
+    if isinstance(raw, str):
+        try:
+            point = json.loads(raw)
+        except ValueError:
+            point = None
+    if (
+        isinstance(point, dict)
+        and set(point) == {"x", "y"}
+        and _is_number(point["x"])
+        and _is_number(point["y"])
+    ):
+        return {"x": point["x"], "y": point["y"]}
+    raise _UnrunnableActionError(
+        f"'drag' has drag_target_position {raw!r}: only {_DRAG_CENTER!r} or a JSON "
+        '{"x": <number>, "y": <number>} runs (a named position needs the '
+        "target's size, which load cannot know)"
+    )
+
+
+def _translate_action(action: Any) -> _ActionCall:
+    """Translate one stored action into the call it makes, once.
+
+    The stored spelling is the snake_case field set of qontinui-web's
+    ``UIBridgeTransitionActionCreate``; the params are the UI Bridge's own.
+
+    Raises:
+        _UnrunnableActionError: the action cannot run, with the reason.
+    """
+    if not isinstance(action, Mapping):
+        raise _UnrunnableActionError(f"not an object (got {type(action).__name__})")
+
+    action_type = action.get("type")
+    if action_type is None:
+        raise _UnrunnableActionError("no type")
+    if not isinstance(action_type, str) or action_type not in _STORED_ACTION_TYPES:
+        raise _UnrunnableActionError(
+            f"unknown type {action_type!r}; the runtime runs "
+            f"{', '.join(sorted(_STORED_ACTION_TYPES))}"
+        )
+
+    target = action.get("target")
+    if target is not None and not isinstance(target, str):
+        raise _UnrunnableActionError(
+            f"{action_type!r} has a {type(target).__name__} target; a target is an "
+            "element id string (an element query is not run here)"
+        )
+
+    verb = action_type
+    button = action.get("button")
+    if button is not None:
+        if not isinstance(button, str) or button not in _CLICK_VERB_BY_BUTTON:
+            raise _UnrunnableActionError(
+                f"{action_type!r} has button {button!r}; a button is left, right or middle"
+            )
+        if button != "left":
+            if action_type != "click":
+                raise _UnrunnableActionError(
+                    f"{action_type!r} has button {button!r}; right and middle are valid "
+                    "on click only"
+                )
+            verb = _CLICK_VERB_BY_BUTTON[button]
+
+    if action_type == _WAIT_ACTION_TYPE:
+        delay_ms: Any = action.get("delay_ms")
+        if not _is_number(delay_ms) or delay_ms < 0:
+            raise _UnrunnableActionError(
+                f"'wait' needs delay_ms, a number of milliseconds >= 0 (got {delay_ms!r})"
+            )
+        return _ActionCall(None, sleep_ms=delay_ms)
+
+    if action_type == _NAVIGATE_ACTION_TYPE:
+        url = action.get("url")
+        if not isinstance(url, str) or not url:
+            raise _UnrunnableActionError(f"'navigate' needs url, a non-empty string (got {url!r})")
+        return _ActionCall("page_navigate", (url,))
+
+    if not target:
+        raise _UnrunnableActionError(
+            f"{action_type!r} needs a target, the id of the element it acts on"
+        )
+    if action_type == "type" and not isinstance(action.get("text"), str):
+        raise _UnrunnableActionError(f"'type' needs text, a string (got {action.get('text')!r})")
+    if action_type in ("select", "setValue") and not _is_string_value(action.get("value")):
+        raise _UnrunnableActionError(
+            f"{action_type!r} needs value, a string or a list of strings "
+            f"(got {action.get('value')!r})"
+        )
+
+    params: dict[str, Any] = {}
+    for stored_field, param in _STORED_FIELD_PARAMS.get(action_type, ()):
+        stored = action.get(stored_field)
+        if stored is not None:
+            params[param] = stored
+
+    if action_type == "drag":
+        drag_target = action.get("drag_target")
+        if drag_target is not None and (not isinstance(drag_target, str) or not drag_target):
+            raise _UnrunnableActionError(
+                f"'drag' has drag_target {drag_target!r}; it is the id string of the "
+                "element dropped on"
+            )
+        point = _drag_point(action.get("drag_target_position"))
+        if drag_target is None and point is None:
+            raise _UnrunnableActionError(
+                "'drag' needs drag_target or a JSON {x, y} drag_target_position"
+            )
+        if drag_target is not None:
+            params["target"] = {"elementId": drag_target}
+            if point is not None:
+                # Measured from the drop target's top-left.
+                params["targetOffset"] = point
+        elif point is not None:
+            # No element to measure from: an absolute client position.
+            params["targetPosition"] = point
+
+    return _ActionCall("execute_action", (target, verb, params))
+
+
+def _client_verb(client: Any, call: _ActionCall, action_type: str) -> Any:
+    """The client method ``call`` needs.
+
+    Raises:
+        _UnrunnableActionError: the client does not have it. A missing verb is
+            a failure, never a pass.
+    """
+    verb = getattr(client, call.client_verb, None) if call.client_verb else None
+    if not callable(verb):
+        raise _UnrunnableActionError(
+            f"{action_type!r} needs the client verb {call.client_verb}, which this "
+            "client does not have"
+        )
+    return verb
+
+
+def _result_failed(result: Any) -> bool:
+    """D1's result contract: a return fails only on an explicit ``success: False``."""
+    if isinstance(result, Mapping):
+        return result.get("success") is False
+    return getattr(result, "success", None) is False
+
+
+def _result_error(result: Any) -> str | None:
+    """The ``error`` text a failed result carries, if it carries one."""
+    error = result.get("error") if isinstance(result, Mapping) else getattr(result, "error", None)
+    return error if isinstance(error, str) and error else None
+
+
+def _describe(error: BaseException) -> str:
+    """An exception's message, or its type's name when it has none."""
+    return str(error) or type(error).__name__
 
 
 @dataclass
@@ -315,15 +610,6 @@ class UIBridgeRuntime:
                 cost_multiplier_on_failure=self.config.reliability_cost_multiplier
             )
 
-        # Action handlers for different action types
-        self._action_handlers: dict[str, Callable[..., bool]] = {
-            "click": self._handle_click_action,
-            "type": self._handle_type_action,
-            "select": self._handle_select_action,
-            "wait": self._handle_wait_action,
-            "navigate": self._handle_navigate_action,
-        }
-
         # Setup logging
         self._setup_logging()
 
@@ -385,6 +671,11 @@ class UIBridgeRuntime:
 
     def register_transition(self, transition: UIBridgeTransition) -> Transition:
         """Register a transition with the runtime.
+
+        The transition's actions are NOT checked here: a caller that only
+        pathfinds (the runner's pathfind handler) registers stored actions it
+        never runs. :meth:`from_dict` checks them at load; an action that
+        cannot run fails when :meth:`execute_transition` reaches it.
 
         Args:
             transition: UI Bridge transition definition
@@ -672,6 +963,12 @@ class UIBridgeRuntime:
     def execute_transition(self, transition_id: str) -> TransitionExecutionResult:
         """Execute a transition via UI Bridge actions.
 
+        Runs the transition's actions in order and stops at the first that
+        fails: one the runtime cannot run, a client verb the client lacks, a
+        verb that raises, or a verb that returns an explicit ``success: False``.
+        Each action run adds ``{"action", "success"}`` to ``action_results``,
+        and a failed one also its ``"error"`` message.
+
         Args:
             transition_id: Transition to execute
 
@@ -693,18 +990,17 @@ class UIBridgeRuntime:
 
         try:
             # Execute each action in the transition
-            for action in transition.actions:
-                action_type = action.get("type", "click")
-                handler = self._action_handlers.get(action_type)
-
-                if not handler:
-                    raise ValueError(f"Unknown action type: {action_type}")
-
-                success = handler(action)
-                action_results.append({"action": action, "success": success})
-
-                if not success:
-                    raise RuntimeError(f"Action failed: {action}")
+            for position, action in enumerate(transition.actions, start=1):
+                try:
+                    self._run_action(action)
+                except Exception as e:
+                    action_results.append(
+                        {"action": action, "success": False, "error": _describe(e)}
+                    )
+                    raise RuntimeError(
+                        f"action {position} of {len(transition.actions)} failed: {_describe(e)}"
+                    ) from e
+                action_results.append({"action": action, "success": True})
 
             # Small delay for UI to settle
             if self.config.state_activation_delay_ms > 0:
@@ -872,75 +1168,50 @@ class UIBridgeRuntime:
         )
 
     # =========================================================================
-    # Action Handlers
+    # Action Execution
     # =========================================================================
 
-    def _handle_click_action(self, action: dict[str, Any]) -> bool:
-        """Handle click action."""
-        element_id = action.get("elementId") or action.get("target")
-        if not element_id:
-            raise ValueError("Click action requires elementId or target")
+    def _run_action(self, action: Any) -> None:
+        """Run one stored action; return on success, raise on any failure.
 
-        try:
-            result = self.client.click(element_id)
-            return bool(result.success)
-        except Exception as e:
-            self.logger.error(f"Click action failed: {e}")
-            return False
+        A ``wait`` sleeps here. Every other type makes the one client call
+        :func:`_translate_action` gives it, read under the result contract of
+        :class:`UIBridgeClientProtocol`. A client without the verb fails the
+        action: a missing verb is never a pass.
+        """
+        call = _translate_action(action)
+        if call.client_verb is None:
+            time.sleep(call.sleep_ms / 1000)
+            return
 
-    def _handle_type_action(self, action: dict[str, Any]) -> bool:
-        """Handle type action."""
-        element_id = action.get("elementId") or action.get("target")
-        text = action.get("text", "")
-        clear = action.get("clear", False)
-
-        if not element_id:
-            raise ValueError("Type action requires elementId or target")
-
-        try:
-            result = self.client.type(element_id, text, clear=clear)
-            return bool(result.success)
-        except Exception as e:
-            self.logger.error(f"Type action failed: {e}")
-            return False
-
-    def _handle_select_action(self, action: dict[str, Any]) -> bool:
-        """Handle select action."""
-        element_id = action.get("elementId") or action.get("target")
-        value = action.get("value")
-
-        if not element_id or not value:
-            raise ValueError("Select action requires elementId and value")
-
-        try:
-            # Assume client has select method
-            result = getattr(self.client, "select", lambda *a, **k: None)(
-                element_id, value
+        result = _client_verb(self.client, call, action["type"])(*call.args)
+        if _result_failed(result):
+            error = _result_error(result)
+            raise RuntimeError(
+                f"{call.client_verb} answered success: false" + (f": {error}" if error else "")
             )
-            return result.success if result else False
-        except Exception as e:
-            self.logger.error(f"Select action failed: {e}")
-            return False
 
-    def _handle_wait_action(self, action: dict[str, Any]) -> bool:
-        """Handle wait action."""
-        delay_ms = action.get("delayMs", action.get("delay", 1000))
-        time.sleep(delay_ms / 1000)
-        return True
+    @staticmethod
+    def _load_refusals(transition: UIBridgeTransition, client: Any) -> list[str]:
+        """Why each of a transition's actions cannot run on ``client``.
 
-    def _handle_navigate_action(self, action: dict[str, Any]) -> bool:
-        """Handle navigate action (URL navigation)."""
-        url = action.get("url")
-        if not url:
-            raise ValueError("Navigate action requires url")
+        Empty when every action can run. Each reason names the transition and
+        the action's position in it.
+        """
+        where = f"transition {transition.id!r}"
+        if not isinstance(transition.actions, list):
+            return [f"{where}: actions is not a list (got {type(transition.actions).__name__})"]
 
-        try:
-            # Assume client has navigate method
-            result = getattr(self.client, "navigate", lambda *a, **k: None)(url)
-            return result.success if result else True  # Allow missing navigate
-        except Exception as e:
-            self.logger.error(f"Navigate action failed: {e}")
-            return False
+        refusals: list[str] = []
+        count = len(transition.actions)
+        for position, action in enumerate(transition.actions, start=1):
+            try:
+                call = _translate_action(action)
+                if call.client_verb is not None:
+                    _client_verb(client, call, action["type"])
+            except _UnrunnableActionError as e:
+                refusals.append(f"{where}, action {position} of {count}: {e}")
+        return refusals
 
     # =========================================================================
     # Reliability & Statistics
@@ -1034,15 +1305,35 @@ class UIBridgeRuntime:
     ) -> UIBridgeRuntime:
         """Create runtime from dictionary.
 
+        Loads the :meth:`to_dict` shape and the web export
+        (qontinui-web ``build_export_response``). ``config`` is read by the
+        keys :class:`UIBridgeRuntimeConfig` declares; the export's display keys
+        (``name``, ``description``, ``render_count``, ``element_count``,
+        ``include_html_ids``) are ignored and any other key is refused.
+
+        Every transition's actions are checked before it is registered, so a
+        machine the runtime cannot run fails here rather than on the first run
+        that reaches the action. Refused, each naming its transition: an action
+        with no ``type`` or an unknown one, a ``target`` that is not a string, a
+        field its type requires (a ``target`` for an element type, ``text`` for
+        ``type``, ``value`` for ``select`` and ``setValue``, ``url`` for
+        ``navigate``, ``delay_ms`` for ``wait``, a ``drag_target`` or a JSON
+        ``{x, y}`` ``drag_target_position`` for ``drag``), a bad ``button``, a
+        named ``drag_target_position`` other than ``center``, and a client
+        without the verb the action needs (``execute_action``, or
+        ``page_navigate`` for ``navigate``).
+
         Args:
             data: Serialized runtime data
             client: UI Bridge client
 
         Returns:
             UIBridgeRuntime instance
+
+        Raises:
+            ValueError: an unknown ``config`` key, or actions that cannot run.
         """
-        config_data = data.get("config", {})
-        config = UIBridgeRuntimeConfig(**config_data)
+        config = cls._config_from_dict(data.get("config") or {})
 
         runtime = cls(client, config)
 
@@ -1051,12 +1342,48 @@ class UIBridgeRuntime:
             state = UIBridgeState(**state_data)
             runtime.register_state(state)
 
-        # Register transitions
+        # Check, then register, transitions
+        refusals: list[str] = []
         for trans_data in data.get("transitions", {}).values():
             trans = UIBridgeTransition(**trans_data)
+            transition_refusals = cls._load_refusals(trans, client)
+            if transition_refusals:
+                refusals.extend(transition_refusals)
+                continue
             runtime.register_transition(trans)
 
+        if refusals:
+            raise ValueError(
+                f"state machine refused at load: {len(refusals)} action(s) cannot run: "
+                + "; ".join(refusals)
+            )
+
         return runtime
+
+    @staticmethod
+    def _config_from_dict(config_data: Any) -> UIBridgeRuntimeConfig:
+        """Build the runtime config from the keys it declares.
+
+        Raises:
+            ValueError: ``config_data`` is not an object, or holds a key that is
+                neither declared nor one of the export's display keys.
+        """
+        if not isinstance(config_data, Mapping):
+            raise ValueError(f"config must be an object, got {type(config_data).__name__}")
+        declared = {f.name for f in dataclasses.fields(UIBridgeRuntimeConfig)}
+        unknown = sorted(
+            str(key)
+            for key in config_data
+            if key not in declared and key not in _EXPORT_DISPLAY_CONFIG_KEYS
+        )
+        if unknown:
+            raise ValueError(
+                f"config has unknown key(s) {', '.join(map(repr, unknown))}; the runtime "
+                f"reads {', '.join(sorted(declared))}"
+            )
+        return UIBridgeRuntimeConfig(
+            **{key: value for key, value in config_data.items() if key in declared}
+        )
 
 
 def generate_state_id(element_ids: list[str]) -> str:
