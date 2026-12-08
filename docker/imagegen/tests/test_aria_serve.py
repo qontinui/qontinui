@@ -1,4 +1,8 @@
-"""The Aria backend (docker/aria-ui/serve.py) accepts only base64 data: image URLs.
+"""The Aria backend (docker/aria-ui/serve.py) accepts only base64 data: image URLs, and
+refuses to load Hub model code that is not pinned to a commit.
+
+The model loads with trust_remote_code=True, which runs the repo's Python while the model is
+built, so a branch name would run whatever upstream last pushed.
 
 serve.py imports torch at module level and the test project installs none, so a stub
 ``torch`` goes into ``sys.modules`` before the import.
@@ -6,6 +10,7 @@ serve.py imports torch at module level and the test project installs none, so a 
 
 import base64
 import importlib.util
+import inspect
 import io
 import socket
 import sys
@@ -17,6 +22,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 SERVE = Path(__file__).resolve().parents[2] / "aria-ui" / "serve.py"
+SHA = "3de27f50607b45cb7a2534bcd85adeba96df83a0"
 
 
 @pytest.fixture(scope="module")
@@ -86,3 +92,22 @@ def test_non_image_data_url_is_refused(serve):
 
 def test_host_defaults_to_loopback():
     assert 'default="127.0.0.1"' in SERVE.read_text(encoding="utf-8")
+
+
+def test_hub_model_needs_a_commit_sha(serve):
+    for bad in ([], ["--revision", "main"], ["--revision", SHA[:39]], ["--revision", SHA.upper()]):
+        with pytest.raises(SystemExit) as exc:
+            serve.parse_args(["--model", "Aria-UI/Aria-UI-base", *bad])
+        assert exc.value.code == 2
+    args = serve.parse_args(["--model", "Aria-UI/Aria-UI-base", "--revision", SHA])
+    assert args.revision == SHA
+
+
+def test_local_model_path_needs_no_revision(serve, tmp_path):
+    args = serve.parse_args(["--model", str(tmp_path)])
+    assert args.revision is None
+
+
+def test_both_loaders_take_the_pinned_revision(serve):
+    for loader in (serve.load_model_bnb, serve.load_model_exl3):
+        assert "revision" in inspect.signature(loader).parameters, loader.__name__

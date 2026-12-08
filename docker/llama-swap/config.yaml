@@ -21,6 +21,7 @@ models:
     cmd: >
       /opt/venvs/aria-ui/bin/python3 /opt/backends/aria-ui/serve.py
       --model Aria-UI/Aria-UI-base
+      --revision 3de27f50607b45cb7a2534bcd85adeba96df83a0
       --host 127.0.0.1
       --port ${PORT}
     proxy: "http://127.0.0.1:${PORT}"
