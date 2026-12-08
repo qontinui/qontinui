@@ -30,12 +30,21 @@ Transition actions use the spelling the web API stores (qontinui-web
 element id) and snake_case per-type fields. The runtime runs all nineteen
 stored types: the seventeen element types through the client's
 ``execute_action``, ``navigate`` through its ``page_navigate``, and ``wait`` by
-sleeping itself. :meth:`UIBridgeRuntime.from_dict` refuses, naming the
-transition, any action it cannot run.
+sleeping itself.
+
+:meth:`UIBridgeRuntime.from_dict` checks every action at load and refuses the
+machine, naming each transition, for an action with no ``type`` or an unknown
+one, a ``target`` that is not a string, a missing field its type requires, a
+``button`` that is not left, right or middle or that contradicts its type, a
+named ``drag_target_position`` other than ``center``, or a client without the
+verb the action needs. Nothing else is checked at load: the values of the other
+fields (``position``, ``scroll_direction``, ``scroll_amount``, ``drag_steps``
+...) and the signatures of the client's verbs are first met when an action runs.
 """
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import json
@@ -49,6 +58,7 @@ from typing import Any, Protocol, cast
 # Import multistate components
 try:
     from multistate import State, StateManager, StateManagerConfig, Transition
+    from multistate.manager import StateManagerError
     from multistate.pathfinding.multi_target import Path, SearchStrategy
     from multistate.transitions.reliability import ReliabilityTracker
 
@@ -56,6 +66,9 @@ try:
 except ImportError:
     # Multistate not available - provide stub types
     MULTISTATE_AVAILABLE = False
+
+    class StateManagerError(Exception):  # type: ignore[no-redef]
+        """Stub of multistate's manager error when multistate is not available."""
 
     class State:  # type: ignore[no-redef]
         """Stub State class when multistate is not available."""
@@ -163,10 +176,21 @@ class UIBridgeClientProtocol(Protocol):
     The two action verbs carry the names and signatures of ui-bridge's own
     Python ``UIBridgeClient``, so that client satisfies the protocol unchanged.
 
+    ``execute_action``'s keywords ``wait_visible`` and ``wait_enabled`` ask the
+    UI Bridge to wait, before it acts, until the element is visible and until
+    it is enabled (the request's ``waitOptions``); ``False`` asks for no wait.
+    The runtime passes both on every call: ``True`` for the verbs ui-bridge's
+    own per-verb methods wait on by default (``click``, ``doubleClick``,
+    ``rightClick``, ``middleClick``, ``type``, ``clear``, ``select``), and
+    ``False`` for every other verb.
+
     Result contract for ``execute_action`` and ``page_navigate``: a verb RAISES
-    on failure. A return is a success unless it carries a ``success`` that is
-    explicitly ``False``, read as an attribute or as a mapping key, so a client
-    may return the envelope's ``data`` dict, a response model, or ``None``.
+    on failure. A return fails the action when it is ``False``, when it carries
+    a ``success`` that is explicitly ``False``, or when it carries a truthy
+    ``error`` while its ``success`` is not ``True`` (``success`` and ``error``
+    are read as attributes or as mapping keys). Any other return is a success,
+    so a client may return the envelope's ``data`` dict, a response model, or
+    ``None``.
     """
 
     def find(
@@ -190,12 +214,22 @@ class UIBridgeClientProtocol(Protocol):
         """Navigate to target states."""
         ...
 
-    def execute_action(self, element_id: str, action: str, params: dict[str, Any]) -> Any:
+    def execute_action(
+        self,
+        element_id: str,
+        action: str,
+        params: dict[str, Any],
+        *,
+        wait_visible: bool = False,
+        wait_enabled: bool = False,
+    ) -> Any:
         """Run one UI Bridge element verb on an element.
 
         Posts ``{action, params}`` to the element's ``/element/{id}/action``
         route. ``action`` is a UI Bridge verb (``click``, ``rightClick``,
         ``type``, ``drag``, ...) and ``params`` its UI Bridge params.
+        ``wait_visible`` and ``wait_enabled`` ask for the waits the class
+        docstring describes.
         """
         ...
 
@@ -244,8 +278,8 @@ _STORED_ACTION_TYPES = _ELEMENT_ACTION_TYPES | {_NAVIGATE_ACTION_TYPE, _WAIT_ACT
 # ``packages/ui-bridge/src/control/types.ts``). A field is sent whenever it is
 # stored, ``False`` included, and never when it is absent or ``None`` (the API
 # stores ``model_dump(exclude_none=True)``). A type not listed sends no params.
-# ``drag``'s ``drag_target`` / ``drag_target_position`` and ``click``'s
-# ``button`` are translated by :func:`_translate_action` itself.
+# ``drag``'s ``drag_target`` / ``drag_target_position`` are translated by
+# :func:`_drag_params`, and ``button`` by :func:`_verb_for_button`.
 _STORED_FIELD_PARAMS: dict[str, tuple[tuple[str, str], ...]] = {
     "click": (("position", "position"),),
     "doubleClick": (("position", "position"),),
@@ -262,9 +296,20 @@ _STORED_FIELD_PARAMS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
 }
 
-# The UI Bridge has no ``button`` param, only a verb per button. A stored
-# ``button`` picks the verb, and only ``click`` may name a non-primary button.
+# The UI Bridge has no ``button`` param, only a verb per button. On ``click`` a
+# stored ``button`` picks the verb; on every other type it must name the type's
+# own button (:func:`_verb_for_button`).
 _CLICK_VERB_BY_BUTTON = {"left": "click", "right": "rightClick", "middle": "middleClick"}
+
+# The element verbs whose ui-bridge per-verb methods (``UIBridgeClient.click``,
+# ``double_click``, ``right_click``, ``middle_click``, ``type``, ``clear`` and
+# ``select``) wait for a visible, enabled element by default. Its
+# ``execute_action`` waits for nothing unless asked, so the runtime asks for both
+# waits on these verbs and for neither on the rest, always passing both keywords
+# so that a client's own defaults never decide.
+_WAITING_VERBS = frozenset(
+    {"click", "doubleClick", "rightClick", "middleClick", "type", "clear", "select"}
+)
 
 # The one named ``drag_target_position`` that runs: it sends no position, and
 # the UI Bridge drops on the target's centre.
@@ -293,8 +338,27 @@ class _ActionCall:
     args: tuple[Any, ...] = ()
     """The positional arguments ``client_verb`` is called with."""
 
+    kwargs: Mapping[str, Any] = field(default_factory=dict)
+    """The keyword arguments ``client_verb`` is called with."""
+
     sleep_ms: float = 0.0
     """A ``wait``'s ``delay_ms``, slept by the runtime itself."""
+
+    def record(self) -> dict[str, Any]:
+        """The call as ``action_results`` records it and the debug log prints it.
+
+        A client call is ``{"client_verb", "args", "kwargs"}``; a ``wait`` is
+        ``{"sleep_ms"}``, the sleep the runtime makes itself. The args and
+        kwargs are deep copies, so a client that mutates the params it is
+        handed cannot rewrite the record of what was sent.
+        """
+        if self.client_verb is None:
+            return {"sleep_ms": self.sleep_ms}
+        return {
+            "client_verb": self.client_verb,
+            "args": copy.deepcopy(list(self.args)),
+            "kwargs": copy.deepcopy(dict(self.kwargs)),
+        }
 
 
 def _is_number(value: Any) -> bool:
@@ -345,14 +409,33 @@ def _translate_action(action: Any) -> _ActionCall:
     """Translate one stored action into the call it makes, once.
 
     The stored spelling is the snake_case field set of qontinui-web's
-    ``UIBridgeTransitionActionCreate``; the params are the UI Bridge's own.
+    ``UIBridgeTransitionActionCreate``; the params are the UI Bridge's own. This
+    checks what every type shares (an object, a known ``type``, a string
+    ``target``, a ``button`` that agrees with the type) and hands the rest to
+    the type's own translator.
 
     Raises:
         _UnrunnableActionError: the action cannot run, with the reason.
     """
     if not isinstance(action, Mapping):
         raise _UnrunnableActionError(f"not an object (got {type(action).__name__})")
+    action_type = _stored_type(action)
+    target = action.get("target")
+    if target is not None and not isinstance(target, str):
+        raise _UnrunnableActionError(
+            f"{action_type!r} has a {type(target).__name__} target; a target is an "
+            "element id string (an element query is not run here)"
+        )
+    verb = _verb_for_button(action_type, action.get("button"))
+    if action_type == _WAIT_ACTION_TYPE:
+        return _translate_wait(action)
+    if action_type == _NAVIGATE_ACTION_TYPE:
+        return _translate_navigate(action)
+    return _translate_element_action(action, action_type, verb, target)
 
+
+def _stored_type(action: Mapping[str, Any]) -> str:
+    """The action's ``type``, one of the nineteen the runtime runs."""
     action_type = action.get("type")
     if action_type is None:
         raise _UnrunnableActionError("no type")
@@ -361,43 +444,73 @@ def _translate_action(action: Any) -> _ActionCall:
             f"unknown type {action_type!r}; the runtime runs "
             f"{', '.join(sorted(_STORED_ACTION_TYPES))}"
         )
+    return action_type
 
-    target = action.get("target")
-    if target is not None and not isinstance(target, str):
+
+def _verb_for_button(action_type: str, button: Any) -> str:
+    """The UI Bridge verb ``action_type`` runs, given its stored ``button``.
+
+    On ``click`` the button picks the verb (left, right or middle click).
+    ``wait`` and ``navigate`` press no button, so they accept only ``left``
+    (the stored default) or none. Every other type has a button of its own,
+    ``right`` for ``rightClick`` and ``left`` for the rest, and a stored
+    ``button`` must agree with it.
+
+    Raises:
+        _UnrunnableActionError: ``button`` is not left, right or middle, is
+            other than ``left`` on a type that presses no button, or
+            contradicts the type's own button.
+    """
+    if button is None:
+        return action_type
+    if not isinstance(button, str) or button not in _CLICK_VERB_BY_BUTTON:
         raise _UnrunnableActionError(
-            f"{action_type!r} has a {type(target).__name__} target; a target is an "
-            "element id string (an element query is not run here)"
+            f"{action_type!r} has button {button!r}; a button is left, right or middle"
         )
-
-    verb = action_type
-    button = action.get("button")
-    if button is not None:
-        if not isinstance(button, str) or button not in _CLICK_VERB_BY_BUTTON:
-            raise _UnrunnableActionError(
-                f"{action_type!r} has button {button!r}; a button is left, right or middle"
-            )
+    if action_type == "click":
+        return _CLICK_VERB_BY_BUTTON[button]
+    if action_type in (_WAIT_ACTION_TYPE, _NAVIGATE_ACTION_TYPE):
         if button != "left":
-            if action_type != "click":
-                raise _UnrunnableActionError(
-                    f"{action_type!r} has button {button!r}; right and middle are valid "
-                    "on click only"
-                )
-            verb = _CLICK_VERB_BY_BUTTON[button]
-
-    if action_type == _WAIT_ACTION_TYPE:
-        delay_ms: Any = action.get("delay_ms")
-        if not _is_number(delay_ms) or delay_ms < 0:
             raise _UnrunnableActionError(
-                f"'wait' needs delay_ms, a number of milliseconds >= 0 (got {delay_ms!r})"
+                f"{action_type!r} presses no button, so its button may only be 'left' "
+                f"or absent (got {button!r})"
             )
-        return _ActionCall(None, sleep_ms=delay_ms)
+        return action_type
+    own_button = "right" if action_type == "rightClick" else "left"
+    if button != own_button:
+        raise _UnrunnableActionError(
+            f"{action_type!r} has button {button!r}, which contradicts its own button "
+            f"{own_button!r} (only 'click' picks its verb by button)"
+        )
+    return action_type
 
-    if action_type == _NAVIGATE_ACTION_TYPE:
-        url = action.get("url")
-        if not isinstance(url, str) or not url:
-            raise _UnrunnableActionError(f"'navigate' needs url, a non-empty string (got {url!r})")
-        return _ActionCall("page_navigate", (url,))
 
+def _translate_wait(action: Mapping[str, Any]) -> _ActionCall:
+    """A ``wait``: the runtime sleeps ``delay_ms`` itself, with no client call."""
+    delay_ms: Any = action.get("delay_ms")
+    if not _is_number(delay_ms) or delay_ms < 0:
+        raise _UnrunnableActionError(
+            f"'wait' needs delay_ms, a number of milliseconds >= 0 (got {delay_ms!r})"
+        )
+    return _ActionCall(None, sleep_ms=delay_ms)
+
+
+def _translate_navigate(action: Mapping[str, Any]) -> _ActionCall:
+    """A ``navigate``: the client's ``page_navigate(url)``."""
+    url = action.get("url")
+    if not isinstance(url, str) or not url:
+        raise _UnrunnableActionError(f"'navigate' needs url, a non-empty string (got {url!r})")
+    return _ActionCall("page_navigate", (url,))
+
+
+def _translate_element_action(
+    action: Mapping[str, Any], action_type: str, verb: str, target: str | None
+) -> _ActionCall:
+    """An element type: the client's ``execute_action(target, verb, params)``.
+
+    Both wait keywords are ``True`` exactly when ``verb`` is in
+    ``_WAITING_VERBS``, and are always passed.
+    """
     if not target:
         raise _UnrunnableActionError(
             f"{action_type!r} needs a target, the id of the element it acts on"
@@ -415,29 +528,37 @@ def _translate_action(action: Any) -> _ActionCall:
         stored = action.get(stored_field)
         if stored is not None:
             params[param] = stored
-
     if action_type == "drag":
-        drag_target = action.get("drag_target")
-        if drag_target is not None and (not isinstance(drag_target, str) or not drag_target):
-            raise _UnrunnableActionError(
-                f"'drag' has drag_target {drag_target!r}; it is the id string of the "
-                "element dropped on"
-            )
-        point = _drag_point(action.get("drag_target_position"))
-        if drag_target is None and point is None:
+        params.update(_drag_params(action))
+
+    waits = verb in _WAITING_VERBS
+    return _ActionCall(
+        "execute_action",
+        (target, verb, params),
+        {"wait_visible": waits, "wait_enabled": waits},
+    )
+
+
+def _drag_params(action: Mapping[str, Any]) -> dict[str, Any]:
+    """Where a ``drag`` drops: its ``drag_target`` and ``drag_target_position``."""
+    drag_target = action.get("drag_target")
+    if drag_target is not None and (not isinstance(drag_target, str) or not drag_target):
+        raise _UnrunnableActionError(
+            f"'drag' has drag_target {drag_target!r}; it is the id string of the element dropped on"
+        )
+    point = _drag_point(action.get("drag_target_position"))
+    if drag_target is None:
+        if point is None:
             raise _UnrunnableActionError(
                 "'drag' needs drag_target or a JSON {x, y} drag_target_position"
             )
-        if drag_target is not None:
-            params["target"] = {"elementId": drag_target}
-            if point is not None:
-                # Measured from the drop target's top-left.
-                params["targetOffset"] = point
-        elif point is not None:
-            # No element to measure from: an absolute client position.
-            params["targetPosition"] = point
-
-    return _ActionCall("execute_action", (target, verb, params))
+        # No element to measure from: an absolute client position.
+        return {"targetPosition": point}
+    params: dict[str, Any] = {"target": {"elementId": drag_target}}
+    if point is not None:
+        # Measured from the drop target's top-left.
+        params["targetOffset"] = point
+    return params
 
 
 def _client_verb(client: Any, call: _ActionCall, action_type: str) -> Any:
@@ -456,22 +577,124 @@ def _client_verb(client: Any, call: _ActionCall, action_type: str) -> Any:
     return verb
 
 
-def _result_failed(result: Any) -> bool:
-    """D1's result contract: a return fails only on an explicit ``success: False``."""
+def _result_field(result: Any, name: str) -> Any:
+    """``name`` read from a client verb's return, as a mapping key or an attribute."""
     if isinstance(result, Mapping):
-        return result.get("success") is False
-    return getattr(result, "success", None) is False
+        return result.get(name)
+    return getattr(result, name, None)
 
 
-def _result_error(result: Any) -> str | None:
-    """The ``error`` text a failed result carries, if it carries one."""
-    error = result.get("error") if isinstance(result, Mapping) else getattr(result, "error", None)
-    return error if isinstance(error, str) and error else None
+def _result_failure(result: Any) -> str | None:
+    """How a client verb's return fails its action, or ``None`` when it passes.
+
+    The result contract of :class:`UIBridgeClientProtocol`: a return fails when
+    it is ``False``, when its ``success`` is explicitly ``False``, or when it
+    carries a truthy ``error`` while its ``success`` is not ``True``.
+    """
+    if result is False:
+        return "returned False"
+    success = _result_field(result, "success")
+    error = _result_field(result, "error")
+    if success is False:
+        return "answered success: false" + (f": {error}" if error else "")
+    if error and success is not True:
+        return f"answered error: {error}"
+    return None
 
 
 def _describe(error: BaseException) -> str:
     """An exception's message, or its type's name when it has none."""
     return str(error) or type(error).__name__
+
+
+def _field_faults(record_type: type[Any], data: Any) -> str:
+    """Every unexpected and every missing field of ``data`` for ``record_type``.
+
+    ``""`` when ``data`` is not a mapping or its keys are not at fault.
+    """
+    if not isinstance(data, Mapping):
+        return ""
+    fields = dataclasses.fields(record_type)
+    required = {
+        f.name
+        for f in fields
+        if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
+    }
+    unexpected = sorted(str(key) for key in data if key not in {f.name for f in fields})
+    missing = sorted(required - set(data))
+    faults = []
+    if unexpected:
+        faults.append("unexpected field(s) " + ", ".join(map(repr, unexpected)))
+    if missing:
+        faults.append("missing field(s) " + ", ".join(map(repr, missing)))
+    return " and ".join(faults)
+
+
+def _record_from_dict[R](record_type: type[R], data: Any) -> R:
+    """Build a state or transition record from its stored dict.
+
+    Raises:
+        ValueError: the dict does not build one. The message names every
+            unexpected and every missing field, or else carries the
+            constructor's own TypeError.
+    """
+    try:
+        return record_type(**data)
+    except TypeError as e:
+        raise ValueError(_field_faults(record_type, data) or _describe(e)) from e
+
+
+def _wrong_typed_fields(record: UIBridgeState | UIBridgeTransition) -> str:
+    """The fields registration reads that hold the wrong type; ``""`` when none do.
+
+    Registration hashes ``id`` and iterates the state-list fields, so a stored
+    ``null`` or a non-list there would otherwise escape as a bare TypeError.
+    """
+    list_fields = (
+        ("element_ids", "blocks")
+        if isinstance(record, UIBridgeState)
+        else ("from_states", "activate_states", "exit_states", "activate_groups", "exit_groups")
+    )
+    faults = []
+    if not isinstance(record.id, str):
+        faults.append(f"'id' is {_type_phrase(record.id)}, not a string")
+    for name in list_fields:
+        value = getattr(record, name)
+        if not isinstance(value, list):
+            faults.append(f"{name!r} is {_type_phrase(value)}, not a list")
+    return ", ".join(faults)
+
+
+def _type_phrase(value: Any) -> str:
+    """``null`` for None, else ``a <type name>``."""
+    return "null" if value is None else f"a {type(value).__name__}"
+
+
+def _stored_records(data: Mapping[str, Any], name: str, refusals: list[str]) -> Mapping[str, Any]:
+    """``data[name]``, the stored states or transitions keyed by id.
+
+    Missing or ``null`` reads as empty. Any other non-object is added to
+    ``refusals`` and read as empty, so the rest of the load is still checked.
+    """
+    records = data.get(name)
+    if records is None:
+        return {}
+    if not isinstance(records, Mapping):
+        refusals.append(f"{name} must be an object keyed by id, got {type(records).__name__}")
+        return {}
+    return records
+
+
+def _refusal_message(load_refusals: list[str], action_refusals: list[str]) -> str:
+    """The one load error: the counts, then every refusal."""
+    counts = []
+    if load_refusals:
+        counts.append(f"{len(load_refusals)} part(s) cannot load")
+    if action_refusals:
+        counts.append(f"{len(action_refusals)} action(s) cannot run")
+    return f"state machine refused at load: {', '.join(counts)}: " + "; ".join(
+        load_refusals + action_refusals
+    )
 
 
 @dataclass
@@ -633,25 +856,25 @@ class UIBridgeRuntime:
         """
         if state.id in self._ui_states:
             raise ValueError(f"State '{state.id}' already registered")
-
-        # Store UI Bridge state
-        self._ui_states[state.id] = state
-
-        # Build element -> state mapping
-        for elem_id in state.element_ids:
-            if elem_id not in self._element_to_states:
-                self._element_to_states[elem_id] = set()
-            self._element_to_states[elem_id].add(state.id)
-
-        # Register with multistate manager
+        # Everything that can raise runs before anything is stored, in the
+        # runtime or in the multistate manager: add_state stores the state
+        # before it reads ``group``, so a group it cannot hash is refused here.
+        if state.group is not None and not isinstance(state.group, str):
+            raise TypeError(f"group is {_type_phrase(state.group)}, not a string")
+        elements = set(state.element_ids)
+        blocks = set(state.blocks)
         ms_state = self.manager.add_state(
             id=state.id,
             name=state.name,
-            elements=set(state.element_ids),
+            elements=elements,
             blocking=state.blocking,
-            blocks=set(state.blocks),
+            blocks=blocks,
             group=state.group,
         )
+
+        self._ui_states[state.id] = state
+        for elem_id in elements:
+            self._element_to_states.setdefault(elem_id, set()).add(state.id)
 
         self.logger.info(
             f"Registered state: {state.id} with {len(state.element_ids)} elements"
@@ -693,10 +916,8 @@ class UIBridgeRuntime:
             if state_id not in self._ui_states:
                 raise ValueError(f"State '{state_id}' not registered")
 
-        # Store UI Bridge transition
-        self._ui_transitions[transition.id] = transition
-
-        # Register with multistate manager
+        # Registered with the multistate manager before the runtime stores
+        # it, so a transition the manager refuses is not stored here.
         ms_transition = self.manager.add_transition(
             id=transition.id,
             name=transition.name,
@@ -707,6 +928,7 @@ class UIBridgeRuntime:
             exit_groups=transition.exit_groups,
             path_cost=transition.path_cost,
         )
+        self._ui_transitions[transition.id] = transition
 
         self.logger.info(
             f"Registered transition: {transition.id} "
@@ -965,9 +1187,12 @@ class UIBridgeRuntime:
 
         Runs the transition's actions in order and stops at the first that
         fails: one the runtime cannot run, a client verb the client lacks, a
-        verb that raises, or a verb that returns an explicit ``success: False``.
-        Each action run adds ``{"action", "success"}`` to ``action_results``,
-        and a failed one also its ``"error"`` message.
+        verb that raises, or a verb whose return fails under the result
+        contract of :class:`UIBridgeClientProtocol`. Each action run adds
+        ``{"action", "call", "success"}`` to ``action_results``, and a failed
+        one also its ``"error"`` message. ``call`` is the call the action made
+        (:meth:`_ActionCall.record`), or ``None`` when the action could not be
+        translated into one.
 
         Args:
             transition_id: Transition to execute
@@ -989,18 +1214,7 @@ class UIBridgeRuntime:
         action_results: list[dict[str, Any]] = []
 
         try:
-            # Execute each action in the transition
-            for position, action in enumerate(transition.actions, start=1):
-                try:
-                    self._run_action(action)
-                except Exception as e:
-                    action_results.append(
-                        {"action": action, "success": False, "error": _describe(e)}
-                    )
-                    raise RuntimeError(
-                        f"action {position} of {len(transition.actions)} failed: {_describe(e)}"
-                    ) from e
-                action_results.append({"action": action, "success": True})
+            self._run_actions(transition, action_results)
 
             # Small delay for UI to settle
             if self.config.state_activation_delay_ms > 0:
@@ -1171,25 +1385,50 @@ class UIBridgeRuntime:
     # Action Execution
     # =========================================================================
 
-    def _run_action(self, action: Any) -> None:
-        """Run one stored action; return on success, raise on any failure.
+    def _run_actions(self, transition: UIBridgeTransition, results: list[dict[str, Any]]) -> None:
+        """Run a transition's actions in order, adding one entry per action to ``results``.
 
-        A ``wait`` sleeps here. Every other type makes the one client call
-        :func:`_translate_action` gives it, read under the result contract of
+        Each translated call is logged at debug level and recorded in its
+        entry before it is made, so a failed action shows what was sent.
+
+        Raises:
+            RuntimeError: an action failed; its entry is the last in ``results``.
+        """
+        count = len(transition.actions)
+        for position, action in enumerate(transition.actions, start=1):
+            entry: dict[str, Any] = {"action": action, "call": None}
+            results.append(entry)
+            try:
+                call = _translate_action(action)
+                entry["call"] = call.record()
+                self.logger.debug(
+                    "Transition %r, action %d of %d: %s",
+                    transition.id,
+                    position,
+                    count,
+                    entry["call"],
+                )
+                self._make_call(call, action["type"])
+            except Exception as e:
+                entry.update(success=False, error=_describe(e))
+                raise RuntimeError(f"action {position} of {count} failed: {_describe(e)}") from e
+            entry["success"] = True
+
+    def _make_call(self, call: _ActionCall, action_type: str) -> None:
+        """Make one translated call; return on success, raise on any failure.
+
+        A ``wait`` sleeps here. Every other call goes to the client verb it
+        names, and its return is read under the result contract of
         :class:`UIBridgeClientProtocol`. A client without the verb fails the
         action: a missing verb is never a pass.
         """
-        call = _translate_action(action)
         if call.client_verb is None:
             time.sleep(call.sleep_ms / 1000)
             return
-
-        result = _client_verb(self.client, call, action["type"])(*call.args)
-        if _result_failed(result):
-            error = _result_error(result)
-            raise RuntimeError(
-                f"{call.client_verb} answered success: false" + (f": {error}" if error else "")
-            )
+        result = _client_verb(self.client, call, action_type)(*call.args, **call.kwargs)
+        failure = _result_failure(result)
+        if failure is not None:
+            raise RuntimeError(f"{call.client_verb} {failure}")
 
     @staticmethod
     def _load_refusals(transition: UIBridgeTransition, client: Any) -> list[str]:
@@ -1309,56 +1548,105 @@ class UIBridgeRuntime:
         (qontinui-web ``build_export_response``). ``config`` is read by the
         keys :class:`UIBridgeRuntimeConfig` declares; the export's display keys
         (``name``, ``description``, ``render_count``, ``element_count``,
-        ``include_html_ids``) are ignored and any other key is refused.
+        ``include_html_ids``) are ignored and any other key is refused. Only a
+        missing or ``null`` ``config`` reads as empty; any other non-object is
+        refused.
 
-        Every transition's actions are checked before it is registered, so a
-        machine the runtime cannot run fails here rather than on the first run
-        that reaches the action. Refused, each naming its transition: an action
-        with no ``type`` or an unknown one, a ``target`` that is not a string, a
-        field its type requires (a ``target`` for an element type, ``text`` for
-        ``type``, ``value`` for ``select`` and ``setValue``, ``url`` for
+        Every state and transition is checked before the runtime is returned,
+        and one ValueError names every fault, each with what it is in: a
+        ``config`` it cannot read (the rest is then checked under the default
+        config); ``states`` or ``transitions`` that are not an object (missing
+        or ``null`` reads as empty); a state or transition whose dict has an
+        unexpected field or lacks a required one, whose ``id`` is not a string
+        or whose state-list field is not a list, or that cannot be registered
+        (a duplicate id, a transition naming an unregistered state); and an
+        action with no
+        ``type`` or an unknown one, a ``target`` that is not a string, a field
+        its type requires missing (a ``target`` for an element type, ``text``
+        for ``type``, ``value`` for ``select`` and ``setValue``, ``url`` for
         ``navigate``, ``delay_ms`` for ``wait``, a ``drag_target`` or a JSON
-        ``{x, y}`` ``drag_target_position`` for ``drag``), a bad ``button``, a
-        named ``drag_target_position`` other than ``center``, and a client
-        without the verb the action needs (``execute_action``, or
+        ``{x, y}`` ``drag_target_position`` for ``drag``), a ``button`` that is
+        not left, right or middle or that contradicts its type (only ``click``
+        picks its verb by button; ``rightClick`` takes ``right``, every other
+        type ``left`` or none), a named ``drag_target_position`` other than ``center``,
+        or a client without the verb the action needs (``execute_action``, or
         ``page_navigate`` for ``navigate``).
 
-        Args:
-            data: Serialized runtime data
-            client: UI Bridge client
-
-        Returns:
-            UIBridgeRuntime instance
-
         Raises:
-            ValueError: an unknown ``config`` key, or actions that cannot run.
+            ValueError: any fault above.
         """
-        config = cls._config_from_dict(data.get("config") or {})
-
+        load_refusals: list[str] = []
+        raw_config = data.get("config")
+        try:
+            config = cls._config_from_dict({} if raw_config is None else raw_config)
+        except ValueError as e:
+            load_refusals.append(str(e))
+            config = UIBridgeRuntimeConfig()
         runtime = cls(client, config)
 
-        # Register states
-        for state_data in data.get("states", {}).values():
-            state = UIBridgeState(**state_data)
-            runtime.register_state(state)
-
-        # Check, then register, transitions
-        refusals: list[str] = []
-        for trans_data in data.get("transitions", {}).values():
-            trans = UIBridgeTransition(**trans_data)
-            transition_refusals = cls._load_refusals(trans, client)
-            if transition_refusals:
-                refusals.extend(transition_refusals)
-                continue
-            runtime.register_transition(trans)
-
-        if refusals:
-            raise ValueError(
-                f"state machine refused at load: {len(refusals)} action(s) cannot run: "
-                + "; ".join(refusals)
-            )
-
+        states = _stored_records(data, "states", load_refusals)
+        transitions = _stored_records(data, "transitions", load_refusals)
+        load_refusals.extend(runtime._load_states(states))
+        transition_refusals, action_refusals = runtime._load_transitions(transitions)
+        load_refusals.extend(transition_refusals)
+        if load_refusals or action_refusals:
+            raise ValueError(_refusal_message(load_refusals, action_refusals))
         return runtime
+
+    def _load_states(self, states: Mapping[str, Any]) -> list[str]:
+        """Build and register each stored state; why each that could not be is refused."""
+        refusals: list[str] = []
+        for key, state_data in states.items():
+            try:
+                state = _record_from_dict(UIBridgeState, state_data)
+                self._register_loaded(state)
+            except ValueError as e:
+                refusals.append(f"state {key!r}: {e}")
+        return refusals
+
+    def _load_transitions(self, transitions: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+        """Build, check and register each stored transition.
+
+        Returns the refusals of transitions that cannot be built or registered,
+        and of actions that cannot run. A transition whose actions are refused
+        is still registered so its other faults are named in the same load;
+        ``from_dict`` then refuses the whole machine.
+        """
+        load_refusals: list[str] = []
+        action_refusals: list[str] = []
+        for key, trans_data in transitions.items():
+            try:
+                trans = _record_from_dict(UIBridgeTransition, trans_data)
+            except ValueError as e:
+                load_refusals.append(f"transition {key!r}: {e}")
+                continue
+            action_refusals.extend(self._load_refusals(trans, self.client))
+            try:
+                self._register_loaded(trans)
+            except ValueError as e:
+                load_refusals.append(f"transition {key!r}: {e}")
+        return load_refusals, action_refusals
+
+    def _register_loaded(self, record: UIBridgeState | UIBridgeTransition) -> None:
+        """Register a state or transition built from its stored dict.
+
+        Raises:
+            ValueError: a field registration reads has the wrong type, or the
+                registration itself refuses it. A TypeError (an unhashable
+                element id, a group that is not a string) or a multistate
+                manager error from registering is raised as a ValueError too,
+                so the load names it with its record.
+        """
+        faults = _wrong_typed_fields(record)
+        if faults:
+            raise ValueError(faults)
+        try:
+            if isinstance(record, UIBridgeState):
+                self.register_state(record)
+            else:
+                self.register_transition(record)
+        except (TypeError, StateManagerError) as e:
+            raise ValueError(f"cannot register: {_describe(e)}") from e
 
     @staticmethod
     def _config_from_dict(config_data: Any) -> UIBridgeRuntimeConfig:

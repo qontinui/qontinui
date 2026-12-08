@@ -18,7 +18,7 @@ Example:
 
     # Record action and resulting state change
     detector.record_action(
-        action={"type": "click", "elementId": "settings-btn"},
+        action={"type": "click", "target": "settings-btn"},
         before_states=["dashboard"],
         after_states=["dashboard", "settings_panel"],
     )
