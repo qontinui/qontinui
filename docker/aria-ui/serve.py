@@ -24,13 +24,12 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
+import aria_inputs
 import torch
 import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-
-import aria_inputs
 
 logger = logging.getLogger("aria-ui")
 logging.basicConfig(level=logging.INFO)
@@ -59,7 +58,12 @@ model_config_path = DEFAULT_CONFIG
 
 def load_model_bnb(name: str, revision: str | None = None, config_path: str = DEFAULT_CONFIG):
     """Load Aria-UI into transformers' native Aria with bitsandbytes 4-bit NF4 quantization."""
-    from transformers import AriaConfig, AriaForConditionalGeneration, AutoTokenizer, BitsAndBytesConfig
+    from transformers import (
+        AriaConfig,
+        AriaForConditionalGeneration,
+        AutoTokenizer,
+        BitsAndBytesConfig,
+    )
 
     logger.info("Loading tokenizer from %s@%s", name, revision)
     tok = AutoTokenizer.from_pretrained(
