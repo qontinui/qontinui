@@ -10,6 +10,7 @@ serve.py imports torch at module level and the test project installs none, so a 
 """
 
 import ast
+import asyncio
 import base64
 import importlib.util
 import io
@@ -127,10 +128,9 @@ def test_local_model_path_needs_no_revision(serve, tmp_path):
     assert args.revision is None
 
 
-def test_loader_passes_the_pinned_revision_and_no_hub_code(serve, monkeypatch):
-    """load_model_bnb hands the pinned revision to both loads, loads the native model through
-    KEY_MAPPING and the native config, and never asks for trust_remote_code."""
-    calls = {}
+def _record_transformers(monkeypatch) -> dict:
+    """Swap ``transformers`` for a fake whose loaders record their arguments."""
+    calls: dict = {}
 
     def recorder(name):
         def from_pretrained(*args, **kwargs):
@@ -141,11 +141,40 @@ def test_loader_passes_the_pinned_revision_and_no_hub_code(serve, monkeypatch):
 
     fake = types.SimpleNamespace(
         AutoTokenizer=recorder("tokenizer"),
+        AutoProcessor=recorder("processor"),
+        AutoModelForCausalLM=recorder("hub_model"),
         AriaForConditionalGeneration=recorder("model"),
         AriaConfig=types.SimpleNamespace(from_json_file=lambda path: ("config", path)),
         BitsAndBytesConfig=lambda **kw: ("bnb", kw),
     )
     monkeypatch.setitem(sys.modules, "transformers", fake)
+    return calls
+
+
+def test_startup_loads_native_aria_with_no_hub_code(serve, monkeypatch):
+    """The server's startup (lifespan, which llama-swap's cmd reaches through uvicorn) loads the
+    pinned weights into the native Aria model and never runs code from the model repository."""
+    calls = _record_transformers(monkeypatch)
+    monkeypatch.setattr(serve, "model_name", "Aria-UI/Aria-UI-base")
+    monkeypatch.setattr(serve, "model_revision", SHA)
+
+    async def start():
+        async with serve.lifespan(serve.app):
+            pass
+
+    asyncio.run(start())
+    assert "hub_model" not in calls and "processor" not in calls, calls
+    for name in ("tokenizer", "model"):
+        kwargs = calls[name][1]
+        assert kwargs["revision"] == SHA, name
+        assert kwargs.get("trust_remote_code") is None, name
+    assert calls["model"][1]["key_mapping"] is serve.KEY_MAPPING
+
+
+def test_loader_passes_the_pinned_revision_and_no_hub_code(serve, monkeypatch):
+    """load_model_bnb hands the pinned revision to both loads, loads the native model through
+    KEY_MAPPING and the native config, and never asks for trust_remote_code."""
+    calls = _record_transformers(monkeypatch)
     serve.load_model_bnb("Aria-UI/Aria-UI-base", SHA, "cfg.json")
 
     for name in ("tokenizer", "model"):
