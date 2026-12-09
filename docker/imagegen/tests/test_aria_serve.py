@@ -157,6 +157,10 @@ def test_startup_loads_native_aria_with_no_hub_code(serve, monkeypatch):
     calls = _record_transformers(monkeypatch)
     monkeypatch.setattr(serve, "model_name", "Aria-UI/Aria-UI-base")
     monkeypatch.setattr(serve, "model_revision", SHA)
+    monkeypatch.setattr(serve, "model_config_path", "sentinel.json")
+    # lifespan assigns these globals itself; registering them here makes monkeypatch undo that.
+    monkeypatch.setattr(serve, "model", None)
+    monkeypatch.setattr(serve, "tokenizer", None)
 
     async def start():
         async with serve.lifespan(serve.app):
@@ -165,10 +169,12 @@ def test_startup_loads_native_aria_with_no_hub_code(serve, monkeypatch):
     asyncio.run(start())
     assert "hub_model" not in calls and "processor" not in calls, calls
     for name in ("tokenizer", "model"):
-        kwargs = calls[name][1]
+        args, kwargs = calls[name]
+        assert args == ("Aria-UI/Aria-UI-base",), name
         assert kwargs["revision"] == SHA, name
-        assert kwargs.get("trust_remote_code") is None, name
+        assert not kwargs.get("trust_remote_code"), name
     assert calls["model"][1]["key_mapping"] is serve.KEY_MAPPING
+    assert calls["model"][1]["config"] == ("config", "sentinel.json")
 
 
 def test_loader_passes_the_pinned_revision_and_no_hub_code(serve, monkeypatch):
@@ -181,7 +187,7 @@ def test_loader_passes_the_pinned_revision_and_no_hub_code(serve, monkeypatch):
         args, kwargs = calls[name]
         assert args == ("Aria-UI/Aria-UI-base",), name
         assert kwargs["revision"] == SHA, name
-        assert "trust_remote_code" not in kwargs, name
+        assert not kwargs.get("trust_remote_code"), name
     model_kwargs = calls["model"][1]
     assert model_kwargs["key_mapping"] is serve.KEY_MAPPING
     assert model_kwargs["config"] == ("config", "cfg.json")
