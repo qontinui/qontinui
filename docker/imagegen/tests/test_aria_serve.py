@@ -12,7 +12,6 @@ serve.py imports torch at module level and the test project installs none, so a 
 import ast
 import base64
 import importlib.util
-import inspect
 import io
 import socket
 import sys
@@ -31,7 +30,7 @@ SHA = "3de27f50607b45cb7a2534bcd85adeba96df83a0"
 @pytest.fixture(scope="module")
 def serve(aria_inputs):
     saved = sys.modules.get("torch")
-    sys.modules["torch"] = types.SimpleNamespace(nn=types.SimpleNamespace(Module=object))  # type: ignore[assignment]
+    sys.modules["torch"] = types.SimpleNamespace(bfloat16="bfloat16")  # type: ignore[assignment]
     try:
         spec = importlib.util.spec_from_file_location("aria_serve_under_test", SERVE)
         module = importlib.util.module_from_spec(spec)
@@ -128,8 +127,36 @@ def test_local_model_path_needs_no_revision(serve, tmp_path):
     assert args.revision is None
 
 
-def test_loader_takes_the_pinned_revision(serve):
-    assert "revision" in inspect.signature(serve.load_model_bnb).parameters
+def test_loader_passes_the_pinned_revision_and_no_hub_code(serve, monkeypatch):
+    """load_model_bnb hands the pinned revision to both loads, loads the native model through
+    KEY_MAPPING and the native config, and never asks for trust_remote_code."""
+    calls = {}
+
+    def recorder(name):
+        def from_pretrained(*args, **kwargs):
+            calls[name] = (args, kwargs)
+            return types.SimpleNamespace(eval=lambda: None)
+
+        return types.SimpleNamespace(from_pretrained=from_pretrained)
+
+    fake = types.SimpleNamespace(
+        AutoTokenizer=recorder("tokenizer"),
+        AriaForConditionalGeneration=recorder("model"),
+        AriaConfig=types.SimpleNamespace(from_json_file=lambda path: ("config", path)),
+        BitsAndBytesConfig=lambda **kw: ("bnb", kw),
+    )
+    monkeypatch.setitem(sys.modules, "transformers", fake)
+    serve.load_model_bnb("Aria-UI/Aria-UI-base", SHA, "cfg.json")
+
+    for name in ("tokenizer", "model"):
+        args, kwargs = calls[name]
+        assert args == ("Aria-UI/Aria-UI-base",), name
+        assert kwargs["revision"] == SHA, name
+        assert "trust_remote_code" not in kwargs, name
+    model_kwargs = calls["model"][1]
+    assert model_kwargs["key_mapping"] is serve.KEY_MAPPING
+    assert model_kwargs["config"] == ("config", "cfg.json")
+    assert model_kwargs["quantization_config"][1]["bnb_4bit_quant_type"] == "nf4"
 
 
 def test_no_hub_code_execution():

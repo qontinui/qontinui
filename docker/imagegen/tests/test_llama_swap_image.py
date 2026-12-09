@@ -68,8 +68,8 @@ def test_aria_lock_is_hash_locked_with_lifted_floors():
 
 
 def test_aria_lock_lifts_transformers():
-    """Phase 3: the Aria backend runs transformers' native Aria (5.10.0 and later), off the
-    4.45.0 line and its advisories."""
+    """Phase 3: the Aria backend runs transformers' native Aria, at or above the plan's 5.10.0
+    floor, off the 4.45.0 line and its advisories."""
     assert _version(_lock_requirements(LOCK), "transformers") >= (5, 10, 0)
 
 
@@ -119,7 +119,6 @@ def test_trivy_reads_every_requirements_lock():
 
 
 def test_aria_weights_revision_is_pinned_everywhere():
-    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
     download = [
         ln for ln in _logical_lines(DOCKERFILE) if "snapshot_download('Aria-UI/Aria-UI-base'" in ln
     ]
@@ -131,7 +130,6 @@ def test_aria_weights_revision_is_pinned_everywhere():
     assert block, "Aria-UI-base cmd not found"
     cmd_shas = set(re.findall(r"--revision\s+([0-9a-f]{40})\b", block.group(1)))
     assert cmd_shas == docker_shas, (cmd_shas, docker_shas)
-    assert dockerfile  # read once for a clear failure if the file moves
 
 
 def test_no_unlicensed_aria_entry():

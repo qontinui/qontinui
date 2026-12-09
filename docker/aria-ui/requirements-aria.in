@@ -6,8 +6,10 @@
 #     -o requirements-aria.txt
 # cuda-toolkit is exempt from the cut only because the PyTorch index serves it with no upload
 # time, so uv cannot date it; torch pins it with ==, so the exemption widens nothing.
-# serve.py loads transformers' native Aria (AriaForConditionalGeneration, 5.10.0 and later) and
-# runs no Hub model code. protobuf is what lets the tokenizer convert from tokenizer.model.
+# serve.py loads transformers' native Aria (AriaForConditionalGeneration) and runs no Hub model
+# code. The >=5.10.0 floor is the plan's (2026-12-07 llama-swap Aria venv, Phase 3): it keeps
+# the 4.x line and its advisories out. The native Aria model itself dates from 4.48.0. The parity
+# checks ran on the resolved 5.24.1. protobuf lets the tokenizer convert from tokenizer.model.
 transformers>=5.10.0
 accelerate==1.15.0
 bitsandbytes
