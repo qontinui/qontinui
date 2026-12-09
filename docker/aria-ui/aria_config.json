@@ -1,0 +1,59 @@
+{
+  "architectures": [
+    "AriaForConditionalGeneration"
+  ],
+  "image_token_index": 9,
+  "initializer_range": 0.02,
+  "max_value_projector_patch_to_query_dict": 256,
+  "model_type": "aria",
+  "projector_patch_to_query_dict": {
+    "1225": 128,
+    "4900": 256
+  },
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "bos_token_id": 1,
+    "eos_token_id": 2,
+    "head_dim": 128,
+    "hidden_act": "silu",
+    "hidden_size": 2560,
+    "initializer_range": 0.02,
+    "intermediate_size": 1664,
+    "max_position_embeddings": 4096,
+    "mlp_bias": false,
+    "model_type": "aria_text",
+    "moe_num_experts": 64,
+    "moe_num_shared_experts": 2,
+    "moe_topk": 6,
+    "num_attention_heads": 20,
+    "num_hidden_layers": 28,
+    "num_key_value_heads": 20,
+    "pad_token_id": null,
+    "pretraining_tp": 1,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100000.0,
+      "rope_type": "default"
+    },
+    "tie_word_embeddings": false,
+    "use_cache": true,
+    "vocab_size": 100352
+  },
+  "tie_word_embeddings": false,
+  "vision_config": {
+    "attention_dropout": 0.0,
+    "hidden_act": "gelu_pytorch_tanh",
+    "hidden_size": 1152,
+    "image_size": 980,
+    "initializer_range": 0.02,
+    "intermediate_size": 4304,
+    "layer_norm_eps": 1e-06,
+    "model_type": "idefics3_vision",
+    "num_attention_heads": 16,
+    "num_channels": 3,
+    "num_hidden_layers": 27,
+    "patch_size": 14
+  },
+  "vision_feature_layer": -1
+}

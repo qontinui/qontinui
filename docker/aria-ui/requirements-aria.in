@@ -1,0 +1,22 @@
+# Aria-UI backend venv (docker/llama-swap/Dockerfile). Compile with:
+#   uv pip compile requirements-aria.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 \
+#     --generate-hashes --index-strategy unsafe-best-match \
+#     --extra-index-url https://download.pytorch.org/whl/cu128 --emit-index-url \
+#     --exclude-newer <run date minus 14 days>T00:00:00Z --exclude-newer-package cuda-toolkit=false \
+#     -o requirements-aria.txt
+# cuda-toolkit is exempt from the cut only because the PyTorch index serves it with no upload
+# time, so uv cannot date it; torch pins it with ==, so the exemption widens nothing.
+# serve.py loads transformers' native Aria (AriaForConditionalGeneration, 5.10.0 and later) and
+# runs no Hub model code. protobuf is what lets the tokenizer convert from tokenizer.model.
+transformers>=5.10.0
+accelerate==1.15.0
+bitsandbytes
+sentencepiece
+protobuf
+huggingface_hub
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128
+pillow>=13
+fastapi==0.142.2
+starlette==1.7.0
+uvicorn==0.54.0

@@ -1,10 +1,14 @@
-"""OpenAI-compatible API server for Aria-UI.
+"""OpenAI-compatible API server for Aria-UI, on transformers' native Aria model.
 
-Supports two quantization backends (controlled by ARIA_UI_BACKEND env var):
-  - "bnb" (default): bitsandbytes NF4. The 64 experts (45.8 GB in bf16) stay unquantized,
-    so no 32 GB card holds the model.
-  - "exl3": ExLlamaV3 EXL3 quantization, ~8-9GB VRAM, 30-50% faster inference.
-    Requires pre-quantized EXL3 weights (--model points to EXL3 directory).
+Aria-UI/Aria-UI-base is an Aria fine-tune. Its weights load into transformers' own
+``AriaForConditionalGeneration`` through four checkpoint renames (``KEY_MAPPING``) and the native
+config kept beside this file (``aria_config.json``, built from the repo's own config.json values),
+so no code from the model repository is ever run: there is no ``trust_remote_code``. The weights
+are still pinned to one commit (``--revision``). ``aria_inputs`` keeps the image split the model
+was served with.
+
+Quantization: bitsandbytes NF4. The 64 experts (45.8 GB in bf16) are 3-D parameters that
+bitsandbytes leaves unquantized, so no 32 GB card holds the model.
 
 Exposes a POST /v1/chat/completions endpoint that accepts image_url
 messages (data: URLs only) and returns grounding coordinates.
@@ -15,6 +19,7 @@ import base64
 import io
 import logging
 import os
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -25,27 +30,41 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+import aria_inputs
+
 logger = logging.getLogger("aria-ui")
 logging.basicConfig(level=logging.INFO)
 
-# Global model/processor refs set during lifespan
+DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aria_config.json")
+
+# Aria-UI-base's checkpoint names -> transformers' native Aria names. transformers' own Aria
+# conversion (the llava prefixes, and the experts' fc1/fc2 -> gate_up_proj/down_proj) runs after
+# these. All 792 checkpoint tensors then match a native parameter of the same shape; the native
+# vision post_layernorm has no checkpoint tensor and is unused (the projector reads the last
+# encoder hidden state, taken before it).
+KEY_MAPPING = {
+    r"^vision_tower\.vision_model\.": "vision_tower.",
+    r"\.cross_attn\.ln_kv\.": ".cross_attn.layer_norm_kv.",
+    r"^multi_modal_projector\.ffn\.": "multi_modal_projector.feed_forward.",
+    r"^multi_modal_projector\.ln_ffn\.": "multi_modal_projector.layer_norm.",
+}
+
+# Global model/tokenizer refs set during lifespan
 model = None
-processor = None
+tokenizer = None
 model_name = None
-backend = None
+model_revision = None
+model_config_path = DEFAULT_CONFIG
 
 
-# ---------------------------------------------------------------------------
-# Backend: bitsandbytes NF4 (default)
-# ---------------------------------------------------------------------------
+def load_model_bnb(name: str, revision: str | None = None, config_path: str = DEFAULT_CONFIG):
+    """Load Aria-UI into transformers' native Aria with bitsandbytes 4-bit NF4 quantization."""
+    from transformers import AriaConfig, AriaForConditionalGeneration, AutoTokenizer, BitsAndBytesConfig
 
-
-def load_model_bnb(name: str):
-    """Load Aria-UI with bitsandbytes 4-bit NF4 quantization."""
-    from transformers import AutoModelForCausalLM, AutoProcessor, BitsAndBytesConfig
-
-    logger.info("Loading processor from %s", name)
-    proc = AutoProcessor.from_pretrained(name, trust_remote_code=True)
+    logger.info("Loading tokenizer from %s@%s", name, revision)
+    tok = AutoTokenizer.from_pretrained(
+        name, revision=revision, extra_special_tokens={"image_token": aria_inputs.IMAGE_TOKEN}
+    )
 
     quant_config = BitsAndBytesConfig(
         load_in_4bit=True,
@@ -54,180 +73,30 @@ def load_model_bnb(name: str):
         bnb_4bit_use_double_quant=True,
     )
 
-    logger.info("Loading model from %s with bnb 4-bit quantization", name)
-    mdl = AutoModelForCausalLM.from_pretrained(
+    logger.info("Loading model from %s@%s with bnb 4-bit quantization", name, revision)
+    mdl = AriaForConditionalGeneration.from_pretrained(
         name,
+        revision=revision,
+        config=AriaConfig.from_json_file(config_path),
+        key_mapping=KEY_MAPPING,
         quantization_config=quant_config,
-        trust_remote_code=True,
         device_map="auto",
-        torch_dtype=torch.bfloat16,
+        dtype=torch.bfloat16,
     )
     mdl.eval()
-
-    # Patch projector's MultiheadAttention to work with quantized weights.
-    # F.multi_head_attention_forward calls F.linear directly on out_proj_weight
-    # which fails with quantized Byte weights. Replace MHA modules with a
-    # wrapper that routes through the bnb Linear4bit forward instead.
-    _patch_mha_for_bnb(mdl)
-
     logger.info("Model loaded successfully (backend=bnb)")
-    return mdl, proc
-
-
-def _patch_mha_for_bnb(mdl):
-    """Replace nn.MultiheadAttention in the projector with a bnb-compatible version."""
-    import torch.nn as nn
-
-    for name, parent in mdl.named_modules():
-        for attr_name, child in list(parent.named_children()):
-            if not isinstance(child, nn.MultiheadAttention):
-                continue
-            if "projector" not in name and "projector" not in attr_name:
-                continue
-
-            wrapper = _BnbMultiheadAttention(child)
-            setattr(parent, attr_name, wrapper)
-            logger.info("Patched MHA %s.%s for bnb compatibility", name, attr_name)
-
-
-class _BnbMultiheadAttention(torch.nn.Module):
-    """Drop-in replacement for nn.MultiheadAttention that works with bnb Linear4bit.
-
-    In AriaUI's projector, the MHA (embed_dim=1152, num_heads=16, batch_first=False)
-    has a regular (non-quantized) in_proj_weight [3456, 1152] and a quantized
-    out_proj (Linear4bit). The standard F.multi_head_attention_forward fails because
-    it calls F.linear on out_proj.weight directly, which doesn't work with 4-bit params.
-
-    Solution: use F.multi_head_attention_forward for Q/K/V projection + attention,
-    but intercept the output projection to route through the bnb Linear4bit forward.
-    """
-
-    def __init__(self, orig_mha):
-        super().__init__()
-        self.embed_dim = orig_mha.embed_dim
-        self.num_heads = orig_mha.num_heads
-        self.head_dim = orig_mha.head_dim
-        self.dropout_p = orig_mha.dropout if hasattr(orig_mha, "dropout") else 0.0
-        # in_proj_weight/bias are regular (non-quantized) Parameters
-        self.in_proj_weight = orig_mha.in_proj_weight
-        self.in_proj_bias = orig_mha.in_proj_bias
-        # out_proj is bnb Linear4bit — keep as submodule for bnb forward
-        self.out_proj = orig_mha.out_proj
-
-    def forward(self, query, key, value, attn_mask=None, **kwargs):
-        import torch.nn.functional as F
-
-        # Use PyTorch's built-in MHA forward for Q/K/V projection + attention.
-        # Pass identity matrix for out_proj since we'll apply bnb Linear4bit after.
-        identity_w = torch.eye(self.embed_dim, device=query.device, dtype=query.dtype)
-        identity_b = torch.zeros(self.embed_dim, device=query.device, dtype=query.dtype)
-
-        attn_output, attn_weights = F.multi_head_attention_forward(
-            query,
-            key,
-            value,
-            self.embed_dim,
-            self.num_heads,
-            self.in_proj_weight,
-            self.in_proj_bias,
-            None,  # bias_k
-            None,  # bias_v
-            False,  # add_zero_attn
-            self.dropout_p,
-            identity_w,
-            identity_b,
-            training=self.training,
-            key_padding_mask=None,
-            need_weights=False,
-            attn_mask=attn_mask,
-        )
-
-        # Apply the quantized out_proj via bnb forward pass
-        attn_output = self.out_proj(attn_output)
-
-        return attn_output, attn_weights
+    return mdl, tok
 
 
 # ---------------------------------------------------------------------------
-# Backend: ExLlamaV3 EXL3 (Phase 2 — requires pre-quantized weights)
-# ---------------------------------------------------------------------------
-
-
-def load_model_exl3(name: str):
-    """Load Aria-UI with ExLlamaV3 EXL3 quantization.
-
-    Requires:
-      - exllamav3 pip package installed
-      - --model pointing to a directory with EXL3-quantized weights
-    """
-    try:
-        from exllamav3 import ExLlamaV3Cache, ExLlamaV3Config, ExLlamaV3Model, ExLlamaV3Tokenizer
-    except ImportError as exc:
-        raise RuntimeError(
-            "ExLlamaV3 not installed. Install with: pip install exllamav3\n"
-            "Or use ARIA_UI_BACKEND=bnb for bitsandbytes backend."
-        ) from exc
-
-    from transformers import AutoProcessor
-
-    logger.info("Loading processor from %s", name)
-    proc = AutoProcessor.from_pretrained(name, trust_remote_code=True)
-
-    logger.info("Loading model from %s with EXL3 quantization", name)
-    config = ExLlamaV3Config()
-    config.model_dir = name
-    config.prepare()
-
-    mdl = ExLlamaV3Model(config)
-    cache = ExLlamaV3Cache(mdl)
-    mdl.load()
-
-    tokenizer = ExLlamaV3Tokenizer(config)
-
-    logger.info("Model loaded successfully (backend=exl3)")
-    # Store cache and tokenizer on the model for access during inference
-    mdl._exl3_cache = cache
-    mdl._exl3_tokenizer = tokenizer
-    return mdl, proc
-
-
-def generate_exl3(mdl, inputs, max_new_tokens, temperature):
-    """Generate text using ExLlamaV3 generator."""
-    from exllamav3 import ExLlamaV3Sampler
-    from exllamav3.generator import ExLlamaV3DynamicGenerator
-
-    generator = ExLlamaV3DynamicGenerator(
-        model=mdl,
-        cache=mdl._exl3_cache,
-        tokenizer=mdl._exl3_tokenizer,
-    )
-
-    settings = ExLlamaV3Sampler.Settings()
-    settings.temperature = temperature if temperature > 0 else 0.01
-    settings.top_k = 1 if temperature == 0 else 50
-
-    input_ids = inputs["input_ids"]
-    output = generator.generate(
-        prompt=input_ids,
-        max_new_tokens=max_new_tokens,
-        gen_settings=settings,
-    )
-    return output
-
-
-# ---------------------------------------------------------------------------
-# Shared API layer
+# API layer
 # ---------------------------------------------------------------------------
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global model, processor, model_name, backend
-    backend = os.environ.get("ARIA_UI_BACKEND", "bnb").lower()
-    if backend == "exl3":
-        model, processor = load_model_exl3(model_name)
-    else:
-        model, processor = load_model_bnb(model_name)
+    global model, tokenizer
+    model, tokenizer = load_model_bnb(model_name, model_revision, model_config_path)
     yield
 
 
@@ -305,53 +174,33 @@ async def chat_completions(req: ChatCompletionRequest):
             chat_messages[0]["content"].append({"type": "image"})
         chat_messages[0]["content"].append({"type": "text", "text": text})
 
-        if hasattr(processor, "apply_chat_template"):
-            prompt = processor.apply_chat_template(
-                chat_messages,
-                add_generation_prompt=True,
-                tokenize=False,
-            )
-        else:
-            image_tokens = "<|img|>" * len(images) if images else ""
-            prompt = f"{image_tokens}\n{text}" if image_tokens else text
-
-        inputs = processor(
-            text=prompt,
-            images=images if images else None,
-            return_tensors="pt",
+        prompt = tokenizer.apply_chat_template(
+            chat_messages,
+            add_generation_prompt=True,
+            tokenize=False,
         )
+        inputs = aria_inputs.encode(tokenizer, prompt, images)
 
-        if backend == "exl3":
-            # ExLlamaV3 path
-            response_text = generate_exl3(
-                model, inputs, req.max_tokens, req.temperature
+        def _prepare(v):
+            v = v.to(model.device)
+            if v.is_floating_point():
+                v = v.to(torch.bfloat16)
+            return v
+
+        inputs = {k: _prepare(v) for k, v in inputs.items()}
+
+        with torch.no_grad():
+            outputs = model.generate(
+                **inputs,
+                max_new_tokens=req.max_tokens,
+                do_sample=req.temperature > 0,
+                temperature=req.temperature if req.temperature > 0 else None,
             )
-            input_len = inputs["input_ids"].shape[1]
-            gen_len = len(processor.encode(response_text)) if response_text else 0
-        else:
-            # bitsandbytes path
-            def _prepare(k, v):
-                if not hasattr(v, "to"):
-                    return v
-                v = v.to(model.device)
-                if v.is_floating_point():
-                    v = v.to(torch.bfloat16)
-                return v
 
-            inputs = {k: _prepare(k, v) for k, v in inputs.items()}
-
-            with torch.no_grad():
-                outputs = model.generate(
-                    **inputs,
-                    max_new_tokens=req.max_tokens,
-                    do_sample=req.temperature > 0,
-                    temperature=req.temperature if req.temperature > 0 else None,
-                )
-
-            input_len = inputs["input_ids"].shape[1]
-            generated = outputs[0][input_len:]
-            gen_len = len(generated)
-            response_text = processor.decode(generated, skip_special_tokens=True)
+        input_len = inputs["input_ids"].shape[1]
+        generated = outputs[0][input_len:]
+        gen_len = len(generated)
+        response_text = tokenizer.decode(generated, skip_special_tokens=True)
 
         return JSONResponse(
             {
@@ -394,7 +243,7 @@ async def chat_completions(req: ChatCompletionRequest):
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "backend": backend}
+    return {"status": "ok", "backend": "bnb"}
 
 
 @app.get("/v1/models")
@@ -411,12 +260,43 @@ async def list_models():
     }
 
 
-if __name__ == "__main__":
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the command line. A Hub model id must come with a 40-hex commit revision.
+
+    The weights are pinned to one commit so a moved upstream branch can never change what is
+    served. A local path needs no revision.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Aria-UI/Aria-UI-base")
+    parser.add_argument(
+        "--revision",
+        default=None,
+        help="40-hex commit sha of the Hub repo; required for a Hub id",
+    )
+    parser.add_argument(
+        "--config",
+        default=DEFAULT_CONFIG,
+        help="native AriaConfig JSON for the weights (default: the bundled aria_config.json)",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8100)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    is_local = os.path.exists(args.model)
+    if not is_local and not (args.revision and _SHA_RE.fullmatch(args.revision)):
+        parser.error(
+            "--revision must be a 40-hex commit sha when --model is a Hub id "
+            f"(got {args.revision!r} for {args.model!r})"
+        )
+    return args
+
+
+if __name__ == "__main__":
+    args = parse_args()
 
     model_name = args.model
+    model_revision = args.revision
+    model_config_path = args.config
     uvicorn.run(app, host=args.host, port=args.port)

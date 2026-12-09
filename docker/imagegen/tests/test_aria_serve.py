@@ -1,11 +1,18 @@
-"""The Aria backend (docker/aria-ui/serve.py) accepts only base64 data: image URLs.
+"""The Aria backend (docker/aria-ui/serve.py) accepts only base64 data: image URLs, runs no
+code from the model repository, and refuses Hub weights that are not pinned to a commit.
+
+serve.py loads the weights into transformers' native Aria model (plan 2026-12-07-the-llama-
+swap-images-aria-venv-pins-a-transformers-with-six-high-advisories-that-no-scanner-sees,
+Phase 3), and aria_inputs.py keeps the image split the Hub processor served with.
 
 serve.py imports torch at module level and the test project installs none, so a stub
 ``torch`` goes into ``sys.modules`` before the import.
 """
 
+import ast
 import base64
 import importlib.util
+import inspect
 import io
 import socket
 import sys
@@ -16,11 +23,13 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-SERVE = Path(__file__).resolve().parents[2] / "aria-ui" / "serve.py"
+ARIA_UI = Path(__file__).resolve().parents[2] / "aria-ui"
+SERVE = ARIA_UI / "serve.py"
+SHA = "3de27f50607b45cb7a2534bcd85adeba96df83a0"
 
 
 @pytest.fixture(scope="module")
-def serve():
+def serve(aria_inputs):
     saved = sys.modules.get("torch")
     sys.modules["torch"] = types.SimpleNamespace(nn=types.SimpleNamespace(Module=object))  # type: ignore[assignment]
     try:
@@ -33,6 +42,23 @@ def serve():
             sys.modules.pop("torch", None)
         else:
             sys.modules["torch"] = saved
+
+
+@pytest.fixture(scope="module")
+def aria_inputs():
+    """aria_inputs.py, importable as ``aria_inputs`` (serve.py imports it by that name)."""
+    spec = importlib.util.spec_from_file_location("aria_inputs", ARIA_UI / "aria_inputs.py")
+    module = importlib.util.module_from_spec(spec)
+    saved = sys.modules.get("aria_inputs")
+    sys.modules["aria_inputs"] = module
+    try:
+        spec.loader.exec_module(module)
+        yield module
+    finally:
+        if saved is None:
+            sys.modules.pop("aria_inputs", None)
+        else:
+            sys.modules["aria_inputs"] = saved
 
 
 def _png_data_url() -> str:
@@ -86,3 +112,73 @@ def test_non_image_data_url_is_refused(serve):
 
 def test_host_defaults_to_loopback():
     assert 'default="127.0.0.1"' in SERVE.read_text(encoding="utf-8")
+
+
+def test_hub_model_needs_a_commit_sha(serve):
+    for bad in ([], ["--revision", "main"], ["--revision", SHA[:39]], ["--revision", SHA.upper()]):
+        with pytest.raises(SystemExit) as exc:
+            serve.parse_args(["--model", "Aria-UI/Aria-UI-base", *bad])
+        assert exc.value.code == 2
+    args = serve.parse_args(["--model", "Aria-UI/Aria-UI-base", "--revision", SHA])
+    assert args.revision == SHA
+
+
+def test_local_model_path_needs_no_revision(serve, tmp_path):
+    args = serve.parse_args(["--model", str(tmp_path)])
+    assert args.revision is None
+
+
+def test_loader_takes_the_pinned_revision(serve):
+    assert "revision" in inspect.signature(serve.load_model_bnb).parameters
+
+
+def test_no_hub_code_execution():
+    """No call in docker/aria-ui/ passes trust_remote_code=True, so no Python from the model
+    repository runs when the backend loads."""
+    found = []
+    for path in sorted(ARIA_UI.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+            if isinstance(node, ast.keyword) and node.arg == "trust_remote_code":
+                if not (isinstance(node.value, ast.Constant) and node.value.value is False):
+                    found.append(f"{path.name}:{node.value.lineno}")
+    assert not found, found
+    assert (ARIA_UI / "aria_inputs.py").exists() and (ARIA_UI / "aria_config.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("size", "grid"),
+    [
+        # Grids the Hub processor (split_image=True) chose for these screenshots: a 4:3 image
+        # takes the 4x3 grid plus the whole image, a 16:9 one 2x1 plus the whole image.
+        ((640, 480), (4, 3)),
+        ((1024, 768), (4, 3)),
+        ((1280, 720), (2, 1)),
+        ((1920, 1080), (2, 1)),
+        ((2560, 1440), (2, 1)),
+        ((1000, 1000), (2, 2)),
+        ((500, 3000), (1, 6)),
+    ],
+)
+def test_split_matches_the_served_processor(aria_inputs, size, grid):
+    image = Image.new("RGB", size, "white")
+    crops = aria_inputs.split_image(image)
+    assert crops[0] is image
+    assert len(crops) == 1 + grid[0] * grid[1]
+    assert all(c.size == (980, 980) for c in crops[1:])
+
+
+def test_one_by_one_grid_is_the_whole_image_alone(aria_inputs, monkeypatch):
+    monkeypatch.setattr(aria_inputs, "SPLIT_RATIOS", [[1, 1]])
+    image = Image.new("RGB", (640, 480))
+    crops = aria_inputs.split_image(image)
+    assert len(crops) == 1 and crops[0].size == (980, 980)
+
+
+def test_each_crop_expands_to_its_queries(aria_inputs):
+    tok = aria_inputs.IMAGE_TOKEN
+    prompt = f"<|im_start|>user <fim_prefix>{tok}<fim_suffix>a{tok}b"
+    text = aria_inputs.expand_image_tokens(prompt, [13, 3])
+    assert text.count(tok) == (13 + 3) * 256
+    assert text.endswith(tok * (3 * 256) + "b")
+    with pytest.raises(ValueError):
+        aria_inputs.expand_image_tokens(prompt, [13])

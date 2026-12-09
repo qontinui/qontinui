@@ -418,8 +418,10 @@ jobs:
           FPB_ADD_TO_PATH: '1'
         run: bash .github/scripts/fetch-pinned-binary.sh
 
-      # TRIVY_FILE_PATTERNS makes Trivy read docker/imagegen/requirements-runtime.txt, the
-      # hash-locked runtime the llama-swap image installs into the image facade's venv. Trivy's
+      # TRIVY_FILE_PATTERNS makes Trivy read every hash-locked requirements-<name>.txt:
+      # docker/imagegen/requirements-runtime.txt (the image facade's venv) and
+      # docker/aria-ui/requirements-aria.txt (the Aria-UI backend venv), both installed by
+      # the llama-swap image with --require-hashes. Trivy's
       # pip analyzer otherwise matches only files named requirements.txt, so the shipped
       # runtime went unscanned. The action has no input for --file-patterns; its README
       # passes such flags as TRIVY_* environment variables. The root .trivyignore applies
@@ -428,7 +430,7 @@ jobs:
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec # master as of 2026-11-13 (default Trivy 0.76.2; unused -- skip-setup-trivy runs the FPB_* pinned binary from the Install Trivy step)
         env:
-          TRIVY_FILE_PATTERNS: 'pip:requirements-runtime\.txt'
+          TRIVY_FILE_PATTERNS: 'pip:requirements-[a-z0-9-]+\.txt'
         with:
           skip-setup-trivy: true
           scan-type: 'fs'

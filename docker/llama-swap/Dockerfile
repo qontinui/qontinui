@@ -14,8 +14,9 @@
 # vs. previous: ~31GB when all models loaded simultaneously.
 #
 # Note: AriaUI and vLLM require different transformers versions.
-# AriaUI's custom model code uses LLAMA_ATTENTION_CLASSES (removed in 4.46+).
-# Solution: AriaUI runs in a separate virtualenv with transformers==4.45.0.
+# AriaUI runs in its own venv, isolated (no system site-packages) on Stage 3's CPython and
+# installed from the hash-locked aria-ui/requirements-aria.txt. It loads the weights into
+# transformers' own Aria model and runs no Hub model code (aria-ui/serve.py).
 # vLLM uses the system Python with its own transformers version.
 #
 # The image facade's interpreter: the CPython patch release Stage 3 installs and the runtime
@@ -142,20 +143,17 @@ RUN pip install --no-cache-dir \
 # pull an incompatible torch and break the VLM stack on rebuild.
 RUN pip install --no-cache-dir vllm==0.19.0
 
-# --- AriaUI virtualenv with pinned transformers ---
-# AriaUI's custom model code (modeling_aria.py) imports LLAMA_ATTENTION_CLASSES
-# which was removed in transformers 4.46+. Must pin to 4.45.x.
-RUN python3 -m venv /opt/venvs/aria-ui --system-site-packages && \
-    /opt/venvs/aria-ui/bin/pip install --no-cache-dir \
-    transformers==4.45.0 \
-    accelerate==0.34.1 \
-    sentencepiece \
-    bitsandbytes \
-    Pillow \
-    fastapi \
-    "uvicorn[standard]" \
-    requests \
-    huggingface_hub
+# --- AriaUI virtualenv: hash-locked, isolated, on Stage 3's CPython ---
+# Same shape as the image facade's venv below: no system site-packages (so nothing inherits
+# vLLM's unpinned Pillow and friends), installed with --require-hashes from
+# aria-ui/requirements-aria.txt, which Trivy and Dependabot read by name.
+ARG IMAGEGEN_PYTHON
+COPY --from=imagegen-python /opt/python /opt/python
+COPY aria-ui/requirements-aria.txt /tmp/aria-requirements.txt
+RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m venv /opt/venvs/aria-ui && \
+    /opt/venvs/aria-ui/bin/pip install --no-cache-dir --require-hashes \
+        -r /tmp/aria-requirements.txt && \
+    rm /tmp/aria-requirements.txt
 
 # --- PaddleOCR virtualenv ---
 # Phase 4 of the UI Bridge Vision Pipeline plan: runner's OcrClient routes
@@ -194,7 +192,7 @@ COPY --from=llama-swap-download /install/llama-swap-version /etc/llama-swap-vers
 # build-context COPYs below. Otherwise editing any serve.py or config.yaml
 # invalidates the downstream weight layers and re-pulls all ~55GB on rebuild.
 # Pre-download AriaUI model weights (50.6 GB on disk)
-RUN /opt/venvs/aria-ui/bin/python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Aria-UI/Aria-UI-base')"
+RUN /opt/venvs/aria-ui/bin/python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Aria-UI/Aria-UI-base', revision='3de27f50607b45cb7a2534bcd85adeba96df83a0')"
 
 # Pre-download UI-TARS 2B weights (~4GB)
 RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-2B-SFT')"
@@ -220,11 +218,10 @@ COPY --from=llama-cpp-build /install/llama-cpp-version /etc/llama-cpp-version
 # the system python3 (docker/imagegen/manifest.yaml `target`). Installed from the hash-locked
 # requirements-runtime.txt, whose library versions and wheel sha256s
 # docker/imagegen/tests/test_facade_config.py checks against docker/imagegen/manifest.yaml.
-# After the weight layers, like llama-server, so a lock or interpreter change never re-pulls
-# them. The image weights are NOT baked in (PD11): docker-compose.yml mounts them at
+# After the weight layers, like llama-server, so a facade lock change never re-pulls them.
+# The interpreter COPY sits above them with the Aria venv, so an IMAGEGEN_PYTHON bump rebuilds them.
+# The image weights are NOT baked in (PD11): docker-compose.yml mounts them at
 # /weights/imagegen.
-ARG IMAGEGEN_PYTHON
-COPY --from=imagegen-python /opt/python /opt/python
 COPY imagegen/requirements-runtime.txt /tmp/imagegen-requirements.txt
 RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m venv /opt/venvs/imagegen && \
     /opt/venvs/imagegen/bin/pip install --no-cache-dir --require-hashes \
@@ -235,7 +232,7 @@ RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m ven
 # Build context is docker/ (parent dir), set in docker-compose.yml. Kept after
 # the weight downloads so a code/config edit rebuilds only these cheap layers,
 # never the 55GB of model weights above.
-COPY aria-ui/serve.py /opt/backends/aria-ui/serve.py
+COPY aria-ui/serve.py aria-ui/aria_inputs.py aria-ui/aria_config.json /opt/backends/aria-ui/
 COPY paddleocr/serve.py /opt/backends/paddleocr/serve.py
 COPY llama-swap/config.yaml /etc/llama-swap/config.yaml
 # The image facade: code, licence manifest, recipes, vendored model code and its config.
