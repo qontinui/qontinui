@@ -47,11 +47,12 @@ On a dedicated host (e.g. the canonical GPU box serving `:8100`), redeploy the
 **already-built** image without rebuilding, and pin config + weights to
 **absolute** paths so the deploy can't silently grab the wrong files.
 
-The tracked compose file publishes `:8100` on `127.0.0.1` only. If other machines
+The tracked compose file publishes `:8100` on `127.0.0.1` by default (an
+`LLAMA_SWAP_BIND` left in the shell or a compose `.env` widens it). If other machines
 call this host's `:8100`, export `LLAMA_SWAP_BIND=<interface address>` before the
 `up` on purpose: that is a port exposure of a server with no authentication of its
-own (a security-surface change), and the image facade still answers `disabled`
-without the loopback override's attestation.
+own (a security-surface change). The image facade answers `disabled` on this recipe
+whatever the bind, since only the loopback override attests a listener.
 
 > **If this host uses the loopback override or the GGUF LLM entries, do not use
 > this recipe** — its single `-f` drops the override (an explicit `-f` also
