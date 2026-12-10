@@ -290,7 +290,8 @@ models:
   # llama-swap's own environment (children inherit it; docker-compose.yml passes it through).
   # So does QONTINUI_IMAGEGEN_LISTENER: the facade serves only when the deployment attests a
   # loopback-only listener (rule R-bind; README "Image generation"), and the tracked compose
-  # file, which publishes 0.0.0.0:8100, deliberately does not attest one.
+  # file, which publishes on ${LLAMA_SWAP_BIND:-127.0.0.1} and can be widened by that
+  # variable, deliberately does not attest one.
   qontinui-imagegen:
     cmd: >
       /opt/venvs/imagegen/bin/python3 -m qontinui_imagegen.serve

@@ -19,8 +19,12 @@ services:
     build:
       context: ..  # docker/ directory, so we can COPY from aria-ui/serve.py
       dockerfile: llama-swap/Dockerfile
+    # Primary API port (AriaUI default, all models routed here). Published on loopback by
+    # default (LLAMA_SWAP_BIND=127.0.0.1). Binding any other interface is a port exposure --
+    # a security-surface change under served policy security-and-autonomy, never a casual
+    # override: llama-swap and the image facade it starts have no authentication of their own.
     ports:
-      - "8100:8100"  # Primary API port (AriaUI default, all models routed here)
+      - "${LLAMA_SWAP_BIND:-127.0.0.1}:8100:8100"
     deploy:
       resources:
         reservations:
@@ -44,8 +48,9 @@ services:
       # container clock is UTC; set this to the host's IANA zone. Empty = bulk is deferred.
       - QONTINUI_IMAGEGEN_TIMEZONE=${QONTINUI_IMAGEGEN_TIMEZONE:-}
       # NOT set here: the image facade's listener attestation (rule R-bind). This file
-      # publishes 8100 on every interface, so it must not claim a loopback-only listener;
-      # the host-local loopback override (README "Local LLM candidates", step 3) sets it.
+      # publishes 8100 on ${LLAMA_SWAP_BIND:-127.0.0.1}, which an environment variable can
+      # widen, so it must not claim a loopback-only listener; the host-local loopback
+      # override (README "Local LLM candidates", step 3), which pins 127.0.0.1, sets it.
     volumes:
       - llama-swap-hf-cache:/root/.cache/huggingface
       # Mount config for hot-reload without rebuild.

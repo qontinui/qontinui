@@ -11,10 +11,13 @@ Dockerfile download and in the llama-swap `cmd` for Aria-UI-base.
 import re
 from pathlib import Path
 
+import yaml
+
 REPO = Path(__file__).resolve().parents[3]
 DOCKER = REPO / "docker"
 DOCKERFILE = REPO / "docker" / "llama-swap" / "Dockerfile"
 CONFIG = REPO / "docker" / "llama-swap" / "config.yaml"
+COMPOSE = REPO / "docker" / "llama-swap" / "docker-compose.yml"
 CI = REPO / ".github" / "workflows" / "ci.yml"
 LOCK = REPO / "docker" / "aria-ui" / "requirements-aria.txt"
 RUNTIME_LOCK = REPO / "docker" / "imagegen" / "requirements-runtime.txt"
@@ -140,3 +143,14 @@ def test_no_unlicensed_aria_entry():
 def test_no_standalone_aria_image():
     assert not (DOCKER / "aria-ui" / "Dockerfile").exists()
     assert not (DOCKER / "aria-ui" / "docker-compose.yml").exists()
+
+
+def test_the_tracked_compose_publishes_8100_on_loopback_by_default():
+    """The tracked compose binds :8100 to 127.0.0.1 unless LLAMA_SWAP_BIND widens it.
+
+    Plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories, Phase 2: a bare
+    "8100:8100" publishes on every host interface, so a `docker compose up` from this file
+    would expose an unauthenticated model server to the LAN.
+    """
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    assert compose["services"]["llama-swap"]["ports"] == ["${LLAMA_SWAP_BIND:-127.0.0.1}:8100:8100"]

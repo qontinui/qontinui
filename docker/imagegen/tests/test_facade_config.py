@@ -125,8 +125,9 @@ def test_compose_passes_the_machine_switch_and_mounts_the_weights(document: dict
 
 
 def test_only_the_loopback_override_attests_the_listener() -> None:
-    """The tracked compose publishes :8100 on every interface, so it must not attest a
-    loopback listener; the README's host-local override, which binds 127.0.0.1, does."""
+    """The tracked compose publishes :8100 on ${LLAMA_SWAP_BIND:-127.0.0.1}, which an
+    environment variable can widen, so it must not attest a loopback listener; the README's
+    host-local override, which pins 127.0.0.1, does."""
     compose = COMPOSE.read_text(encoding="utf-8")
     assert c.LISTENER_ENV not in compose
     readme = (DOCKER / "llama-swap" / "README.md").read_text(encoding="utf-8")

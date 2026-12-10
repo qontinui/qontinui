@@ -29,7 +29,8 @@ docker compose -f llama-swap/docker-compose.yml up --build
 
 (On a host that uses the loopback override or the GGUF LLM entries, use the
 "Local LLM candidates" bring-up below instead — this single `-f` drops the
-override and publishes `0.0.0.0:8100`.)
+override and publishes on `${LLAMA_SWAP_BIND:-127.0.0.1}`, which the variable can
+widen, with no listener attestation.)
 
 AriaUI clients (`aria_ui_client.py`) continue to POST to `http://127.0.0.1:8100/v1/chat/completions` with no changes needed (the default endpoint is already port 8100).
 
@@ -48,8 +49,8 @@ On a dedicated host (e.g. the canonical GPU box serving `:8100`), redeploy the
 
 > **If this host uses the loopback override or the GGUF LLM entries, do not use
 > this recipe** — its single `-f` drops the override (an explicit `-f` also
-> overrides an exported `COMPOSE_FILE`) and republishes `0.0.0.0:8100`, and it
-> never rebuilds. Use the "Local LLM candidates" bring-up below instead.
+> overrides an exported `COMPOSE_FILE`) and republishes on
+> `${LLAMA_SWAP_BIND:-127.0.0.1}`, which the variable can widen, and it never rebuilds. Use the "Local LLM candidates" bring-up below instead.
 
 ```bash
 cd qontinui
@@ -125,7 +126,8 @@ mkdir -p ../models   # the grounding checkpoints and the GGUFs live here
 export LLAMA_SWAP_CONFIG="$PWD/docker/llama-swap/config.yaml"
 export LLAMA_SWAP_MODELS="$(cd ../models && pwd)"
 # Both compose files on every command, including bare `ps` / `exec` calls
-# (step 3 creates the override; a command without it republishes 0.0.0.0:8100).
+# (step 3 creates the override; a command without it republishes on
+# ${LLAMA_SWAP_BIND:-127.0.0.1}, which the variable can widen, with no listener attestation).
 export COMPOSE_PATH_SEPARATOR=:   # Compose defaults to ';' on Windows
 export COMPOSE_FILE="docker/llama-swap/docker-compose.yml:docker/llama-swap/docker-compose.override.yml"
 export COMPOSE_PROJECT_NAME=llama-swap
@@ -178,7 +180,9 @@ LIST
 ```
 
 **3. Bind loopback only (host-local override).** The tracked compose file
-publishes `8100:8100` on every host interface. `ports` lists are *merged*
+publishes `8100` on `${LLAMA_SWAP_BIND:-127.0.0.1}`, which an environment variable can
+widen, so it does not attest a loopback listener; this override pins `127.0.0.1` and is
+the only place that does. `ports` lists are *merged*
 across compose files, so the override replaces the list with the `!override`
 merge tag. Confirm your Compose honours it: the `config` check below must print a
 list with exactly ONE entry, and that entry must carry `"host_ip": "127.0.0.1"`.
@@ -277,7 +281,8 @@ system Python 3.10 that the other backends use.
   serves only when the deployment attests a loopback-only listener —
   `QONTINUI_IMAGEGEN_LISTENER=loopback`, set by the host-local override in step 3 of
   "Local LLM candidates" beside the `127.0.0.1:8100` bind. The tracked compose file
-  publishes `0.0.0.0:8100` and does not attest it, so a deploy without the override
+  publishes on `${LLAMA_SWAP_BIND:-127.0.0.1}`, which the variable can widen, and does not
+  attest it, so a deploy without the override
   answers `disabled` (`listener_not_attested`) rather than open an unauthenticated image
   door to the network. Exposing it beyond the box needs the device-JWT front door
   (security content trigger 2).

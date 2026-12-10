@@ -40,14 +40,6 @@ DOCKER_DIR = Path(__file__).resolve().parents[1] / "docker"
 ALLOWED_HOST = r"(?:\$\{[A-Z][A-Z0-9_]*_BIND:-127\.0\.0\.1\}|127\.0\.0\.1)"
 ALLOWED_PREFIX = re.compile(rf"^{ALLOWED_HOST}:")
 
-# llama-swap's item is owned by plan
-# 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories (its
-# Phase 2). Exactly this one item is exempt, and only while it is written as
-# this bare `host:container` pair; once that plan changes it in any way, the
-# exemption assertion below fails, and whichever of the two changes lands
-# second removes the exemption so the main rule covers it.
-LLAMA_SWAP = (Path("llama-swap/docker-compose.yml"), "llama-swap", "8100:8100")
-
 
 class _ComposeLoader(yaml.SafeLoader):
     """SafeLoader that reads compose's merge tags as their plain values."""
@@ -288,25 +280,9 @@ def test_every_docker_compose_port_binds_loopback_by_default() -> None:
     offenders = [
         f"docker/{path} service {service}: {item!r}"
         for path, service, item in _all_items()
-        if (path, service, item) != LLAMA_SWAP and not _is_loopback(item)
+        if not _is_loopback(item)
     ]
     assert not offenders, (
         "ports: items publishing on every interface (give each a host address, "
         "`${<SERVICE>_BIND:-127.0.0.1}:` or `127.0.0.1:`):\n" + "\n".join(offenders)
     )
-
-
-def test_llama_swap_exemption_is_still_needed() -> None:
-    path, service, value = LLAMA_SWAP
-    items = [i for p, s, i in _all_items() if (p, s) == (path, service)]
-    assert items.count(value) <= 1, (
-        f"docker/{path} service {service} publishes {value!r} more than once; the "
-        f"exemption covers exactly one item (items now: {items})"
-    )
-    if value not in items:
-        pytest.fail(
-            f"docker/{path} service {service} no longer publishes the bare {value!r}: "
-            "remove LLAMA_SWAP's exemption from "
-            "test_every_docker_compose_port_binds_loopback_by_default so the main rule "
-            f"covers it (items now: {items})"
-        )
