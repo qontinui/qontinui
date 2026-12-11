@@ -1,8 +1,8 @@
 """Lazy access to the optional ML dependencies (the [ml] extra).
 
-The default ``pip install qontinui`` is torch-free; torch, torchvision,
-transformers, and friends are only present when installed with
-``pip install qontinui[ml]``. Modules that need them import lazily via this
+The default install is torch-free; torch, torchvision, transformers, and
+friends are only present when installed with ``poetry install --extras ml``
+(``pip install -e ".[ml]"`` from a source checkout). Modules that need them import lazily via this
 helper so package import stays cheap and works without the extra, while
 instantiation fails loudly with an actionable message.
 """
@@ -29,6 +29,7 @@ def require_torch(feature: str) -> ModuleType:
     except ImportError as e:
         raise ImportError(
             f"{feature} requires the ML dependencies (torch et al.), which are "
-            "not installed. Install them with: pip install qontinui[ml]"
+            "not installed. Install them from a source checkout with: "
+            "poetry install --extras ml (PyPI's qontinui[ml] is an older build)"
         ) from e
     return cast(ModuleType, torch)

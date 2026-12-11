@@ -58,9 +58,15 @@ embeddings, OmniParser detection, and OCR naming is an opt-in extra:
 
 ```bash
 poetry install --extras ml          # full ML stack (multi-GB, pulls CUDA torch)
-poetry install --extras omniparser  # OmniParser detection (includes the ML stack + PaddleOCR)
+poetry install --extras omniparser  # OmniParser detection (torch, transformers, ultralytics, easyocr + PaddleOCR)
 poetry install --extras uitars      # UI-TARS local inference (torch + transformers + bitsandbytes)
 ```
+
+Pick one, or combine them in one command (`poetry install --extras "ml uitars"`):
+each `poetry install` removes the extras it does not name. Rerun
+`scripts/enforce_package_owners.py` afterwards. With pip, use
+`pip install -e ".[ml]"`; pip ignores Poetry's CUDA torch source and installs
+the PyPI torch wheel.
 
 Without `ml`, everything imports fine; ML-backed classes raise an
 `ImportError` naming the extra when instantiated.
@@ -281,7 +287,7 @@ Licensed under the GNU Affero General Public License v3.0 or later (AGPL-3.0-or-
 ## Acknowledgments
 
 - [Brobot](https://github.com/jspinak/brobot) - The original Java library
-- [MultiState](https://github.com/jspinak/multistate) - Multi-state state management
+- [MultiState](https://github.com/qontinui/multistate) - Multi-state state management
 - [pynput](https://github.com/moses-palmer/pynput) - Mouse and keyboard input
 - [OpenCV](https://opencv.org/) - Computer vision
 

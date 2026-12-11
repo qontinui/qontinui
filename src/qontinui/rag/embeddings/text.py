@@ -209,7 +209,8 @@ class TextEmbedder:
         """
         if not SENTENCE_TRANSFORMERS_AVAILABLE:
             raise ImportError(
-                "sentence-transformers is not installed. Install it with: pip install qontinui[ml]"
+                "sentence-transformers is not installed. Install it from a source checkout with: "
+                "poetry install --extras ml (PyPI's qontinui[ml] is an older build)"
             )
 
         self.model_name = model_name

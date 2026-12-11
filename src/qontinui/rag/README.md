@@ -29,7 +29,7 @@ RAG Module
 The RAG module requires optional dependencies:
 
 ```bash
-pip install qontinui[ml]
+poetry install --extras ml   # from a source checkout; see the top-level README
 ```
 
 Or install manually:

@@ -34,7 +34,8 @@ class CLIPEmbedder:
         except ImportError as e:
             raise ImportError(
                 "CLIPEmbedder requires transformers, which is not installed. "
-                "Install the full ML stack with: pip install qontinui[ml]"
+                "Install the full ML stack from a source checkout with: "
+                "poetry install --extras ml (PyPI's qontinui[ml] is an older build)"
             ) from e
 
         self._model_name = model_name
@@ -190,7 +191,8 @@ class DINOv2Embedder:
         except ImportError as e:
             raise ImportError(
                 "DINOv2Embedder requires torchvision, which is not installed. "
-                "Install the full ML stack with: pip install qontinui[ml]"
+                "Install the full ML stack from a source checkout with: "
+                "poetry install --extras ml (PyPI's qontinui[ml] is an older build)"
             ) from e
 
         self._model_name = model_name
