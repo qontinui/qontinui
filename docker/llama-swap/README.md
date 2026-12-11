@@ -440,10 +440,12 @@ lists no model, since there is nothing to judge against. `compare` also exits 5 
 file is unreadable, unparseable, or not a run document, or when a listed entry has no record (or a
 record is not shaped as a run record: each entry record must carry `first_load_s`, `reload_s` and
 `reload`, null included, and each result `http_status`, `answer`, `error` and `elapsed_s`, with
-`answer` and `error` text or null; a recorded grounding kind's `image_size` must be two numbers,
-its `coord_scale` a positive number or null, its `image_size` present whenever `coord_scale` is a
-number, and each `box` four numbers; and every result or reload
-must name a probe id that run's own `probes` define), or when
+`answer` and `error` text or null; every recorded kind must carry `cases`, an OCR kind must carry
+`expected` (a list of strings) and a grounding kind `coord_scale` (a positive number or null), its
+`image_size` must be two numbers and is required whenever `coord_scale` is a number, and each `box`
+four numbers; every result or reload must name a probe id, and a case of that probe, that run's own
+`probes` define), when a run records no `images` map, or one that does not map each image name
+to a sha256 string (the two have different messages), or when
 judging meets any other malformed field (the run file is named, never a traceback; that last
 catch-all cannot tell a malformed run from a validator bug, so its message names the exception and
 says that if both run files look well-formed, it is a validator defect), and when OLD and NEW define one probe id differently: pass `--allow-probe-mismatch` to judge each side under its own definition. With that
@@ -454,8 +456,9 @@ probe kind with no `cases`. They also exit 2, before any request (`smoke` loads 
 before it contacts the instance), when the probes file cannot be read or parsed, has no
 `images_dir`, has `kinds` or `entries` that is missing or not an object, has a kind or case
 missing a field its request is built from, has a `template` or `user_template` with a
-placeholder the request does not supply (each is filled once per case at load), or names an image (`image`, `pre`, `post`) that is not
-a file in `images_dir`. An OCR case passes only when OLD found every expected string and NEW
+placeholder the request does not supply (each is filled once per case at load), or names an image
+(`image`, `pre`, `post`) that is not a file in `images_dir`; a name that resolves outside
+`images_dir` (`../x.png`, an absolute path) is refused, naming the case and field, and never read. An OCR case passes only when OLD found every expected string and NEW
 still holds every one. When OLD found fewer, the case is UNTESTED and the detail names the strings
 OLD did not find, so a partial baseline never passes on one string. A run file that repeats a
 (probe, case) record within an entry is malformed and `compare` exits 5.

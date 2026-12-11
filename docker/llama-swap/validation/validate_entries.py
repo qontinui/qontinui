@@ -17,14 +17,17 @@ instance-wide (see `_cmd_smoke`).
 Malformed input never produces a traceback. A probes file that cannot be read or parsed, lacks
 `images_dir`, has `kinds` or `entries` that is missing or not an object, has a kind or case missing
 a field its request is built from, has a template with a placeholder the request does not supply
-(each template is filled once per case at load), or names an image that does not exist is exit 2,
-before any request (`smoke` loads it before contacting the instance). A run file whose records lack
-a field run always writes is exit 5, and so is a result whose answer is not text, a result naming a
-probe id the run's own probes do not define, a recorded grounding kind whose image_size is not two
-numbers (or is absent beside a numeric coord_scale) or whose coord_scale is not positive, or any
-other malformed field `compare` meets while judging; that catch-all cannot tell a malformed run from
-a validator bug, so its message names the exception and says that if both run files look
-well-formed, it is a validator defect.
+(each template is filled once per case at load), or names an image that does not exist or resolves
+outside images_dir (`../x.png`, an absolute path; never read) is exit 2, before any request (`smoke`
+loads it before contacting the instance). A run file whose records lack a field run always writes is
+exit 5, and so is a run with no images map or a malformed one (separate messages), a result whose
+answer is not text, a result naming a probe id or case the run's own probes do not define, a
+recorded kind with no cases, an ocr_runner kind with no expected list, a ground_click kind with no
+coord_scale key (null is allowed), a recorded grounding kind whose image_size is not two numbers (or
+is absent beside a numeric coord_scale) or whose coord_scale is not positive, or any other malformed
+field `compare` meets while judging; that catch-all cannot tell a malformed run from a validator
+bug, so its message names the exception and says that if both run files look well-formed, it is a
+validator defect.
 
 Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
 an image change (A/B on 127.0.0.1:8101)".
@@ -316,8 +319,17 @@ def _load_probes(path: Path) -> tuple[dict[str, Any], dict[str, bytes], dict[str
             for field in _IMAGE_FIELDS:
                 if field not in case or case[field] in image_bytes:
                     continue
+                # Contained: a `../` name or an absolute path would read, hash and send a file
+                # outside images_dir.
+                target = (images_dir / case[field]).resolve()
+                if not target.is_relative_to(images_dir):
+                    raise _bad_probes(
+                        path,
+                        f"case {kind_id}/{case_id} {field} {case[field]} resolves outside "
+                        f"images_dir {images_dir}",
+                    )
                 try:
-                    data = (images_dir / case[field]).read_bytes()
+                    data = target.read_bytes()
                 except OSError as exc:
                     raise _bad_probes(
                         path,
@@ -1042,14 +1054,19 @@ def _read_run(path: Path) -> dict[str, Any]:
         and all(key in doc for key in ("listed", "entries"))
     ):
         raise Refusal(EXIT_UNKNOWN, f"{path} is not a run document (probes, listed, entries)")
-    images = doc.get("images")
+    if "images" not in doc:
+        raise Refusal(
+            EXIT_UNKNOWN,
+            f"{path} records no images map (image name -> sha256), so the images it was run on "
+            "are unknown",
+        )
+    images = doc["images"]
     if not isinstance(images, dict) or not all(
         isinstance(name, str) and isinstance(digest, str) for name, digest in images.items()
     ):
         raise Refusal(
             EXIT_UNKNOWN,
-            f"{path} records no images map (image name -> sha256), so the images it was run on "
-            "are unknown",
+            f"{path}: images map is malformed; it must map each image name to a sha256 string",
         )
     _check_run_records(doc, path)
     return doc
@@ -1074,21 +1091,28 @@ def _is_numbers(value: Any, count: int) -> bool:
 def _recorded_kind_fault(kind_id: str, kind: Any) -> str | None:
     """What is wrong with one probe kind a run recorded, among the fields judging reads, or None.
 
-    Judging reads `kind`; an OCR kind's `expected` strings; a grounding kind's `coord_scale`
-    (a positive number, since judging divides by it, or null), `image_size` (width, height;
-    required when coord_scale is a number) and, when coord_scale is a number, each case's `box`
-    (x0, y0, x1, y1). A field judging does not read is not checked here.
+    Judging indexes `kind`; an OCR kind's `expected` strings (required, a list); a grounding kind's
+    `coord_scale` (required; a positive number, since judging divides by it, or null), `image_size`
+    (width, height; required when coord_scale is a number) and, when coord_scale is a number, each
+    case's `box` (x0, y0, x1, y1). Each key judging indexes must be present, so a missing one is
+    named here rather than reaching the catch-all. A field judging does not read is not checked.
     """
     if not isinstance(kind, dict) or not isinstance(kind.get("kind"), str):
         return f"probe kind {kind_id} has no kind name"
-    expected = kind.get("expected")
-    if expected is not None and not (
-        isinstance(expected, list) and all(isinstance(text, str) for text in expected)
+    if not isinstance(kind.get("cases"), dict):
+        return f"probe kind {kind_id} cases is missing or not an object"
+    if kind["kind"] == "ocr_runner" and "expected" not in kind:
+        return f"probe kind {kind_id} expected is missing; an ocr_runner kind requires it"
+    if "expected" in kind and not (
+        isinstance(kind["expected"], list)
+        and all(isinstance(text, str) for text in kind["expected"])
     ):
         return f"probe kind {kind_id} expected is not a list of strings"
     if kind["kind"] != "ground_click":
         return None
-    scale = kind.get("coord_scale")
+    if "coord_scale" not in kind:
+        return f"probe kind {kind_id} coord_scale is missing; a ground_click kind requires it"
+    scale = kind["coord_scale"]
     if scale is not None and not (_is_number(scale) and scale > 0):
         return f"probe kind {kind_id} coord_scale is not a positive number or null"
     if scale is not None and "image_size" not in kind:
@@ -1097,9 +1121,9 @@ def _recorded_kind_fault(kind_id: str, kind: Any) -> str | None:
     if "image_size" in kind and not _is_numbers(kind["image_size"], 2):
         return f"probe kind {kind_id} image_size is not two numbers (width, height)"
     if scale is not None:
-        cases = kind.get("cases")
-        if not isinstance(cases, dict) or not all(
-            isinstance(case, dict) and _is_numbers(case.get("box"), 4) for case in cases.values()
+        if not all(
+            isinstance(case, dict) and _is_numbers(case.get("box"), 4)
+            for case in kind["cases"].values()
         ):
             return f"probe kind {kind_id} has a case whose box is not four numbers"
     return None
@@ -1133,6 +1157,20 @@ def _check_run_records(doc: dict[str, Any], path: Path) -> None:
             raise Refusal(
                 EXIT_UNKNOWN,
                 f"{path}: entry {entry_id!r} has results for probe id(s) {', '.join(undefined)} "
+                "that this run's probes do not define",
+            )
+        # Judging indexes a probe kind's cases by the result's case id (a grounding box, say).
+        unknown_cases = sorted(
+            {
+                f"{rec['probe']}/{rec['case']}"
+                for rec in recorded
+                if rec["case"] not in doc["probes"]["kinds"][rec["probe"]]["cases"]
+            }
+        )
+        if unknown_cases:
+            raise Refusal(
+                EXIT_UNKNOWN,
+                f"{path}: entry {entry_id!r} has results for case(s) {', '.join(unknown_cases)} "
                 "that this run's probes do not define",
             )
     # One record per (probe, case) in every entry: a repeated key would collapse last-one-wins and

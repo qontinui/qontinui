@@ -3700,3 +3700,146 @@ def test_r3a4_an_empty_rpc_element_is_named_as_empty(rpc: str) -> None:
         RENDER._check_entries({"m": {"cmd": f"srv --host 127.0.0.1 {rpc} --port 1"}}, set())
     assert info.value.code == 5
     assert "<empty>" in info.value.message
+
+
+# Round 4 A1: an image name that resolves outside images_dir is refused at load (exit 2).
+
+
+def _probes_escaping_images_dir(tmp_path: Path, how: str) -> Path:
+    (tmp_path / "imgs").mkdir()
+    secret = tmp_path / "secret.png"
+    secret.write_bytes(b"\x89PNG outside images_dir")
+    name = "../secret.png" if how == "dotdot" else str(secret.resolve())
+    return _write_probes(
+        tmp_path,
+        {
+            "images_dir": "imgs",
+            "kinds": {"ocr": {**OCR_KIND_MISSING_IMAGE, "cases": {"c": {"image": name}}}},
+            "entries": {"a": ["ocr"]},
+        },
+    )
+
+
+@pytest.mark.parametrize("how", ["dotdot", "absolute"])
+def test_r4a1_run_refuses_an_image_outside_images_dir_before_any_request(
+    how: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    probes = _probes_escaping_images_dir(tmp_path, how)
+    code, hits, out = _main_run(tmp_path, probes, [], _side_routes(["a"]))
+    assert code == 2
+    assert hits == []
+    assert not out.exists()
+    err = capsys.readouterr().err
+    assert "ocr/c" in err and "image" in err and "outside" in err
+
+
+@pytest.mark.parametrize("how", ["dotdot", "absolute"])
+def test_r4a1_smoke_refuses_an_image_outside_images_dir_before_any_request(
+    how: str, tmp_path: Path
+) -> None:
+    probes = _probes_escaping_images_dir(tmp_path, how)
+    code, hits = _main_smoke(probes, "a", _side_routes(["a"]))
+    assert code == 2
+    assert hits == []
+
+
+# Round 4 A2: every recorded-kind key judging indexes must be present, or a named exit 5.
+
+
+def _grounding_pair(mutate: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    probes = json.loads(json.dumps(PROBES))
+    hit = _record("<point>770 935</point>", "just_once", probe="ground_click_vga")
+    entry = _probed(["ground_click_vga"], [hit])
+    mutate(probes, entry)
+    old = _run_doc({"qontinui-grounding-v1": entry})
+    new = _run_doc({"qontinui-grounding-v1": json.loads(json.dumps(entry))})
+    old["probes"] = new["probes"] = probes
+    return old, new
+
+
+def _ocr_pair_with(mutate: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    probes = json.loads(json.dumps(PROBES))
+    entry = _ocr_pair_entry()
+    mutate(probes, entry)
+    old, new = (
+        _run_doc({"paddleocr": entry}),
+        _run_doc({"paddleocr": json.loads(json.dumps(entry))}),
+    )
+    old["probes"] = new["probes"] = probes
+    return old, new
+
+
+def _drop_kind_key(probe: str, key: str) -> Any:
+    def mutate(probes: dict[str, Any], _entry: dict[str, Any]) -> None:
+        del probes["kinds"][probe][key]
+
+    return mutate
+
+
+def _null_kind_key(probe: str, key: str) -> Any:
+    def mutate(probes: dict[str, Any], _entry: dict[str, Any]) -> None:
+        probes["kinds"][probe][key] = None
+
+    return mutate
+
+
+def _unknown_case(probes: dict[str, Any], entry: dict[str, Any]) -> None:
+    entry["results"][0]["case"] = "no_such_case"
+
+
+R4A2_CASES = {
+    "ground-click-no-coord-scale": (
+        lambda: _grounding_pair(_drop_kind_key("ground_click_vga", "coord_scale")),
+        "coord_scale is missing",
+    ),
+    "ocr-no-expected": (
+        lambda: _ocr_pair_with(_drop_kind_key("ocr_runner", "expected")),
+        "expected is missing",
+    ),
+    "ocr-null-expected": (
+        lambda: _ocr_pair_with(_null_kind_key("ocr_runner", "expected")),
+        "expected is not a list of strings",
+    ),
+    "ground-click-unknown-case": (
+        lambda: _grounding_pair(_unknown_case),
+        "no_such_case",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(R4A2_CASES), ids=list(R4A2_CASES))
+def test_r4a2_compare_names_a_missing_judging_key_with_exit_5(name: str, tmp_path: Path) -> None:
+    build, expected_message = R4A2_CASES[name]
+    old, new = build()
+    result = _compare_subprocess(*_write_pair(tmp_path, old, new))
+    assert result.returncode == 5
+    assert "Traceback" not in result.stdout + result.stderr
+    assert expected_message in result.stderr
+    assert "validator defect" not in result.stderr
+
+
+# Round 4 A3: an absent images map and a malformed one are refused with different messages.
+
+
+@pytest.mark.parametrize(
+    ("images", "message"),
+    [
+        (None, "records no images map"),
+        ({"notepad_file_menu.png": 5}, "images map is malformed"),
+        (["notepad_file_menu.png"], "images map is malformed"),
+    ],
+    ids=["absent", "digest-not-a-string", "not-a-mapping"],
+)
+def test_r4a3_compare_tells_an_absent_images_map_from_a_malformed_one(
+    images: Any, message: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old, new = _passing_pair()
+    if images is None:
+        del old["images"]
+    else:
+        old["images"] = images
+    assert VALIDATE.main(["compare", *_write_pair(tmp_path, old, new)]) == 5
+    err = capsys.readouterr().err
+    assert message in err
+    other = "images map is malformed" if images is None else "records no images map"
+    assert other not in err
