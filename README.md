@@ -1,6 +1,5 @@
 # Qontinui
 
-[![PyPI version](https://badge.fury.io/py/qontinui.svg)](https://badge.fury.io/py/qontinui)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
@@ -29,10 +28,28 @@ Qontinui is a Python port of [Brobot](https://github.com/jspinak/brobot), a Java
 
 ## Installation
 
-### From PyPI (Recommended)
+This repository has no release on PyPI yet. The `qontinui` distribution on
+PyPI (0.1.1, uploaded 2025-11-09) is an older MIT-licensed build: it requires
+torch and torchvision unconditionally and has none of the `ml`, `omniparser`
+or `uitars` extras described below. Install from source until a release from
+this repository is published.
+
+### From source
+
+qontinui path-depends on two sibling repositories (see `pyproject.toml`), so
+clone all three side by side:
 
 ```bash
-pip install qontinui
+git clone https://github.com/qontinui/qontinui.git
+git clone https://github.com/qontinui/multistate.git
+git clone https://github.com/qontinui/qontinui-schemas.git
+
+cd qontinui
+poetry install
+poetry run python scripts/enforce_package_owners.py
+
+# Or with pip (the two sibling checkouts must be present)
+pip install -e .
 ```
 
 The default install is **torch-free**. The heavy ML stack (torch, torchvision,
@@ -40,28 +57,13 @@ transformers, ultralytics, easyocr, sentence-transformers, …) powering CLIP/RA
 embeddings, OmniParser detection, and OCR naming is an opt-in extra:
 
 ```bash
-pip install "qontinui[ml]"          # full ML stack (multi-GB, pulls CUDA torch)
-pip install "qontinui[omniparser]"  # OmniParser detection (includes the ML stack + PaddleOCR)
-pip install "qontinui[uitars]"      # UI-TARS local inference (torch + transformers + bitsandbytes)
+poetry install --extras ml          # full ML stack (multi-GB, pulls CUDA torch)
+poetry install --extras omniparser  # OmniParser detection (includes the ML stack + PaddleOCR)
+poetry install --extras uitars      # UI-TARS local inference (torch + transformers + bitsandbytes)
 ```
 
-Without `[ml]`, everything imports fine; ML-backed classes raise an
+Without `ml`, everything imports fine; ML-backed classes raise an
 `ImportError` naming the extra when instantiated.
-
-### From Source (Development)
-
-```bash
-# Clone the repository
-git clone https://github.com/jspinak/qontinui.git
-cd qontinui
-
-# Install with Poetry
-poetry install
-poetry run python scripts/enforce_package_owners.py
-
-# Or with pip
-pip install -e .
-```
 
 Run `scripts/enforce_package_owners.py` after every `poetry install`. Several
 dependencies install the same `cv2/` package, and Poetry's parallel install can
@@ -76,7 +78,7 @@ won.
 ### Dependencies
 
 Qontinui requires:
-- **[MultiState](https://github.com/jspinak/multistate)** - Multi-state state management
+- **[MultiState](https://github.com/qontinui/multistate)** - Multi-state state management
 - **OpenCV** - Image template matching
 - **pynput** - Input control
 
