@@ -3534,3 +3534,52 @@ def test_a3_run_sends_the_image_bytes_it_hashed_even_if_the_file_changes(
     assert base64.b64encode(replaced).decode("ascii") not in sent[0]
     recorded = json.loads(out.read_text(encoding="utf-8"))["images"]
     assert recorded == {"one.png": hashlib.sha256(original).hexdigest()}
+
+
+# A4: a template placeholder _request does not supply is refused at load (exit 2), not mid-run.
+
+
+def _probes_with_template(tmp_path: Path, which: str) -> Path:
+    (tmp_path / "one.png").write_bytes(b"\x89PNG template")
+    if which == "ground_click":
+        kind = {
+            "kind": "ground_click",
+            "template": "Locate {description} near {landmark}",
+            "max_tokens": 16,
+            "coord_scale": None,
+            "image_size": [10, 10],
+            "cases": {"c": {"image": "one.png", "target": "x"}},
+        }
+    else:
+        kind = {
+            "kind": "wsm_pair",
+            "model": "m",
+            "system": "s",
+            "user_template": "{goal_section}{intent} then {mystery}",
+            "goal_section": "",
+            "max_tokens": 16,
+            "temperature": 0.0,
+            "cases": {"c": {"intent": "i", "pre": "one.png", "post": "one.png"}},
+        }
+    return _write_probes(tmp_path, {"images_dir": ".", "kinds": {"k": kind}, "entries": {"a": ["k"]}})
+
+
+@pytest.mark.parametrize("which", ["ground_click", "wsm_pair"])
+def test_a4_run_refuses_an_unknown_template_placeholder_with_exit_2_before_any_request(
+    which: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, hits, out = _main_run(tmp_path, _probes_with_template(tmp_path, which), [], _side_routes(["a"]))
+    assert code == 2
+    assert hits == []
+    assert not out.exists()
+    err = capsys.readouterr().err
+    assert "k" in err and ("landmark" in err or "mystery" in err)
+
+
+@pytest.mark.parametrize("which", ["ground_click", "wsm_pair"])
+def test_a4_smoke_refuses_an_unknown_template_placeholder_with_exit_2_before_any_request(
+    which: str, tmp_path: Path
+) -> None:
+    code, hits = _main_smoke(_probes_with_template(tmp_path, which), "a", _side_routes(["a"]))
+    assert code == 2
+    assert hits == []

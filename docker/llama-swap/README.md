@@ -450,7 +450,8 @@ flag a differing probe is never compared across the two definitions, so its entr
 probe kind with no `cases`. They also exit 2, before any request (`smoke` loads the probes file
 before it contacts the instance), when the probes file cannot be read or parsed, has no
 `images_dir`, has `kinds` or `entries` that is missing or not an object, has a kind or case
-missing a field its request is built from, or names an image (`image`, `pre`, `post`) that is not
+missing a field its request is built from, has a `template` or `user_template` with a
+placeholder the request does not supply (each is filled once per case at load), or names an image (`image`, `pre`, `post`) that is not
 a file in `images_dir`. An OCR case passes only when OLD found every expected string and NEW
 still holds every one. When OLD found fewer, the case is UNTESTED and the detail names the strings
 OLD did not find, so a partial baseline never passes on one string. A run file that repeats a

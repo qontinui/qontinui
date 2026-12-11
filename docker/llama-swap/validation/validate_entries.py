@@ -16,11 +16,12 @@ instance-wide (see `_cmd_smoke`).
 
 Malformed input never produces a traceback. A probes file that cannot be read or parsed, lacks
 `images_dir`, has `kinds` or `entries` that is missing or not an object, has a kind or case missing
-a field its request is built from, or names an image that does not exist is exit 2, before any
-request (`smoke` loads it before contacting the instance). A run file whose records lack a field run
-always writes is exit 5, and so is a result whose answer is not text, a result naming a probe id the
-run's own probes do not define, a recorded grounding kind whose image_size is not two numbers, or
-any other malformed field `compare` meets while judging.
+a field its request is built from, has a template with a placeholder the request does not supply
+(each template is filled once per case at load), or names an image that does not exist is exit 2,
+before any request (`smoke` loads it before contacting the instance). A run file whose records lack
+a field run always writes is exit 5, and so is a result whose answer is not text, a result naming a
+probe id the run's own probes do not define, a recorded grounding kind whose image_size is not two
+numbers, or any other malformed field `compare` meets while judging.
 
 Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
 an image change (A/B on 127.0.0.1:8101)".
@@ -219,6 +220,21 @@ _KIND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 _IMAGE_FIELDS = ("image", "pre", "post")
 
 
+def _template_text(kind: dict[str, Any], case: dict[str, Any]) -> str | None:
+    """A templated kind's prompt text for one case, formatted with exactly the keys it supplies.
+
+    None for a kind with no template. _request sends this text, and _load_probes formats it once
+    per case before any request, so a placeholder no key supplies is refused at load.
+    """
+    if kind["kind"] == "ground_click":
+        return kind["template"].format(description=case["target"], target=case["target"])
+    if kind["kind"] == "wsm_pair":
+        return kind["user_template"].format(
+            goal_section=kind["goal_section"], intent=case["intent"]
+        )
+    return None
+
+
 def _bad_probes(path: Path, reason: str) -> Refusal:
     return Refusal(EXIT_REFUSED, f"probes file {path}: {reason}")
 
@@ -246,6 +262,14 @@ def _check_kind(path: Path, kind_id: str, kind: Any) -> None:
         for field in _IMAGE_FIELDS:
             if field in case and not isinstance(case[field], str):
                 raise _bad_probes(path, f"case {kind_id}/{case_id} {field} is not a file name")
+        try:
+            _template_text(kind, case)
+        except (KeyError, IndexError, ValueError, AttributeError) as exc:
+            raise _bad_probes(
+                path,
+                f"probe kind {kind_id} template cannot be filled for case {case_id}: "
+                f"{type(exc).__name__}: {exc} (a placeholder the request does not supply)",
+            ) from exc
 
 
 def _load_probes(path: Path) -> tuple[dict[str, Any], dict[str, bytes], dict[str, str]]:
@@ -342,13 +366,11 @@ def _request(
             body["response_format"] = kind["response_format"]
         return CHAT_PATH, body
     if name == "ground_click":
-        text = kind["template"].format(description=case["target"], target=case["target"])
+        text = _template_text(kind, case)
         parts = [_image_part(image_bytes, case["image"]), {"type": "text", "text": text}]
         return CHAT_PATH, _chat(entry, None, parts, kind["max_tokens"], 0.0)
     if name == "wsm_pair":
-        text = kind["user_template"].format(
-            goal_section=kind["goal_section"], intent=case["intent"]
-        )
+        text = _template_text(kind, case)
         parts = [
             {"type": "text", "text": text},
             _image_part(image_bytes, case["pre"]),
