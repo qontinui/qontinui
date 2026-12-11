@@ -6,6 +6,7 @@ live HTTP peer starts a stub on 127.0.0.1 with an ephemeral port.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.client
 import importlib.util
@@ -2271,7 +2272,7 @@ def test_t7_run_entry_refuses_an_unknown_probe_id_with_exit_2() -> None:
             "paddleocr",
             ["no_such_probe"],
             PROBES["kinds"],
-            Path("."),
+            {},
             1.0,
             False,
         )
@@ -2820,7 +2821,7 @@ def test_v5_an_entry_id_with_query_or_fragment_characters_is_percent_encoded() -
     kind = PROBES["kinds"]["gguf_upstream"]
     case_id, case = next(iter(kind["cases"].items()))
     assert case_id
-    path, _body = VALIDATE._request("a?b#c", kind, case, PROBES_PATH.parent)
+    path, _body = VALIDATE._request("a?b#c", kind, case, {})
     assert path == "/upstream/a%3Fb%23c/completion"
 
 
@@ -3492,3 +3493,44 @@ def test_a2_compare_refuses_a_result_whose_probe_its_run_does_not_define_with_ex
     assert VALIDATE.main(["compare", *_write_pair(tmp_path, old, new)]) == 5
     err = capsys.readouterr().err
     assert "new.json" in err and "ghost_probe" in err
+
+
+# A3: the image bytes run sends are the bytes it hashed at load, never a later re-read.
+
+
+def test_a3_run_sends_the_image_bytes_it_hashed_even_if_the_file_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original, replaced = b"\x89PNG the bytes at load", b"\x89PNG swapped after load"
+    image = tmp_path / "one.png"
+    image.write_bytes(original)
+    probes = _write_probes(
+        tmp_path,
+        {
+            "images_dir": ".",
+            "kinds": {"ocr": {**OCR_KIND_MISSING_IMAGE, "cases": {"c": {"image": "one.png"}}}},
+            "entries": {"a": ["ocr"]},
+        },
+    )
+    real_load, real_http = VALIDATE._load_probes, VALIDATE._http
+    sent: list[str] = []
+
+    def load_then_swap(path: Path) -> Any:
+        loaded = real_load(path)
+        image.write_bytes(replaced)
+        return loaded
+
+    def recording_http(method: str, url: str, body: Any, timeout: float) -> Any:
+        if body is not None:
+            sent.append(json.dumps(body))
+        return real_http(method, url, body, timeout)
+
+    monkeypatch.setattr(VALIDATE, "_load_probes", load_then_swap)
+    monkeypatch.setattr(VALIDATE, "_http", recording_http)
+    code, _hits, out = _main_run(tmp_path, probes, [], _side_routes(["a"]))
+    assert code == 0
+    assert len(sent) == 1
+    assert base64.b64encode(original).decode("ascii") in sent[0]
+    assert base64.b64encode(replaced).decode("ascii") not in sent[0]
+    recorded = json.loads(out.read_text(encoding="utf-8"))["images"]
+    assert recorded == {"one.png": hashlib.sha256(original).hexdigest()}

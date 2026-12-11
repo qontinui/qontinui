@@ -248,13 +248,15 @@ def _check_kind(path: Path, kind_id: str, kind: Any) -> None:
                 raise _bad_probes(path, f"case {kind_id}/{case_id} {field} is not a file name")
 
 
-def _load_probes(path: Path) -> tuple[dict[str, Any], Path, dict[str, str]]:
-    """The probes document, its images directory and the sha256 of every image a case names.
+def _load_probes(path: Path) -> tuple[dict[str, Any], dict[str, bytes], dict[str, str]]:
+    """The probes document, the bytes of every image a case names, and the sha256 of those bytes.
 
     Checked before any instance is contacted. An unreadable or unparseable file, a schema the
     requests cannot be built from, or an image a case names that does not exist is a refused
     argument (exit 2), never a traceback mid-run. The digests cover exactly the files the cases
-    name (`image`, `pre`, `post`), not the images directory, which holds unrelated files.
+    name (`image`, `pre`, `post`), not the images directory, which holds unrelated files. Each
+    image is read once, here: the requests send these same bytes, so the recorded digest is the
+    digest of what was sent, whatever happens to the file afterwards.
     """
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -281,11 +283,11 @@ def _load_probes(path: Path) -> tuple[dict[str, Any], Path, dict[str, str]]:
         for probe_id in probe_ids:
             _kind_of(kinds, probe_id)
     images_dir = (path.parent / doc["images_dir"]).resolve()
-    images: dict[str, str] = {}
+    image_bytes: dict[str, bytes] = {}
     for kind_id, kind in kinds.items():
         for case_id, case in kind["cases"].items():
             for field in _IMAGE_FIELDS:
-                if field not in case or case[field] in images:
+                if field not in case or case[field] in image_bytes:
                     continue
                 try:
                     data = (images_dir / case[field]).read_bytes()
@@ -295,12 +297,14 @@ def _load_probes(path: Path) -> tuple[dict[str, Any], Path, dict[str, str]]:
                         f"case {kind_id}/{case_id} {field} {case[field]} is not a readable file "
                         f"in {images_dir}: {exc}",
                     ) from exc
-                images[case[field]] = hashlib.sha256(data).hexdigest()
-    return doc, images_dir, dict(sorted(images.items()))
+                image_bytes[case[field]] = data
+    digests = {name: hashlib.sha256(data).hexdigest() for name, data in sorted(image_bytes.items())}
+    return doc, image_bytes, digests
 
 
-def _image_part(images_dir: Path, name: str) -> dict[str, Any]:
-    encoded = base64.b64encode((images_dir / name).read_bytes()).decode("ascii")
+def _image_part(image_bytes: dict[str, bytes], name: str) -> dict[str, Any]:
+    """The image as loaded and hashed by _load_probes; the file is never read again."""
+    encoded = base64.b64encode(image_bytes[name]).decode("ascii")
     return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}}
 
 
@@ -324,14 +328,14 @@ def _chat(
 
 
 def _request(
-    entry: str, kind: dict[str, Any], case: dict[str, Any], images_dir: Path
+    entry: str, kind: dict[str, Any], case: dict[str, Any], image_bytes: dict[str, bytes]
 ) -> tuple[str, dict[str, Any]]:
     """Return (path, body) for one case of one probe kind."""
     name = kind["kind"]
     if name in ("ocr_runner", "describe_runner"):
         parts = [
             {"type": "text", "text": kind["user_text"]},
-            _image_part(images_dir, case["image"]),
+            _image_part(image_bytes, case["image"]),
         ]
         body = _chat(entry, kind["system"], parts, kind["max_tokens"], 0.0)
         if "response_format" in kind:
@@ -339,7 +343,7 @@ def _request(
         return CHAT_PATH, body
     if name == "ground_click":
         text = kind["template"].format(description=case["target"], target=case["target"])
-        parts = [_image_part(images_dir, case["image"]), {"type": "text", "text": text}]
+        parts = [_image_part(image_bytes, case["image"]), {"type": "text", "text": text}]
         return CHAT_PATH, _chat(entry, None, parts, kind["max_tokens"], 0.0)
     if name == "wsm_pair":
         text = kind["user_template"].format(
@@ -347,8 +351,8 @@ def _request(
         )
         parts = [
             {"type": "text", "text": text},
-            _image_part(images_dir, case["pre"]),
-            _image_part(images_dir, case["post"]),
+            _image_part(image_bytes, case["pre"]),
+            _image_part(image_bytes, case["post"]),
         ]
         body = _chat(kind["model"], kind["system"], parts, kind["max_tokens"], kind["temperature"])
         return CHAT_PATH, body
@@ -384,10 +388,10 @@ def _probe(
     kind: dict[str, Any],
     case_id: str,
     case: dict[str, Any],
-    images_dir: Path,
+    image_bytes: dict[str, bytes],
     timeout: float,
 ) -> dict[str, Any]:
-    path, body = _request(entry, kind, case, images_dir)
+    path, body = _request(entry, kind, case, image_bytes)
     status, text, error, elapsed = _http("POST", f"{base}{path}", body, timeout)
     if error is not None and status is None:
         # No HTTP answer at all: the instance was not reached, so the run cannot be judged. This
@@ -418,7 +422,7 @@ def _run_entry(
     entry: str,
     probe_ids: list[str],
     kinds: dict[str, Any],
-    images_dir: Path,
+    image_bytes: dict[str, bytes],
     load_timeout: float,
     reload_here: bool,
 ) -> dict[str, Any]:
@@ -427,7 +431,7 @@ def _run_entry(
         kind = _kind_of(kinds, probe_id)
         for case_id, case in kind["cases"].items():
             timeout = load_timeout if not results else REQUEST_TIMEOUT_S
-            results.append(_probe(base, entry, probe_id, kind, case_id, case, images_dir, timeout))
+            results.append(_probe(base, entry, probe_id, kind, case_id, case, image_bytes, timeout))
     _unload_and_confirm(base)
     reload_s = None
     reload_record = None
@@ -437,7 +441,7 @@ def _run_entry(
         case_id, case = _first_case(first_kind)
         # The reload's answer is kept, not only its time: compare judges whether it answered.
         reload_record = _probe(
-            base, entry, first, first_kind, case_id, case, images_dir, load_timeout
+            base, entry, first, first_kind, case_id, case, image_bytes, load_timeout
         )
         reload_s = reload_record["elapsed_s"]
         _unload_and_confirm(base)
@@ -491,7 +495,7 @@ def _check_reload_ids(
 
 def _cmd_run(args: argparse.Namespace) -> int:
     _check_pair(args.base_url, args.live_url)
-    doc, images_dir, images = _load_probes(args.probes)
+    doc, image_bytes, images = _load_probes(args.probes)
     skip = set(_split(args.skip))
     only = set(_split(args.only)) if args.only else None
     reload_ids = set(_split(args.reload))
@@ -536,7 +540,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             entry,
             probe_ids,
             doc["kinds"],
-            images_dir,
+            image_bytes,
             args.load_timeout,
             entry in reload_ids,
         )
@@ -585,7 +589,7 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
     if not entries:
         raise Refusal(EXIT_REFUSED, f"--entries names no entry, got {args.entries!r}")
     # Loaded before the instance is contacted: a malformed probes file is exit 2 with no request.
-    doc, images_dir, _images = _load_probes(args.probes)
+    doc, image_bytes, _images = _load_probes(args.probes)
     _smoke_idle(args.base_url)
     failures: list[str] = []
     for entry in entries:
@@ -608,7 +612,7 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
                 kind,
                 case_id,
                 case,
-                images_dir,
+                image_bytes,
                 args.load_timeout,
             )
             # A reply counts only when it meets the probe's own contract, the same one run judges by.

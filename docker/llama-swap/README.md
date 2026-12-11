@@ -398,7 +398,9 @@ gate for the same images). Standard library only, Python 3.10 or later.
 
    The run file records what it was run on: the probe definitions (`probes`) and an `images`
    map of `{name: sha256}` covering every file a case names (`image`, `pre`, `post`). The map is
-   per file, not a digest of the screenshots directory, which holds unrelated files. A baseline is
+   per file, not a digest of the screenshots directory, which holds unrelated files. Each image is
+   read once, when the probes file is loaded, and the requests send those same bytes, so the map
+   is the digest of what was sent even if a file changes during the run. A baseline is
    reusable only while both are unchanged: `compare` exits 5 when either run has no `images` map,
    or when an image name both runs recorded has a different sha256 on each side (the message names
    the files). There is no override flag for an image mismatch.
