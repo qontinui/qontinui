@@ -36,8 +36,9 @@ when it is an address or hostname other than the loopback values 127.0.0.1 and l
 IPv4 quad, anything with a colon (IPv6, host:port), or a hostname with a letter in it. A value
 that is not address-like (a path, a number, a word after a flag that is not a bind-ish flag) is not
 refused, so `--seed 10` and `--pipeline-parallel-size 2` render. Address flags are narrower and
-stricter: a flag whose LAST `-`/`_`-separated segment is one of those words (`--ip`, `--grpc-host`,
-`--bind-addr`, `--listen-ip`) must have the value 127.0.0.1 or localhost exactly, so a bare number,
+stricter: a flag whose LAST `-`/`_`-separated segment ends with one of those words (`--ip`,
+`--grpc-host`, `--bind-addr`, `--listen-ip`, and unseparated compounds such as `--hostaddr` and
+`--bindip`) must have the value 127.0.0.1 or localhost exactly, so a bare number,
 which inet_aton reads as an address (`--ip 0` is 0.0.0.0), is refused there. `--server-port 8080`
 is not an address flag (its last segment is `port`) and renders.
 
@@ -247,8 +248,13 @@ def _foreign_bind_values(cmd: str) -> list[str]:
 
 
 def _is_address_flag(name: str) -> bool:
-    """Whether a flag's last `-`/`_`-separated segment is an address word (--ip, --grpc-host)."""
-    return _ADDRESS_SEGMENT.split(name.lstrip("-").lower())[-1] in _BIND_WORDS
+    """Whether a flag's last `-`/`_`-separated segment ends with an address word.
+
+    Ends with, so an unseparated compound counts (--hostaddr, --bindip, --listenaddr) as well as
+    --ip and --grpc-host; not contains, so --server-port and --pipeline-parallel-size do not.
+    """
+    last = _ADDRESS_SEGMENT.split(name.lstrip("-").lower())[-1]
+    return any(last.endswith(word) for word in _BIND_WORDS)
 
 
 def _is_foreign_address(value: str) -> bool:

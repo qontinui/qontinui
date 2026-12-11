@@ -3561,14 +3561,18 @@ def _probes_with_template(tmp_path: Path, which: str) -> Path:
             "temperature": 0.0,
             "cases": {"c": {"intent": "i", "pre": "one.png", "post": "one.png"}},
         }
-    return _write_probes(tmp_path, {"images_dir": ".", "kinds": {"k": kind}, "entries": {"a": ["k"]}})
+    return _write_probes(
+        tmp_path, {"images_dir": ".", "kinds": {"k": kind}, "entries": {"a": ["k"]}}
+    )
 
 
 @pytest.mark.parametrize("which", ["ground_click", "wsm_pair"])
 def test_a4_run_refuses_an_unknown_template_placeholder_with_exit_2_before_any_request(
     which: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, hits, out = _main_run(tmp_path, _probes_with_template(tmp_path, which), [], _side_routes(["a"]))
+    code, hits, out = _main_run(
+        tmp_path, _probes_with_template(tmp_path, which), [], _side_routes(["a"])
+    )
     assert code == 2
     assert hits == []
     assert not out.exists()
@@ -3583,3 +3587,18 @@ def test_a4_smoke_refuses_an_unknown_template_placeholder_with_exit_2_before_any
     code, hits = _main_smoke(_probes_with_template(tmp_path, which), "a", _side_routes(["a"]))
     assert code == 2
     assert hits == []
+
+
+# A5: an unseparated compound whose last segment ENDS WITH an address word is an address flag too.
+
+
+@pytest.mark.parametrize("flag", ["--hostaddr 0", "--bindip 0"], ids=["hostaddr", "bindip"])
+def test_a5_an_unseparated_address_compound_with_a_bare_number_is_refused_with_exit_5(
+    flag: str, tmp_path: Path
+) -> None:
+    source = tmp_path / "src.yaml"
+    source.write_text(
+        f"models:\n  m:\n    cmd: srv --host 127.0.0.1 {flag} --port 1\n", encoding="utf-8"
+    )
+    assert _render_main(source, tmp_path) == 5
+    assert not (tmp_path / "out.yaml").exists()

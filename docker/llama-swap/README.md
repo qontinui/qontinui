@@ -540,8 +540,9 @@ quad, anything with a colon (IPv6, or `host:port`), and a hostname with a letter
 (`--hostname 192.168.8.192`, `--server-host 10.0.0.5`, `--server-host box.lan` are all refused). The
 loopback values for these flags are `127.0.0.1` and `localhost`. A value that is not address-like,
 such as a number or a path, is not refused, so `--seed 10` and `--pipeline-parallel-size 2` render.
-Address flags are the stricter subset: a flag whose last `-`/`_`-separated segment is one of those
-words (`--ip`, `--grpc-host`, `--bind-addr`, `--listen-ip`) must have exactly `127.0.0.1` or
+Address flags are the stricter subset: a flag whose last `-`/`_`-separated segment ends with one of
+those words (`--ip`, `--grpc-host`, `--bind-addr`, `--listen-ip`, and unseparated compounds such as
+`--hostaddr` and `--bindip`) must have exactly `127.0.0.1` or
 `localhost` as its value, so a bare number there is refused with exit 5 (`--ip 0`,
 `--grpc-host 2130706433` and `--bind-addr 10.1` are inet_aton shorthand for addresses).
 `--server-port 8080` ends in `port`, so it is not an address flag and renders. `--host` keeps its
