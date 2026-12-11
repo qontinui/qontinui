@@ -556,6 +556,10 @@ accepted. Any other requirement line (a range, a `name @ url` direct reference, 
 wildcard) is printed as `UNSCANNED file:line` and the run exits 5: it is never read as clean.
 Zero scannable inputs also exits 5. `--accept ID=REASON` needs its reason (exit 2 without it); the
 ID and the reason are both trimmed, so `GHSA-y =reviewed` matches the finding `GHSA-y`. An
+`--accept` or `--ignore-file` entry matches a finding only through its direct ids: the finding's
+own id and the aliases its own record lists. An id the alias walk reaches only through another alias
+still counts toward the rating, but accepting or ignoring it does not clear the finding (for
+`PYSEC-1 -> GHSA-a -> GHSA-b`, accepting `GHSA-a` clears it, accepting `GHSA-b` does not). An
 `--ignore-file` line whose `exp:` date is not a real day (`2026-02-30`) is refused with exit 2
 before any OSV request. A vuln id is percent-encoded as one URL path segment. The OSV
 client follows no redirect and uses no proxy environment variable: a 3xx reply is OSV unreachable

@@ -22,7 +22,10 @@ lower rating. A record with no rating anywhere is UNRATED. Inside a finding's al
 than one record, a record with no rating at all is UNRATED too, so an unrated alias is never
 cleared by a MODERATE or LOW sibling; a lone record with no rating is UNRATED as before. An
 ignore-file entry (`ID exp:YYYY-MM-DD`) applies only while its date is in the future; an
-`--accept ID=REASON` applies for good, and an `--accept` with no reason is refused. An OSV reply
+`--accept ID=REASON` applies for good, and an `--accept` with no reason is refused. Both match a
+finding only through its DIRECT ids: the finding's own id and the aliases its own record lists.
+An id reached only through another alias is rated with the finding but does not accept or ignore
+it, so one accepted alias never silences every record in its closure. An OSV reply
 over 8 MiB is UNKNOWN: the read stops one byte past the cap and the run refuses rather than parse
 a partial or oversized document.
 
@@ -176,10 +179,18 @@ def _read_text(path: Path) -> str:
 
 @dataclass(frozen=True)
 class Finding:
+    """One vulnerability on one subject.
+
+    `group` is every id the alias walk reached, and the rating is taken across it. `direct` is the
+    finding's own id and its root record's own aliases: an --accept or ignore-file entry matches
+    `direct` only, so accepting one id never silences a different record reached transitively.
+    """
+
     subject: str
     vuln_id: str
     severity: str
     group: frozenset[str]
+    direct: frozenset[str]
 
 
 def _roundup(value: float) -> float:
@@ -303,6 +314,7 @@ def _finding(client: Any, subject: str, vuln_id: str) -> Finding:
     fetched and rated. The walk is bounded to MAX_RECORDS: a set that keeps growing is UNKNOWN.
     """
     group: set[str] = {vuln_id}
+    direct: set[str] = {vuln_id}
     ratings: list[str | None] = []
     fetched: set[str] = set()
     queue = [vuln_id]
@@ -317,6 +329,8 @@ def _finding(client: Any, subject: str, vuln_id: str) -> Finding:
         fetched.add(current)
         record = _check_record(client.vuln(current), current)
         aliases = record.get("aliases") or []
+        if current == vuln_id:
+            direct |= set(aliases)
         group |= {current, *aliases}
         ratings.append(_severity_of(record))
         queue.extend(alias for alias in aliases if alias.startswith(ALIAS_PREFIXES))
@@ -326,7 +340,7 @@ def _finding(client: Any, subject: str, vuln_id: str) -> Finding:
         ratings = ["UNRATED" if rating is None else rating for rating in ratings]
     rated = [rating for rating in ratings if rating is not None]
     severity = max(rated, key=FINDING_RANK.__getitem__) if rated else "UNRATED"
-    return Finding(subject, vuln_id, severity, frozenset(group))
+    return Finding(subject, vuln_id, severity, frozenset(group), frozenset(direct))
 
 
 def _load_ignores(path: Path, today: date) -> set[str]:
@@ -434,9 +448,11 @@ def main(argv: list[str], client: Any | None = None) -> int:
 
     blocking = unrated = False
     for finding in findings:
-        if finding.group & ignored:
+        # Matched against the direct ids only: an alias of an alias is a different record, and an
+        # acceptance of it says nothing about this one.
+        if finding.direct & ignored:
             status = "IGNORED"
-        elif finding.group & accepted:
+        elif finding.direct & accepted:
             status = "ACCEPTED"
         else:
             status = "ACTIVE"

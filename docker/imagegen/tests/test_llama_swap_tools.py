@@ -3323,3 +3323,46 @@ def test_w3_smoke_sends_only_the_first_probe_first_case(
     assert code == 0
     assert [hit for hit in hits if hit.startswith("POST ")] == ["POST /upstream/a/completion"]
     assert "gguf_upstream/first" in capsys.readouterr().out
+
+
+# W6: --accept and ignore-file entries match only the finding's own id and its root record's direct
+# aliases, not every record the alias walk reached.
+
+
+def _alias_chain_osv() -> _FakeOsv:
+    """PYSEC-1 -> GHSA-a -> GHSA-b, with the HIGH rating only on GHSA-b."""
+    return _FakeOsv(
+        vulns={"somelib==1.0.0": ["PYSEC-1"]},
+        records={
+            "PYSEC-1": {"id": "PYSEC-1", "aliases": ["GHSA-a"], "database_specific": {}},
+            "GHSA-a": {"id": "GHSA-a", "aliases": ["GHSA-b"], "database_specific": {}},
+            "GHSA-b": {
+                "id": "GHSA-b",
+                "aliases": ["GHSA-a"],
+                "database_specific": {"severity": "HIGH"},
+            },
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("accepted", "expected"),
+    [("GHSA-b", 3), ("GHSA-a", 0), ("PYSEC-1", 0)],
+    ids=["transitive-alias-does-not-silence", "direct-alias-accepts", "own-id-accepts"],
+)
+def test_w6_accept_matches_only_the_direct_aliases(
+    accepted: str, expected: int, tmp_path: Path
+) -> None:
+    reqs = _requirements(tmp_path, "somelib==1.0.0\n")
+    argv = [str(reqs), "--ignore-file", str(tmp_path / "none"), "--accept", f"{accepted}=reviewed"]
+    assert OSV.main(argv, client=_alias_chain_osv()) == expected
+
+
+def test_w6_ignore_file_matches_only_the_direct_aliases(tmp_path: Path) -> None:
+    reqs = _requirements(tmp_path, "somelib==1.0.0\n")
+    transitive = tmp_path / "transitive.ignore"
+    transitive.write_text("GHSA-b exp:2099-01-01\n", encoding="utf-8")
+    assert OSV.main([str(reqs), "--ignore-file", str(transitive)], client=_alias_chain_osv()) == 3
+    direct = tmp_path / "direct.ignore"
+    direct.write_text("GHSA-a exp:2099-01-01\n", encoding="utf-8")
+    assert OSV.main([str(reqs), "--ignore-file", str(direct)], client=_alias_chain_osv()) == 0
