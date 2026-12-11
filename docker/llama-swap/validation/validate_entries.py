@@ -15,9 +15,9 @@ first case) to an instance that is already serving consumers, then unloads it: t
 instance-wide (see `_cmd_smoke`).
 
 Malformed input never produces a traceback. A probes file that cannot be read or parsed, lacks
-`images_dir`, has `kinds` that is not an object, has a kind or case missing a field its request is
-built from, or names an image that does not exist is exit 2, before any request (`smoke` loads it
-before contacting the instance). A run file whose records lack a field run always writes is exit 5,
+`images_dir`, has `kinds` or `entries` that is missing or not an object, has a kind or case missing
+a field its request is built from, or names an image that does not exist is exit 2, before any
+request (`smoke` loads it before contacting the instance). A run file whose records lack a field run always writes is exit 5,
 and so is any other malformed field `compare` meets while judging.
 
 Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
@@ -265,12 +265,12 @@ def _load_probes(path: Path) -> tuple[dict[str, Any], Path, dict[str, str]]:
     kinds = doc.get("kinds")
     if not isinstance(kinds, dict):
         raise _bad_probes(path, "kinds is not an object of probe kinds")
-    entries = doc.get("entries", {})
+    entries = doc.get("entries")
     if not isinstance(entries, dict) or not all(
         isinstance(ids, list) and all(isinstance(item, str) for item in ids)
         for ids in entries.values()
     ):
-        raise _bad_probes(path, "entries is not an object of probe id lists")
+        raise _bad_probes(path, "entries is missing or not an object of probe id lists")
     # Checked here, before any instance is contacted: a run must not start on a probes file that
     # names a probe it cannot run, or a probe kind with no case to run it on.
     for kind_id, kind in kinds.items():
@@ -493,7 +493,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     skip = set(_split(args.skip))
     only = set(_split(args.only)) if args.only else None
     reload_ids = set(_split(args.reload))
-    _check_reload_ids(reload_ids, skip, only, doc.get("entries", {}))
+    _check_reload_ids(reload_ids, skip, only, doc["entries"])
     listed = _listed(args.base_url)
     if not listed:
         raise Refusal(EXIT_UNKNOWN, f"{args.base_url}/v1/models lists no models; nothing to judge")

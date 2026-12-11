@@ -3109,6 +3109,7 @@ BAD_PROBES = {
         "entries": {"a": ["ocr"]},
     },
     "no-images-dir": {"kinds": {"gguf_chat": GGUF_CHAT_KIND}, "entries": {"a": ["gguf_chat"]}},
+    "no-entries": {"images_dir": ".", "kinds": {"gguf_chat": GGUF_CHAT_KIND}},
 }
 
 
@@ -3163,7 +3164,10 @@ def test_w5_compare_backstop_turns_a_judging_key_error_into_exit_5_naming_the_pa
     # reads it, and the KeyError must surface as a named exit 5, not a traceback.
     probes = json.loads(json.dumps(PROBES))
     del probes["kinds"]["ocr_runner"]["expected"]
-    old, new = _run_doc({"paddleocr": _ocr_pair_entry()}), _run_doc({"paddleocr": _ocr_pair_entry()})
+    old, new = (
+        _run_doc({"paddleocr": _ocr_pair_entry()}),
+        _run_doc({"paddleocr": _ocr_pair_entry()}),
+    )
     old["probes"] = new["probes"] = probes
     old_path, new_path = _write_pair(tmp_path, old, new)
     result = _compare_subprocess(old_path, new_path)
@@ -3260,7 +3264,9 @@ def test_w1_run_refuses_a_reload_id_it_would_drop_with_exit_2_before_any_request
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    probes = FIXTURES / "probes_stub.json" if probes_doc is None else _write_probes(tmp_path, probes_doc)
+    probes = (
+        FIXTURES / "probes_stub.json" if probes_doc is None else _write_probes(tmp_path, probes_doc)
+    )
     code, hits, out = _main_run(tmp_path, probes, extra, _side_routes(["a", "b"]))
     assert code == 2
     assert not any(hit.startswith("POST ") for hit in hits)

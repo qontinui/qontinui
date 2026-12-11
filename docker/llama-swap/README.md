@@ -407,9 +407,9 @@ gate for the same images). Standard library only, Python 3.10 or later.
    `--only` or `--reload` id the instance does not list exits 2, and so does an `--only` that
    leaves zero entries to probe (after `--skip`). A `--reload` id whose reload would be dropped
    also exits 2, before any request, with the id and the reason named: one that is also in
-   `--skip`, one outside `--only`, and one with no probe in the probes file. `--skip` is different: a skipped id that the
-   instance lists is recorded as SKIPPED, and an id it does not list is a named non-error
-   (`skip_absent`).
+   `--skip`, one outside `--only`, and one with no probe in the probes file. `--skip` is different:
+   a skipped id that the instance lists is recorded as SKIPPED, and an id it does not list is a
+   named non-error (`skip_absent`).
 4. **Run the NEW side** the same way, with the candidate image and config, and `--label new`.
 5. **Compare**: `validate_entries.py compare <ab-old.json> <ab-new.json>` prints one verdict per
    entry. Add `--expect-dropped <ids>` for an entry the change is meant to remove,
@@ -444,8 +444,9 @@ flag a differing probe is never compared across the two definitions, so its entr
 `paddleocr`. `run` and `smoke` exit 2 when `probes.json` names a probe id it does not define, or a
 probe kind with no `cases`. They also exit 2, before any request (`smoke` loads the probes file
 before it contacts the instance), when the probes file cannot be read or parsed, has no
-`images_dir`, has `kinds` that is not an object, has a kind or case missing a field its request is
-built from, or names an image (`image`, `pre`, `post`) that is not a file in `images_dir`. An OCR case passes only when OLD found every expected string and NEW
+`images_dir`, has `kinds` or `entries` that is missing or not an object, has a kind or case
+missing a field its request is built from, or names an image (`image`, `pre`, `post`) that is not
+a file in `images_dir`. An OCR case passes only when OLD found every expected string and NEW
 still holds every one. When OLD found fewer, the case is UNTESTED and the detail names the strings
 OLD did not find, so a partial baseline never passes on one string. A run file that repeats a
 (probe, case) record within an entry is malformed and `compare` exits 5.
@@ -537,8 +538,8 @@ Address flags are the stricter subset: a flag whose last `-`/`_`-separated segme
 words (`--ip`, `--grpc-host`, `--bind-addr`, `--listen-ip`) must have exactly `127.0.0.1` or
 `localhost` as its value, so a bare number there is refused with exit 5 (`--ip 0`,
 `--grpc-host 2130706433` and `--bind-addr 10.1` are inet_aton shorthand for addresses).
-`--server-port 8080` ends in `port`, so it is not an address flag and renders. `--host` keeps its stricter
-rule: every `--host` value must be exactly `127.0.0.1`. llama.cpp's `--rpc` takes scheme-less
+`--server-port 8080` ends in `port`, so it is not an address flag and renders. `--host` keeps its
+stricter rule: every `--host` value must be exactly `127.0.0.1`. llama.cpp's `--rpc` takes scheme-less
 servers (`host:port[,host:port]`), which the URL check cannot see, so each server of `--rpc X` or
 `--rpc=X`, split on commas, must be `127.0.0.1:<port>` or `localhost:<port>`, else exit 5
 (`--rpc 192.168.1.5:50052`, `--rpc 127.0.0.1:50052,10.0.0.2:50052`, `--rpc=box.lan:1`); no scheme
