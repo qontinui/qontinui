@@ -1,0 +1,14 @@
+# Fixture: a loopback cmd, but a proxy that names a LAN address. llama-swap sends inference
+# requests to proxy, so the renderer must refuse it even though cmd binds 127.0.0.1.
+healthCheckTimeout: 900
+startPort: 5800
+
+models:
+  paddleocr:
+    cmd: >
+      python3 -m paddleocr_shim
+      --host 127.0.0.1
+      --port ${PORT}
+    proxy: "http://192.168.8.192:${PORT}"
+    checkEndpoint: /health
+    ttl: 300

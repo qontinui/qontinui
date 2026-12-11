@@ -1,0 +1,13 @@
+# Fixture: one upstream bound to every interface, which the renderer must refuse.
+healthCheckTimeout: 900
+startPort: 5800
+
+models:
+  paddleocr:
+    cmd: >
+      python3 -m paddleocr_shim
+      --host 0.0.0.0
+      --port ${PORT}
+    proxy: "http://127.0.0.1:${PORT}"
+    checkEndpoint: /health
+    ttl: 300

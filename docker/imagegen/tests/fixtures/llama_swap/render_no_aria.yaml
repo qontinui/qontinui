@@ -1,0 +1,23 @@
+# Fixture: a llama-swap source with no Aria entry and a loopback-only upstream.
+healthCheckTimeout: 900
+startPort: 5800
+
+models:
+  paddleocr:
+    cmd: >
+      python3 -m paddleocr_shim
+      --host 127.0.0.1
+      --port ${PORT}
+    proxy: "http://127.0.0.1:${PORT}"
+    checkEndpoint: /health
+    ttl: 300
+
+  gpt-oss-20b:
+    cmd: >
+      /usr/local/bin/llama-server
+      -m /models/gguf/gpt-oss-20b-MXFP4.gguf
+      --host 127.0.0.1
+      --port ${PORT}
+    proxy: "http://127.0.0.1:${PORT}"
+    checkEndpoint: /health
+    ttl: 300

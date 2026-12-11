@@ -1,0 +1,12 @@
+# Fixture: two cmd keys in one entry. PyYAML keeps the last, so the first (0.0.0.0) would be
+# dropped silently; the renderer must refuse the duplicate instead.
+healthCheckTimeout: 900
+startPort: 5800
+
+models:
+  paddleocr:
+    cmd: python3 -m paddleocr_shim --host 0.0.0.0 --port ${PORT}
+    cmd: python3 -m paddleocr_shim --host 127.0.0.1 --port ${PORT}
+    proxy: "http://127.0.0.1:${PORT}"
+    checkEndpoint: /health
+    ttl: 300

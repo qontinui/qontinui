@@ -1,0 +1,184 @@
+{
+  "$comment": "Probe definitions for validate_entries.py. Generated once from the runner's and the library's own prompt sources (see each kind's source note); the judging rules are in validate_entries.py. Boxes are full-resolution pixels of notepad_file_menu.png (2560x1440). Do not edit by hand without re-measuring.",
+  "images_dir": "../../../benchmarks/screenshots",
+  "kinds": {
+    "ocr_runner": {
+      "kind": "ocr_runner",
+      "source": "qontinui-runner src-tauri/src/mcp/ui_bridge/vision_ai.rs OcrClient::extract (system prompt :64-70, max_tokens :208)",
+      "system": "You are an OCR engine. You will be shown a single image. Identify every block of visible text. For each block, emit one JSON object with: `bbox` (object with `x`, `y`, `w`, `h` in pixels relative to the image), `text` (the rendered text, exactly as it appears, with no transformation), and `confidence` (float in [0,1]). Respond with a single JSON array of these objects, no prose, no markdown fence. If you see no text, respond with `[]`.",
+      "user_text": "Extract all text from this image.",
+      "max_tokens": 4096,
+      "expected": [
+        "Notepad",
+        "Visual Studio Code",
+        "Just once"
+      ],
+      "cases": {
+        "notepad": {
+          "image": "notepad_file_menu.png"
+        }
+      }
+    },
+    "describe_runner": {
+      "kind": "describe_runner",
+      "source": "qontinui-runner src-tauri/src/mcp/ui_bridge/vision_ai.rs VlmClient::describe (system prompt :76-96)",
+      "note": "max_tokens is 1024, not the route default of 256 (clamped 64-4096 at vision_routes.rs). A truncated envelope at 256 would fail to parse on both sides and read as PASS; 1024 lets the envelope complete so the comparison is real.",
+      "system": "You are describing a UI screenshot for an automation agent. Respond with a SINGLE JSON object, no markdown fence, no prose outside it, with EXACTLY these two keys:\n\n1. \"description\": a concise one-paragraph human-readable caption — visible text, interactive elements (buttons, links, inputs), and their approximate layout. Do not invent text or elements that aren't visible. If a region is blank or all-whitespace, say so here.\n\n2. \"structured\": a machine-readable object with EXACTLY these keys:\n- \"elements\": array of {\"role\": string (e.g. button|link|input|heading), \"text\"?: string, \"state\"?: array of (\"disabled\"|\"loading\"|\"selected\"|\"focused\"), \"color\"?: string, \"bbox\"?: {\"x\":int,\"y\":int,\"w\":int,\"h\":int}}\n- \"modals\": array of {\"kind\": \"confirm\"|\"alert\"|\"form\", \"title\"?: string, \"ctas\"?: array of string (button labels)}\n- \"overlays\": array of {\"kind\": \"tooltip\"|\"dropdown\"|\"menu\", \"text\"?: string}\n- \"layout\": one of \"centered\"|\"split\"|\"list\"|\"grid\"|\"custom\"\n- \"confidence\": float in [0,1]\n\nUse ONLY the enumerated values for state/kind/layout. Omit optional keys rather than emitting null. Empty arrays are fine. Do not add keys not listed above.",
+      "user_text": "Describe this UI screenshot as the specified JSON object.",
+      "max_tokens": 1024,
+      "response_format": {
+        "type": "json_object"
+      },
+      "cases": {
+        "notepad": {
+          "image": "notepad_file_menu.png"
+        }
+      }
+    },
+    "ground_click_vga": {
+      "kind": "ground_click",
+      "request": "vga",
+      "source": "qontinui src/qontinui/vga/client.py:152-159,211-233 and vga/prompts.py:17-22",
+      "template": "Locate the following element in the screenshot and output its position as <point>x y</point> where x and y are integers between 0 and 1000 (normalized coordinates).\n\nElement: {description}",
+      "max_tokens": 64,
+      "coord_scale": 1000,
+      "image_size": [
+        2560,
+        1440
+      ],
+      "cases": {
+        "notepad_option": {
+          "image": "notepad_file_menu.png",
+          "target": "the Notepad option in the 'Select an app' dialog",
+          "box": [
+            1600,
+            950,
+            2250,
+            1020
+          ]
+        },
+        "just_once": {
+          "image": "notepad_file_menu.png",
+          "target": "the 'Just once' button",
+          "box": [
+            1928,
+            1325,
+            2220,
+            1372
+          ]
+        },
+        "terminal_tab": {
+          "image": "notepad_file_menu.png",
+          "target": "the TERMINAL tab of the bottom panel",
+          "box": [
+            805,
+            68,
+            885,
+            92
+          ]
+        }
+      }
+    },
+    "ground_click_uitars": {
+      "kind": "ground_click",
+      "request": "uitars",
+      "source": "qontinui src/qontinui/extraction/runtime/uitars/executor.py:259-263",
+      "template": "Find the exact location of: {target}\nOutput the center coordinates as Action: click(x, y)",
+      "max_tokens": 128,
+      "coord_scale": null,
+      "image_size": [
+        2560,
+        1440
+      ],
+      "cases": {
+        "notepad_option": {
+          "image": "notepad_file_menu.png",
+          "target": "the Notepad option in the 'Select an app' dialog"
+        },
+        "just_once": {
+          "image": "notepad_file_menu.png",
+          "target": "the 'Just once' button"
+        },
+        "terminal_tab": {
+          "image": "notepad_file_menu.png",
+          "target": "the TERMINAL tab of the bottom panel"
+        }
+      }
+    },
+    "wsm_pair": {
+      "kind": "wsm_pair",
+      "source": "qontinui src/qontinui/verification/wsm_prompt.toml via wsm_client.py _build_user_text/_build_payload",
+      "model": "cua-wsm",
+      "system": "You are a GUI world-state verifier. You receive two screenshots (PRE and POST) of an application and a text intent describing what action the agent attempted. Your job is to judge, by comparing the two screenshots, whether the POST state reflects that the intended action was actually performed on the correct target.\n\nOutput STRICT JSON matching this schema — no prose before or after:\n```json\n{\n  \"status\": \"pass\" | \"fail\" | \"refused\" | \"partial\",\n  \"confidence\": <float 0.0-1.0>,\n  \"observations\": \"<short explanation of what changed>\",\n  \"refused_reason\": \"<present only if status=refused>\",\n  \"next_priority\": \"<optional: what the worker should try next>\"\n}\n```\n\nStatus semantics:\n- pass: The intended action was performed on the correct target AND the resulting state matches the intent.\n- partial: Some visible progress toward the intent, but not complete.\n- fail: No visible progress, or the state regressed.\n- refused: The action did NOT interact with the intended target (wrong button clicked, no-op, click missed, click landed on the wrong element). This is distinct from fail — use refused when the agent appears to have acted on the wrong element.\n\nConfidence must be calibrated: use high values (>0.8) only when you can clearly see the intended change or the clear absence of it. Use middle values (0.5-0.7) when you are unsure.",
+      "user_template": "{goal_section}## Action Intent (what the worker just attempted)\n{intent}\n\nThe first image is PRE (before the action). The second image is POST (after the action). Compare them and return the JSON verdict.",
+      "goal_section": "",
+      "temperature": 0.0,
+      "max_tokens": 512,
+      "cases": {
+        "just_once": {
+          "pre": "notepad_file_menu.png",
+          "post": "notepad_file_menu.png",
+          "intent": "Click the 'Just once' button"
+        },
+        "open_explorer": {
+          "pre": "notepad_file_menu.png",
+          "post": "explorer_search.png",
+          "intent": "Open File Explorer search"
+        }
+      }
+    },
+    "gguf_chat": {
+      "kind": "gguf_chat",
+      "max_tokens": 512,
+      "cases": {
+        "ok": {
+          "prompt": "Reply with exactly: OK"
+        }
+      }
+    },
+    "gguf_upstream": {
+      "kind": "gguf_upstream",
+      "n_predict": 32,
+      "cases": {
+        "ok": {
+          "prompt": "Reply with exactly: OK\n"
+        }
+      }
+    }
+  },
+  "entries": {
+    "paddleocr": [
+      "ocr_runner"
+    ],
+    "qontinui-grounding-v1": [
+      "describe_runner",
+      "ground_click_vga"
+    ],
+    "qontinui-grounding-v5": [
+      "describe_runner",
+      "ground_click_vga"
+    ],
+    "ByteDance-Seed/UI-TARS-2B-SFT": [
+      "ground_click_uitars"
+    ],
+    "ByteDance-Seed/UI-TARS-7B-SFT": [
+      "ground_click_uitars"
+    ],
+    "ByteDance-Seed/UI-TARS-1.5-7B": [
+      "ground_click_uitars"
+    ],
+    "Zery/CUA_World_State_Model": [
+      "wsm_pair"
+    ],
+    "gemma-4-26b-a4b": [
+      "gguf_chat",
+      "gguf_upstream"
+    ],
+    "qwen3-coder-30b-a3b": [
+      "gguf_chat"
+    ],
+    "gpt-oss-20b": [
+      "gguf_chat"
+    ]
+  }
+}

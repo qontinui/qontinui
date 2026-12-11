@@ -1,0 +1,11 @@
+{
+  "images_dir": ".",
+  "kinds": {
+    "gguf_chat": {
+      "kind": "gguf_chat",
+      "max_tokens": 512,
+      "cases": {"ok": {"prompt": "Reply with exactly: OK"}}
+    }
+  },
+  "entries": {"a": ["gguf_chat"], "b": ["gguf_chat"]}
+}
