@@ -3403,3 +3403,29 @@ def test_w7_render_refuses_a_bare_numeric_address_flag_with_exit_5(
     )
     assert _render_main(source, tmp_path) == 5
     assert not (tmp_path / "out.yaml").exists()
+
+
+# W8: every --rpc server (scheme-less host:port[,host:port]) must be on loopback.
+
+
+@pytest.mark.parametrize(
+    "rpc",
+    ["--rpc 192.168.1.5:50052", "--rpc 127.0.0.1:50052,10.0.0.2:50052", "--rpc=box.lan:1"],
+)
+def test_w8_an_rpc_server_off_loopback_is_refused_with_exit_5(rpc: str, tmp_path: Path) -> None:
+    source = tmp_path / "src.yaml"
+    source.write_text(
+        f"models:\n  m:\n    cmd: llama-server --host 127.0.0.1 {rpc} --port 1\n", encoding="utf-8"
+    )
+    assert _render_main(source, tmp_path) == 5
+    assert not (tmp_path / "out.yaml").exists()
+
+
+@pytest.mark.parametrize("rpc", ["--rpc 127.0.0.1:50052", "--rpc localhost:50052"])
+def test_w8_a_loopback_rpc_server_renders(rpc: str, tmp_path: Path) -> None:
+    source = tmp_path / "src.yaml"
+    source.write_text(
+        f"models:\n  m:\n    cmd: llama-server --host 127.0.0.1 {rpc} --port 1\n", encoding="utf-8"
+    )
+    assert _render_main(source, tmp_path) == 0
+    assert (tmp_path / "out.yaml").exists()

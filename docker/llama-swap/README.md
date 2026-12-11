@@ -538,7 +538,11 @@ words (`--ip`, `--grpc-host`, `--bind-addr`, `--listen-ip`) must have exactly `1
 `localhost` as its value, so a bare number there is refused with exit 5 (`--ip 0`,
 `--grpc-host 2130706433` and `--bind-addr 10.1` are inet_aton shorthand for addresses).
 `--server-port 8080` ends in `port`, so it is not an address flag and renders. `--host` keeps its stricter
-rule: every `--host` value must be exactly `127.0.0.1`. A cmd that carries a URL-valued argument, such as `--hf-repo https://...`, is
+rule: every `--host` value must be exactly `127.0.0.1`. llama.cpp's `--rpc` takes scheme-less
+servers (`host:port[,host:port]`), which the URL check cannot see, so each server of `--rpc X` or
+`--rpc=X`, split on commas, must be `127.0.0.1:<port>` or `localhost:<port>`, else exit 5
+(`--rpc 192.168.1.5:50052`, `--rpc 127.0.0.1:50052,10.0.0.2:50052`, `--rpc=box.lan:1`); no scheme
+is required. A cmd that carries a URL-valued argument, such as `--hf-repo https://...`, is
 refused with exit 5 by design, not by accident: every URL in a cmd must be the loopback one, and this
 renderer carries no exception for a model download. Exit 5 also covers a source that cannot be read,
 is not UTF-8 or YAML, has no `models` mapping, or has an entry that is not a mapping. A malformed

@@ -39,7 +39,12 @@ refused, so `--seed 10` and `--pipeline-parallel-size 2` render. Address flags a
 stricter: a flag whose LAST `-`/`_`-separated segment is one of those words (`--ip`, `--grpc-host`,
 `--bind-addr`, `--listen-ip`) must have the value 127.0.0.1 or localhost exactly, so a bare number,
 which inet_aton reads as an address (`--ip 0` is 0.0.0.0), is refused there. `--server-port 8080`
-is not an address flag (its last segment is `port`) and renders. The `--host` flag keeps its stricter rule: every `--host` value
+is not an address flag (its last segment is `port`) and renders.
+
+RPC servers. llama.cpp's `--rpc` takes scheme-less servers, `host:port[,host:port]`, which the URL
+check cannot see. Each server of `--rpc X` or `--rpc=X` (split on commas) must be `host:port` with
+host 127.0.0.1 or localhost, or the render exits 5 (`--rpc 192.168.1.5:50052`, a LAN server after a
+loopback one, `--rpc=box.lan:1`). No scheme is required. The `--host` flag keeps its stricter rule: every `--host` value
 must be exactly 127.0.0.1.
 """
 
@@ -97,6 +102,9 @@ _LOOPBACK_VALUES = frozenset({LOOPBACK, "localhost"})
 # 10.0.0.1), which the address-like test below would let through. A flag that only CONTAINS a word
 # (--pipeline-parallel-size, --server-port) keeps the address-like test, so its numbers render.
 _ADDRESS_SEGMENT = re.compile(r"[-_]")
+# llama.cpp's --rpc takes scheme-less servers, `host:port[,host:port]`: no "://" for the URL check to
+# see, so each server is checked here. The host must be a loopback value and the port a number.
+_RPC_SERVER = re.compile(r"(127\.0\.0\.1|localhost):\d{1,5}")
 _IPV4 = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
 _HOSTNAME = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*")
 
@@ -250,6 +258,20 @@ def _is_foreign_address(value: str) -> bool:
     if _IPV4.fullmatch(value) or ":" in value:
         return True
     return _HOSTNAME.fullmatch(value) is not None and re.search(r"[A-Za-z]", value) is not None
+
+
+def _foreign_rpc_servers(cmd: str) -> list[str]:
+    """Every --rpc server (`--rpc X` or `--rpc=X`, X split on commas) that is not loopback host:port.
+
+    A cmd that cannot be split into tokens is refused by _binds_loopback_only before this runs.
+    """
+    values = _flag_values(cmd, ("--rpc",)) or []
+    return [
+        server
+        for value in values
+        for server in value.split(",")
+        if not _RPC_SERVER.fullmatch(server.strip())
+    ]
 
 
 def _string_leaves(value: Any, path: str) -> list[tuple[str, str]]:
@@ -414,6 +436,15 @@ def _check_entries(models: dict[str, Any], allow_capability: set[str]) -> None:
                 EXIT_NON_LOOPBACK,
                 f"{model_id}: cmd gives a bind flag a non-loopback address: {', '.join(foreign)}; "
                 "only 127.0.0.1 and localhost are allowed",
+            )
+        # --rpc offloads layers to remote servers named host:port with no scheme, so the URL check
+        # below never sees them: each server must be loopback too.
+        rpc = _foreign_rpc_servers(cmd)
+        if rpc:
+            raise Refusal(
+                EXIT_NON_LOOPBACK,
+                f"{model_id}: cmd names --rpc server(s) off loopback: {', '.join(rpc)}; each must "
+                "be 127.0.0.1:<port> or localhost:<port>",
             )
         # `proxy` is where llama-swap sends the inference requests, so it must be the loopback URL
         # whether or not it holds "://": a LAN proxy beside a loopback cmd is a non-loopback upstream.
