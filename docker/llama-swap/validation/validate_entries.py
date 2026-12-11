@@ -1,0 +1,1031 @@
+"""A/B validation of a llama-swap image change, one model entry at a time.
+
+`run` loads every entry that a side instance lists (--base-url, on 127.0.0.1 only) and records the
+answers to the probes in probes.json. Every id named in `--only` or `--reload` must be one the
+instance lists, and `--only` must leave at least one entry to probe; otherwise `run` exits 2 before
+sending any probe, so a typo never produces a run that quietly judged less than it was asked to.
+`compare` judges one run against another. `smoke` sends one
+probe per entry to an instance that is already serving consumers, then unloads it: the unload is
+instance-wide (see `_cmd_smoke`).
+
+Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
+an image change (A/B on 127.0.0.1:8101)".
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import http.client
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+LOOPBACK_HOST = "127.0.0.1"
+CHAT_PATH = "/v1/chat/completions"
+REQUEST_TIMEOUT_S = 300
+STATE_TIMEOUT_S = 10
+LOAD_TIMEOUT_S = 960
+LATENCY_LIMIT_S = 300.0
+
+EXIT_OK = 0
+EXIT_REFUSED = 2
+EXIT_BLOCKED = 3
+EXIT_BUSY = 4
+EXIT_UNKNOWN = 5
+
+# The worst verdict of an entry is the highest-ranked one among its probes.
+RANK = {"FAIL": 5, "DIFF": 4, "LATENCY": 3, "UNTESTED": 2, "PASS": 1}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuses every redirect. Returning None makes urllib raise HTTPError with the 3xx status, so
+    a Location is never requested: a POST body (images, prompts) never reaches another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None
+
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+class Refusal(Exception):
+    """A stop the procedure names: the exit code, and the reason printed to stderr."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+# ---------------------------------------------------------------------------
+# HTTP and instance state
+# ---------------------------------------------------------------------------
+
+
+def _http(
+    method: str, url: str, body: dict[str, Any] | None, timeout: float
+) -> tuple[int | None, str | None, str | None, float]:
+    """Return (status, text, error, elapsed_s). A transport failure has no status.
+
+    A truncated or malformed reply (http.client.HTTPException, e.g. IncompleteRead) is a transport
+    failure too. The inner try reads an HTTP error's body inside the outer one, so a read that
+    fails there is caught the same way.
+    """
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=data, method=method, headers={"Content-Type": "application/json"}
+    )
+    started = time.monotonic()
+    try:
+        try:
+            with _OPENER.open(request, timeout=timeout) as response:
+                status, text = response.status, response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            status, text = exc.code, exc.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        return None, None, f"{type(exc).__name__}: {exc}", time.monotonic() - started
+    return status, text, None, time.monotonic() - started
+
+
+def _state(base: str) -> str:
+    """idle, busy, or unknown. Only the exact shape {"running": []} is idle."""
+    status, text, error, _ = _http("GET", f"{base}/running", None, STATE_TIMEOUT_S)
+    if error is not None or status != 200 or text is None:
+        return "unknown"
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return "unknown"
+    if not isinstance(parsed, dict) or set(parsed) != {"running"}:
+        return "unknown"
+    if not isinstance(parsed["running"], list):
+        return "unknown"
+    return "idle" if not parsed["running"] else "busy"
+
+
+def _listed(base: str) -> list[str]:
+    status, text, error, _ = _http("GET", f"{base}/v1/models", None, STATE_TIMEOUT_S)
+    if error is not None or status != 200 or text is None:
+        raise Refusal(EXIT_UNKNOWN, f"cannot read {base}/v1/models")
+    try:
+        return [str(item["id"]) for item in json.loads(text)["data"]]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Refusal(EXIT_UNKNOWN, f"{base}/v1/models is not a model list: {exc}") from exc
+
+
+def _unload_and_confirm(base: str) -> None:
+    """GET /unload has no model id, so it unloads EVERY model on this instance (README)."""
+    _http("GET", f"{base}/unload", None, REQUEST_TIMEOUT_S)
+    if _state(base) != "idle":
+        raise Refusal(EXIT_UNKNOWN, f"{base} did not confirm idle after /unload")
+
+
+def _require_idle_live(base: str, live: str) -> None:
+    state = _state(live)
+    if state == "idle":
+        return
+    if state == "busy":
+        _http("GET", f"{base}/unload", None, REQUEST_TIMEOUT_S)
+        raise Refusal(EXIT_BUSY, f"live instance {live} is busy; unloaded {base} and stopped")
+    raise Refusal(EXIT_UNKNOWN, f"live instance {live} /running could not be read")
+
+
+def _check_loopback(flag: str, url: str) -> None:
+    """Refuse any URL that is not http://127.0.0.1:<port>. Runs before any request.
+
+    The scheme must be http exactly, the host the literal loopback address, and the port a number
+    in range. A port outside 0-65535 makes urlsplit raise ValueError; that is a refused argument
+    (exit 2), not a traceback.
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise Refusal(
+            EXIT_REFUSED, f"{flag} must be http://{LOOPBACK_HOST}:<port>, got {url}: {exc}"
+        ) from exc
+    if parts.scheme != "http" or parts.hostname != LOOPBACK_HOST or port is None:
+        raise Refusal(EXIT_REFUSED, f"{flag} must be http://{LOOPBACK_HOST}:<port>, got {url}")
+
+
+def _check_pair(base: str, live: str) -> None:
+    _check_loopback("--base-url", base)
+    _check_loopback("--live-url", live)
+    if urlsplit(base).port == urlsplit(live).port:
+        raise Refusal(EXIT_REFUSED, "--base-url and --live-url must use different ports")
+
+
+# ---------------------------------------------------------------------------
+# Probe requests
+# ---------------------------------------------------------------------------
+
+
+def _kind_of(kinds: dict[str, Any], probe_id: str) -> dict[str, Any]:
+    """The definition of one probe id. An id probes.json does not define is a refused argument."""
+    if probe_id not in kinds:
+        raise Refusal(EXIT_REFUSED, f"probes.json names an unknown probe id: {probe_id}")
+    return kinds[probe_id]
+
+
+def _load_probes(path: Path) -> tuple[dict[str, Any], Path]:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    # Checked here, before any instance is contacted: a run must not start on a probes file that
+    # names a probe it cannot run, or a probe kind with no case to run it on.
+    for kind_id, kind in doc["kinds"].items():
+        cases = kind.get("cases") if isinstance(kind, dict) else None
+        if not isinstance(cases, dict) or not cases:
+            raise Refusal(
+                EXIT_REFUSED, f"probes.json probe kind {kind_id} has no cases; it must name one"
+            )
+    for probe_ids in doc.get("entries", {}).values():
+        for probe_id in probe_ids:
+            _kind_of(doc["kinds"], probe_id)
+    return doc, (path.parent / doc["images_dir"]).resolve()
+
+
+def _image_part(images_dir: Path, name: str) -> dict[str, Any]:
+    encoded = base64.b64encode((images_dir / name).read_bytes()).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}}
+
+
+def _chat(
+    model: str,
+    system: str | None,
+    parts: list[dict[str, Any]],
+    max_tokens: int,
+    temperature: float,
+) -> dict[str, Any]:
+    messages: list[dict[str, Any]] = []
+    if system is not None:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": parts})
+    return {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+
+
+def _request(
+    entry: str, kind: dict[str, Any], case: dict[str, Any], images_dir: Path
+) -> tuple[str, dict[str, Any]]:
+    """Return (path, body) for one case of one probe kind."""
+    name = kind["kind"]
+    if name in ("ocr_runner", "describe_runner"):
+        parts = [
+            {"type": "text", "text": kind["user_text"]},
+            _image_part(images_dir, case["image"]),
+        ]
+        body = _chat(entry, kind["system"], parts, kind["max_tokens"], 0.0)
+        if "response_format" in kind:
+            body["response_format"] = kind["response_format"]
+        return CHAT_PATH, body
+    if name == "ground_click":
+        text = kind["template"].format(description=case["target"], target=case["target"])
+        parts = [_image_part(images_dir, case["image"]), {"type": "text", "text": text}]
+        return CHAT_PATH, _chat(entry, None, parts, kind["max_tokens"], 0.0)
+    if name == "wsm_pair":
+        text = kind["user_template"].format(
+            goal_section=kind["goal_section"], intent=case["intent"]
+        )
+        parts = [
+            {"type": "text", "text": text},
+            _image_part(images_dir, case["pre"]),
+            _image_part(images_dir, case["post"]),
+        ]
+        body = _chat(kind["model"], kind["system"], parts, kind["max_tokens"], kind["temperature"])
+        return CHAT_PATH, body
+    if name == "gguf_chat":
+        parts = [{"type": "text", "text": case["prompt"]}]
+        return CHAT_PATH, _chat(entry, None, parts, kind["max_tokens"], 0.0)
+    if name == "gguf_upstream":
+        # One path segment: an id holding "?" or "#" must not reach the route as a query or fragment.
+        return f"/upstream/{quote(entry, safe='')}/completion", {
+            "prompt": case["prompt"],
+            "n_predict": kind["n_predict"],
+        }
+    raise Refusal(EXIT_REFUSED, f"probes.json names an unknown probe kind: {name}")
+
+
+def _answer_of(kind_name: str, text: str) -> tuple[str | None, str | None]:
+    """Return (answer, error). The answer is the assistant text, or the raw body for upstream."""
+    if kind_name == "gguf_upstream":
+        return text, None
+    try:
+        content = json.loads(text)["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None, "no choices[0].message.content"
+    if not isinstance(content, str):
+        return None, "choices[0].message.content is not a string"
+    return content, None
+
+
+def _probe(
+    base: str,
+    entry: str,
+    probe_id: str,
+    kind: dict[str, Any],
+    case_id: str,
+    case: dict[str, Any],
+    images_dir: Path,
+    timeout: float,
+) -> dict[str, Any]:
+    path, body = _request(entry, kind, case, images_dir)
+    status, text, error, elapsed = _http("POST", f"{base}{path}", body, timeout)
+    if error is not None and status is None:
+        # No HTTP answer at all: the instance was not reached, so the run cannot be judged. This
+        # is UNKNOWN (exit 5), not a probe that answered badly.
+        raise Refusal(EXIT_UNKNOWN, f"{base}{path}: no HTTP answer ({error})")
+    answer = None
+    if error is None and status == 200 and text is not None:
+        answer, error = _answer_of(kind["kind"], text)
+    elif error is None:
+        error = f"HTTP {status}"
+    return {
+        "probe": probe_id,
+        "case": case_id,
+        "http_status": status,
+        "answer": answer,
+        "error": error,
+        "elapsed_s": round(elapsed, 3),
+    }
+
+
+def _first_case(kind: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    case_id = next(iter(kind["cases"]))
+    return case_id, kind["cases"][case_id]
+
+
+def _run_entry(
+    base: str,
+    entry: str,
+    probe_ids: list[str],
+    kinds: dict[str, Any],
+    images_dir: Path,
+    load_timeout: float,
+    reload_here: bool,
+) -> dict[str, Any]:
+    results: list[dict[str, Any]] = []
+    for probe_id in probe_ids:
+        kind = _kind_of(kinds, probe_id)
+        for case_id, case in kind["cases"].items():
+            timeout = load_timeout if not results else REQUEST_TIMEOUT_S
+            results.append(_probe(base, entry, probe_id, kind, case_id, case, images_dir, timeout))
+    _unload_and_confirm(base)
+    reload_s = None
+    reload_record = None
+    if reload_here:
+        first = probe_ids[0]
+        first_kind = _kind_of(kinds, first)
+        case_id, case = _first_case(first_kind)
+        # The reload's answer is kept, not only its time: compare judges whether it answered.
+        reload_record = _probe(
+            base, entry, first, first_kind, case_id, case, images_dir, load_timeout
+        )
+        reload_s = reload_record["elapsed_s"]
+        _unload_and_confirm(base)
+    return {
+        "verdict": "PROBED",
+        "probe_ids": probe_ids,
+        "results": results,
+        "first_load_s": results[0]["elapsed_s"],
+        "reload_s": reload_s,
+        "reload": reload_record,
+    }
+
+
+def _skipped() -> dict[str, Any]:
+    return {
+        "verdict": "SKIPPED",
+        "probe_ids": [],
+        "results": [],
+        "first_load_s": None,
+        "reload_s": None,
+        "reload": None,
+    }
+
+
+def _split(text: str) -> list[str]:
+    return [item.strip() for item in text.split(",") if item.strip()]
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    _check_pair(args.base_url, args.live_url)
+    doc, images_dir = _load_probes(args.probes)
+    listed = _listed(args.base_url)
+    if not listed:
+        raise Refusal(EXIT_UNKNOWN, f"{args.base_url}/v1/models lists no models; nothing to judge")
+    skip = set(_split(args.skip))
+    only = set(_split(args.only)) if args.only else None
+    reload_ids = set(_split(args.reload))
+    # Every id a caller names must be one the instance lists, or that id's request is silently
+    # never made: a typo'd --reload would leave no reload record, and compare would judge
+    # first-load answers only. Checked before any probe is sent.
+    unlisted = sorted((only or set()) - set(listed)) + sorted(reload_ids - set(listed))
+    if unlisted:
+        raise Refusal(
+            EXIT_REFUSED,
+            f"{args.base_url}/v1/models does not list {', '.join(unlisted)}; "
+            "--only and --reload must name listed entries (a typo would run nothing)",
+        )
+    if only is not None and not any(e in only and e not in skip for e in listed):
+        raise Refusal(
+            EXIT_REFUSED, "--only leaves zero entries to probe (after --skip); nothing to run"
+        )
+    entries: dict[str, Any] = {}
+    for entry in listed:
+        if entry in skip or (only is not None and entry not in only):
+            entries[entry] = _skipped()
+            continue
+        _require_idle_live(args.base_url, args.live_url)
+        probe_ids = doc["entries"].get(entry, [])
+        if not probe_ids:
+            entries[entry] = {
+                "verdict": "UNTESTED",
+                "probe_ids": [],
+                "results": [],
+                "first_load_s": None,
+                "reload_s": None,
+                "reload": None,
+            }
+            continue
+        entries[entry] = _run_entry(
+            args.base_url,
+            entry,
+            probe_ids,
+            doc["kinds"],
+            images_dir,
+            args.load_timeout,
+            entry in reload_ids,
+        )
+        print(
+            f"{entry}: {len(entries[entry]['results'])} results, first load {entries[entry]['first_load_s']}s"
+        )
+    out = {
+        "label": args.label,
+        "base_url": args.base_url,
+        "live_url": args.live_url,
+        "probes": doc,
+        "listed": listed,
+        "skip_absent": sorted(skip - set(listed)),
+        "entries": entries,
+    }
+    args.out.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"wrote {args.out}")
+    return EXIT_OK
+
+
+def _smoke_idle(base: str) -> None:
+    """Smoke sends nothing to an instance that is busy or unreadable, and never unloads it."""
+    state = _state(base)
+    if state == "busy":
+        raise Refusal(EXIT_BUSY, f"{base} is not idle; smoke sent nothing")
+    if state == "unknown":
+        raise Refusal(EXIT_UNKNOWN, f"{base} /running could not be read")
+
+
+def _cmd_smoke(args: argparse.Namespace) -> int:
+    """Send one probe per named entry to a live instance, then unload it.
+
+    The unload after each entry is GET /unload, which is INSTANCE-WIDE: it unloads every model the
+    live instance holds, not only the entry just probed. Smoke therefore starts only when /running
+    is empty, and re-checks before each entry. That check is point-in-time, not a lock: a consumer
+    that loads a model after the check is unloaded by the instance-wide unload that follows. Run
+    smoke only against an instance that stays idle for the whole run.
+    """
+    _check_loopback("--base-url", args.base_url)
+    entries = _split(args.entries)
+    if not entries:
+        raise Refusal(EXIT_REFUSED, f"--entries names no entry, got {args.entries!r}")
+    _smoke_idle(args.base_url)
+    doc, images_dir = _load_probes(args.probes)
+    failures: list[str] = []
+    for entry in entries:
+        # Re-checked before EACH entry: a consumer may have loaded a model since the last unload.
+        _smoke_idle(args.base_url)
+        probe_ids = doc["entries"].get(entry, [])
+        if not probe_ids:
+            print(f"{entry}: no probe")
+            failures.append(f"{entry} has no probe")
+            continue
+        kind = _kind_of(doc["kinds"], probe_ids[0])
+        case_id, case = _first_case(kind)
+        # The unload runs even when the probe raises (a transport failure is UNKNOWN, exit 5):
+        # the instance must not be left holding the model the probe loaded.
+        try:
+            result = _probe(
+                args.base_url,
+                entry,
+                probe_ids[0],
+                kind,
+                case_id,
+                case,
+                images_dir,
+                args.load_timeout,
+            )
+            # A reply counts only when it meets the probe's own contract, the same one run judges by.
+            answered = _answered(result) and _contract(kind, result)
+            print(
+                f"{entry}  {probe_ids[0]}/{case_id}  HTTP {result['http_status']}  "
+                f"{result['elapsed_s']}s  answered={answered}  error={result['error']}"
+            )
+            if not answered:
+                reason = result["error"] or "reply does not meet the probe contract"
+                failures.append(f"{entry}: {probe_ids[0]}/{case_id} did not answer ({reason})")
+        finally:
+            _unload_and_confirm(args.base_url)
+    for failure in failures:
+        print(f"smoke FAILED: {failure}", file=sys.stderr)
+    return EXIT_BLOCKED if failures else EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# Judging (compare)
+# ---------------------------------------------------------------------------
+
+
+def _answered(rec: dict[str, Any] | None) -> bool:
+    return (
+        rec is not None
+        and rec.get("error") is None
+        and rec.get("http_status") == 200
+        and rec.get("answer") is not None
+    )
+
+
+def _json_or_none(text: str) -> Any:
+    stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    try:
+        return json.loads(stripped)
+    except ValueError:
+        return None
+
+
+def _ocr_texts(answer: str) -> list[str] | None:
+    parsed = _json_or_none(answer)
+    if not isinstance(parsed, list):
+        return None
+    return [
+        item["text"]
+        for item in parsed
+        if isinstance(item, dict) and isinstance(item.get("text"), str)
+    ]
+
+
+def _has_text(texts: list[str], expected: str) -> bool:
+    return any(expected in text for text in texts)
+
+
+def _is_envelope(answer: str) -> bool:
+    parsed = _json_or_none(answer)
+    return isinstance(parsed, dict) and {"description", "structured"} <= set(parsed)
+
+
+def _wsm_status(answer: str) -> str | None:
+    parsed = _json_or_none(answer)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("status"), str):
+        return None
+    return parsed["status"]
+
+
+_POINT = re.compile(r"<point>\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*</point>")
+# The UI-TARS executor's documented output (probes.json ground_click_uitars asks for it).
+_CLICK = re.compile(r"Action:\s*click\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)")
+
+
+def _point(answer: str) -> tuple[float, float] | None:
+    match = _POINT.search(answer)
+    if match is None:
+        return None
+    return float(match.group(1)), float(match.group(2))
+
+
+def _click_xy(answer: str) -> tuple[float, float] | None:
+    """The coordinate of an `Action: click(x, y)` answer. Any other two numbers are not one."""
+    match = _CLICK.search(answer)
+    if match is None:
+        return None
+    return float(match.group(1)), float(match.group(2))
+
+
+def _hit(kind: dict[str, Any], box: list[int], answer: str) -> bool:
+    point = _point(answer)
+    if point is None:
+        return False
+    width, height = kind["image_size"]
+    scale = kind["coord_scale"]
+    x, y = point[0] * width / scale, point[1] * height / scale
+    x0, y0, x1, y1 = box
+    return x0 <= x <= x1 and y0 <= y <= y1
+
+
+def _ocr_unmatched(kind: dict[str, Any], old: dict[str, Any]) -> list[str] | None:
+    """The probe's expected strings that OLD's answer does not contain; None when it is not a list."""
+    old_texts = _ocr_texts(old["answer"])
+    if old_texts is None:
+        return None
+    return [text for text in kind["expected"] if not _has_text(old_texts, text)]
+
+
+def _judge_ocr(kind: dict[str, Any], old: dict[str, Any], new: dict[str, Any]) -> str:
+    """PASS needs OLD to have found every expected string, and NEW to still contain every one.
+
+    A PASS that rests on a strict subset of the expected strings would be a pass on one string, so
+    any expected string OLD did not find makes the case UNTESTED (_judge_both names the strings).
+    With none found, nothing was tested either. A probe with no expected strings is UNTESTED.
+    """
+    unmatched = _ocr_unmatched(kind, old)
+    if not kind["expected"] or unmatched is None or unmatched:
+        return "UNTESTED"
+    new_texts = _ocr_texts(new["answer"])
+    if new_texts is None:
+        return "FAIL"
+    lost = [text for text in kind["expected"] if not _has_text(new_texts, text)]
+    return "FAIL" if lost else "PASS"
+
+
+def _judge_describe(old: dict[str, Any], new: dict[str, Any]) -> str:
+    """An envelope OLD must stay an envelope. Without an envelope in OLD there is no baseline.
+
+    Prose on both sides is UNTESTED, not PASS: probes.json's describe_runner note names a
+    both-unparseable PASS as the defect its max_tokens choice exists to avoid, and _contract marks
+    prose as a contract failure, so PASS needs an envelope on both sides.
+    """
+    if _is_envelope(old["answer"]):
+        return "PASS" if _is_envelope(new["answer"]) else "FAIL"
+    return "UNTESTED"
+
+
+def _judge_ground(kind: dict[str, Any], old: dict[str, Any], new: dict[str, Any]) -> str:
+    if not _contract(kind, old):
+        return "UNTESTED"
+    if not _contract(kind, new):
+        return "FAIL"
+    if kind["coord_scale"] is None:
+        # UI-TARS parity: both sides met the `Action: click(x, y)` contract, so compare the two.
+        old_xy, new_xy = _click_xy(old["answer"]), _click_xy(new["answer"])
+        within = all(
+            abs(n - o) <= max(16.0, 0.02 * abs(o)) for n, o in zip(new_xy, old_xy, strict=True)
+        )
+        return "PASS" if within else "DIFF"
+    box = kind["cases"][old["case"]]["box"]
+    old_hit = _hit(kind, box, old["answer"])
+    new_hit = _hit(kind, box, new["answer"])
+    if not old_hit and not new_hit:
+        # Neither answer places the element in the box, so the probe has no evidence either way.
+        return "UNTESTED"
+    return "FAIL" if old_hit and not new_hit else "PASS"
+
+
+def _judge_wsm(old: dict[str, Any], new: dict[str, Any]) -> str:
+    old_status = _wsm_status(old["answer"])
+    if old_status is None:
+        return "UNTESTED"
+    new_status = _wsm_status(new["answer"])
+    if new_status is None:
+        return "FAIL"
+    return "PASS" if old_status == new_status else "DIFF"
+
+
+def _contract(kind: dict[str, Any], rec: dict[str, Any]) -> bool:
+    """Whether one answered record meets the probe's own contract, with no baseline."""
+    name = kind["kind"]
+    answer = rec["answer"]
+    if name == "ocr_runner":
+        return _ocr_texts(answer) is not None
+    if name == "describe_runner":
+        return _is_envelope(answer)
+    if name == "ground_click":
+        if kind["coord_scale"] is None:
+            return _click_xy(answer) is not None
+        return _point(answer) is not None or "<none/>" in answer
+    if name == "wsm_pair":
+        return _wsm_status(answer) is not None
+    if name == "gguf_upstream":
+        parsed = _json_or_none(answer)
+        if not isinstance(parsed, dict):
+            return False
+        # A non-empty string: {"content": ""} or a non-string content is no completion at all.
+        content = parsed.get("content")
+        return isinstance(content, str) and content.strip() != ""
+    # The word OK, exactly: "BOOK" and "OK, I cannot" are not the reply the probe asks for.
+    return answer.strip().rstrip(".!").strip() == "OK"
+
+
+def _judge_gguf(kind: dict[str, Any], old: dict[str, Any], new: dict[str, Any]) -> str:
+    if not _contract(kind, old):
+        return "UNTESTED"
+    return "PASS" if _contract(kind, new) else "FAIL"
+
+
+def _judge_across_definitions(
+    old_kind: dict[str, Any], new_kind: dict[str, Any], old: dict[str, Any], new: dict[str, Any]
+) -> str:
+    """The verdict when OLD and NEW ran one probe id under two different definitions.
+
+    Each side is checked against its own definition's contract. The answers are not compared with
+    each other: the definitions ask different things, and a comparison would judge NEW under OLD's
+    definition, or the reverse. So the result is UNTESTED when both sides meet their own contract,
+    which blocks unless the entry is adjudicated.
+    """
+    if not _answered(old):
+        return "UNTESTED"
+    if not _answered(new):
+        return "FAIL"
+    if not _contract(old_kind, old):
+        return "UNTESTED"
+    return "UNTESTED" if _contract(new_kind, new) else "FAIL"
+
+
+def judge_case(
+    kind: dict[str, Any],
+    old: dict[str, Any] | None,
+    new: dict[str, Any] | None,
+    new_kind: dict[str, Any] | None = None,
+) -> str:
+    """Verdict for one probe case: PASS, DIFF, FAIL or UNTESTED. UNTESTED is never PASS.
+
+    `kind` is the OLD side's definition; `new_kind` is the NEW side's, and defaults to `kind`.
+    """
+    if new_kind is not None and new_kind != kind:
+        return _judge_across_definitions(kind, new_kind, old or {}, new or {})
+    if not _answered(old):
+        return "UNTESTED"
+    if not _answered(new):
+        return "FAIL"
+    name = kind["kind"]
+    if name == "ocr_runner":
+        return _judge_ocr(kind, old, new)
+    if name == "describe_runner":
+        return _judge_describe(old, new)
+    if name == "ground_click":
+        return _judge_ground(kind, old, new)
+    if name == "wsm_pair":
+        return _judge_wsm(old, new)
+    return _judge_gguf(kind, old, new)
+
+
+def _index(results: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """One record per (probe, case). A run with a repeated key is refused before it gets here."""
+    return {(rec["probe"], rec["case"]): rec for rec in results}
+
+
+def _worst(verdicts: list[str]) -> str:
+    return max(verdicts, key=RANK.__getitem__) if verdicts else "UNTESTED"
+
+
+def _judge_both(
+    old_entry: dict[str, Any],
+    new_entry: dict[str, Any],
+    old_kinds: dict[str, Any],
+    new_kinds: dict[str, Any],
+) -> tuple[str, str]:
+    old_index, new_index = _index(old_entry["results"]), _index(new_entry["results"])
+    keys = list(dict.fromkeys([*old_index, *new_index]))
+    notes: list[str] = []
+    verdicts: list[str] = []
+    for key in keys:
+        probe_id = key[0]
+        # Each side is judged under the definition its own run recorded, never the other's.
+        old_kind = old_kinds.get(probe_id, new_kinds.get(probe_id))
+        new_kind = new_kinds.get(probe_id, old_kinds.get(probe_id))
+        old_rec = old_index.get(key)
+        verdict = judge_case(old_kind, old_rec, new_index.get(key), new_kind)
+        verdicts.append(verdict)
+        if verdict != "PASS":
+            note = f"{key[0]}/{key[1]}={verdict}"
+            # An OCR UNTESTED names the expected strings OLD did not find, so the operator sees why.
+            if verdict == "UNTESTED" and old_kind["kind"] == "ocr_runner" and _answered(old_rec):
+                missed = _ocr_unmatched(old_kind, old_rec) or []
+                if missed:
+                    note += f" (OLD did not find: {', '.join(missed)})"
+            notes.append(note)
+    if _reload_failed(new_entry):
+        verdicts.append("FAIL")
+        notes.append(f"reload did not answer (HTTP {new_entry['reload'].get('http_status')})")
+    latency = _latency_note(new_entry, old_entry["reload_s"])
+    if latency is not None:
+        verdicts.append("LATENCY")
+        notes.append(latency)
+    return _worst(verdicts), "; ".join(notes)
+
+
+def _latency_note(entry: dict[str, Any], old_reload: float | None) -> str | None:
+    """The LATENCY note for NEW's answered reload, or None. The 300 s limit applies with or without
+    an OLD measurement; where OLD has one, NEW must also be slower than it. A reload that did not
+    answer is FAIL, never LATENCY, so it is not reported here."""
+    new_reload = entry["reload_s"]
+    if new_reload is None or new_reload <= LATENCY_LIMIT_S or not _answered(entry.get("reload")):
+        return None
+    if old_reload is not None and new_reload <= old_reload:
+        return None
+    against = "" if old_reload is None else f" and > OLD {old_reload}s"
+    return f"reload {new_reload}s > {LATENCY_LIMIT_S:.0f}s{against}"
+
+
+def _judge_new_only(entry: dict[str, Any], new_kinds: dict[str, Any]) -> tuple[str, str]:
+    """An entry only NEW lists. It meets the same LATENCY rule as a paired entry: an answered
+    reload over the limit blocks it. A contract failure stays NEW_FAIL, and its note also carries
+    the latency, so an allowed NEW_FAIL does not hide a slow reload from the report."""
+    if not entry["results"]:
+        return "UNTESTED", "no probe"
+    latency = _latency_note(entry, None)
+    for rec in entry["results"]:
+        kind = _kind_of(new_kinds, rec["probe"])
+        if not _answered(rec) or not _contract(kind, rec):
+            note = f"{rec['probe']}/{rec['case']} did not meet its contract"
+            return "NEW_FAIL", note if latency is None else f"{note}; {latency}"
+    if _reload_failed(entry):
+        return "NEW_FAIL", "reload did not answer"
+    if latency is not None:
+        return "LATENCY", latency
+    return "NEW_PASS", ""
+
+
+def _reload_failed(entry: dict[str, Any]) -> bool:
+    """A reload that was run and did not answer is a consumer-visible failure, whatever OLD did."""
+    reload = entry.get("reload")
+    return reload is not None and not _answered(reload)
+
+
+def _answered_any(entry: dict[str, Any]) -> bool:
+    return any(_answered(rec) for rec in entry["results"])
+
+
+def _judge_entry(
+    entry_id: str,
+    old: dict[str, Any],
+    new: dict[str, Any],
+    expect_dropped: set[str],
+) -> tuple[str, str]:
+    in_old = entry_id in old["listed"]
+    in_new = entry_id in new["listed"]
+    if not in_old:
+        return _judge_new_only(new["entries"][entry_id], new["probes"]["kinds"])
+    old_entry = old["entries"][entry_id]
+    if not in_new:
+        if entry_id in expect_dropped:
+            return "DROPPED", "expected to disappear"
+        if _answered_any(old_entry):
+            return "FAIL", "answered in OLD, absent from NEW"
+        return "UNTESTED", "absent from NEW, never answered in OLD"
+    new_entry = new["entries"][entry_id]
+    if old_entry["verdict"] == "SKIPPED" or new_entry["verdict"] == "SKIPPED":
+        return "UNTESTED", "skipped on one side"
+    return _judge_both(old_entry, new_entry, old["probes"]["kinds"], new["probes"]["kinds"])
+
+
+def compare_docs(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    expect_dropped: list[str] | tuple[str, ...] = (),
+    allow_new_fail: list[str] | tuple[str, ...] = (),
+    adjudicated: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Judge every entry of two runs. Returns per-entry verdicts and the blocking ids."""
+    if not old["listed"] or not new["listed"]:
+        # A run that lists no model leaves nothing to judge against. Judging the other run alone
+        # would be NEW_PASS with no baseline, so an empty side on either end is UNKNOWN.
+        raise Refusal(EXIT_UNKNOWN, "one run lists no model, so there is nothing to judge")
+    adjudicated = adjudicated or {}
+    ids = list(dict.fromkeys([*old["listed"], *new["listed"]]))
+    expected = set(expect_dropped)
+    report: dict[str, Any] = {}
+    blocking: list[str] = []
+    for entry_id in ids:
+        verdict, detail = _judge_entry(entry_id, old, new, expected)
+        report[entry_id] = {
+            "verdict": verdict,
+            "detail": detail,
+            "adjudicated": adjudicated.get(entry_id),
+        }
+        if verdict == "FAIL" or (verdict == "NEW_FAIL" and entry_id not in allow_new_fail):
+            blocking.append(entry_id)
+        elif verdict in ("DIFF", "LATENCY", "UNTESTED") and entry_id not in adjudicated:
+            # UNTESTED blocks too: an entry nobody measured is not a pass. Accept it per entry
+            # with --adjudicated ID=REASON, which is recorded beside the verdict.
+            blocking.append(entry_id)
+    return {
+        "entries": report,
+        "ignored_expect_dropped": sorted(expected - set(old["listed"])),
+        "blocking": blocking,
+    }
+
+
+def _read_run(path: Path) -> dict[str, Any]:
+    """One run document. An unreadable, unparseable or non-run file is UNKNOWN (exit 5)."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise Refusal(EXIT_UNKNOWN, f"cannot read run {path}: {exc}") from exc
+    probes = doc.get("probes") if isinstance(doc, dict) else None
+    if not (
+        isinstance(probes, dict)
+        and isinstance(probes.get("kinds"), dict)
+        and all(key in doc for key in ("listed", "entries"))
+    ):
+        raise Refusal(EXIT_UNKNOWN, f"{path} is not a run document (probes, listed, entries)")
+    _check_run_records(doc, path)
+    return doc
+
+
+def _check_run_records(doc: dict[str, Any], path: Path) -> None:
+    """Every listed id needs a record, and every record must be shaped as judging reads it."""
+    listed, entries = doc["listed"], doc["entries"]
+    if not isinstance(listed, list) or not all(isinstance(item, str) for item in listed):
+        raise Refusal(EXIT_UNKNOWN, f"{path}: listed is not a list of entry ids")
+    if not isinstance(entries, dict):
+        raise Refusal(EXIT_UNKNOWN, f"{path}: entries is not a mapping of entry records")
+    for entry_id in listed:
+        record = entries.get(entry_id)
+        if record is None:
+            raise Refusal(EXIT_UNKNOWN, f"{path}: listed entry {entry_id!r} has no record")
+        if not isinstance(record, dict) or not _is_run_record(record):
+            raise Refusal(EXIT_UNKNOWN, f"{path}: entry {entry_id!r} is not a run record")
+    # One record per (probe, case) in every entry: a repeated key would collapse last-one-wins and
+    # hide an earlier failing record, so the run is refused as malformed.
+    for entry_id, record in entries.items():
+        if not isinstance(record, dict) or not isinstance(record.get("results"), list):
+            continue
+        keys = [
+            (rec.get("probe"), rec.get("case"))
+            for rec in record["results"]
+            if isinstance(rec, dict)
+        ]
+        repeated = sorted({f"{key[0]}/{key[1]}" for key in keys if keys.count(key) > 1})
+        if repeated:
+            raise Refusal(
+                EXIT_UNKNOWN,
+                f"{path}: entry {entry_id!r} repeats probe/case {repeated}; a run holds one record "
+                "per probe case, so this run is malformed",
+            )
+
+
+def _is_run_record(record: dict[str, Any]) -> bool:
+    results = record.get("results")
+    return (
+        isinstance(record.get("verdict"), str)
+        and isinstance(results, list)
+        and all(
+            isinstance(rec, dict)
+            and isinstance(rec.get("probe"), str)
+            and isinstance(rec.get("case"), str)
+            for rec in results
+        )
+    )
+
+
+def _conflicting_probe_ids(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """Probe ids that both runs define, under two different definitions."""
+    old_kinds, new_kinds = old["probes"]["kinds"], new["probes"]["kinds"]
+    return [pid for pid in old_kinds if pid in new_kinds and old_kinds[pid] != new_kinds[pid]]
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    old = _read_run(args.old)
+    new = _read_run(args.new)
+    adjudicated: dict[str, str] = {}
+    for item in args.adjudicated:
+        entry_id, sep, reason = item.partition("=")
+        entry_id = entry_id.strip()
+        if not sep or not entry_id or not reason.strip():
+            raise Refusal(
+                EXIT_REFUSED, f"--adjudicated needs ID=REASON with a reason, got {item!r}"
+            )
+        # Stored stripped, so "paddleocr =reason" matches the entry paddleocr.
+        adjudicated[entry_id] = reason
+    conflicts = _conflicting_probe_ids(old, new)
+    if conflicts and not args.allow_probe_mismatch:
+        raise Refusal(
+            EXIT_UNKNOWN,
+            f"probe id(s) {', '.join(conflicts)} are defined differently in OLD and NEW; "
+            "pass --allow-probe-mismatch to judge each side under its own definition",
+        )
+    mismatch = old["probes"] != new["probes"]
+    if mismatch:
+        print("WARNING: OLD and NEW were run with different probes.json", file=sys.stderr)
+    report = compare_docs(
+        old,
+        new,
+        expect_dropped=_split(args.expect_dropped),
+        allow_new_fail=_split(args.allow_new_fail),
+        adjudicated=adjudicated,
+    )
+    print(f"{'ENTRY':<40} {'VERDICT':<10} DETAIL")
+    for entry_id, row in report["entries"].items():
+        note = f"  [adjudicated: {row['adjudicated']}]" if row["adjudicated"] else ""
+        print(f"{entry_id:<40} {row['verdict']:<10} {row['detail']}{note}")
+    if report["ignored_expect_dropped"]:
+        print(
+            f"ignored --expect-dropped (absent from OLD): {', '.join(report['ignored_expect_dropped'])}"
+        )
+    if mismatch and not args.allow_probe_mismatch:
+        print("probes.json mismatch: refused without --allow-probe-mismatch")
+    print(f"blocking: {', '.join(report['blocking']) if report['blocking'] else 'none'}")
+    blocked = bool(report["blocking"]) or (mismatch and not args.allow_probe_mismatch)
+    return EXIT_BLOCKED if blocked else EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    run = commands.add_parser("run", help="load every listed entry on the side instance")
+    run.add_argument("--base-url", required=True)
+    run.add_argument("--live-url", required=True)
+    run.add_argument("--label", required=True)
+    run.add_argument("--probes", type=Path, required=True)
+    run.add_argument("--out", type=Path, required=True)
+    run.add_argument("--only", default="")
+    run.add_argument("--skip", default="")
+    run.add_argument("--load-timeout", type=float, default=LOAD_TIMEOUT_S)
+    run.add_argument("--reload", default="")
+
+    compare = commands.add_parser("compare", help="judge NEW against OLD")
+    compare.add_argument("old", type=Path)
+    compare.add_argument("new", type=Path)
+    compare.add_argument("--expect-dropped", default="")
+    compare.add_argument("--allow-new-fail", default="")
+    compare.add_argument("--adjudicated", action="append", default=[], metavar="ID=REASON")
+    compare.add_argument(
+        "--allow-probe-mismatch",
+        action="store_true",
+        help="compare although OLD and NEW were run with different probes.json (exit 3 otherwise)",
+    )
+
+    smoke = commands.add_parser("smoke", help="one probe per entry on an instance in use")
+    smoke.add_argument("--base-url", required=True)
+    smoke.add_argument("--probes", type=Path, required=True)
+    smoke.add_argument("--entries", required=True)
+    smoke.add_argument("--load-timeout", type=float, default=LOAD_TIMEOUT_S)
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "run":
+            return _cmd_run(args)
+        if args.command == "smoke":
+            return _cmd_smoke(args)
+        return _cmd_compare(args)
+    except Refusal as exc:
+        print(f"validate_entries: {exc.message}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

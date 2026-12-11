@@ -360,3 +360,225 @@ GPU with materially more than 32GB.
 | 16–24GB | any single 7B model with headroom; co-load two small ones via `groups` |
 | 32GB | full 7B stack time-shared (grounding + UI-TARS + WSM + paddleocr), plus one GGUF LLM at a time (≤ 30B-class at 4–6-bit); **Aria-UI still does not fit** |
 | >40GB | required to load `Aria-UI/Aria-UI-base` (25B MoE) |
+
+## Validating an image change (A/B on 127.0.0.1:8101)
+
+Before a change to the image or `config.yaml` reaches a host that serves consumers, run the
+old and the new image side by side and compare what each model entry answers. The live
+instance (`127.0.0.1:8100`) is never touched by this procedure except through `smoke`, which
+loads one probe per entry and then sends the instance-wide `GET /unload` (see the unload note below).
+
+Tools: `validation/validate_entries.py` (`run`, `compare`, `smoke`), `validation/probes.json`
+(the probe kinds and the entry-to-probe table), `validation/osv_check.py` (the vulnerability
+gate for the same images). Standard library only, Python 3.10 or later.
+
+1. **Pre-fetch any entry the shared cache does not hold.** Weights download into the shared
+   volume `llama-swap_llama-swap-hf-cache`, so the side container runs with `HF_HUB_OFFLINE=1`
+   and cannot fetch them itself. Record the printed snapshot path, which carries the commit.
+2. **Check that port 8101 is free.** `docker ps --filter name=llama-swap-eval --format '{{.Status}}'`
+   must not say `Up`, and `netstat -ano` must show no listener on `127.0.0.1:8101`. The
+   `llama-swap-eval` container is not this procedure's to start, stop or remove.
+3. **Run the OLD side**, today's image with today's config, on 8101:
+
+   ```bash
+   docker run -d --name llama-swap-side-old --gpus all -p 127.0.0.1:8101:8100 \
+     -e HF_HOME=/root/.cache/huggingface -e CUDA_VISIBLE_DEVICES=0 -e HF_HUB_OFFLINE=1 \
+     --mount type=volume,source=llama-swap_llama-swap-hf-cache,target=/root/.cache/huggingface \
+     --mount type=bind,source=<models dir>,target=/models,readonly \
+     --mount type=bind,source=<deploy config.yaml>,target=/etc/llama-swap/config.yaml,readonly \
+     llama-swap-llama-swap:canonical
+   python docker/llama-swap/validation/validate_entries.py run \
+     --base-url http://127.0.0.1:8101 --live-url http://127.0.0.1:8100 --label old-canonical \
+     --probes docker/llama-swap/validation/probes.json \
+     --skip Aria-UI/Aria-UI-base,Aria-UI/Aria-UI-context-aware \
+     --reload paddleocr,qontinui-grounding-v1,qontinui-grounding-v5,Zery/CUA_World_State_Model \
+     --out <scratch>/ab-old.json
+   docker rm -f llama-swap-side-old
+   ```
+
+   Record the blob id of the probe definitions with
+   `git hash-object docker/llama-swap/validation/probes.json`; a baseline is reusable only
+   while that blob is unchanged.
+
+   `run` checks its selection against the ids the instance lists, before any probe is sent. An
+   `--only` or `--reload` id the instance does not list exits 2, and so does an `--only` that
+   leaves zero entries to probe (after `--skip`). `--skip` is different: a skipped id that the
+   instance lists is recorded as SKIPPED, and an id it does not list is a named non-error
+   (`skip_absent`).
+4. **Run the NEW side** the same way, with the candidate image and config, and `--label new`.
+5. **Compare**: `validate_entries.py compare <ab-old.json> <ab-new.json>` prints one verdict per
+   entry. Add `--expect-dropped <ids>` for an entry the change is meant to remove,
+   `--allow-new-fail <ids>` for a new entry allowed to fail, and `--adjudicated ID=REASON` to
+   accept a DIFF, LATENCY or UNTESTED entry a person has judged. The reason is required: an
+   `--adjudicated` with no `=REASON` exits 2. The procedure's `--skip` of the Aria ids leaves
+   them SKIPPED on both sides, which is UNTESTED, so each skipped entry the instance lists needs
+   its own adjudication (for example `--adjudicated 'Aria-UI/Aria-UI-base=does not fit a 32 GB
+   GPU; skipped on both sides'`). `--allow-probe-mismatch` compares two runs made with different
+   `probes.json` files; without it a mismatch exits 3.
+
+Verdicts: `PASS`; `DIFF` (both answered, outside tolerance, needs adjudication); `FAIL` (OLD
+answered and NEW did not, or broke the consumer's contract, or NEW's reload did not answer);
+`DROPPED`; `NEW_PASS` / `NEW_FAIL` (only in NEW); `UNTESTED` (no probe, no baseline answer, or
+skipped; never counted as a pass, and it blocks until adjudicated; `describe_runner` prose on both
+sides is UNTESTED, since PASS needs the JSON envelope on both sides; a grounding probe whose two
+answers both miss the target box is UNTESTED too, because neither side located the element, so the
+probe shows nothing either way); `LATENCY` (a `--reload` entry that answered, over 300 s; where OLD
+has a measurement, NEW must also be slower than it). An entry only NEW lists meets the same LATENCY
+rule, so its answered reload over 300 s blocks too (a contract failure on such an entry stays
+NEW_FAIL, and its detail still names the slow reload). For UI-TARS (`ground_click_uitars`) only an
+`Action: click(x, y)` answer carries a coordinate, and NEW must meet that contract: a prose answer
+that happens to hold two numbers is FAIL. Exit 0 when nothing blocks, 3 when something does, which
+includes an unadjudicated UNTESTED or a `probes.json` mismatch. `compare` exits 5 when either run
+lists no model, since there is nothing to judge against. `compare` also exits 5 when either run
+file is unreadable, unparseable, or not a run document, or when a listed entry has no record (or a
+record is not shaped as a run record), and when OLD and NEW define one probe id differently: pass `--allow-probe-mismatch` to judge each side under its own definition. With that
+flag a differing probe is never compared across the two definitions, so its entry is UNTESTED
+(exit 3 unless adjudicated). `--adjudicated ID=REASON` trims the ID, so `paddleocr =reason` matches
+`paddleocr`. `run` and `smoke` exit 2 when `probes.json` names a probe id it does not define, or a
+probe kind with no `cases`. An OCR case passes only when OLD found every expected string and NEW
+still holds every one. When OLD found fewer, the case is UNTESTED and the detail names the strings
+OLD did not find, so a partial baseline never passes on one string. A run file that repeats a
+(probe, case) record within an entry is malformed and `compare` exits 5.
+
+`run` exits 2 when `--base-url` or `--live-url` is not the literal `127.0.0.1`, or when the two
+share a port, and it refuses before sending any request. It exits 4 when the live instance is
+busy (it unloads the side instance and stops), and 5 when `/v1/models`, the live `/running` or
+a post-unload `/running` cannot be read or does not confirm idle, or when `/v1/models` lists no
+model at all (nothing to judge), or when a probe gets no HTTP answer at all (the connection failed,
+or the reply was truncated or malformed); no output is written in that case. An unread instance is
+never treated as idle. Redirects are never
+followed: a 3xx from the instance is recorded as that HTTP status and the probe does not answer,
+so no request, and no image or prompt body, is sent to a Location the loopback peer names. Each `--reload` entry's reload answer is recorded in the output JSON
+(`reload`), and an unanswered reload is a FAIL in compare.
+
+`smoke` is the only mode for the live port. It refuses a non-loopback `--base-url` with exit 2
+before any request. It requires `/running` empty before each entry, not only at the start, and
+exits 4 without sending anything when the instance is busy. It exits 2 before any request when
+`--entries` names no entry (an empty value or only commas). It sends one probe per named entry,
+then unloads. It exits 3 when a probe got an HTTP answer that is not a contract-meeting reply (a 500, say) or an
+entry has no probe, and 5 when `/running` cannot be read or a probe gets no HTTP answer at all.
+
+`GET /unload` names no model, so it unloads EVERY model on the instance it is sent to, not only the
+entry just probed. `run` sends it to the side instance. `smoke` sends it to the live one after each
+entry (the procedure's mandated call), so smoke is safe only on an instance that is idle for the
+whole run. Its idle check (`/running` empty before each entry) is a point-in-time check, not a lock:
+a consumer that starts a load after the check is unloaded by the instance-wide unload that follows,
+and an unload that cannot be confirmed is exit 5.
+
+The four consumer-bearing entries (`paddleocr`, `qontinui-grounding-v1`,
+`qontinui-grounding-v5`, `Zery/CUA_World_State_Model`) are always passed to `--reload`: a
+steady-state cold load after every `ttl` unload is what a consumer sees.
+
+Tests for the tools: `docker/imagegen/tests/test_llama_swap_tools.py`
+(`poetry -C docker/imagegen run pytest tests/test_llama_swap_tools.py -q`).
+
+## Rendering a host's deploy config
+
+`render_deploy_config.py` renders a host's `config.yaml` from this directory's source config at
+a named commit, dropping the entries that host does not serve:
+
+```bash
+python docker/llama-swap/render_deploy_config.py \
+  --source <path to config.yaml> --source-ref <sha>:docker/llama-swap/config.yaml \
+  --drop qontinui-imagegen \
+  --drop-if-present Aria-UI/Aria-UI-base --drop-if-present Aria-UI/Aria-UI-context-aware \
+  --out <rendered config.yaml>
+```
+
+`--drop` names an entry the source must hold (exit 3 otherwise). `--drop-if-present` drops an
+entry the source may or may not hold; the Aria ids use it because the Aria plan may delete them
+from the source. `--allow-capability <model id>` admits an entry that carries
+`metadata.qontinui_capability` key, a null value included (exit 4 without it). Exit 5 means a remaining `cmd` does not bind
+`--host 127.0.0.1` in every `--host` form it uses (`--host X` or `--host=X`; any other value, or
+a second `--host`, is refused), names `0.0.0.0`, or holds a newline inside the command. Exit 5 also
+covers any URL anywhere in an entry, at any depth (an `env` value or a list item included), and
+`proxy` above all (the upstream llama-swap sends requests to): each string that holds `://` must be
+`http://127.0.0.1:<port>` or `http://127.0.0.1:${PORT}`. Exit 5 covers a
+mapping that repeats a key: PyYAML would keep the last value and drop the rest silently. Exit 2
+means an argument (`--source-ref`, an id, or a capability id) holds a newline or carriage return,
+which would otherwise reach the header. Exit 5 also covers a source the ref does not match: git
+must name a blob at `--source-ref` (`<sha>:<path>`) and the file's bytes must hash to that blob,
+otherwise the render is refused (git unavailable, or a modified copy). The header stamps git's
+blob, never one computed from the file. Exit 5 also covers a source that holds a plain scalar which
+YAML 1.1 and 1.2 read differently: `yes`, `no`, `on`, `off`, `y`, `n` in any case, a leading-zero
+integer such as `0755`, an underscored number, or a sexagesimal number such as `1:20`. PyYAML reads
+those as YAML 1.1 does, so re-emitting them would change their value; quote the scalar in the source.
+Exit 5 also covers a plain scalar whose text is not what PyYAML writes back for its value: `1.10`
+(re-emitted as `1.1`), `0x1F` (as `31`), `.5` (as `0.5`), or a timestamp in another spelling. Write
+such a scalar in its canonical form or quote it. An empty plain value (`key:` with nothing after
+it) is refused with exit 5, and the message says `empty plain value is refused: write it explicitly`:
+write `null` or `~`, which render and keep the value null.
+The listener flags `--bind`, `--listen`, `--addr` and `--host-ip` are checked like `--host`: a cmd
+that gives any of them a value other than `127.0.0.1` is refused with exit 5, whatever its `--host`
+says (a `0.0.0.0` value is refused by the literal check as well).
+
+Bind-ish flags. Any flag whose name contains `host`, `bind`, `listen`, `addr`, `address`, `ip`,
+`hostname` or `server` is bind-ish. A cmd that gives such a flag an address or hostname is refused
+with exit 5, in either `--flag VALUE` or `--flag=VALUE` form. The address forms are a dotted IPv4
+quad, anything with a colon (IPv6, or `host:port`), and a hostname with a letter in it
+(`--hostname 192.168.8.192`, `--server-host 10.0.0.5`, `--server-host box.lan` are all refused). The
+loopback values for these flags are `127.0.0.1` and `localhost`. A value that is not address-like,
+such as a number or a path, is not refused, so `--seed 10` renders. `--host` keeps its stricter
+rule: every `--host` value must be exactly `127.0.0.1`. A cmd that carries a URL-valued argument, such as `--hf-repo https://...`, is
+refused with exit 5 by design, not by accident: every URL in a cmd must be the loopback one, and this
+renderer carries no exception for a model download. Exit 5 also covers a source that cannot be read,
+is not UTF-8 or YAML, has no `models` mapping, or has an entry that is not a mapping. A malformed
+input is refused, never rendered.
+`--out` equal to `--source` is refused with exit 2, before anything is written. Needs PyYAML and git
+on PATH.
+
+The output's first two lines are the header: "do not edit; re-render instead", then the source
+ref, the git blob id at that ref (verified against the file), the ids actually dropped, the
+`--drop-if-present` ids the source did not hold, and the render time. A `cmd` value is written
+exactly as the source holds it: no whitespace inside it is collapsed. The YAML is written with
+`sort_keys=False` and an unbounded width, so folding never splits a `cmd`; a folded `cmd: >`
+keeps one trailing newline, which is written double-quoted so the line stays whole.
+
+## Checking pinned packages against OSV
+
+`validation/osv_check.py` checks `name==version` pins (a `pip freeze` or a `uv export
+--no-hashes` file) and `--commit SHA` values against OSV. Extras and an environment marker are
+accepted. Any other requirement line (a range, a `name @ url` direct reference, `-e`, `-r`, a
+wildcard) is printed as `UNSCANNED file:line` and the run exits 5: it is never read as clean.
+Zero scannable inputs also exits 5. `--accept ID=REASON` needs its reason (exit 2 without it); the
+ID and the reason are both trimmed, so `GHSA-y =reviewed` matches the finding `GHSA-y`. An
+`--ignore-file` line whose `exp:` date is not a real day (`2026-02-30`) is refused with exit 2
+before any OSV request. A vuln id is percent-encoded as one URL path segment. The OSV
+client follows no redirect and uses no proxy environment variable: a 3xx reply is OSV unreachable
+(exit 5), and the redirect target is never requested.
+A record's rating is the higher of `database_specific.severity` and the CVSS v3 base-score band of
+each scoreable entry in its `severity` list, so a LOW label on a critical vector is CRITICAL (exit
+3). The score uses the eight base metrics; a temporal or environmental metric after them (`/E:P`,
+`/MAV:N`, ...) is ignored, not a reason to discard the vector.
+
+An unscorable severity entry makes the record UNRATED. An entry is unscorable when it is not a CVSS
+v3 entry (a CVSS v4 entry, say), or when its CVSS v3 vector cannot be scored (a malformed vector, a
+stray trailing `/E`, a missing score). The label does not clear such a record: a LOW label beside a
+CVSS v4 entry, or beside a malformed v3 vector, is UNRATED (exit 4). The one exception is a
+CRITICAL or HIGH rating, from the label or from a scoreable v3 band, which still governs upward: a
+HIGH label beside a v4 entry stays HIGH. A record with no rating at all is UNRATED too.
+
+A finding takes the highest rating across its record and every GHSA and PYSEC alias record reachable
+from it through aliases, followed breadth-first. An alias of an alias is fetched, so a sibling
+reachable only through another alias is rated. The walk is bounded to 50 records: a chain that keeps
+growing past that is UNKNOWN (exit 5), not a partial rating. Across the records of one finding,
+UNRATED ranks above MODERATE and LOW, so an unscorable entry on an alias is not cleared by a lower
+rating elsewhere in the group. Within a group of more than one record, a record with no rating at all
+is UNRATED as well, so a MODERATE alias beside an alias nothing rates is UNRATED (exit 4), not
+MODERATE. A lone record with no rating is UNRATED as before.
+
+An OSV reply over 8 MiB is UNKNOWN (exit 5): the read stops one byte past the cap, and an oversized
+reply is refused rather than parsed.
+
+Exit codes: 0 clean, 2 refused argument, 3 CRITICAL or HIGH, 4 UNRATED, 5 UNKNOWN: OSV unreachable
+or incomplete, a malformed OSV reply (a record without an id, an alias that is not a string, a
+database block that is not an object, a reply over 8 MiB), a requirements or ignore file that
+cannot be read as UTF-8 text, or unscanned input. When more than one of these applies, the exit is
+the first that holds, in this order: 3, then 4, then 5 for an unscanned line, then 0. So a run with
+an unrated finding and an unscanned line exits 4, and one with a blocking finding as well exits 3.
+The UNKNOWN paths that stop before any finding is judged (unreadable input, OSV unreachable,
+no scannable input) exit 5 at once.
+
+A host's rendered config is not kept here. It lives in qontinui-stack at
+`local/llama-swap/<host>/config.yaml`, and it changes by a PR there (D13), never by editing a
+rendered file in place.

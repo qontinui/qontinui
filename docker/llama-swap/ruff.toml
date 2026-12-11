@@ -1,0 +1,7 @@
+# ruff configuration for docker/llama-swap: the repository's own (pyproject.toml), linted for the
+# validation and deploy-render scripts' Python 3.10 floor. The scripts run on the host's system
+# CPython, which the fleet keeps at 3.10 or later, not on the facade's 3.12 venv; the repository
+# target (py312) would let the pre-commit autofix rewrite them into 3.11+ spellings such as
+# datetime.UTC. Stated here, beside the code it governs, as docker/imagegen/ruff.toml states its own.
+extend = "../../pyproject.toml"
+target-version = "py310"
