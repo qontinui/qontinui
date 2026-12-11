@@ -452,8 +452,11 @@ OLD did not find, so a partial baseline never passes on one string. A run file t
 
 `run` exits 2 when `--base-url` or `--live-url` is not the literal `127.0.0.1`, or when the two
 share a port, and it refuses before sending any request. It exits 4 when the live instance is
-busy (it unloads the side instance and stops), and 5 when `/v1/models`, the live `/running` or
-a post-unload `/running` cannot be read or does not confirm idle, or when `/v1/models` lists no
+busy (it unloads the side instance and stops). Before each probed entry it also reads the side
+instance's own `/running` (the loaded set; `/v1/models` lists configured models, not loaded ones):
+a side instance that holds a model exits 4 with "side instance not idle", sending nothing and not
+unloading, since that model is not the run's. It exits 5 when `/v1/models`, the live `/running`,
+the side `/running` or a post-unload `/running` cannot be read or does not confirm idle, or when `/v1/models` lists no
 model at all (nothing to judge), or when a probe gets no HTTP answer at all (the connection failed,
 or the reply was truncated or malformed); no output is written in that case. An unread instance is
 never treated as idle. Redirects are never

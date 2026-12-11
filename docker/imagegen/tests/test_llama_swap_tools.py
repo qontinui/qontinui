@@ -3268,3 +3268,29 @@ def test_w1_run_refuses_a_reload_id_it_would_drop_with_exit_2_before_any_request
     assert not out.exists()
     err = capsys.readouterr().err
     assert "--reload" in err and reason in err
+
+
+# W4: run checks the SIDE instance is idle (/running, not /v1/models) before each probed entry.
+
+
+def test_w4_run_exits_4_when_the_side_instance_is_not_idle_and_sends_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    routes = _side_routes(["a"])
+    routes[("GET", "/running")] = (200, {"running": [{"model": "other"}]})
+    code, hits, out = _main_run(tmp_path, FIXTURES / "probes_stub.json", [], routes)
+    assert code == 4
+    assert not any(hit.startswith("POST ") for hit in hits)
+    assert "GET /unload" not in hits
+    assert not out.exists()
+    assert "side instance not idle" in capsys.readouterr().err
+
+
+def test_w4_run_exits_5_when_the_side_instance_running_cannot_be_read(tmp_path: Path) -> None:
+    routes = _side_routes(["a"])
+    routes[("GET", "/running")] = (500, {"error": "boom"})
+    code, hits, out = _main_run(tmp_path, FIXTURES / "probes_stub.json", [], routes)
+    assert code == 5
+    assert not any(hit.startswith("POST ") for hit in hits)
+    assert "GET /unload" not in hits
+    assert not out.exists()

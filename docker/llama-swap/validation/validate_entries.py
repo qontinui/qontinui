@@ -6,6 +6,8 @@ instance lists, and `--only` must leave at least one entry to probe; otherwise `
 sending any probe, so a typo never produces a run that quietly judged less than it was asked to.
 A `--reload` id that is also in `--skip`, lies outside `--only`, or has no probe in the probes file
 would never be reloaded, so `run` exits 2 for it before any request, naming the id and the reason.
+Before each probed entry `run` reads the side instance's /running: a loaded model there is exit 4
+("side instance not idle", nothing sent, nothing unloaded), and an unreadable /running is exit 5.
 A run records the sha256 of every image a probe case names (`images`), and `compare` exits 5 when
 either run lacks that map or the two runs recorded different bytes under one image name.
 `compare` judges one run against another. `smoke` sends one
@@ -146,6 +148,20 @@ def _require_idle_live(base: str, live: str) -> None:
         _http("GET", f"{base}/unload", None, REQUEST_TIMEOUT_S)
         raise Refusal(EXIT_BUSY, f"live instance {live} is busy; unloaded {base} and stopped")
     raise Refusal(EXIT_UNKNOWN, f"live instance {live} /running could not be read")
+
+
+def _require_idle_side(base: str) -> None:
+    """The side instance must hold no model before an entry is probed: a model another client
+    loaded would share the GPU with the probe and skew its answer and timing. /running is the
+    loaded set (/v1/models lists configured models, not loaded ones). Busy sends nothing and does
+    not unload (the model is not this run's); unreadable is UNKNOWN."""
+    state = _state(base)
+    if state == "busy":
+        raise Refusal(
+            EXIT_BUSY, f"side instance not idle: {base}/running lists a loaded model; sent nothing"
+        )
+    if state == "unknown":
+        raise Refusal(EXIT_UNKNOWN, f"side instance {base} /running could not be read")
 
 
 def _check_loopback(flag: str, url: str) -> None:
@@ -512,6 +528,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 "reload": None,
             }
             continue
+        _require_idle_side(args.base_url)
         entries[entry] = _run_entry(
             args.base_url,
             entry,
