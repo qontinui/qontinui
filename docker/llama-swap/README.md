@@ -405,7 +405,9 @@ gate for the same images). Standard library only, Python 3.10 or later.
 
    `run` checks its selection against the ids the instance lists, before any probe is sent. An
    `--only` or `--reload` id the instance does not list exits 2, and so does an `--only` that
-   leaves zero entries to probe (after `--skip`). `--skip` is different: a skipped id that the
+   leaves zero entries to probe (after `--skip`). A `--reload` id whose reload would be dropped
+   also exits 2, before any request, with the id and the reason named: one that is also in
+   `--skip`, one outside `--only`, and one with no probe in the probes file. `--skip` is different: a skipped id that the
    instance lists is recorded as SKIPPED, and an id it does not list is a named non-error
    (`skip_absent`).
 4. **Run the NEW side** the same way, with the candidate image and config, and `--label new`.

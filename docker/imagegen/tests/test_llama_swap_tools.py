@@ -3230,3 +3230,41 @@ def test_w2_compare_exits_5_when_a_run_has_no_images_map(side: str, tmp_path: Pa
     old, new = _passing_pair()
     del (old if side == "old" else new)["images"]
     assert VALIDATE.main(["compare", *_write_pair(tmp_path, old, new)]) == 5
+
+
+# W1: a --reload id that would be silently dropped (skipped, outside --only, or with no probe) is
+# refused with exit 2 before any request, naming the id and the reason.
+
+
+@pytest.mark.parametrize(
+    ("extra", "probes_doc", "reason"),
+    [
+        (["--reload", "a", "--skip", "a"], None, "--skip"),
+        (["--only", "b", "--reload", "a"], None, "--only"),
+        (
+            ["--reload", "b"],
+            {
+                "images_dir": ".",
+                "kinds": {"gguf_chat": GGUF_CHAT_KIND},
+                "entries": {"a": ["gguf_chat"], "b": []},
+            },
+            "no probe",
+        ),
+    ],
+    ids=["reload-also-skipped", "reload-outside-only", "reload-with-empty-probes"],
+)
+def test_w1_run_refuses_a_reload_id_it_would_drop_with_exit_2_before_any_request(
+    extra: list[str],
+    probes_doc: dict[str, Any] | None,
+    reason: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    probes = FIXTURES / "probes_stub.json" if probes_doc is None else _write_probes(tmp_path, probes_doc)
+    code, hits, out = _main_run(tmp_path, probes, extra, _side_routes(["a", "b"]))
+    assert code == 2
+    assert not any(hit.startswith("POST ") for hit in hits)
+    assert hits == []
+    assert not out.exists()
+    err = capsys.readouterr().err
+    assert "--reload" in err and reason in err

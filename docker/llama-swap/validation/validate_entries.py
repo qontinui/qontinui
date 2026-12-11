@@ -4,6 +4,8 @@
 answers to the probes in probes.json. Every id named in `--only` or `--reload` must be one the
 instance lists, and `--only` must leave at least one entry to probe; otherwise `run` exits 2 before
 sending any probe, so a typo never produces a run that quietly judged less than it was asked to.
+A `--reload` id that is also in `--skip`, lies outside `--only`, or has no probe in the probes file
+would never be reloaded, so `run` exits 2 for it before any request, naming the id and the reason.
 A run records the sha256 of every image a probe case names (`images`), and `compare` exits 5 when
 either run lacks that map or the two runs recorded different bytes under one image name.
 `compare` judges one run against another. `smoke` sends one
@@ -446,15 +448,39 @@ def _split(text: str) -> list[str]:
     return [item.strip() for item in text.split(",") if item.strip()]
 
 
+def _check_reload_ids(
+    reload_ids: set[str],
+    skip: set[str],
+    only: set[str] | None,
+    probe_table: dict[str, list[str]],
+) -> None:
+    """Refuse (exit 2, before any request) a --reload id whose reload would never be made.
+
+    A reload id that is also skipped, lies outside --only, or has no probe in probes.json would
+    leave no reload record, and compare would judge first-load answers only.
+    """
+    for reload_id in sorted(reload_ids):
+        if reload_id in skip:
+            reason = "is also in --skip, so it is never loaded"
+        elif only is not None and reload_id not in only:
+            reason = "is outside --only, so it is never loaded"
+        elif not probe_table.get(reload_id):
+            reason = "has no probe in the probes file, so there is nothing to reload with"
+        else:
+            continue
+        raise Refusal(EXIT_REFUSED, f"--reload {reload_id} {reason}; its reload would be dropped")
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     _check_pair(args.base_url, args.live_url)
     doc, images_dir, images = _load_probes(args.probes)
-    listed = _listed(args.base_url)
-    if not listed:
-        raise Refusal(EXIT_UNKNOWN, f"{args.base_url}/v1/models lists no models; nothing to judge")
     skip = set(_split(args.skip))
     only = set(_split(args.only)) if args.only else None
     reload_ids = set(_split(args.reload))
+    _check_reload_ids(reload_ids, skip, only, doc.get("entries", {}))
+    listed = _listed(args.base_url)
+    if not listed:
+        raise Refusal(EXIT_UNKNOWN, f"{args.base_url}/v1/models lists no models; nothing to judge")
     # Every id a caller names must be one the instance lists, or that id's request is silently
     # never made: a typo'd --reload would leave no reload record, and compare would judge
     # first-load answers only. Checked before any probe is sent.
