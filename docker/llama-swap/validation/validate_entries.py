@@ -21,8 +21,10 @@ a field its request is built from, has a template with a placeholder the request
 before any request (`smoke` loads it before contacting the instance). A run file whose records lack
 a field run always writes is exit 5, and so is a result whose answer is not text, a result naming a
 probe id the run's own probes do not define, a recorded grounding kind whose image_size is not two
-numbers or whose coord_scale is not positive, or any other malformed field `compare` meets while
-judging.
+numbers (or is absent beside a numeric coord_scale) or whose coord_scale is not positive, or any
+other malformed field `compare` meets while judging; that catch-all cannot tell a malformed run from
+a validator bug, so its message names the exception and says that if both run files look
+well-formed, it is a validator defect.
 
 Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
 an image change (A/B on 127.0.0.1:8101)".
@@ -265,7 +267,7 @@ def _check_kind(path: Path, kind_id: str, kind: Any) -> None:
                 raise _bad_probes(path, f"case {kind_id}/{case_id} {field} is not a file name")
         try:
             _template_text(kind, case)
-        except (KeyError, IndexError, ValueError, AttributeError) as exc:
+        except (KeyError, IndexError, ValueError, AttributeError, TypeError) as exc:
             raise _bad_probes(
                 path,
                 f"probe kind {kind_id} template cannot be filled for case {case_id}: "
@@ -1073,8 +1075,9 @@ def _recorded_kind_fault(kind_id: str, kind: Any) -> str | None:
     """What is wrong with one probe kind a run recorded, among the fields judging reads, or None.
 
     Judging reads `kind`; an OCR kind's `expected` strings; a grounding kind's `coord_scale`
-    (a positive number, since judging divides by it, or null), `image_size` (width, height) and, when coord_scale is a number, each
-    case's `box` (x0, y0, x1, y1). A field judging does not read is not checked here.
+    (a positive number, since judging divides by it, or null), `image_size` (width, height;
+    required when coord_scale is a number) and, when coord_scale is a number, each case's `box`
+    (x0, y0, x1, y1). A field judging does not read is not checked here.
     """
     if not isinstance(kind, dict) or not isinstance(kind.get("kind"), str):
         return f"probe kind {kind_id} has no kind name"
@@ -1088,6 +1091,9 @@ def _recorded_kind_fault(kind_id: str, kind: Any) -> str | None:
     scale = kind.get("coord_scale")
     if scale is not None and not (_is_number(scale) and scale > 0):
         return f"probe kind {kind_id} coord_scale is not a positive number or null"
+    if scale is not None and "image_size" not in kind:
+        # A numeric coord_scale means judging scales the point by image_size.
+        return f"probe kind {kind_id} image_size is missing; a numeric coord_scale requires it"
     if "image_size" in kind and not _is_numbers(kind["image_size"], 2):
         return f"probe kind {kind_id} image_size is not two numbers (width, height)"
     if scale is not None:
@@ -1228,11 +1234,13 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         )
     except (KeyError, TypeError, IndexError, AttributeError, ValueError, ArithmeticError) as exc:
         # Backstop: a shape _read_run does not check (a probe definition judging reads, say) is a
-        # malformed run, UNKNOWN (exit 5), never a traceback.
+        # malformed run, UNKNOWN (exit 5), never a traceback. It cannot tell that from a bug in
+        # judging itself, so the message says both.
         raise Refusal(
             EXIT_UNKNOWN,
-            f"{args.old} or {args.new} is malformed where compare reads it: "
-            f"{type(exc).__name__}: {exc}",
+            f"{args.old} or {args.new} is malformed where compare reads it, or compare has a "
+            f"defect: {type(exc).__name__}: {exc}; if both run files look well-formed, this is a "
+            "validator defect",
         ) from exc
     print(f"{'ENTRY':<40} {'VERDICT':<10} DETAIL")
     for entry_id, row in report["entries"].items():

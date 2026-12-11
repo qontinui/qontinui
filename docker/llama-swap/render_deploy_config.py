@@ -44,11 +44,13 @@ value 127.0.0.1 or localhost exactly, so a bare number, which inet_aton reads as
 flag: `--skip 1`, `--clip-skip 2` and `--observer 1` render, and so does `--server-port 8080`
 (its last segment is `port`).
 
-RPC servers. llama.cpp's `--rpc` takes scheme-less servers, `host:port[,host:port]`, which the URL
-check cannot see. Each server of `--rpc X` or `--rpc=X` (split on commas) must be `host:port` with
-host 127.0.0.1 or localhost and a port in 1..65535, or the render exits 5
-(`--rpc 192.168.1.5:50052`, a LAN server after a loopback one, `--rpc=box.lan:1`,
-`--rpc 127.0.0.1:99999`). No scheme is required. The `--host` flag keeps its stricter rule: every
+RPC servers. llama.cpp's `--rpc` takes scheme-less servers, `host:port[,host:port]` (llama.cpp
+`common/arg.cpp`, whose `--rpc SERVERS` help reads "comma-separated list of RPC servers
+(host:port)"), which the URL check cannot see. Each server of `--rpc X` or `--rpc=X` (split on
+commas) must be `host:port` with host 127.0.0.1 or localhost and a port in 1..65535, or the render
+exits 5 (`--rpc 192.168.1.5:50052`, a LAN server after a loopback one, `--rpc=box.lan:1`,
+`--rpc 127.0.0.1:99999`). An empty element (a trailing or doubled comma, or a valueless `--rpc`)
+is refused too, and named `<empty>` in the message. No scheme is required. The `--host` flag keeps its stricter rule: every
 `--host` value must be exactly 127.0.0.1.
 """
 
@@ -114,7 +116,8 @@ _ADDRESS_COMPOUNDS = frozenset(
     for suffix in ("addr", "address", "ip", "host")
     if prefix != suffix
 )
-# llama.cpp's --rpc takes scheme-less servers, `host:port[,host:port]`: no "://" for the URL check to
+# llama.cpp's --rpc takes scheme-less servers, `host:port[,host:port]` (llama.cpp common/arg.cpp:
+# `--rpc SERVERS`, "comma-separated list of RPC servers (host:port)"): no "://" for the URL check to
 # see, so each server is checked here. The host must be a loopback value and the port 1..65535.
 _RPC_SERVER = re.compile(r"(127\.0\.0\.1|localhost):(\d{1,5})")
 _MAX_PORT = 65535
@@ -284,8 +287,10 @@ def _foreign_rpc_servers(cmd: str) -> list[str]:
     A cmd that cannot be split into tokens is refused by _binds_loopback_only before this runs.
     """
     values = _flag_values(cmd, ("--rpc",)) or []
+    # An empty element (a trailing or doubled comma, a valueless --rpc) is named <empty>, so the
+    # refusal never lists a blank.
     return [
-        server
+        server.strip() or "<empty>"
         for value in values
         for server in value.split(",")
         if not _is_loopback_rpc_server(server.strip())

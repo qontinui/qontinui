@@ -3194,7 +3194,10 @@ def test_w5_compare_refuses_a_malformed_run_record_with_exit_5_and_no_traceback(
     ids=["attribute", "value", "arithmetic"],
 )
 def test_w5_compare_backstop_also_turns_attribute_and_value_errors_into_exit_5(
-    error: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    error: type[Exception],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     def judging_fails(*_args: object, **_kwargs: object) -> None:
         raise error("a shape the run-file checks did not cover")
@@ -3202,6 +3205,10 @@ def test_w5_compare_backstop_also_turns_attribute_and_value_errors_into_exit_5(
     monkeypatch.setattr(VALIDATE, "compare_docs", judging_fails)
     old, new = _passing_pair()
     assert VALIDATE.main(["compare", *_write_pair(tmp_path, old, new)]) == 5
+    # The backstop cannot tell a malformed run from a judging bug, so it says both.
+    err = capsys.readouterr().err
+    assert error.__name__ in err
+    assert "if both run files look well-formed, this is a validator defect" in err
 
 
 def test_w5_compare_backstop_turns_a_judging_key_error_into_exit_5_naming_the_path(
@@ -3550,10 +3557,15 @@ def test_a3_run_sends_the_image_bytes_it_hashed_even_if_the_file_changes(
 
 def _probes_with_template(tmp_path: Path, which: str) -> Path:
     (tmp_path / "one.png").write_bytes(b"\x89PNG template")
-    if which == "ground_click":
+    if which.startswith("ground_click"):
+        template = {
+            "ground_click": "Locate {description} near {landmark}",
+            # A string indexed by a name: str.format raises TypeError, not KeyError.
+            "ground_click_str_subscript": "find {description[x]}",
+        }[which]
         kind = {
             "kind": "ground_click",
-            "template": "Locate {description} near {landmark}",
+            "template": template,
             "max_tokens": 16,
             "coord_scale": None,
             "image_size": [10, 10],
@@ -3570,12 +3582,24 @@ def _probes_with_template(tmp_path: Path, which: str) -> Path:
             "temperature": 0.0,
             "cases": {"c": {"intent": "i", "pre": "one.png", "post": "one.png"}},
         }
+        if which == "wsm_pair_int_subscript":
+            # An int indexed: str.format raises TypeError, not KeyError.
+            kind["user_template"] = "{goal_section[0]} {intent}"
+            kind["goal_section"] = 5
     return _write_probes(
         tmp_path, {"images_dir": ".", "kinds": {"k": kind}, "entries": {"a": ["k"]}}
     )
 
 
-@pytest.mark.parametrize("which", ["ground_click", "wsm_pair"])
+TEMPLATE_FAULTS = [
+    "ground_click",
+    "wsm_pair",
+    "ground_click_str_subscript",
+    "wsm_pair_int_subscript",
+]
+
+
+@pytest.mark.parametrize("which", TEMPLATE_FAULTS)
 def test_a4_run_refuses_an_unknown_template_placeholder_with_exit_2_before_any_request(
     which: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -3586,10 +3610,10 @@ def test_a4_run_refuses_an_unknown_template_placeholder_with_exit_2_before_any_r
     assert hits == []
     assert not out.exists()
     err = capsys.readouterr().err
-    assert "k" in err and ("landmark" in err or "mystery" in err)
+    assert "probe kind k template cannot be filled" in err
 
 
-@pytest.mark.parametrize("which", ["ground_click", "wsm_pair"])
+@pytest.mark.parametrize("which", TEMPLATE_FAULTS)
 def test_a4_smoke_refuses_an_unknown_template_placeholder_with_exit_2_before_any_request(
     which: str, tmp_path: Path
 ) -> None:
@@ -3642,3 +3666,37 @@ def test_r2a3_an_rpc_port_out_of_range_is_refused_with_exit_5(port: str, tmp_pat
     )
     assert _render_main(source, tmp_path) == 5
     assert not (tmp_path / "out.yaml").exists()
+
+
+# Round 3 A3: a grounding kind with a numeric coord_scale must record image_size (named fault).
+
+
+def test_r3a3_compare_names_a_missing_image_size_beside_a_numeric_coord_scale(
+    tmp_path: Path,
+) -> None:
+    probes = json.loads(json.dumps(PROBES))
+    del probes["kinds"]["ground_click_vga"]["image_size"]
+    hit = _record("<point>770 935</point>", "just_once", probe="ground_click_vga")
+    entry = _probed(["ground_click_vga"], [hit])
+    old = _run_doc({"qontinui-grounding-v1": entry})
+    new = _run_doc({"qontinui-grounding-v1": json.loads(json.dumps(entry))})
+    old["probes"] = new["probes"] = probes
+    result = _compare_subprocess(*_write_pair(tmp_path, old, new))
+    assert result.returncode == 5
+    assert "Traceback" not in result.stdout + result.stderr
+    assert "image_size is missing" in result.stderr
+
+
+# Round 3 A4: an empty --rpc element is named as <empty>, not as an empty string.
+
+
+@pytest.mark.parametrize(
+    "rpc",
+    ["--rpc 127.0.0.1:50052,", "--rpc 127.0.0.1:50052,,localhost:1", "--rpc= "],
+    ids=["trailing-comma", "doubled-comma", "valueless"],
+)
+def test_r3a4_an_empty_rpc_element_is_named_as_empty(rpc: str) -> None:
+    with pytest.raises(RENDER.Refusal) as info:
+        RENDER._check_entries({"m": {"cmd": f"srv --host 127.0.0.1 {rpc} --port 1"}}, set())
+    assert info.value.code == 5
+    assert "<empty>" in info.value.message

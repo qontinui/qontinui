@@ -441,9 +441,12 @@ file is unreadable, unparseable, or not a run document, or when a listed entry h
 record is not shaped as a run record: each entry record must carry `first_load_s`, `reload_s` and
 `reload`, null included, and each result `http_status`, `answer`, `error` and `elapsed_s`, with
 `answer` and `error` text or null; a recorded grounding kind's `image_size` must be two numbers,
-its `coord_scale` a positive number or null, and each `box` four numbers; and every result or reload
+its `coord_scale` a positive number or null, its `image_size` present whenever `coord_scale` is a
+number, and each `box` four numbers; and every result or reload
 must name a probe id that run's own `probes` define), or when
-judging meets any other malformed field (the run file is named, never a traceback), and when OLD and NEW define one probe id differently: pass `--allow-probe-mismatch` to judge each side under its own definition. With that
+judging meets any other malformed field (the run file is named, never a traceback; that last
+catch-all cannot tell a malformed run from a validator bug, so its message names the exception and
+says that if both run files look well-formed, it is a validator defect), and when OLD and NEW define one probe id differently: pass `--allow-probe-mismatch` to judge each side under its own definition. With that
 flag a differing probe is never compared across the two definitions, so its entry is UNTESTED
 (exit 3 unless adjudicated). `--adjudicated ID=REASON` trims the ID, so `paddleocr =reason` matches
 `paddleocr`. `run` and `smoke` exit 2 when `probes.json` names a probe id it does not define, or a
@@ -548,11 +551,18 @@ compound of them (`--hostaddr`, `--hostip`, `--bindaddr`, `--bindip`, `--listena
 `--grpc-host 2130706433` and `--bind-addr 10.1` are inet_aton shorthand for addresses). A word
 that merely ends in one of them is not an address flag, so `--skip 1`, `--clip-skip 2` and
 `--observer 1` render, and `--server-port 8080` ends in `port`, so it renders too. `--host` keeps its
-stricter rule: every `--host` value must be exactly `127.0.0.1`. llama.cpp's `--rpc` takes scheme-less
-servers (`host:port[,host:port]`), which the URL check cannot see, so each server of `--rpc X` or
+stricter rule: every `--host` value must be exactly `127.0.0.1`.
+
+llama.cpp's `--rpc` takes scheme-less servers, `host:port[,host:port]` (llama.cpp
+`common/arg.cpp`, whose `--rpc SERVERS` help reads "comma-separated list of RPC servers
+(host:port)"), which the URL check cannot see, so each server of `--rpc X` or
 `--rpc=X`, split on commas, must be `127.0.0.1:<port>` or `localhost:<port>` with the port in
 1..65535, else exit 5 (`--rpc 192.168.1.5:50052`, `--rpc 127.0.0.1:50052,10.0.0.2:50052`,
-`--rpc=box.lan:1`, `--rpc 127.0.0.1:99999`, `--rpc 127.0.0.1:0`); no scheme is required. A cmd that carries a URL-valued argument, such as `--hf-repo https://...`, is
+`--rpc=box.lan:1`, `--rpc 127.0.0.1:99999`, `--rpc 127.0.0.1:0`); an empty element (a trailing
+or doubled comma, or a valueless `--rpc`) is refused too and named `<empty>` in the message; no
+scheme is required.
+
+A cmd that carries a URL-valued argument, such as `--hf-repo https://...`, is
 refused with exit 5 by design, not by accident: every URL in a cmd must be the loopback one, and this
 renderer carries no exception for a model download. Exit 5 also covers a source that cannot be read,
 is not UTF-8 or YAML, has no `models` mapping, or has an entry that is not a mapping. A malformed
