@@ -144,10 +144,26 @@ def _record(
     }
 
 
+def _sha256_of_probe_images(probes: dict[str, Any], images_dir: Path) -> dict[str, str]:
+    """sha256 of every file a probe case names (image, pre, post), computed here, not by the tool."""
+    names = {
+        case[field]
+        for kind in probes["kinds"].values()
+        for case in kind["cases"].values()
+        for field in ("image", "pre", "post")
+        if field in case
+    }
+    return {name: hashlib.sha256((images_dir / name).read_bytes()).hexdigest() for name in names}
+
+
+PROBE_IMAGES = _sha256_of_probe_images(PROBES, PROBES_PATH.parent / PROBES["images_dir"])
+
+
 def _run_doc(entries: dict[str, Any], listed: list[str] | None = None) -> dict[str, Any]:
     return {
         "label": "t",
         "probes": PROBES,
+        "images": dict(PROBE_IMAGES),
         "listed": listed if listed is not None else list(entries),
         "skip_absent": [],
         "entries": entries,
@@ -161,6 +177,7 @@ def _probed(probe_ids: list[str], results: list[dict], reload_s: float | None = 
         "results": results,
         "first_load_s": 1.0,
         "reload_s": reload_s,
+        "reload": None,
     }
 
 
@@ -292,7 +309,7 @@ def test_run_records_a_skipped_id_as_skipped_without_probes(
 
 
 def test_compare_resolves_a_skipped_old_id_by_expect_dropped(tmp_path: Path) -> None:
-    old = _run_doc({"b": {"verdict": "SKIPPED", "probe_ids": [], "results": []}})
+    old = _run_doc({"b": _skipped_entry()})
     # NEW lists another model, not b: a NEW run that lists nothing is UNKNOWN (R1), so it cannot
     # stand in for "b was dropped".
     new = _run_doc(
@@ -663,6 +680,7 @@ def _skipped_entry() -> dict[str, Any]:
         "results": [],
         "first_load_s": None,
         "reload_s": None,
+        "reload": None,
     }
 
 
@@ -2977,3 +2995,178 @@ def test_v11_an_osv_reply_exactly_at_the_cap_is_read(
     monkeypatch.setattr(OSV, "_OPENER", _SizedOpener(body))
     code = OSV.main(["--commit", "a" * 40, "--ignore-file", str(tmp_path / "none")])
     assert code == 0
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 review follow-ups. Each block names the item it pins (W1-W8).
+# ---------------------------------------------------------------------------
+
+VALIDATE_SCRIPT = VALIDATION / "validate_entries.py"
+OK_CHAT = (200, {"choices": [{"message": {"content": "OK"}}]})
+GGUF_CHAT_KIND = {"kind": "gguf_chat", "max_tokens": 512, "cases": {"ok": {"prompt": "OK?"}}}
+
+
+def _side_routes(listed: list[str], **extra: Any) -> dict[tuple[str, str], Any]:
+    """A side instance that lists `listed`, is idle, unloads, and answers chat with OK."""
+    routes: dict[tuple[str, str], Any] = {
+        ("GET", "/v1/models"): (200, {"data": [{"id": entry} for entry in listed]}),
+        ("GET", "/running"): (200, {"running": []}),
+        ("GET", "/unload"): (200, {}),
+        ("POST", "/v1/chat/completions"): OK_CHAT,
+    }
+    routes.update(extra)
+    return routes
+
+
+def _write_probes(tmp_path: Path, doc: Any, name: str = "probes.json") -> Path:
+    path = tmp_path / name
+    path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def _main_run(
+    tmp_path: Path,
+    probes: Path,
+    extra: list[str],
+    side_routes: dict[tuple[str, str], Any],
+) -> tuple[int, list[str], Path]:
+    """Run `run` against a stub side and an idle stub live; return (code, side hits, out path)."""
+    side, side_url = _serve(side_routes)
+    live, live_url = _serve({("GET", "/running"): (200, {"running": []})})
+    out = tmp_path / "out.json"
+    try:
+        code = VALIDATE.main(
+            [
+                "run",
+                "--base-url",
+                side_url,
+                "--live-url",
+                live_url,
+                "--label",
+                "w",
+                "--probes",
+                str(probes),
+                "--out",
+                str(out),
+                *extra,
+            ]
+        )
+        hits = list(side.RequestHandlerClass.hits)
+    finally:
+        side.shutdown()
+        live.shutdown()
+    return code, hits, out
+
+
+def _main_smoke(
+    probes: Path, entries: str, routes: dict[tuple[str, str], Any]
+) -> tuple[int, list[str]]:
+    server, url = _serve(routes)
+    try:
+        code = VALIDATE.main(
+            ["smoke", "--base-url", url, "--probes", str(probes), "--entries", entries]
+        )
+        hits = list(server.RequestHandlerClass.hits)
+    finally:
+        server.shutdown()
+    return code, hits
+
+
+def _compare_subprocess(old_path: str, new_path: str) -> subprocess.CompletedProcess[str]:
+    """compare as the operator runs it, so a traceback would show in stderr."""
+    return subprocess.run(
+        [sys.executable, str(VALIDATE_SCRIPT), "compare", old_path, new_path],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+# W5: a malformed probes file is exit 2 before any request; a malformed run file is exit 5. Neither
+# is a traceback.
+
+OCR_KIND_MISSING_IMAGE = {
+    "kind": "ocr_runner",
+    "system": "s",
+    "user_text": "u",
+    "max_tokens": 16,
+    "expected": [],
+    "cases": {"c": {"image": "absent.png"}},
+}
+
+BAD_PROBES = {
+    "bad-json": "{not json",
+    "kinds-a-list": {"images_dir": ".", "kinds": [], "entries": {"a": []}},
+    "kind-missing-a-field": {
+        "images_dir": ".",
+        "kinds": {"gguf_chat": {"kind": "gguf_chat", "cases": {"ok": {"prompt": "OK?"}}}},
+        "entries": {"a": ["gguf_chat"]},
+    },
+    "missing-image": {
+        "images_dir": ".",
+        "kinds": {"ocr": OCR_KIND_MISSING_IMAGE},
+        "entries": {"a": ["ocr"]},
+    },
+    "no-images-dir": {"kinds": {"gguf_chat": GGUF_CHAT_KIND}, "entries": {"a": ["gguf_chat"]}},
+}
+
+
+@pytest.mark.parametrize("bad", list(BAD_PROBES.values()), ids=list(BAD_PROBES))
+def test_w5_run_refuses_a_malformed_probes_file_with_exit_2_before_any_request(
+    bad: Any, tmp_path: Path
+) -> None:
+    probes = _write_probes(tmp_path, bad)
+    code, hits, out = _main_run(tmp_path, probes, [], _side_routes(["a"]))
+    assert code == 2
+    assert hits == []
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("bad", list(BAD_PROBES.values()), ids=list(BAD_PROBES))
+def test_w5_smoke_refuses_a_malformed_probes_file_with_exit_2_before_any_request(
+    bad: Any, tmp_path: Path
+) -> None:
+    probes = _write_probes(tmp_path, bad)
+    code, hits = _main_smoke(probes, "a", _side_routes(["a"]))
+    assert code == 2
+    assert hits == []
+
+
+def _ocr_pair_entry() -> dict[str, Any]:
+    ok = _ocr_answer(*OCR_EXPECTED)
+    return _probed(["ocr_runner"], [_record(ok, "notepad")])
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["reload_s", "first_load_s", "reload", "result.http_status", "result.elapsed_s"],
+)
+def test_w5_compare_refuses_a_run_record_missing_a_field_with_exit_5_and_no_traceback(
+    missing: str, tmp_path: Path
+) -> None:
+    broken = _ocr_pair_entry()
+    if missing.startswith("result."):
+        del broken["results"][0][missing.split(".", 1)[1]]
+    else:
+        del broken[missing]
+    old, new = _run_doc({"paddleocr": broken}), _run_doc({"paddleocr": _ocr_pair_entry()})
+    result = _compare_subprocess(*_write_pair(tmp_path, old, new))
+    assert result.returncode == 5
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+def test_w5_compare_backstop_turns_a_judging_key_error_into_exit_5_naming_the_path(
+    tmp_path: Path,
+) -> None:
+    # Both runs carry the same probes, with an ocr_runner kind that has no "expected": judging
+    # reads it, and the KeyError must surface as a named exit 5, not a traceback.
+    probes = json.loads(json.dumps(PROBES))
+    del probes["kinds"]["ocr_runner"]["expected"]
+    old, new = _run_doc({"paddleocr": _ocr_pair_entry()}), _run_doc({"paddleocr": _ocr_pair_entry()})
+    old["probes"] = new["probes"] = probes
+    old_path, new_path = _write_pair(tmp_path, old, new)
+    result = _compare_subprocess(old_path, new_path)
+    assert result.returncode == 5
+    assert "Traceback" not in result.stdout + result.stderr
+    assert "old.json" in result.stderr

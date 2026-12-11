@@ -431,11 +431,16 @@ that happens to hold two numbers is FAIL. Exit 0 when nothing blocks, 3 when som
 includes an unadjudicated UNTESTED or a `probes.json` mismatch. `compare` exits 5 when either run
 lists no model, since there is nothing to judge against. `compare` also exits 5 when either run
 file is unreadable, unparseable, or not a run document, or when a listed entry has no record (or a
-record is not shaped as a run record), and when OLD and NEW define one probe id differently: pass `--allow-probe-mismatch` to judge each side under its own definition. With that
+record is not shaped as a run record: each entry record must carry `first_load_s`, `reload_s` and
+`reload`, null included, and each result `http_status`, `answer`, `error` and `elapsed_s`), or when
+judging meets any other malformed field (the run file is named, never a traceback), and when OLD and NEW define one probe id differently: pass `--allow-probe-mismatch` to judge each side under its own definition. With that
 flag a differing probe is never compared across the two definitions, so its entry is UNTESTED
 (exit 3 unless adjudicated). `--adjudicated ID=REASON` trims the ID, so `paddleocr =reason` matches
 `paddleocr`. `run` and `smoke` exit 2 when `probes.json` names a probe id it does not define, or a
-probe kind with no `cases`. An OCR case passes only when OLD found every expected string and NEW
+probe kind with no `cases`. They also exit 2, before any request (`smoke` loads the probes file
+before it contacts the instance), when the probes file cannot be read or parsed, has no
+`images_dir`, has `kinds` that is not an object, has a kind or case missing a field its request is
+built from, or names an image (`image`, `pre`, `post`) that is not a file in `images_dir`. An OCR case passes only when OLD found every expected string and NEW
 still holds every one. When OLD found fewer, the case is UNTESTED and the detail names the strings
 OLD did not find, so a partial baseline never passes on one string. A run file that repeats a
 (probe, case) record within an entry is malformed and `compare` exits 5.

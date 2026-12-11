@@ -8,6 +8,12 @@ sending any probe, so a typo never produces a run that quietly judged less than 
 probe per entry to an instance that is already serving consumers, then unloads it: the unload is
 instance-wide (see `_cmd_smoke`).
 
+Malformed input never produces a traceback. A probes file that cannot be read or parsed, lacks
+`images_dir`, has `kinds` that is not an object, has a kind or case missing a field its request is
+built from, or names an image that does not exist is exit 2, before any request (`smoke` loads it
+before contacting the instance). A run file whose records lack a field run always writes is exit 5,
+and so is any other malformed field `compare` meets while judging.
+
 Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
 an image change (A/B on 127.0.0.1:8101)".
 """
@@ -174,20 +180,92 @@ def _kind_of(kinds: dict[str, Any], probe_id: str) -> dict[str, Any]:
     return kinds[probe_id]
 
 
+# The fields _request reads, per probe kind name: (kind fields, case fields). A probes file whose
+# kind or case lacks one is refused at load, before any instance is contacted.
+_KIND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "ocr_runner": (("system", "user_text", "max_tokens"), ("image",)),
+    "describe_runner": (("system", "user_text", "max_tokens"), ("image",)),
+    "ground_click": (("template", "max_tokens"), ("image", "target")),
+    "wsm_pair": (
+        ("model", "system", "user_template", "goal_section", "max_tokens", "temperature"),
+        ("intent", "pre", "post"),
+    ),
+    "gguf_chat": (("max_tokens",), ("prompt",)),
+    "gguf_upstream": (("n_predict",), ("prompt",)),
+}
+_IMAGE_FIELDS = ("image", "pre", "post")
+
+
+def _bad_probes(path: Path, reason: str) -> Refusal:
+    return Refusal(EXIT_REFUSED, f"probes file {path}: {reason}")
+
+
+def _check_kind(path: Path, kind_id: str, kind: Any) -> None:
+    """One probe kind must carry every field _request reads, and at least one well-formed case."""
+    if not isinstance(kind, dict):
+        raise _bad_probes(path, f"probe kind {kind_id} is not an object")
+    name = kind.get("kind")
+    if name not in _KIND_FIELDS:
+        raise _bad_probes(path, f"probe kind {kind_id} names an unknown probe kind: {name!r}")
+    cases = kind.get("cases")
+    if not isinstance(cases, dict) or not cases:
+        raise _bad_probes(path, f"probe kind {kind_id} has no cases; it must name one")
+    kind_fields, case_fields = _KIND_FIELDS[name]
+    missing = [field for field in kind_fields if field not in kind]
+    if missing:
+        raise _bad_probes(path, f"probe kind {kind_id} lacks {', '.join(missing)}")
+    for case_id, case in cases.items():
+        if not isinstance(case, dict):
+            raise _bad_probes(path, f"case {kind_id}/{case_id} is not an object")
+        missing = [field for field in case_fields if field not in case]
+        if missing:
+            raise _bad_probes(path, f"case {kind_id}/{case_id} lacks {', '.join(missing)}")
+        for field in _IMAGE_FIELDS:
+            if field in case and not isinstance(case[field], str):
+                raise _bad_probes(path, f"case {kind_id}/{case_id} {field} is not a file name")
+
+
 def _load_probes(path: Path) -> tuple[dict[str, Any], Path]:
-    doc = json.loads(path.read_text(encoding="utf-8"))
+    """The probes document and its images directory, checked before any instance is contacted.
+
+    An unreadable or unparseable file, a schema the requests cannot be built from, or an image a
+    case names that does not exist is a refused argument (exit 2), never a traceback mid-run.
+    """
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise _bad_probes(path, f"cannot be read as JSON: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise _bad_probes(path, "is not a JSON object")
+    if not isinstance(doc.get("images_dir"), str):
+        raise _bad_probes(path, "images_dir is missing or not a path")
+    kinds = doc.get("kinds")
+    if not isinstance(kinds, dict):
+        raise _bad_probes(path, "kinds is not an object of probe kinds")
+    entries = doc.get("entries", {})
+    if not isinstance(entries, dict) or not all(
+        isinstance(ids, list) and all(isinstance(item, str) for item in ids)
+        for ids in entries.values()
+    ):
+        raise _bad_probes(path, "entries is not an object of probe id lists")
     # Checked here, before any instance is contacted: a run must not start on a probes file that
     # names a probe it cannot run, or a probe kind with no case to run it on.
-    for kind_id, kind in doc["kinds"].items():
-        cases = kind.get("cases") if isinstance(kind, dict) else None
-        if not isinstance(cases, dict) or not cases:
-            raise Refusal(
-                EXIT_REFUSED, f"probes.json probe kind {kind_id} has no cases; it must name one"
-            )
-    for probe_ids in doc.get("entries", {}).values():
+    for kind_id, kind in kinds.items():
+        _check_kind(path, kind_id, kind)
+    for probe_ids in entries.values():
         for probe_id in probe_ids:
-            _kind_of(doc["kinds"], probe_id)
-    return doc, (path.parent / doc["images_dir"]).resolve()
+            _kind_of(kinds, probe_id)
+    images_dir = (path.parent / doc["images_dir"]).resolve()
+    for kind_id, kind in kinds.items():
+        for case_id, case in kind["cases"].items():
+            for field in _IMAGE_FIELDS:
+                if field in case and not (images_dir / case[field]).is_file():
+                    raise _bad_probes(
+                        path,
+                        f"case {kind_id}/{case_id} {field} {case[field]} is not a file in "
+                        f"{images_dir}",
+                    )
+    return doc, images_dir
 
 
 def _image_part(images_dir: Path, name: str) -> dict[str, Any]:
@@ -445,8 +523,9 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
     entries = _split(args.entries)
     if not entries:
         raise Refusal(EXIT_REFUSED, f"--entries names no entry, got {args.entries!r}")
-    _smoke_idle(args.base_url)
+    # Loaded before the instance is contacted: a malformed probes file is exit 2 with no request.
     doc, images_dir = _load_probes(args.probes)
+    _smoke_idle(args.base_url)
     failures: list[str] = []
     for entry in entries:
         # Re-checked before EACH entry: a consumer may have loaded a model since the last unload.
@@ -909,17 +988,31 @@ def _check_run_records(doc: dict[str, Any], path: Path) -> None:
             )
 
 
+_RECORD_FIELDS = ("first_load_s", "reload_s", "reload")
+_RESULT_FIELDS = ("http_status", "answer", "error", "elapsed_s")
+
+
+def _is_result(rec: Any) -> bool:
+    """One probe result as _probe writes it: probe and case ids, and every field judging reads."""
+    return (
+        isinstance(rec, dict)
+        and isinstance(rec.get("probe"), str)
+        and isinstance(rec.get("case"), str)
+        and all(field in rec for field in _RESULT_FIELDS)
+    )
+
+
 def _is_run_record(record: dict[str, Any]) -> bool:
+    """An entry record as run writes it. A field run always writes (null included) is required,
+    so a hand-edited or truncated record is refused (exit 5) instead of judged on a default."""
     results = record.get("results")
+    reload = record.get("reload")
     return (
         isinstance(record.get("verdict"), str)
+        and all(field in record for field in _RECORD_FIELDS)
+        and (reload is None or _is_result(reload))
         and isinstance(results, list)
-        and all(
-            isinstance(rec, dict)
-            and isinstance(rec.get("probe"), str)
-            and isinstance(rec.get("case"), str)
-            for rec in results
-        )
+        and all(_is_result(rec) for rec in results)
     )
 
 
@@ -952,13 +1045,22 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     mismatch = old["probes"] != new["probes"]
     if mismatch:
         print("WARNING: OLD and NEW were run with different probes.json", file=sys.stderr)
-    report = compare_docs(
-        old,
-        new,
-        expect_dropped=_split(args.expect_dropped),
-        allow_new_fail=_split(args.allow_new_fail),
-        adjudicated=adjudicated,
-    )
+    try:
+        report = compare_docs(
+            old,
+            new,
+            expect_dropped=_split(args.expect_dropped),
+            allow_new_fail=_split(args.allow_new_fail),
+            adjudicated=adjudicated,
+        )
+    except (KeyError, TypeError, IndexError) as exc:
+        # Backstop: a shape _read_run does not check (a probe definition judging reads, say) is a
+        # malformed run, UNKNOWN (exit 5), never a traceback.
+        raise Refusal(
+            EXIT_UNKNOWN,
+            f"{args.old} or {args.new} is malformed where compare reads it: "
+            f"{type(exc).__name__}: {exc}",
+        ) from exc
     print(f"{'ENTRY':<40} {'VERDICT':<10} DETAIL")
     for entry_id, row in report["entries"].items():
         note = f"  [adjudicated: {row['adjudicated']}]" if row["adjudicated"] else ""
