@@ -532,7 +532,12 @@ with exit 5, in either `--flag VALUE` or `--flag=VALUE` form. The address forms 
 quad, anything with a colon (IPv6, or `host:port`), and a hostname with a letter in it
 (`--hostname 192.168.8.192`, `--server-host 10.0.0.5`, `--server-host box.lan` are all refused). The
 loopback values for these flags are `127.0.0.1` and `localhost`. A value that is not address-like,
-such as a number or a path, is not refused, so `--seed 10` renders. `--host` keeps its stricter
+such as a number or a path, is not refused, so `--seed 10` and `--pipeline-parallel-size 2` render.
+Address flags are the stricter subset: a flag whose last `-`/`_`-separated segment is one of those
+words (`--ip`, `--grpc-host`, `--bind-addr`, `--listen-ip`) must have exactly `127.0.0.1` or
+`localhost` as its value, so a bare number there is refused with exit 5 (`--ip 0`,
+`--grpc-host 2130706433` and `--bind-addr 10.1` are inet_aton shorthand for addresses).
+`--server-port 8080` ends in `port`, so it is not an address flag and renders. `--host` keeps its stricter
 rule: every `--host` value must be exactly `127.0.0.1`. A cmd that carries a URL-valued argument, such as `--hf-repo https://...`, is
 refused with exit 5 by design, not by accident: every URL in a cmd must be the loopback one, and this
 renderer carries no exception for a model download. Exit 5 also covers a source that cannot be read,

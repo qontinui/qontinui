@@ -3366,3 +3366,40 @@ def test_w6_ignore_file_matches_only_the_direct_aliases(tmp_path: Path) -> None:
     direct = tmp_path / "direct.ignore"
     direct.write_text("GHSA-a exp:2099-01-01\n", encoding="utf-8")
     assert OSV.main([str(reqs), "--ignore-file", str(direct)], client=_alias_chain_osv()) == 0
+
+
+# W7: a flag whose last -/_ segment is an address word (host, bind, listen, addr, address, ip,
+# hostname, server) takes only 127.0.0.1 or localhost; a bare number there is inet_aton shorthand.
+
+
+@pytest.mark.parametrize(
+    "flag", ["--ip 0", "--grpc-host 2130706433", "--bind-addr 10.1", "--listen-ip=0"]
+)
+def test_w7_an_address_flag_with_a_bare_numeric_value_is_refused_with_exit_5(flag: str) -> None:
+    with pytest.raises(RENDER.Refusal) as info:
+        RENDER._check_entries({"m": {"cmd": f"srv --host 127.0.0.1 {flag} --port 1"}}, set())
+    assert info.value.code == 5
+
+
+@pytest.mark.parametrize("flag", ["--pipeline-parallel-size 2", "--server-port 8080", "--seed 10"])
+def test_w7_a_number_on_a_non_address_flag_still_renders(flag: str, tmp_path: Path) -> None:
+    source = tmp_path / "src.yaml"
+    source.write_text(
+        f"models:\n  m:\n    cmd: srv --host 127.0.0.1 {flag} --port 1\n", encoding="utf-8"
+    )
+    assert _render_main(source, tmp_path) == 0
+    assert (tmp_path / "out.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    "flag", ["--ip 0", "--grpc-host 2130706433", "--bind-addr 10.1", "--listen-ip=0"]
+)
+def test_w7_render_refuses_a_bare_numeric_address_flag_with_exit_5(
+    flag: str, tmp_path: Path
+) -> None:
+    source = tmp_path / "src.yaml"
+    source.write_text(
+        f"models:\n  m:\n    cmd: srv --host 127.0.0.1 {flag} --port 1\n", encoding="utf-8"
+    )
+    assert _render_main(source, tmp_path) == 5
+    assert not (tmp_path / "out.yaml").exists()

@@ -35,7 +35,11 @@ or server is bind-ish. Its value, in `--flag VALUE` or `--flag=VALUE` form, is r
 when it is an address or hostname other than the loopback values 127.0.0.1 and localhost: a dotted
 IPv4 quad, anything with a colon (IPv6, host:port), or a hostname with a letter in it. A value
 that is not address-like (a path, a number, a word after a flag that is not a bind-ish flag) is not
-refused, so `--seed 10` renders. The `--host` flag keeps its stricter rule: every `--host` value
+refused, so `--seed 10` and `--pipeline-parallel-size 2` render. Address flags are narrower and
+stricter: a flag whose LAST `-`/`_`-separated segment is one of those words (`--ip`, `--grpc-host`,
+`--bind-addr`, `--listen-ip`) must have the value 127.0.0.1 or localhost exactly, so a bare number,
+which inet_aton reads as an address (`--ip 0` is 0.0.0.0), is refused there. `--server-port 8080`
+is not an address flag (its last segment is `port`) and renders. The `--host` flag keeps its stricter rule: every `--host` value
 must be exactly 127.0.0.1.
 """
 
@@ -87,6 +91,12 @@ _LISTENER_FLAGS = ("--bind", "--listen", "--addr", "--host-ip")
 # hostname, must be a loopback value. The loopback values for these flags are 127.0.0.1 and localhost.
 _BIND_WORDS = ("host", "bind", "listen", "addr", "address", "ip", "hostname", "server")
 _LOOPBACK_VALUES = frozenset({LOOPBACK, "localhost"})
+# A flag whose LAST `-`/`_` segment is one of these words names an address outright (--ip,
+# --grpc-host, --bind-addr, --listen-ip). Its value must be exactly a loopback value: a bare number
+# there is inet_aton shorthand for an address (`--ip 0` is 0.0.0.0, 2130706433 is 127.0.0.1, 10.1 is
+# 10.0.0.1), which the address-like test below would let through. A flag that only CONTAINS a word
+# (--pipeline-parallel-size, --server-port) keeps the address-like test, so its numbers render.
+_ADDRESS_SEGMENT = re.compile(r"[-_]")
 _IPV4 = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
 _HOSTNAME = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*")
 
@@ -220,9 +230,17 @@ def _foreign_bind_values(cmd: str) -> list[str]:
             value = tokens[index + 1]
         else:
             continue
-        if _is_foreign_address(value):
+        if _is_address_flag(name):
+            if value not in _LOOPBACK_VALUES:
+                foreign.append(f"{name}={value}")
+        elif _is_foreign_address(value):
             foreign.append(f"{name}={value}")
     return foreign
+
+
+def _is_address_flag(name: str) -> bool:
+    """Whether a flag's last `-`/`_`-separated segment is an address word (--ip, --grpc-host)."""
+    return _ADDRESS_SEGMENT.split(name.lstrip("-").lower())[-1] in _BIND_WORDS
 
 
 def _is_foreign_address(value: str) -> bool:
