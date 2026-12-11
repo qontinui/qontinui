@@ -3170,3 +3170,63 @@ def test_w5_compare_backstop_turns_a_judging_key_error_into_exit_5_naming_the_pa
     assert result.returncode == 5
     assert "Traceback" not in result.stdout + result.stderr
     assert "old.json" in result.stderr
+
+
+# W2: run records the sha256 of every image a case names; compare refuses a run with no images map,
+# or two runs whose shared image names hash differently.
+
+
+def test_w2_run_records_the_sha256_of_every_image_a_case_names(tmp_path: Path) -> None:
+    images = {"one.png": b"\x89PNG first", "two.png": b"\x89PNG second"}
+    for name, data in images.items():
+        (tmp_path / name).write_bytes(data)
+    (tmp_path / "unrelated.png").write_bytes(b"\x89PNG not named by any case")
+    probes = _write_probes(
+        tmp_path,
+        {
+            "images_dir": ".",
+            "kinds": {
+                "ocr": {**OCR_KIND_MISSING_IMAGE, "cases": {"c": {"image": "one.png"}}},
+                "wsm": {
+                    "kind": "wsm_pair",
+                    "model": "m",
+                    "system": "s",
+                    "user_template": "{goal_section}{intent}",
+                    "goal_section": "",
+                    "max_tokens": 16,
+                    "temperature": 0.0,
+                    "cases": {"c": {"intent": "i", "pre": "one.png", "post": "two.png"}},
+                },
+                "gguf_chat": GGUF_CHAT_KIND,
+            },
+            "entries": {"a": ["gguf_chat"]},
+        },
+    )
+    code, _hits, out = _main_run(tmp_path, probes, [], _side_routes(["a"]))
+    assert code == 0
+    recorded = json.loads(out.read_text(encoding="utf-8"))["images"]
+    assert recorded == {
+        "one.png": hashlib.sha256(b"\x89PNG first").hexdigest(),
+        "two.png": hashlib.sha256(b"\x89PNG second").hexdigest(),
+    }
+
+
+def _passing_pair() -> tuple[dict[str, Any], dict[str, Any]]:
+    return _run_doc({"paddleocr": _ocr_pair_entry()}), _run_doc({"paddleocr": _ocr_pair_entry()})
+
+
+def test_w2_compare_exits_5_when_a_shared_image_hashes_differently(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old, new = _passing_pair()
+    assert VALIDATE.main(["compare", *_write_pair(tmp_path, old, new)]) == 0
+    new["images"]["notepad_file_menu.png"] = "0" * 64
+    assert VALIDATE.main(["compare", *_write_pair(tmp_path, old, new)]) == 5
+    assert "notepad_file_menu.png" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("side", ["old", "new"])
+def test_w2_compare_exits_5_when_a_run_has_no_images_map(side: str, tmp_path: Path) -> None:
+    old, new = _passing_pair()
+    del (old if side == "old" else new)["images"]
+    assert VALIDATE.main(["compare", *_write_pair(tmp_path, old, new)]) == 5

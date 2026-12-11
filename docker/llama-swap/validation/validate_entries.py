@@ -4,6 +4,8 @@
 answers to the probes in probes.json. Every id named in `--only` or `--reload` must be one the
 instance lists, and `--only` must leave at least one entry to probe; otherwise `run` exits 2 before
 sending any probe, so a typo never produces a run that quietly judged less than it was asked to.
+A run records the sha256 of every image a probe case names (`images`), and `compare` exits 5 when
+either run lacks that map or the two runs recorded different bytes under one image name.
 `compare` judges one run against another. `smoke` sends one
 probe per entry to an instance that is already serving consumers, then unloads it: the unload is
 instance-wide (see `_cmd_smoke`).
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import http.client
 import json
 import re
@@ -225,11 +228,13 @@ def _check_kind(path: Path, kind_id: str, kind: Any) -> None:
                 raise _bad_probes(path, f"case {kind_id}/{case_id} {field} is not a file name")
 
 
-def _load_probes(path: Path) -> tuple[dict[str, Any], Path]:
-    """The probes document and its images directory, checked before any instance is contacted.
+def _load_probes(path: Path) -> tuple[dict[str, Any], Path, dict[str, str]]:
+    """The probes document, its images directory and the sha256 of every image a case names.
 
-    An unreadable or unparseable file, a schema the requests cannot be built from, or an image a
-    case names that does not exist is a refused argument (exit 2), never a traceback mid-run.
+    Checked before any instance is contacted. An unreadable or unparseable file, a schema the
+    requests cannot be built from, or an image a case names that does not exist is a refused
+    argument (exit 2), never a traceback mid-run. The digests cover exactly the files the cases
+    name (`image`, `pre`, `post`), not the images directory, which holds unrelated files.
     """
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -256,16 +261,22 @@ def _load_probes(path: Path) -> tuple[dict[str, Any], Path]:
         for probe_id in probe_ids:
             _kind_of(kinds, probe_id)
     images_dir = (path.parent / doc["images_dir"]).resolve()
+    images: dict[str, str] = {}
     for kind_id, kind in kinds.items():
         for case_id, case in kind["cases"].items():
             for field in _IMAGE_FIELDS:
-                if field in case and not (images_dir / case[field]).is_file():
+                if field not in case or case[field] in images:
+                    continue
+                try:
+                    data = (images_dir / case[field]).read_bytes()
+                except OSError as exc:
                     raise _bad_probes(
                         path,
-                        f"case {kind_id}/{case_id} {field} {case[field]} is not a file in "
-                        f"{images_dir}",
-                    )
-    return doc, images_dir
+                        f"case {kind_id}/{case_id} {field} {case[field]} is not a readable file "
+                        f"in {images_dir}: {exc}",
+                    ) from exc
+                images[case[field]] = hashlib.sha256(data).hexdigest()
+    return doc, images_dir, dict(sorted(images.items()))
 
 
 def _image_part(images_dir: Path, name: str) -> dict[str, Any]:
@@ -437,7 +448,7 @@ def _split(text: str) -> list[str]:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     _check_pair(args.base_url, args.live_url)
-    doc, images_dir = _load_probes(args.probes)
+    doc, images_dir, images = _load_probes(args.probes)
     listed = _listed(args.base_url)
     if not listed:
         raise Refusal(EXIT_UNKNOWN, f"{args.base_url}/v1/models lists no models; nothing to judge")
@@ -492,6 +503,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "base_url": args.base_url,
         "live_url": args.live_url,
         "probes": doc,
+        # The bytes each case sent: compare refuses two runs whose shared images differ.
+        "images": images,
         "listed": listed,
         "skip_absent": sorted(skip - set(listed)),
         "entries": entries,
@@ -524,7 +537,7 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
     if not entries:
         raise Refusal(EXIT_REFUSED, f"--entries names no entry, got {args.entries!r}")
     # Loaded before the instance is contacted: a malformed probes file is exit 2 with no request.
-    doc, images_dir = _load_probes(args.probes)
+    doc, images_dir, _images = _load_probes(args.probes)
     _smoke_idle(args.base_url)
     failures: list[str] = []
     for entry in entries:
@@ -952,8 +965,25 @@ def _read_run(path: Path) -> dict[str, Any]:
         and all(key in doc for key in ("listed", "entries"))
     ):
         raise Refusal(EXIT_UNKNOWN, f"{path} is not a run document (probes, listed, entries)")
+    images = doc.get("images")
+    if not isinstance(images, dict) or not all(
+        isinstance(name, str) and isinstance(digest, str) for name, digest in images.items()
+    ):
+        raise Refusal(
+            EXIT_UNKNOWN,
+            f"{path} records no images map (image name -> sha256), so the images it was run on "
+            "are unknown",
+        )
     _check_run_records(doc, path)
     return doc
+
+
+def _differing_images(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """Image names both runs recorded, with a different sha256 on each side."""
+    old_images, new_images = old["images"], new["images"]
+    return sorted(
+        name for name in old_images if name in new_images and old_images[name] != new_images[name]
+    )
 
 
 def _check_run_records(doc: dict[str, Any], path: Path) -> None:
@@ -1035,6 +1065,14 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             )
         # Stored stripped, so "paddleocr =reason" matches the entry paddleocr.
         adjudicated[entry_id] = reason
+    differing = _differing_images(old, new)
+    if differing:
+        # No override: answers to different image bytes are not comparable.
+        raise Refusal(
+            EXIT_UNKNOWN,
+            f"OLD and NEW were run on different bytes for image(s) {', '.join(differing)}; "
+            "the answers are not comparable",
+        )
     conflicts = _conflicting_probe_ids(old, new)
     if conflicts and not args.allow_probe_mismatch:
         raise Refusal(

@@ -396,9 +396,12 @@ gate for the same images). Standard library only, Python 3.10 or later.
    docker rm -f llama-swap-side-old
    ```
 
-   Record the blob id of the probe definitions with
-   `git hash-object docker/llama-swap/validation/probes.json`; a baseline is reusable only
-   while that blob is unchanged.
+   The run file records what it was run on: the probe definitions (`probes`) and an `images`
+   map of `{name: sha256}` covering every file a case names (`image`, `pre`, `post`). The map is
+   per file, not a digest of the screenshots directory, which holds unrelated files. A baseline is
+   reusable only while both are unchanged: `compare` exits 5 when either run has no `images` map,
+   or when an image name both runs recorded has a different sha256 on each side (the message names
+   the files). There is no override flag for an image mismatch.
 
    `run` checks its selection against the ids the instance lists, before any probe is sent. An
    `--only` or `--reload` id the instance does not list exits 2, and so does an `--only` that
