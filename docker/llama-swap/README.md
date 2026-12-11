@@ -467,8 +467,9 @@ so no request, and no image or prompt body, is sent to a Location the loopback p
 `smoke` is the only mode for the live port. It refuses a non-loopback `--base-url` with exit 2
 before any request. It requires `/running` empty before each entry, not only at the start, and
 exits 4 without sending anything when the instance is busy. It exits 2 before any request when
-`--entries` names no entry (an empty value or only commas). It sends one probe per named entry,
-then unloads. It exits 3 when a probe got an HTTP answer that is not a contract-meeting reply (a 500, say) or an
+`--entries` names no entry (an empty value or only commas). It sends one request per named entry,
+the entry's first probe, first case (by design: smoke is a liveness check on a serving instance,
+not a judgement), then unloads. It exits 3 when a probe got an HTTP answer that is not a contract-meeting reply (a 500, say) or an
 entry has no probe, and 5 when `/running` cannot be read or a probe gets no HTTP answer at all.
 
 `GET /unload` names no model, so it unloads EVERY model on the instance it is sent to, not only the

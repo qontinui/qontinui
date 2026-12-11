@@ -10,8 +10,8 @@ Before each probed entry `run` reads the side instance's /running: a loaded mode
 ("side instance not idle", nothing sent, nothing unloaded), and an unreadable /running is exit 5.
 A run records the sha256 of every image a probe case names (`images`), and `compare` exits 5 when
 either run lacks that map or the two runs recorded different bytes under one image name.
-`compare` judges one run against another. `smoke` sends one
-probe per entry to an instance that is already serving consumers, then unloads it: the unload is
+`compare` judges one run against another. `smoke` sends one probe per entry (its first probe,
+first case) to an instance that is already serving consumers, then unloads it: the unload is
 instance-wide (see `_cmd_smoke`).
 
 Malformed input never produces a traceback. A probes file that cannot be read or parsed, lacks
@@ -568,6 +568,9 @@ def _smoke_idle(base: str) -> None:
 
 def _cmd_smoke(args: argparse.Namespace) -> int:
     """Send one probe per named entry to a live instance, then unload it.
+
+    The one request is the entry's first probe, first case, by design: smoke checks that a serving
+    instance still answers, it does not judge the entry (that is `run` and `compare`).
 
     The unload after each entry is GET /unload, which is INSTANCE-WIDE: it unloads every model the
     live instance holds, not only the entry just probed. Smoke therefore starts only when /running

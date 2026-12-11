@@ -3294,3 +3294,32 @@ def test_w4_run_exits_5_when_the_side_instance_running_cannot_be_read(tmp_path: 
     assert not any(hit.startswith("POST ") for hit in hits)
     assert "GET /unload" not in hits
     assert not out.exists()
+
+
+# W3: smoke sends each entry's first probe, first case, and nothing else (intended; pinned here).
+
+
+def test_w3_smoke_sends_only_the_first_probe_first_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    probes = _write_probes(
+        tmp_path,
+        {
+            "images_dir": ".",
+            "kinds": {
+                "gguf_upstream": {
+                    "kind": "gguf_upstream",
+                    "n_predict": 8,
+                    "cases": {"first": {"prompt": "one"}, "second": {"prompt": "two"}},
+                },
+                "gguf_chat": GGUF_CHAT_KIND,
+            },
+            "entries": {"a": ["gguf_upstream", "gguf_chat"]},
+        },
+    )
+    routes = _side_routes(["a"])
+    routes[("POST", "/upstream/a/completion")] = (200, {"content": "OK"})
+    code, hits = _main_smoke(probes, "a", routes)
+    assert code == 0
+    assert [hit for hit in hits if hit.startswith("POST ")] == ["POST /upstream/a/completion"]
+    assert "gguf_upstream/first" in capsys.readouterr().out
