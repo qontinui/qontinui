@@ -7,7 +7,7 @@ This example demonstrates how to:
 3. Use embeddings for semantic search
 
 Requirements:
-    pip install qontinui[ml]
+    poetry install --extras ml  (PyPI's qontinui[ml] is an older build)
 """
 
 from datetime import datetime
@@ -228,7 +228,7 @@ if __name__ == "__main__":
     except ImportError as e:
         print(f"\nError: {e}")
         print("\nPlease install RAG dependencies:")
-        print("  pip install qontinui[ml]")
+        print("  poetry install --extras ml")
 
     except Exception as e:
         print(f"\nError: {e}")
