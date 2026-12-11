@@ -21,7 +21,8 @@ a field its request is built from, has a template with a placeholder the request
 before any request (`smoke` loads it before contacting the instance). A run file whose records lack
 a field run always writes is exit 5, and so is a result whose answer is not text, a result naming a
 probe id the run's own probes do not define, a recorded grounding kind whose image_size is not two
-numbers, or any other malformed field `compare` meets while judging.
+numbers or whose coord_scale is not positive, or any other malformed field `compare` meets while
+judging.
 
 Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
 an image change (A/B on 127.0.0.1:8101)".
@@ -1072,7 +1073,7 @@ def _recorded_kind_fault(kind_id: str, kind: Any) -> str | None:
     """What is wrong with one probe kind a run recorded, among the fields judging reads, or None.
 
     Judging reads `kind`; an OCR kind's `expected` strings; a grounding kind's `coord_scale`
-    (a number or null), `image_size` (width, height) and, when coord_scale is a number, each
+    (a positive number, since judging divides by it, or null), `image_size` (width, height) and, when coord_scale is a number, each
     case's `box` (x0, y0, x1, y1). A field judging does not read is not checked here.
     """
     if not isinstance(kind, dict) or not isinstance(kind.get("kind"), str):
@@ -1085,8 +1086,8 @@ def _recorded_kind_fault(kind_id: str, kind: Any) -> str | None:
     if kind["kind"] != "ground_click":
         return None
     scale = kind.get("coord_scale")
-    if scale is not None and not _is_number(scale):
-        return f"probe kind {kind_id} coord_scale is not a number or null"
+    if scale is not None and not (_is_number(scale) and scale > 0):
+        return f"probe kind {kind_id} coord_scale is not a positive number or null"
     if "image_size" in kind and not _is_numbers(kind["image_size"], 2):
         return f"probe kind {kind_id} image_size is not two numbers (width, height)"
     if scale is not None:
@@ -1225,7 +1226,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             allow_new_fail=_split(args.allow_new_fail),
             adjudicated=adjudicated,
         )
-    except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
+    except (KeyError, TypeError, IndexError, AttributeError, ValueError, ArithmeticError) as exc:
         # Backstop: a shape _read_run does not check (a probe definition judging reads, say) is a
         # malformed run, UNKNOWN (exit 5), never a traceback.
         raise Refusal(

@@ -3142,10 +3142,14 @@ def _ocr_pair_entry() -> dict[str, Any]:
 
 def _break_run_pair(broken: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """An OLD/NEW pair whose OLD run is malformed in the one way `broken` names."""
-    if broken == "probes.image_size-three-items":
-        # Judging a grounding hit unpacks image_size into (width, height).
+    if broken in ("probes.image_size-three-items", "probes.coord_scale-zero"):
+        # Judging a grounding hit unpacks image_size into (width, height) and divides by
+        # coord_scale.
         probes = json.loads(json.dumps(PROBES))
-        probes["kinds"]["ground_click_vga"]["image_size"] = [2560, 1440, 1]
+        if broken == "probes.image_size-three-items":
+            probes["kinds"]["ground_click_vga"]["image_size"] = [2560, 1440, 1]
+        else:
+            probes["kinds"]["ground_click_vga"]["coord_scale"] = 0
         hit = _record("<point>770 935</point>", "just_once", probe="ground_click_vga")
         entry = _probed(["ground_click_vga"], [hit])
         old = _run_doc({"qontinui-grounding-v1": entry})
@@ -3172,6 +3176,7 @@ def _break_run_pair(broken: str) -> tuple[dict[str, Any], dict[str, Any]]:
         "result.elapsed_s",
         "result.answer-not-a-string",
         "probes.image_size-three-items",
+        "probes.coord_scale-zero",
     ],
 )
 def test_w5_compare_refuses_a_malformed_run_record_with_exit_5_and_no_traceback(
@@ -3183,7 +3188,11 @@ def test_w5_compare_refuses_a_malformed_run_record_with_exit_5_and_no_traceback(
     assert "Traceback" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("error", [AttributeError, ValueError], ids=["attribute", "value"])
+@pytest.mark.parametrize(
+    "error",
+    [AttributeError, ValueError, ZeroDivisionError],
+    ids=["attribute", "value", "arithmetic"],
+)
 def test_w5_compare_backstop_also_turns_attribute_and_value_errors_into_exit_5(
     error: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3599,6 +3608,37 @@ def test_a5_an_unseparated_address_compound_with_a_bare_number_is_refused_with_e
     source = tmp_path / "src.yaml"
     source.write_text(
         f"models:\n  m:\n    cmd: srv --host 127.0.0.1 {flag} --port 1\n", encoding="utf-8"
+    )
+    assert _render_main(source, tmp_path) == 5
+    assert not (tmp_path / "out.yaml").exists()
+
+
+# Round 2 A1: only an exact address segment or a listed compound is an address flag.
+
+
+@pytest.mark.parametrize(
+    "flag", ["--skip 1", "--clip-skip 2", "--observer 1"], ids=["skip", "clip-skip", "observer"]
+)
+def test_r2a1_a_number_on_a_word_merely_ending_in_an_address_word_renders(
+    flag: str, tmp_path: Path
+) -> None:
+    source = tmp_path / "src.yaml"
+    source.write_text(
+        f"models:\n  m:\n    cmd: srv --host 127.0.0.1 {flag} --port 1\n", encoding="utf-8"
+    )
+    assert _render_main(source, tmp_path) == 0
+    assert (tmp_path / "out.yaml").exists()
+
+
+# Round 2 A3: an --rpc port must be 1..65535.
+
+
+@pytest.mark.parametrize("port", ["99999", "0"], ids=["above-range", "zero"])
+def test_r2a3_an_rpc_port_out_of_range_is_refused_with_exit_5(port: str, tmp_path: Path) -> None:
+    source = tmp_path / "src.yaml"
+    source.write_text(
+        f"models:\n  m:\n    cmd: llama-server --host 127.0.0.1 --rpc 127.0.0.1:{port} --port 1\n",
+        encoding="utf-8",
     )
     assert _render_main(source, tmp_path) == 5
     assert not (tmp_path / "out.yaml").exists()

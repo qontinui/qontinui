@@ -441,7 +441,7 @@ file is unreadable, unparseable, or not a run document, or when a listed entry h
 record is not shaped as a run record: each entry record must carry `first_load_s`, `reload_s` and
 `reload`, null included, and each result `http_status`, `answer`, `error` and `elapsed_s`, with
 `answer` and `error` text or null; a recorded grounding kind's `image_size` must be two numbers,
-its `coord_scale` a number or null, and each `box` four numbers; and every result or reload
+its `coord_scale` a positive number or null, and each `box` four numbers; and every result or reload
 must name a probe id that run's own `probes` define), or when
 judging meets any other malformed field (the run file is named, never a traceback), and when OLD and NEW define one probe id differently: pass `--allow-probe-mismatch` to judge each side under its own definition. With that
 flag a differing probe is never compared across the two definitions, so its entry is UNTESTED
@@ -540,17 +540,19 @@ quad, anything with a colon (IPv6, or `host:port`), and a hostname with a letter
 (`--hostname 192.168.8.192`, `--server-host 10.0.0.5`, `--server-host box.lan` are all refused). The
 loopback values for these flags are `127.0.0.1` and `localhost`. A value that is not address-like,
 such as a number or a path, is not refused, so `--seed 10` and `--pipeline-parallel-size 2` render.
-Address flags are the stricter subset: a flag whose last `-`/`_`-separated segment ends with one of
-those words (`--ip`, `--grpc-host`, `--bind-addr`, `--listen-ip`, and unseparated compounds such as
-`--hostaddr` and `--bindip`) must have exactly `127.0.0.1` or
+Address flags are the stricter subset: a flag whose last `-`/`_`-separated segment equals one of
+those words (`--ip`, `--grpc-host`, `--bind-addr`, `--listen-ip`), or is a listed unseparated
+compound of them (`--hostaddr`, `--hostip`, `--bindaddr`, `--bindip`, `--listenaddr`, `--listenip`,
+`--serveraddr`, `--serverip`, `--ipaddr` and the like), must have exactly `127.0.0.1` or
 `localhost` as its value, so a bare number there is refused with exit 5 (`--ip 0`,
-`--grpc-host 2130706433` and `--bind-addr 10.1` are inet_aton shorthand for addresses).
-`--server-port 8080` ends in `port`, so it is not an address flag and renders. `--host` keeps its
+`--grpc-host 2130706433` and `--bind-addr 10.1` are inet_aton shorthand for addresses). A word
+that merely ends in one of them is not an address flag, so `--skip 1`, `--clip-skip 2` and
+`--observer 1` render, and `--server-port 8080` ends in `port`, so it renders too. `--host` keeps its
 stricter rule: every `--host` value must be exactly `127.0.0.1`. llama.cpp's `--rpc` takes scheme-less
 servers (`host:port[,host:port]`), which the URL check cannot see, so each server of `--rpc X` or
-`--rpc=X`, split on commas, must be `127.0.0.1:<port>` or `localhost:<port>`, else exit 5
-(`--rpc 192.168.1.5:50052`, `--rpc 127.0.0.1:50052,10.0.0.2:50052`, `--rpc=box.lan:1`); no scheme
-is required. A cmd that carries a URL-valued argument, such as `--hf-repo https://...`, is
+`--rpc=X`, split on commas, must be `127.0.0.1:<port>` or `localhost:<port>` with the port in
+1..65535, else exit 5 (`--rpc 192.168.1.5:50052`, `--rpc 127.0.0.1:50052,10.0.0.2:50052`,
+`--rpc=box.lan:1`, `--rpc 127.0.0.1:99999`, `--rpc 127.0.0.1:0`); no scheme is required. A cmd that carries a URL-valued argument, such as `--hf-repo https://...`, is
 refused with exit 5 by design, not by accident: every URL in a cmd must be the loopback one, and this
 renderer carries no exception for a model download. Exit 5 also covers a source that cannot be read,
 is not UTF-8 or YAML, has no `models` mapping, or has an entry that is not a mapping. A malformed

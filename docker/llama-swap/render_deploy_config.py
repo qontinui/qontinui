@@ -36,17 +36,20 @@ when it is an address or hostname other than the loopback values 127.0.0.1 and l
 IPv4 quad, anything with a colon (IPv6, host:port), or a hostname with a letter in it. A value
 that is not address-like (a path, a number, a word after a flag that is not a bind-ish flag) is not
 refused, so `--seed 10` and `--pipeline-parallel-size 2` render. Address flags are narrower and
-stricter: a flag whose LAST `-`/`_`-separated segment ends with one of those words (`--ip`,
-`--grpc-host`, `--bind-addr`, `--listen-ip`, and unseparated compounds such as `--hostaddr` and
-`--bindip`) must have the value 127.0.0.1 or localhost exactly, so a bare number,
-which inet_aton reads as an address (`--ip 0` is 0.0.0.0), is refused there. `--server-port 8080`
-is not an address flag (its last segment is `port`) and renders.
+stricter: a flag whose LAST `-`/`_`-separated segment EQUALS one of those words (`--ip`,
+`--grpc-host`, `--bind-addr`, `--listen-ip`), or is one of the listed unseparated compounds of them
+(`--hostaddr`, `--bindip`, `--listenaddr`, `--serverip`, ...; _ADDRESS_COMPOUNDS), must have the
+value 127.0.0.1 or localhost exactly, so a bare number, which inet_aton reads as an address
+(`--ip 0` is 0.0.0.0), is refused there. A word that merely ends in one of them is not an address
+flag: `--skip 1`, `--clip-skip 2` and `--observer 1` render, and so does `--server-port 8080`
+(its last segment is `port`).
 
 RPC servers. llama.cpp's `--rpc` takes scheme-less servers, `host:port[,host:port]`, which the URL
 check cannot see. Each server of `--rpc X` or `--rpc=X` (split on commas) must be `host:port` with
-host 127.0.0.1 or localhost, or the render exits 5 (`--rpc 192.168.1.5:50052`, a LAN server after a
-loopback one, `--rpc=box.lan:1`). No scheme is required. The `--host` flag keeps its stricter rule: every `--host` value
-must be exactly 127.0.0.1.
+host 127.0.0.1 or localhost and a port in 1..65535, or the render exits 5
+(`--rpc 192.168.1.5:50052`, a LAN server after a loopback one, `--rpc=box.lan:1`,
+`--rpc 127.0.0.1:99999`). No scheme is required. The `--host` flag keeps its stricter rule: every
+`--host` value must be exactly 127.0.0.1.
 """
 
 from __future__ import annotations
@@ -103,9 +106,18 @@ _LOOPBACK_VALUES = frozenset({LOOPBACK, "localhost"})
 # 10.0.0.1), which the address-like test below would let through. A flag that only CONTAINS a word
 # (--pipeline-parallel-size, --server-port) keeps the address-like test, so its numbers render.
 _ADDRESS_SEGMENT = re.compile(r"[-_]")
+# Unseparated compounds of the address words that name an address too (--hostaddr, --bindip).
+# Listed, not matched by suffix: a suffix rule would catch --skip, --clip-skip and --observer.
+_ADDRESS_COMPOUNDS = frozenset(
+    prefix + suffix
+    for prefix in ("host", "bind", "listen", "server", "ip")
+    for suffix in ("addr", "address", "ip", "host")
+    if prefix != suffix
+)
 # llama.cpp's --rpc takes scheme-less servers, `host:port[,host:port]`: no "://" for the URL check to
-# see, so each server is checked here. The host must be a loopback value and the port a number.
-_RPC_SERVER = re.compile(r"(127\.0\.0\.1|localhost):\d{1,5}")
+# see, so each server is checked here. The host must be a loopback value and the port 1..65535.
+_RPC_SERVER = re.compile(r"(127\.0\.0\.1|localhost):(\d{1,5})")
+_MAX_PORT = 65535
 _IPV4 = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
 _HOSTNAME = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*")
 
@@ -248,13 +260,13 @@ def _foreign_bind_values(cmd: str) -> list[str]:
 
 
 def _is_address_flag(name: str) -> bool:
-    """Whether a flag's last `-`/`_`-separated segment ends with an address word.
+    """Whether a flag's last `-`/`_`-separated segment is an address word or a listed compound.
 
-    Ends with, so an unseparated compound counts (--hostaddr, --bindip, --listenaddr) as well as
-    --ip and --grpc-host; not contains, so --server-port and --pipeline-parallel-size do not.
+    Equality, not a suffix or substring: --ip, --grpc-host, --hostaddr and --bindip are address
+    flags; --skip, --clip-skip, --observer, --server-port and --pipeline-parallel-size are not.
     """
     last = _ADDRESS_SEGMENT.split(name.lstrip("-").lower())[-1]
-    return any(last.endswith(word) for word in _BIND_WORDS)
+    return last in _BIND_WORDS or last in _ADDRESS_COMPOUNDS
 
 
 def _is_foreign_address(value: str) -> bool:
@@ -276,8 +288,14 @@ def _foreign_rpc_servers(cmd: str) -> list[str]:
         server
         for value in values
         for server in value.split(",")
-        if not _RPC_SERVER.fullmatch(server.strip())
+        if not _is_loopback_rpc_server(server.strip())
     ]
+
+
+def _is_loopback_rpc_server(server: str) -> bool:
+    """`127.0.0.1:<port>` or `localhost:<port>` with the port in 1..65535."""
+    match = _RPC_SERVER.fullmatch(server)
+    return match is not None and 1 <= int(match.group(2)) <= _MAX_PORT
 
 
 def _string_leaves(value: Any, path: str) -> list[tuple[str, str]]:
