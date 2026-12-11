@@ -3843,3 +3843,70 @@ def test_r4a3_compare_tells_an_absent_images_map_from_a_malformed_one(
     assert message in err
     other = "images map is malformed" if images is None else "records no images map"
     assert other not in err
+
+
+# Round 5 A1: a probes file compare could not judge is refused at load (exit 2), not after a run.
+
+
+def _drop_expected(kinds: dict[str, Any]) -> str:
+    del kinds["ocr_runner"]["expected"]
+    return "ocr_runner"
+
+
+def _drop_coord_scale(kinds: dict[str, Any]) -> str:
+    del kinds["ground_click_vga"]["coord_scale"]
+    return "ground_click_vga"
+
+
+def _drop_a_box(kinds: dict[str, Any]) -> str:
+    kind = kinds["ground_click_vga"]
+    assert kind["coord_scale"] is not None
+    del next(iter(kind["cases"].values()))["box"]
+    return "ground_click_vga"
+
+
+def _zero_coord_scale(kinds: dict[str, Any]) -> str:
+    kinds["ground_click_vga"]["coord_scale"] = 0
+    return "ground_click_vga"
+
+
+R5A1_CASES = {
+    "no-expected": (_drop_expected, "expected is missing"),
+    "no-coord-scale": (_drop_coord_scale, "coord_scale is missing"),
+    "no-box": (_drop_a_box, "box is not four numbers"),
+    "coord-scale-zero": (_zero_coord_scale, "coord_scale is not a positive number"),
+}
+
+
+@pytest.mark.parametrize("name", list(R5A1_CASES), ids=list(R5A1_CASES))
+def test_r5a1_run_refuses_an_unjudgeable_probe_kind_before_any_request(
+    name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mutate, message = R5A1_CASES[name]
+    doc = json.loads(json.dumps(PROBES))
+    doc["images_dir"] = str((PROBES_PATH.parent / PROBES["images_dir"]).resolve())
+    probe = mutate(doc["kinds"])
+    doc["entries"] = {"a": [probe]}
+    code, hits, out = _main_run(tmp_path, _write_probes(tmp_path, doc), [], _side_routes(["a"]))
+    assert code == 2
+    assert hits == []
+    assert not out.exists()
+    err = capsys.readouterr().err
+    assert message in err and probe in err
+
+
+def test_r5a1_the_checked_in_probes_file_still_loads() -> None:
+    doc, image_bytes, digests = VALIDATE._load_probes(PROBES_PATH)
+    assert set(doc["kinds"]) == set(PROBES["kinds"])
+    assert image_bytes and set(digests) == set(image_bytes)
+
+
+# Round 5 A2: a valueless --rpc followed by another flag is named <empty>, not that flag.
+
+
+def test_r5a2_a_valueless_rpc_before_a_flag_is_named_empty() -> None:
+    with pytest.raises(RENDER.Refusal) as info:
+        RENDER._check_entries({"m": {"cmd": "srv --host 127.0.0.1 --rpc --port 1"}}, set())
+    assert info.value.code == 5
+    assert "<empty>" in info.value.message
+    assert "--port" not in info.value.message

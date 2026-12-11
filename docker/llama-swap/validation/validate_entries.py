@@ -19,15 +19,16 @@ Malformed input never produces a traceback. A probes file that cannot be read or
 a field its request is built from, has a template with a placeholder the request does not supply
 (each template is filled once per case at load), or names an image that does not exist or resolves
 outside images_dir (`../x.png`, an absolute path; never read) is exit 2, before any request (`smoke`
-loads it before contacting the instance). A run file whose records lack a field run always writes is
-exit 5, and so is a run with no images map or a malformed one (separate messages), a result whose
-answer is not text, a result naming a probe id or case the run's own probes do not define, a
-recorded kind with no cases, an ocr_runner kind with no expected list, a ground_click kind with no
-coord_scale key (null is allowed), a recorded grounding kind whose image_size is not two numbers (or
-is absent beside a numeric coord_scale) or whose coord_scale is not positive, or any other malformed
-field `compare` meets while judging; that catch-all cannot tell a malformed run from a validator
-bug, so its message names the exception and says that if both run files look well-formed, it is a
-validator defect.
+loads it before contacting the instance), and so is a probe kind compare could not judge (the same
+check compare applies to a run's recorded kinds, below). A run file whose records lack a field run
+always writes is exit 5, and so is a run with no images map or a malformed one (separate messages),
+a result whose answer is not text, a result naming a probe id or case the run's own probes do not
+define, a recorded kind with no cases, an ocr_runner kind with no expected list, a ground_click kind
+with no coord_scale key (null is allowed), a recorded grounding kind whose image_size is not two
+numbers (or is absent beside a numeric coord_scale) or whose coord_scale is not positive, or any
+other malformed field `compare` meets while judging; that catch-all cannot tell a malformed run from
+a validator bug, so its message names the exception and says that if both run files look
+well-formed, it is a validator defect.
 
 Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
 an image change (A/B on 127.0.0.1:8101)".
@@ -246,7 +247,12 @@ def _bad_probes(path: Path, reason: str) -> Refusal:
 
 
 def _check_kind(path: Path, kind_id: str, kind: Any) -> None:
-    """One probe kind must carry every field _request reads, and at least one well-formed case."""
+    """One probe kind must carry every field _request reads, and at least one well-formed case.
+
+    It must also be judgeable: the fault _recorded_kind_fault would give the kind when `compare`
+    reads it back from a run file refuses it here, so a run is never spent on probes compare would
+    refuse with exit 5. One definition of judgeable serves both.
+    """
     if not isinstance(kind, dict):
         raise _bad_probes(path, f"probe kind {kind_id} is not an object")
     name = kind.get("kind")
@@ -276,6 +282,9 @@ def _check_kind(path: Path, kind_id: str, kind: Any) -> None:
                 f"probe kind {kind_id} template cannot be filled for case {case_id}: "
                 f"{type(exc).__name__}: {exc} (a placeholder the request does not supply)",
             ) from exc
+    fault = _recorded_kind_fault(kind_id, kind)
+    if fault is not None:
+        raise _bad_probes(path, f"{fault}, so compare could not judge a run of it")
 
 
 def _load_probes(path: Path) -> tuple[dict[str, Any], dict[str, bytes], dict[str, str]]:

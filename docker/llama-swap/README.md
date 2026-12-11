@@ -458,7 +458,12 @@ before it contacts the instance), when the probes file cannot be read or parsed,
 missing a field its request is built from, has a `template` or `user_template` with a
 placeholder the request does not supply (each is filled once per case at load), or names an image
 (`image`, `pre`, `post`) that is not a file in `images_dir`; a name that resolves outside
-`images_dir` (`../x.png`, an absolute path) is refused, naming the case and field, and never read. An OCR case passes only when OLD found every expected string and NEW
+`images_dir` (`../x.png`, an absolute path) is refused, naming the case and field, and never read. They
+also exit 2 at load for a probe kind `compare` could not judge, under the same rules `compare`
+applies to a run's recorded kinds (an OCR kind with no `expected`, a grounding kind with no
+`coord_scale` key, a `coord_scale` that is not positive, a numeric `coord_scale` with no
+`image_size` or with a case lacking a four-number `box`), so a run is never spent on probes whose
+results `compare` would refuse. An OCR case passes only when OLD found every expected string and NEW
 still holds every one. When OLD found fewer, the case is UNTESTED and the detail names the strings
 OLD did not find, so a partial baseline never passes on one string. A run file that repeats a
 (probe, case) record within an entry is malformed and `compare` exits 5.

@@ -200,6 +200,9 @@ def _drop(
 def _flag_values(cmd: str, flags: tuple[str, ...]) -> list[str] | None:
     """Every value the cmd gives one of `flags`, in the `--flag X` or `--flag=X` form.
 
+    A value is the inline form or the next token, unless that token is itself a flag (or there is
+    none): then the value is empty, as in _foreign_bind_values, so `--rpc --port 1` reads as a
+    valueless --rpc rather than an --rpc whose value is `--port`.
     None when the cmd cannot be split into tokens, which no flag reading can vouch for.
     """
     try:
@@ -214,7 +217,8 @@ def _flag_values(cmd: str, flags: tuple[str, ...]) -> list[str] | None:
         if sep:
             values.append(inline)
         else:
-            values.append(tokens[index + 1] if index + 1 < len(tokens) else "")
+            following = tokens[index + 1] if index + 1 < len(tokens) else ""
+            values.append("" if following.startswith("-") else following)
     return values
 
 
