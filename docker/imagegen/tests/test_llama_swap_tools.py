@@ -3472,3 +3472,23 @@ def test_w8_a_loopback_rpc_server_renders(rpc: str, tmp_path: Path) -> None:
     )
     assert _render_main(source, tmp_path) == 0
     assert (tmp_path / "out.yaml").exists()
+
+
+# A2: a result naming a probe id its own run's probes do not define is a malformed run (exit 5).
+
+
+@pytest.mark.parametrize("where", ["result", "reload"])
+def test_a2_compare_refuses_a_result_whose_probe_its_run_does_not_define_with_exit_5(
+    where: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = _run_doc({"paddleocr": _ocr_pair_entry()})
+    fresh = _ocr_pair_entry()
+    ghost = _record(_ocr_answer(*OCR_EXPECTED), "notepad", probe="ghost_probe")
+    if where == "result":
+        fresh["results"] = [ghost]
+    else:
+        fresh["reload"] = ghost
+    new = _run_doc({"paddleocr": _ocr_pair_entry(), "fresh": fresh})
+    assert VALIDATE.main(["compare", *_write_pair(tmp_path, old, new)]) == 5
+    err = capsys.readouterr().err
+    assert "new.json" in err and "ghost_probe" in err

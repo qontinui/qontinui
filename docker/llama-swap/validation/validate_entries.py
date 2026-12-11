@@ -17,9 +17,10 @@ instance-wide (see `_cmd_smoke`).
 Malformed input never produces a traceback. A probes file that cannot be read or parsed, lacks
 `images_dir`, has `kinds` or `entries` that is missing or not an object, has a kind or case missing
 a field its request is built from, or names an image that does not exist is exit 2, before any
-request (`smoke` loads it before contacting the instance). A run file whose records lack a field run always writes is exit 5,
-and so is a result whose answer is not text, a recorded grounding kind whose image_size is not two
-numbers, or any other malformed field `compare` meets while judging.
+request (`smoke` loads it before contacting the instance). A run file whose records lack a field run
+always writes is exit 5, and so is a result whose answer is not text, a result naming a probe id the
+run's own probes do not define, a recorded grounding kind whose image_size is not two numbers, or
+any other malformed field `compare` meets while judging.
 
 Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
 an image change (A/B on 127.0.0.1:8101)".
@@ -1088,6 +1089,19 @@ def _check_run_records(doc: dict[str, Any], path: Path) -> None:
             raise Refusal(EXIT_UNKNOWN, f"{path}: listed entry {entry_id!r} has no record")
         if not isinstance(record, dict) or not _is_run_record(record):
             raise Refusal(EXIT_UNKNOWN, f"{path}: entry {entry_id!r} is not a run record")
+        # Each side is judged under its own recorded definitions, so a result naming a probe id
+        # this run does not define cannot be judged: the run is malformed (exit 5), not an
+        # unknown-probe argument (exit 2).
+        recorded = [*record["results"], *([record["reload"]] if record["reload"] else [])]
+        undefined = sorted(
+            {rec["probe"] for rec in recorded if rec["probe"] not in doc["probes"]["kinds"]}
+        )
+        if undefined:
+            raise Refusal(
+                EXIT_UNKNOWN,
+                f"{path}: entry {entry_id!r} has results for probe id(s) {', '.join(undefined)} "
+                "that this run's probes do not define",
+            )
     # One record per (probe, case) in every entry: a repeated key would collapse last-one-wins and
     # hide an earlier failing record, so the run is refused as malformed.
     for entry_id, record in entries.items():
