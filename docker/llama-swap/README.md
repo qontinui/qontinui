@@ -437,7 +437,9 @@ includes an unadjudicated UNTESTED or a `probes.json` mismatch. `compare` exits 
 lists no model, since there is nothing to judge against. `compare` also exits 5 when either run
 file is unreadable, unparseable, or not a run document, or when a listed entry has no record (or a
 record is not shaped as a run record: each entry record must carry `first_load_s`, `reload_s` and
-`reload`, null included, and each result `http_status`, `answer`, `error` and `elapsed_s`), or when
+`reload`, null included, and each result `http_status`, `answer`, `error` and `elapsed_s`, with
+`answer` and `error` text or null; a recorded grounding kind's `image_size` must be two numbers,
+its `coord_scale` a number or null, and each `box` four numbers), or when
 judging meets any other malformed field (the run file is named, never a traceback), and when OLD and NEW define one probe id differently: pass `--allow-probe-mismatch` to judge each side under its own definition. With that
 flag a differing probe is never compared across the two definitions, so its entry is UNTESTED
 (exit 3 unless adjudicated). `--adjudicated ID=REASON` trims the ID, so `paddleocr =reason` matches

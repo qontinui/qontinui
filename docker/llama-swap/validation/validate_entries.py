@@ -18,7 +18,8 @@ Malformed input never produces a traceback. A probes file that cannot be read or
 `images_dir`, has `kinds` or `entries` that is missing or not an object, has a kind or case missing
 a field its request is built from, or names an image that does not exist is exit 2, before any
 request (`smoke` loads it before contacting the instance). A run file whose records lack a field run always writes is exit 5,
-and so is any other malformed field `compare` meets while judging.
+and so is a result whose answer is not text, a recorded grounding kind whose image_size is not two
+numbers, or any other malformed field `compare` meets while judging.
 
 Standard library only (Python 3.10 or later). Procedure: docker/llama-swap/README.md, "Validating
 an image change (A/B on 127.0.0.1:8101)".
@@ -1032,8 +1033,50 @@ def _differing_images(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     )
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_numbers(value: Any, count: int) -> bool:
+    return isinstance(value, list) and len(value) == count and all(map(_is_number, value))
+
+
+def _recorded_kind_fault(kind_id: str, kind: Any) -> str | None:
+    """What is wrong with one probe kind a run recorded, among the fields judging reads, or None.
+
+    Judging reads `kind`; an OCR kind's `expected` strings; a grounding kind's `coord_scale`
+    (a number or null), `image_size` (width, height) and, when coord_scale is a number, each
+    case's `box` (x0, y0, x1, y1). A field judging does not read is not checked here.
+    """
+    if not isinstance(kind, dict) or not isinstance(kind.get("kind"), str):
+        return f"probe kind {kind_id} has no kind name"
+    expected = kind.get("expected")
+    if expected is not None and not (
+        isinstance(expected, list) and all(isinstance(text, str) for text in expected)
+    ):
+        return f"probe kind {kind_id} expected is not a list of strings"
+    if kind["kind"] != "ground_click":
+        return None
+    scale = kind.get("coord_scale")
+    if scale is not None and not _is_number(scale):
+        return f"probe kind {kind_id} coord_scale is not a number or null"
+    if "image_size" in kind and not _is_numbers(kind["image_size"], 2):
+        return f"probe kind {kind_id} image_size is not two numbers (width, height)"
+    if scale is not None:
+        cases = kind.get("cases")
+        if not isinstance(cases, dict) or not all(
+            isinstance(case, dict) and _is_numbers(case.get("box"), 4) for case in cases.values()
+        ):
+            return f"probe kind {kind_id} has a case whose box is not four numbers"
+    return None
+
+
 def _check_run_records(doc: dict[str, Any], path: Path) -> None:
     """Every listed id needs a record, and every record must be shaped as judging reads it."""
+    for kind_id, kind in doc["probes"]["kinds"].items():
+        fault = _recorded_kind_fault(kind_id, kind)
+        if fault is not None:
+            raise Refusal(EXIT_UNKNOWN, f"{path}: {fault}")
     listed, entries = doc["listed"], doc["entries"]
     if not isinstance(listed, list) or not all(isinstance(item, str) for item in listed):
         raise Refusal(EXIT_UNKNOWN, f"{path}: listed is not a list of entry ids")
@@ -1069,12 +1112,17 @@ _RESULT_FIELDS = ("http_status", "answer", "error", "elapsed_s")
 
 
 def _is_result(rec: Any) -> bool:
-    """One probe result as _probe writes it: probe and case ids, and every field judging reads."""
+    """One probe result as _probe writes it: probe and case ids, and every field judging reads,
+    each of the type judging reads it as (answer and error are text or null)."""
     return (
         isinstance(rec, dict)
         and isinstance(rec.get("probe"), str)
         and isinstance(rec.get("case"), str)
         and all(field in rec for field in _RESULT_FIELDS)
+        and (rec["answer"] is None or isinstance(rec["answer"], str))
+        and (rec["error"] is None or isinstance(rec["error"], str))
+        and (rec["http_status"] is None or _is_number(rec["http_status"]))
+        and _is_number(rec["elapsed_s"])
     )
 
 
@@ -1137,7 +1185,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             allow_new_fail=_split(args.allow_new_fail),
             adjudicated=adjudicated,
         )
-    except (KeyError, TypeError, IndexError) as exc:
+    except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
         # Backstop: a shape _read_run does not check (a probe definition judging reads, say) is a
         # malformed run, UNKNOWN (exit 5), never a traceback.
         raise Refusal(

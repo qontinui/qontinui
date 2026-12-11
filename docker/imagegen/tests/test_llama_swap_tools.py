@@ -3139,22 +3139,59 @@ def _ocr_pair_entry() -> dict[str, Any]:
     return _probed(["ocr_runner"], [_record(ok, "notepad")])
 
 
-@pytest.mark.parametrize(
-    "missing",
-    ["reload_s", "first_load_s", "reload", "result.http_status", "result.elapsed_s"],
-)
-def test_w5_compare_refuses_a_run_record_missing_a_field_with_exit_5_and_no_traceback(
-    missing: str, tmp_path: Path
-) -> None:
-    broken = _ocr_pair_entry()
-    if missing.startswith("result."):
-        del broken["results"][0][missing.split(".", 1)[1]]
+def _break_run_pair(broken: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """An OLD/NEW pair whose OLD run is malformed in the one way `broken` names."""
+    if broken == "probes.image_size-three-items":
+        # Judging a grounding hit unpacks image_size into (width, height).
+        probes = json.loads(json.dumps(PROBES))
+        probes["kinds"]["ground_click_vga"]["image_size"] = [2560, 1440, 1]
+        hit = _record("<point>770 935</point>", "just_once", probe="ground_click_vga")
+        entry = _probed(["ground_click_vga"], [hit])
+        old = _run_doc({"qontinui-grounding-v1": entry})
+        new = _run_doc({"qontinui-grounding-v1": json.loads(json.dumps(entry))})
+        old["probes"] = new["probes"] = probes
+        return old, new
+    entry = _ocr_pair_entry()
+    if broken == "result.answer-not-a-string":
+        entry["results"][0]["answer"] = 5
+    elif broken.startswith("result."):
+        del entry["results"][0][broken.split(".", 1)[1]]
     else:
-        del broken[missing]
-    old, new = _run_doc({"paddleocr": broken}), _run_doc({"paddleocr": _ocr_pair_entry()})
+        del entry[broken]
+    return _run_doc({"paddleocr": entry}), _run_doc({"paddleocr": _ocr_pair_entry()})
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "reload_s",
+        "first_load_s",
+        "reload",
+        "result.http_status",
+        "result.elapsed_s",
+        "result.answer-not-a-string",
+        "probes.image_size-three-items",
+    ],
+)
+def test_w5_compare_refuses_a_malformed_run_record_with_exit_5_and_no_traceback(
+    broken: str, tmp_path: Path
+) -> None:
+    old, new = _break_run_pair(broken)
     result = _compare_subprocess(*_write_pair(tmp_path, old, new))
     assert result.returncode == 5
     assert "Traceback" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("error", [AttributeError, ValueError], ids=["attribute", "value"])
+def test_w5_compare_backstop_also_turns_attribute_and_value_errors_into_exit_5(
+    error: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def judging_fails(*_args: object, **_kwargs: object) -> None:
+        raise error("a shape the run-file checks did not cover")
+
+    monkeypatch.setattr(VALIDATE, "compare_docs", judging_fails)
+    old, new = _passing_pair()
+    assert VALIDATE.main(["compare", *_write_pair(tmp_path, old, new)]) == 5
 
 
 def test_w5_compare_backstop_turns_a_judging_key_error_into_exit_5_naming_the_path(
