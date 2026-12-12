@@ -16,3 +16,9 @@ vllm==0.34.0
 # the newest toolkit. PTX built by a toolkit newer than the host driver's CUDA cannot be
 # JIT-compiled by that driver, so the toolkit stays on the base image's 13.0.
 nvidia-cuda-nvcc>=13.0,<13.1
+# nvcc's own components and the CCCL headers humming-kernels compiles against take no bound from
+# nvcc either, so they are held on the same 13.0: nvcc 13.0 with 13.5 headers or a 13.5 nvvm is
+# a mixed toolkit no NVIDIA release ships.
+nvidia-cuda-crt>=13.0,<13.1
+nvidia-nvvm>=13.0,<13.1
+nvidia-cuda-cccl>=13.0,<13.1

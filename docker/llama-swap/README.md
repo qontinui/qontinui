@@ -151,6 +151,14 @@ uv pip compile requirements-vllm.in --python-version 3.12 --python-platform x86_
 python validation/osv_check.py --ignore-file ../../.trivyignore requirements-vllm.txt
 ```
 
+**Deploy order: image before config.** Both composes bind-mount `config.yaml` for hot reload, and
+every vLLM entry now runs `/opt/venvs/vllm/bin/vllm`, which exists only in an image built from
+this Dockerfile. On a host still running an older image, pulling the new `config.yaml` makes every
+vLLM entry fail to start (after up to `healthCheckTimeout`). Check the driver floor below, rebuild
+the image, and only then reload the config; until the rebuild, keep rendering the host's config
+from the revision its image was built from (`git show <sha>:docker/llama-swap/config.yaml` as
+`render_deploy_config.py --source`, with `--source-ref <sha>:docker/llama-swap/config.yaml`).
+
 The lock's `cuda-toolkit` major must equal the CUDA base image's major (both `FROM nvidia/cuda`
 lines, one digest): FlashInfer and Triton JIT-compile kernels through torch's `cpp_extension`, which
 refuses an nvcc of another CUDA major. `docker/imagegen/tests/test_llama_swap_image.py` checks it.
@@ -639,7 +647,9 @@ accepted. Any other requirement line (a range, a `name @ url` direct reference, 
 wildcard) is printed as `UNSCANNED file:line` and the run exits 5: it is never read as clean.
 pip's index options (`--index-url`, `--extra-index-url`, `-i`, `--trusted-host`, `--no-index`,
 `--find-links`, `-f`), which `uv pip compile --emit-index-url` writes at the top of a lock, name no
-requirement and are skipped, so a hash-locked `requirements-*.txt` can be checked as it is.
+requirement and are skipped, so a hash-locked `requirements-*.txt` can be checked as it is. Each
+skip prints `NOTE: index option skipped (<file>:<line>): <option>`: OSV is asked about the PyPI
+package, so a pin an extra index or a wheel directory supplies is checked as if it came from PyPI.
 Zero scannable inputs also exits 5. `--accept ID=REASON` needs its reason (exit 2 without it); the
 ID and the reason are both trimmed, so `GHSA-y =reviewed` matches the finding `GHSA-y`. An
 `--accept` or `--ignore-file` entry matches a finding only through its direct ids: the finding's

@@ -8,7 +8,8 @@ is named in the output. Any other requirement line (a range such as `name>=1.0`,
 reference `name @ url`, `-e`, `-r`, a wildcard) is UNSCANNED: it is named in the output and the
 run cannot exit clean. pip's index options (`--index-url`, `--extra-index-url`, `-i`,
 `--trusted-host`, `--no-index`, `--find-links`, `-f`), which `uv pip compile --emit-index-url` writes
-at the top of a lock, say where packages come from and name no requirement, so they are skipped.
+at the top of a lock, say where packages come from and name no requirement, so they are skipped,
+each with a `NOTE: index option skipped` line: OSV is asked about the PyPI package either way.
 
 Each finding takes the highest rating across the record and every GHSA and PYSEC alias record
 reachable through aliases, followed breadth-first and bounded to MAX_RECORDS records (a longer
@@ -403,6 +404,9 @@ def _packages(path: Path) -> tuple[list[tuple[str, str]], list[str]]:
         if not line or line.startswith("#") or _HASH_CONTINUATION.match(line):
             continue
         if _INDEX_OPTION.match(line):
+            # Named, not silent: an extra index, a wheel directory or --no-index means a pin may
+            # come from somewhere other than PyPI, while OSV is asked about the PyPI package.
+            print(f"NOTE: index option skipped ({path}:{number}): {line}")
             continue
         line = line.split(";", 1)[0].strip()  # an environment marker does not change the pin
         if line.endswith("\\"):

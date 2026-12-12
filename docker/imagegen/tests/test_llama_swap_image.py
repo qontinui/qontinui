@@ -333,3 +333,28 @@ def test_binaries_are_copied_after_every_venv():
     ]
     assert len(copies) == 4, copies
     assert min(copies) > max(venvs), (copies, venvs)
+
+
+def test_vllm_lock_holds_every_cuda_compiler_component_on_the_base_minor():
+    """nvcc runs its own crt headers and nvvm backend and compiles against CCCL; a lock that pairs
+    nvcc 13.0 with 13.5 headers is a toolkit no NVIDIA release ships."""
+    pins = {name: spec for name, spec, _ in _lock_requirements(VLLM_LOCK)}
+    for name in (
+        "nvidia-cuda-nvcc",
+        "nvidia-cuda-crt",
+        "nvidia-nvvm",
+        "nvidia-cuda-cccl",
+        "nvidia-cuda-nvrtc",
+        "nvidia-cuda-runtime",
+        "cuda-toolkit",
+    ):
+        assert pins[name].startswith("==13.0."), (name, pins[name])
+
+
+def test_aria_weights_precede_the_vllm_venv():
+    """A vLLM relock re-pulls the 4 GB UI-TARS layer, never Aria's 50.6 GB."""
+    lines = _dockerfile()
+    aria = next(i for i, ln in enumerate(lines) if "Aria-UI/Aria-UI-base" in ln and "RUN" in ln)
+    vllm_lock = next(i for i, ln in enumerate(lines) if "/tmp/vllm-requirements.txt" in ln)
+    uitars = next(i for i, ln in enumerate(lines) if "UI-TARS-2B-SFT" in ln and "RUN" in ln)
+    assert aria < vllm_lock < uitars, (aria, vllm_lock, uitars)

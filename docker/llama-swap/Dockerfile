@@ -154,6 +154,22 @@ RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m ven
         -r /tmp/aria-requirements.txt && \
     rm /tmp/aria-requirements.txt
 
+# --- Stable, expensive layers FIRST: pre-download model weights (~55GB) ---
+# Layer-order discipline: these large RUN layers must precede the volatile
+# build-context COPYs below. Otherwise editing any serve.py or config.yaml
+# invalidates the downstream weight layers and re-pulls all ~55GB on rebuild.
+# Each download sits right after the venv whose huggingface_hub runs it and before
+# the next venv, so a relock of requirements-vllm.txt (the orjson waiver in
+# .trivyignore expires 2027-01-15) re-pulls the 4 GB UI-TARS layer, not Aria's 50.6 GB.
+# PREFETCH_WEIGHTS=0 skips both downloads: a deploy that mounts llama-swap-hf-cache over
+# /root/.cache/huggingface (both composes do) only seeds an EMPTY volume from baked weights, so a
+# host whose volume is already populated builds without them.
+ARG PREFETCH_WEIGHTS=1
+# Pre-download AriaUI model weights (50.6 GB on disk)
+RUN if [ "${PREFETCH_WEIGHTS}" = "1" ]; then \
+        /opt/venvs/aria-ui/bin/python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Aria-UI/Aria-UI-base', revision='3de27f50607b45cb7a2534bcd85adeba96df83a0')"; \
+    fi
+
 # --- vLLM virtualenv (plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories) ---
 # The UI-TARS, grounding and World-State entries. On Stage 3's CPython 3.12, not the system
 # python3: every vLLM release free of high and critical advisories needs Python >=3.11. Installed
@@ -164,6 +180,16 @@ RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m ven
     /opt/venvs/vllm/bin/pip install --no-cache-dir --require-hashes \
         -r /tmp/vllm-requirements.txt && \
     rm /tmp/vllm-requirements.txt
+
+# Pre-download UI-TARS 2B weights (~4GB), with the vLLM venv's huggingface_hub: the system
+# python3 has none.
+RUN if [ "${PREFETCH_WEIGHTS}" = "1" ]; then \
+        /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-2B-SFT')"; \
+    fi
+
+# Uncomment to pre-download additional models:
+# RUN /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-7B-SFT')"
+# RUN /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-1.5-7B')"
 
 # --- PaddleOCR virtualenv ---
 # Phase 4 of the UI Bridge Vision Pipeline plan: runner's OcrClient routes
@@ -191,29 +217,6 @@ RUN python3 -m venv /opt/venvs/paddleocr --system-site-packages && \
     "uvicorn[standard]==0.32.1" \
     Pillow==12.3.0 \
     numpy==1.26.4
-
-# --- Stable, expensive layers FIRST: pre-download model weights (~55GB) ---
-# Layer-order discipline: these large RUN layers must precede the volatile
-# build-context COPYs below. Otherwise editing any serve.py or config.yaml
-# invalidates the downstream weight layers and re-pulls all ~55GB on rebuild.
-# PREFETCH_WEIGHTS=0 skips both downloads: a deploy that mounts llama-swap-hf-cache over
-# /root/.cache/huggingface (both composes do) only seeds an EMPTY volume from baked weights, so a
-# host whose volume is already populated builds without them.
-ARG PREFETCH_WEIGHTS=1
-# Pre-download AriaUI model weights (50.6 GB on disk)
-RUN if [ "${PREFETCH_WEIGHTS}" = "1" ]; then \
-        /opt/venvs/aria-ui/bin/python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Aria-UI/Aria-UI-base', revision='3de27f50607b45cb7a2534bcd85adeba96df83a0')"; \
-    fi
-
-# Pre-download UI-TARS 2B weights (~4GB), with the vLLM venv's huggingface_hub: the system
-# python3 has none.
-RUN if [ "${PREFETCH_WEIGHTS}" = "1" ]; then \
-        /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-2B-SFT')"; \
-    fi
-
-# Uncomment to pre-download additional models:
-# RUN /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-7B-SFT')"
-# RUN /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-1.5-7B')"
 
 # llama-server's runtime libraries: libcudart/libcublas/libnccl (this base image),
 # libcuda.so.1 (the host driver) and libgomp.so.1 — installed explicitly here rather

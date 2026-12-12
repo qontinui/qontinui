@@ -34,8 +34,10 @@ CVE-2025-3000 exp:2027-02-01
 # advisories published 2026-12-08..10 affect every release through 3.13.0, the newest on PyPI,
 # so no relock can fix them. GitHub has not reviewed them (severity unknown, no version ranges)
 # and OSV had not imported the GHSA records on 2026-12-12. The alternative, vLLM 0.19.0, carries
-# 60 advisories including a CRITICAL auth bypass. The vLLM upstreams listen on 127.0.0.1 behind
-# llama-swap. A short expiry: re-check for a fixed orjson then (plan 2026-12-07-spaceship-
+# 60 advisories including a CRITICAL auth bypass. Exposure is not narrowed by vLLM's own
+# loopback port: llama-swap forwards a client's JSON body to vLLM unchanged, so anyone who can
+# reach llama-swap (127.0.0.1:8100 by default; LLAMA_SWAP_BIND can widen it) reaches orjson's
+# parser. A short expiry: re-check for a fixed orjson then (plan 2026-12-07-spaceship-
 # llama-swap-serves-a-vllm-with-sixty-advisories, Phase 3).
 CVE-2026-111182 exp:2027-01-15
 CVE-2026-111186 exp:2027-01-15

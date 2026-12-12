@@ -3944,6 +3944,25 @@ def test_x1_osv_an_unserved_alias_is_unrated_exit_4_and_named(
     assert "alias not served by OSV (rated UNRATED): GHSA-gone" in out
 
 
+@pytest.mark.parametrize("root_severity", ["MODERATE", "LOW"])
+def test_x1_osv_an_unserved_alias_raises_a_lower_root_to_unrated(
+    root_severity: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The root alone rates MODERATE or LOW (exit 0); only the unserved alias makes it UNRATED.
+    server, url = _serve_osv_with_an_unserved_alias(root_severity)
+    monkeypatch.setattr(OSV, "OSV_API", f"{url}/v1")
+    try:
+        code = OSV.main([str(_requirements(tmp_path, "somelib==1.0.0\n"))])
+    finally:
+        server.shutdown()
+    out = capsys.readouterr().out
+    assert code == 4
+    assert "alias not served by OSV (rated UNRATED): GHSA-gone" in out
+
+
 def test_x1_osv_an_unserved_alias_does_not_lower_a_high_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4012,9 +4031,13 @@ def test_x1_osv_a_404_on_the_query_is_still_unknown_exit_5(
         "--find-links=/wheels",
     ],
 )
-def test_x2_osv_skips_an_index_option_line(option: str, tmp_path: Path) -> None:
+def test_x2_osv_skips_an_index_option_line(
+    option: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     reqs = _requirements(tmp_path, f"{option}\n\nsomelib==1.0.0 \\\n    --hash=sha256:00\n")
     assert OSV.main([str(reqs)], client=_FakeOsv({}, {})) == 0
+    # Skipped, but named: the run says which source line it assumed away.
+    assert f"NOTE: index option skipped ({reqs}:1): {option}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
