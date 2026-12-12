@@ -36,8 +36,7 @@ models:
   # Each size is a separate llama-swap model entry so only one loads at a time.
   ByteDance-Seed/UI-TARS-2B-SFT:
     cmd: >
-      python3 -m vllm.entrypoints.openai.api_server
-      --model ByteDance-Seed/UI-TARS-2B-SFT
+      /opt/venvs/vllm/bin/vllm serve ByteDance-Seed/UI-TARS-2B-SFT
       --host 127.0.0.1
       --port ${PORT}
       --dtype bfloat16
@@ -51,8 +50,7 @@ models:
 
   ByteDance-Seed/UI-TARS-7B-SFT:
     cmd: >
-      python3 -m vllm.entrypoints.openai.api_server
-      --model ByteDance-Seed/UI-TARS-7B-SFT
+      /opt/venvs/vllm/bin/vllm serve ByteDance-Seed/UI-TARS-7B-SFT
       --host 127.0.0.1
       --port ${PORT}
       --dtype bfloat16
@@ -70,8 +68,7 @@ models:
   # faster inference and lower VRAM (~4GB for 7B EXL3 vs ~14GB bfloat16).
   ByteDance-Seed/UI-TARS-1.5-7B:
     cmd: >
-      python3 -m vllm.entrypoints.openai.api_server
-      --model ByteDance-Seed/UI-TARS-1.5-7B
+      /opt/venvs/vllm/bin/vllm serve ByteDance-Seed/UI-TARS-1.5-7B
       --host 127.0.0.1
       --port ${PORT}
       --dtype bfloat16
@@ -89,8 +86,7 @@ models:
   # element localization. Served from a local bind-mounted path.
   qontinui-grounding-v1:
     cmd: >
-      python3 -m vllm.entrypoints.openai.api_server
-      --model /models/qontinui-grounding-v1
+      /opt/venvs/vllm/bin/vllm serve /models/qontinui-grounding-v1
       --served-model-name qontinui-grounding-v1
       --host 127.0.0.1
       --port ${PORT}
@@ -109,8 +105,7 @@ models:
   # train loss 0.4153, eval loss 0.2407. Successor to v1's isolated-only set.
   qontinui-grounding-v5:
     cmd: >
-      python3 -m vllm.entrypoints.openai.api_server
-      --model /models/qontinui-grounding-v5
+      /opt/venvs/vllm/bin/vllm serve /models/qontinui-grounding-v5
       --served-model-name qontinui-grounding-v5
       --host 127.0.0.1
       --port ${PORT}
@@ -129,8 +124,7 @@ models:
   # per-domain held-out split (see plan section 13).
   # qontinui-grounding-v6:
   #   cmd: >
-  #     python3 -m vllm.entrypoints.openai.api_server
-  #     --model /models/qontinui-grounding-v6
+  #     /opt/venvs/vllm/bin/vllm serve /models/qontinui-grounding-v6
   #     --served-model-name qontinui-grounding-v6
   #     --host 127.0.0.1
   #     --port ${PORT}
@@ -170,8 +164,7 @@ models:
   # Sends TWO images per call (pre/post), hence image=2.
   Zery/CUA_World_State_Model:
     cmd: >
-      python3 -m vllm.entrypoints.openai.api_server
-      --model Zery/CUA_World_State_Model
+      /opt/venvs/vllm/bin/vllm serve Zery/CUA_World_State_Model
       --host 127.0.0.1
       --port ${PORT}
       --dtype bfloat16

@@ -1,0 +1,18 @@
+# vLLM backend venv (/opt/venvs/vllm in docker/llama-swap/Dockerfile), on Stage 3's uv-managed
+# CPython 3.12. Not the base image's system python3 (3.10): every vLLM release free of high and
+# critical advisories needs Python >=3.11 (plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-
+# with-sixty-advisories, P4). Installed with --require-hashes from requirements-vllm.txt, which
+# Trivy (TRIVY_FILE_PATTERNS in .github/workflows/ci.yml) and GitHub's dependency graph read by
+# name; a bare `pip install vllm==` RUN line is read by neither. Compile with:
+#   uv pip compile requirements-vllm.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 \
+#     --generate-hashes --emit-index-url --exclude-newer <the pick's cutoff: run time minus 14 days> \
+#     -o requirements-vllm.txt
+# then run validation/osv_check.py --ignore-file .trivyignore on the lock. The vLLM pick follows the
+# 14-day release-age rule; torch's CUDA major (cuda-toolkit in the lock) must equal the CUDA base
+# image's major in the Dockerfile, because FlashInfer and Triton JIT-compile through torch's
+# cpp_extension, which refuses an nvcc of another major.
+vllm==0.34.0
+# humming-kernels' cu13 extra takes nvidia-cuda-nvcc unpinned, and an unconstrained resolve picks
+# the newest toolkit. PTX built by a toolkit newer than the host driver's CUDA cannot be
+# JIT-compiled by that driver, so the toolkit stays on the base image's 13.0.
+nvidia-cuda-nvcc>=13.0,<13.1

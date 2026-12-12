@@ -17,7 +17,8 @@
 # AriaUI runs in its own venv, isolated (no system site-packages) on Stage 3's CPython and
 # installed from the hash-locked aria-ui/requirements-aria.txt. It loads the weights into
 # transformers' own Aria model and runs no Hub model code (aria-ui/serve.py).
-# vLLM uses the system Python with its own transformers version.
+# vLLM runs in /opt/venvs/vllm on Stage 3's CPython too, installed from the hash-locked
+# llama-swap/requirements-vllm.txt.
 #
 # The image facade's interpreter: the CPython patch release Stage 3 installs and the runtime
 # stage builds /opt/venvs/imagegen on. Global so the two stages cannot disagree.
@@ -57,12 +58,21 @@ RUN set -e && \
 # the host driver. sm_120 = RTX 5090 (Blackwell); 89/86 keep Ada/Ampere cards
 # working. Pinned to a release tag AND its commit so a rebuild is reproducible;
 # bump both together (plan 2026-10-07-measure-which-ai-work-a-local-model-on-
-# spaceships-5090-can-take-over, Phase 1).
-FROM nvidia/cuda:12.8.1-devel-ubuntu22.04 AS llama-cpp-build
+# spaceships-5090-can-take-over, Phase 1), to the newest final release (vX.Y.Z; the
+# bNNNNN builds are prereleases) published at least 14 days earlier, and check the
+# commit with validation/osv_check.py --commit.
+# CUDA 13.0: vLLM's torch 2.14.0 is a CUDA 13.0 build, and FlashInfer and Triton
+# JIT-compile kernels through torch's cpp_extension, which refuses an nvcc of another
+# CUDA major. Both CUDA stages keep ONE digest-pinned base (tested), so llama-server and
+# the runtime share its glibc and CUDA ABI. Hosts need a CUDA 13 driver (580+ on Linux).
+# Plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories, Phase 3.
+FROM nvidia/cuda:13.0.3-devel-ubuntu22.04@sha256:3869b846a8cc495ce11c172d87cfc0da8874b910d14a9810bec6b6182e9ee9f8 AS llama-cpp-build
 
-ARG LLAMA_CPP_TAG=b11149
-ARG LLAMA_CPP_COMMIT=d2e54583c7452353eb35d40431281f6ee984332f
+ARG LLAMA_CPP_TAG=v1.1.0
+ARG LLAMA_CPP_COMMIT=171527522610996f5f0acf12334e185156ca8f44
 ARG LLAMA_CPP_CUDA_ARCHS="86;89;120"
+# Parallel compile jobs; empty means nproc. Lower it when nvcc or cc1plus is killed for memory.
+ARG LLAMA_CPP_JOBS=
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git cmake build-essential ca-certificates && \
@@ -73,24 +83,27 @@ RUN git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/
 
 # The CUDA driver library is not present at build time; link against the stub
 # the devel image ships (the real libcuda.so.1 comes from the host at runtime).
+# GGML_RPC=OFF is CMake's default, stated so that ggml-rpc's advisories (CVE-2026-137567,
+# an out-of-bounds write in copy_tensor) stay inapplicable by a tested property.
 RUN ln -s /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1 && \
     cmake -S /src/llama.cpp -B /src/build \
         -DCMAKE_BUILD_TYPE=Release \
         -DGGML_CUDA=ON \
+        -DGGML_RPC=OFF \
         -DCMAKE_CUDA_ARCHITECTURES="${LLAMA_CPP_CUDA_ARCHS}" \
         -DBUILD_SHARED_LIBS=OFF \
         -DGGML_NATIVE=OFF \
         -DLLAMA_BUILD_TESTS=OFF \
         -DLLAMA_BUILD_EXAMPLES=OFF \
         -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,/usr/local/cuda/lib64/stubs -L/usr/local/cuda/lib64/stubs" && \
-    cmake --build /src/build --target llama-server -j"$(nproc)" && \
+    cmake --build /src/build --target llama-server -j"${LLAMA_CPP_JOBS:-$(nproc)}" && \
     install -D -m 0755 /src/build/bin/llama-server /install/bin/llama-server && \
     echo "${LLAMA_CPP_TAG} ${LLAMA_CPP_COMMIT}" > /install/llama-cpp-version
 
 # --- Stage 3: The image facade's interpreter, a uv-managed CPython 3.12 ---
-# The facade venv (/opt/venvs/imagegen, in Stage 4) runs CPython 3.12, not the base image's
-# python3 (3.10), which vLLM, AriaUI and PaddleOCR keep. Pillow 13.0.0 and filelock 4.2.1
-# are the first releases that fix the advisories against the newest ones 3.10 can install
+# It runs the facade, Aria-UI and vLLM venvs (/opt/venvs/{imagegen,aria-ui,vllm}, in Stage 4).
+# The base image's python3 (3.10) now serves only the PaddleOCR venv. For the facade:
+# Pillow 13.0.0 and filelock 4.2.1 are the first releases that fix the advisories against the newest ones 3.10 can install
 # (Pillow 12.3.0, filelock 4.1.0), and both require Python >=3.11; Pillow decodes
 # caller-supplied images (plan 2026-11-05-dependency-advisory-followups-after-the-pillow-13-
 # lift, Phase 5). uv is PINNED like llama-swap in Stage 1: the tarball is checked
@@ -121,31 +134,17 @@ RUN set -e && \
     rm -rf /tmp/uv.tar.gz /tmp/uv-x86_64-unknown-linux-gnu
 
 # --- Stage 4: Runtime with CUDA + Python backends ---
-FROM nvidia/cuda:12.8.1-devel-ubuntu22.04
+# The same digest-pinned CUDA 13.0 base as Stage 2 (see there for why 13.0).
+FROM nvidia/cuda:13.0.3-devel-ubuntu22.04@sha256:3869b846a8cc495ce11c172d87cfc0da8874b910d14a9810bec6b6182e9ee9f8
 
 # Python + system deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-pip python3-dev python3-venv gcc g++ curl && \
     rm -rf /var/lib/apt/lists/*
 
-# PyTorch from the STABLE cu128 index — 2.10.0 already supports sm_120 (RTX 5090
-# Blackwell), which is what the deployed image runs. Stable wheels are pinned and
-# never garbage-collected (unlike nightly dated builds, which expire and break
-# from-scratch rebuilds). Exact-pin both so the build is reproducible.
-RUN pip install --no-cache-dir \
-    torch==2.10.0+cu128 \
-    torchvision==0.25.0+cu128 \
-    --index-url https://download.pytorch.org/whl/cu128
-
-# vLLM for UI-TARS backend (system Python, uses its own transformers version).
-# Install AFTER torch so vLLM picks up the pre-installed CUDA-enabled torch.
-# Pinned to the proven version — unpinned would resolve a newer vLLM that may
-# pull an incompatible torch and break the VLM stack on rebuild.
-RUN pip install --no-cache-dir vllm==0.19.0
-
 # --- AriaUI virtualenv: hash-locked, isolated, on Stage 3's CPython ---
-# Same shape as the image facade's venv below: no system site-packages (so nothing inherits
-# vLLM's unpinned Pillow and friends), installed with --require-hashes from
+# Same shape as the image facade's venv below: no system site-packages, installed with
+# --require-hashes from
 # aria-ui/requirements-aria.txt, which Trivy and Dependabot read by name.
 ARG IMAGEGEN_PYTHON
 COPY --from=imagegen-python /opt/python /opt/python
@@ -155,12 +154,22 @@ RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m ven
         -r /tmp/aria-requirements.txt && \
     rm /tmp/aria-requirements.txt
 
+# --- vLLM virtualenv (plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories) ---
+# The UI-TARS, grounding and World-State entries. On Stage 3's CPython 3.12, not the system
+# python3: every vLLM release free of high and critical advisories needs Python >=3.11. Installed
+# with --require-hashes from llama-swap/requirements-vllm.txt, which Trivy and the dependency graph
+# read by name (a bare `pip install vllm==` RUN line is read by neither). No system site-packages.
+COPY llama-swap/requirements-vllm.txt /tmp/vllm-requirements.txt
+RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m venv /opt/venvs/vllm && \
+    /opt/venvs/vllm/bin/pip install --no-cache-dir --require-hashes \
+        -r /tmp/vllm-requirements.txt && \
+    rm /tmp/vllm-requirements.txt
+
 # --- PaddleOCR virtualenv ---
 # Phase 4 of the UI Bridge Vision Pipeline plan: runner's OcrClient routes
 # `model: paddleocr` requests through llama-swap, and docker/paddleocr/serve.py
 # satisfies the OpenAI chat-completions contract by wrapping PaddleOCR.
-# Isolated venv because paddlepaddle pins incompatible numpy/protobuf versus
-# vLLM. CPU-only paddlepaddle wheel — the container already has CUDA from
+# Isolated venv because paddlepaddle pins its own numpy/protobuf. CPU-only paddlepaddle wheel — the container already has CUDA from
 # the base image, so a GPU variant is a swap to the `paddlepaddle-gpu`
 # 2.6.2.postNNN build for the host's CUDA (Paddle's own index, see
 # paddleocr/README.md) when a host needs it.
@@ -183,43 +192,45 @@ RUN python3 -m venv /opt/venvs/paddleocr --system-site-packages && \
     Pillow==12.3.0 \
     numpy==1.26.4
 
-# Copy llama-swap binary
-COPY --from=llama-swap-download /install/bin/llama-swap /usr/local/bin/llama-swap
-COPY --from=llama-swap-download /install/llama-swap-version /etc/llama-swap-version
-
 # --- Stable, expensive layers FIRST: pre-download model weights (~55GB) ---
 # Layer-order discipline: these large RUN layers must precede the volatile
 # build-context COPYs below. Otherwise editing any serve.py or config.yaml
 # invalidates the downstream weight layers and re-pulls all ~55GB on rebuild.
+# PREFETCH_WEIGHTS=0 skips both downloads: a deploy that mounts llama-swap-hf-cache over
+# /root/.cache/huggingface (both composes do) only seeds an EMPTY volume from baked weights, so a
+# host whose volume is already populated builds without them.
+ARG PREFETCH_WEIGHTS=1
 # Pre-download AriaUI model weights (50.6 GB on disk)
-RUN /opt/venvs/aria-ui/bin/python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Aria-UI/Aria-UI-base', revision='3de27f50607b45cb7a2534bcd85adeba96df83a0')"
+RUN if [ "${PREFETCH_WEIGHTS}" = "1" ]; then \
+        /opt/venvs/aria-ui/bin/python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Aria-UI/Aria-UI-base', revision='3de27f50607b45cb7a2534bcd85adeba96df83a0')"; \
+    fi
 
-# Pre-download UI-TARS 2B weights (~4GB)
-RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-2B-SFT')"
+# Pre-download UI-TARS 2B weights (~4GB), with the vLLM venv's huggingface_hub: the system
+# python3 has none.
+RUN if [ "${PREFETCH_WEIGHTS}" = "1" ]; then \
+        /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-2B-SFT')"; \
+    fi
 
 # Uncomment to pre-download additional models:
-# RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-7B-SFT')"
-# RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-1.5-7B')"
+# RUN /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-7B-SFT')"
+# RUN /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-1.5-7B')"
 
-# llama-server (GGUF LLM backend) — placed AFTER the weight downloads so adding
-# or bumping it never invalidates the ~55GB weight layers above. Its runtime
-# libraries: libcudart/libcublas/libnccl (this base image), libcuda.so.1 (the
-# host driver) and libgomp.so.1 — installed explicitly here rather than relied
-# on via the PaddleOCR layer, so removing that layer cannot break llama-server.
-# The GGUFs are bind-mounted under /models/gguf/.
+# llama-server's runtime libraries: libcudart/libcublas/libnccl (this base image),
+# libcuda.so.1 (the host driver) and libgomp.so.1 — installed explicitly here rather
+# than relied on via the PaddleOCR layer, so removing that layer cannot break
+# llama-server. The binary itself is copied below, after every venv.
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && \
     rm -rf /var/lib/apt/lists/*
-COPY --from=llama-cpp-build /install/bin/llama-server /usr/local/bin/llama-server
-COPY --from=llama-cpp-build /install/llama-cpp-version /etc/llama-cpp-version
 
 # --- Image facade virtualenv (plan 2026-10-13-image-generation-and-visual-judgment, Phase 10)
-# FastAPI over diffusers, in its own venv (no system site-packages: the system torch 2.10 and
-# vLLM above are not what the licence manifest pins), on Stage 3's CPython 3.12 rather than
+# FastAPI over diffusers, in its own venv (no system site-packages: nothing the system python3
+# carries is what the licence manifest pins), on Stage 3's CPython 3.12 rather than
 # the system python3 (docker/imagegen/manifest.yaml `target`). Installed from the hash-locked
 # requirements-runtime.txt, whose library versions and wheel sha256s
 # docker/imagegen/tests/test_facade_config.py checks against docker/imagegen/manifest.yaml.
-# After the weight layers, like llama-server, so a facade lock change never re-pulls them.
-# The interpreter COPY sits above them with the Aria venv, so an IMAGEGEN_PYTHON bump rebuilds them.
+# After the weight layers, so a facade lock change never re-pulls them. The interpreter COPY
+# sits above them with the Aria and vLLM venvs, so an IMAGEGEN_PYTHON bump rebuilds them when
+# PREFETCH_WEIGHTS=1.
 # The image weights are NOT baked in (PD11): docker-compose.yml mounts them at
 # /weights/imagegen.
 COPY imagegen/requirements-runtime.txt /tmp/imagegen-requirements.txt
@@ -227,6 +238,13 @@ RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m ven
     /opt/venvs/imagegen/bin/pip install --no-cache-dir --require-hashes \
         -r /tmp/imagegen-requirements.txt && \
     rm /tmp/imagegen-requirements.txt
+
+# The two binaries, after every venv and the weight layers, so bumping llama-swap or llama.cpp
+# rebuilds no venv and re-pulls no weights. The GGUFs are bind-mounted under /models/gguf/.
+COPY --from=llama-swap-download /install/bin/llama-swap /usr/local/bin/llama-swap
+COPY --from=llama-swap-download /install/llama-swap-version /etc/llama-swap-version
+COPY --from=llama-cpp-build /install/bin/llama-server /usr/local/bin/llama-server
+COPY --from=llama-cpp-build /install/llama-cpp-version /etc/llama-cpp-version
 
 # --- Volatile layers LAST: backend scripts + config change on every repo edit ---
 # Build context is docker/ (parent dir), set in docker-compose.yml. Kept after

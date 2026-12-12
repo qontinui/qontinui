@@ -6,11 +6,17 @@ environment marker, a trailing backslash continuation and its `--hash` lines are
 local version label such as `2.10.0+cu128` is stripped before the query, and each stripped label
 is named in the output. Any other requirement line (a range such as `name>=1.0`, a direct
 reference `name @ url`, `-e`, `-r`, a wildcard) is UNSCANNED: it is named in the output and the
-run cannot exit clean.
+run cannot exit clean. pip's index options (`--index-url`, `--extra-index-url`, `-i`,
+`--trusted-host`, `--no-index`, `--find-links`, `-f`), which `uv pip compile --emit-index-url` writes
+at the top of a lock, say where packages come from and name no requirement, so they are skipped.
 
 Each finding takes the highest rating across the record and every GHSA and PYSEC alias record
 reachable through aliases, followed breadth-first and bounded to MAX_RECORDS records (a longer
-chain is UNKNOWN). A record's rating is the HIGHEST of its database_specific.severity label and
+chain is UNKNOWN). An alias that OSV lists but does not serve (GET /vulns/<id> answers 404 for an
+id another record names) is rated UNRATED and named in the output: OSV imports advisory databases
+on its own schedule, so a fresh GHSA can be listed as an alias days before its record exists, and
+that is a known gap in the rating, not an outage. A 404 for the finding's own id, which the query
+itself listed, is still UNKNOWN. A record's rating is the HIGHEST of its database_specific.severity label and
 the CVSS v3 base-score band of each scoreable entry in its top-level `severity` list (bands: 9.0+
 CRITICAL, 7.0-8.9 HIGH, 4.0-6.9 MODERATE, 0.1-3.9 LOW). The score is computed from the eight base
 metrics only: a temporal or environmental metric (E, RL, RC, CR, IR, AR, MAV..MA) after them is
@@ -75,6 +81,9 @@ _PIN = re.compile(
     r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[A-Za-z0-9._,\s-]*\])?==([A-Za-z0-9][A-Za-z0-9._+!-]*)$"
 )
 _HASH_CONTINUATION = re.compile(r"^--hash[=\s]")
+_INDEX_OPTION = re.compile(
+    r"^(--index-url|--extra-index-url|-i|--trusted-host|--no-index|--find-links|-f)(\s|=|$)"
+)
 _COMMENT_TAIL = re.compile(r"\s+#.*$")
 _LOCAL_LABEL = re.compile(r"\+[A-Za-z0-9.]+$")
 _IGNORE = re.compile(r"^(\S+)\s+exp:(\d{4}-\d{2}-\d{2})")
@@ -94,6 +103,11 @@ _CVSS_BASE_METRICS = ("AV", "AC", "PR", "UI", "S", "C", "I", "A")
 class OsvUnreachable(Exception):
     """OSV could not be asked, did not answer, answered a partial page, or answered a malformed
     record: the result is UNKNOWN."""
+
+
+class RecordNotServed(Exception):
+    """OSV answered 404 for one vuln id: it does not hold that record. Distinct from an outage, so
+    an alias OSV lists but has not imported yet is rated UNRATED instead of stopping the run."""
 
 
 class InputUnreadable(Exception):
@@ -151,6 +165,12 @@ class OsvClient:
                     f"{path}: reply is over {MAX_RESPONSE_BYTES} bytes; the result is incomplete"
                 )
             parsed = json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            # Only a GET of one record can be "not served"; a 404 on /query, or any other status
+            # (a refused redirect included), is UNKNOWN like every other failed call.
+            if exc.code == 404 and method == "GET":
+                raise RecordNotServed(path) from exc
+            raise OsvUnreachable(f"{path}: {type(exc).__name__}: {exc}") from exc
         except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             # A truncated or malformed reply (IncompleteRead, BadStatusLine) is UNKNOWN, as is a
             # refused connection: the check must not exit with a traceback.
@@ -184,6 +204,7 @@ class Finding:
     `group` is every id the alias walk reached, and the rating is taken across it. `direct` is the
     finding's own id and its root record's own aliases: an --accept or ignore-file entry matches
     `direct` only, so accepting one id never silences a different record reached transitively.
+    `unserved` is every alias OSV listed but answered 404 for; each one counts as UNRATED.
     """
 
     subject: str
@@ -191,6 +212,7 @@ class Finding:
     severity: str
     group: frozenset[str]
     direct: frozenset[str]
+    unserved: frozenset[str] = frozenset()
 
 
 def _roundup(value: float) -> float:
@@ -316,6 +338,7 @@ def _finding(client: Any, subject: str, vuln_id: str) -> Finding:
     group: set[str] = {vuln_id}
     direct: set[str] = {vuln_id}
     ratings: list[str | None] = []
+    unserved: set[str] = set()
     fetched: set[str] = set()
     queue = [vuln_id]
     while queue:
@@ -327,7 +350,17 @@ def _finding(client: Any, subject: str, vuln_id: str) -> Finding:
                 f"{vuln_id}: more than {MAX_RECORDS} alias records; the rating is incomplete"
             )
         fetched.add(current)
-        record = _check_record(client.vuln(current), current)
+        try:
+            record = _check_record(client.vuln(current), current)
+        except RecordNotServed as exc:
+            if current == vuln_id:
+                raise OsvUnreachable(
+                    f"/vulns/{vuln_id}: the query listed it, but OSV does not serve the record"
+                ) from exc
+            # An alias OSV has not imported yet: its rating is unknown, so it cannot be cleared.
+            unserved.add(current)
+            ratings.append("UNRATED")
+            continue
         aliases = record.get("aliases") or []
         if current == vuln_id:
             direct |= set(aliases)
@@ -340,7 +373,9 @@ def _finding(client: Any, subject: str, vuln_id: str) -> Finding:
         ratings = ["UNRATED" if rating is None else rating for rating in ratings]
     rated = [rating for rating in ratings if rating is not None]
     severity = max(rated, key=FINDING_RANK.__getitem__) if rated else "UNRATED"
-    return Finding(subject, vuln_id, severity, frozenset(group), frozenset(direct))
+    return Finding(
+        subject, vuln_id, severity, frozenset(group), frozenset(direct), frozenset(unserved)
+    )
 
 
 def _load_ignores(path: Path, today: date) -> set[str]:
@@ -366,6 +401,8 @@ def _packages(path: Path) -> tuple[list[tuple[str, str]], list[str]]:
     for number, raw in enumerate(_read_text(path).splitlines(), start=1):
         line = _COMMENT_TAIL.sub("", raw).strip()
         if not line or line.startswith("#") or _HASH_CONTINUATION.match(line):
+            continue
+        if _INDEX_OPTION.match(line):
             continue
         line = line.split(";", 1)[0].strip()  # an environment marker does not change the pin
         if line.endswith("\\"):
@@ -459,6 +496,8 @@ def main(argv: list[str], client: Any | None = None) -> int:
             blocking |= finding.severity in BLOCKING
             unrated |= finding.severity == "UNRATED"
         print(f"{finding.severity:<9} {status:<9} {finding.vuln_id:<24} {finding.subject}")
+        for alias in sorted(finding.unserved):
+            print(f"          alias not served by OSV (rated UNRATED): {alias}")
     if not findings:
         print("no known vulnerabilities")
     if blocking:

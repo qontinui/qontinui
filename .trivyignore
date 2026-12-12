@@ -2,9 +2,10 @@
 # (.trivyignore in the directory it runs from) unless it is passed another, and ci.yml's
 # `security` job passes none, so these plain-format entries apply REPO-WIDE, to every
 # manifest a scan from the root reads: the root poetry.lock, docker/imagegen's poetry.lock,
-# docker/imagegen/requirements-runtime.txt (the facade runtime) and
-# docker/aria-ui/requirements-aria.txt (the Aria-UI backend venv); the setuptools and torch
-# entries below also apply to both locks. Trivy's pip analyzer matches only files named
+# docker/imagegen/requirements-runtime.txt (the facade runtime),
+# docker/aria-ui/requirements-aria.txt (the Aria-UI backend venv) and
+# docker/llama-swap/requirements-vllm.txt (the vLLM backend venv); the setuptools and torch
+# entries below also apply to those locks. Trivy's pip analyzer matches only files named
 # requirements.txt, so the `security` job reads those locks through
 # TRIVY_FILE_PATTERNS='pip:requirements-[a-z0-9-]+\.txt'; pass the same --file-patterns to a
 # local scan. No entry covers transformers: the Aria lock carries a 5.x release with no open
@@ -20,10 +21,23 @@
 # 2026-11-05-dependency-advisory-followups-after-the-pillow-13-lift, Phase 5).
 
 # setuptools: torch 2.11.0+cu128 requires setuptools<82, and the cu128 index
-# serves no newer torch. The fixes are in 83.0.0 and 84.1.0.
+# serves no newer torch; vLLM 0.34.0 requires setuptools<81.0.0 on Python >3.11 (the vLLM
+# lock resolves 80.10.2). The fixes are in 83.0.0 and 84.1.0.
 CVE-2026-59890 exp:2027-02-01
 GHSA-xmj3-9gf7-h52w exp:2027-02-01
 
 # torch: fixed in 2.13.0, but the pytorch-cu128 index serves only 2.11.0+cu128,
 # and torch must stay +cu128.
 CVE-2025-3000 exp:2027-02-01
+
+# orjson 3.13.0 (vLLM 0.34.0 requires orjson; docker/llama-swap/requirements-vllm.txt): four
+# advisories published 2026-12-08..10 affect every release through 3.13.0, the newest on PyPI,
+# so no relock can fix them. GitHub has not reviewed them (severity unknown, no version ranges)
+# and OSV had not imported the GHSA records on 2026-12-12. The alternative, vLLM 0.19.0, carries
+# 60 advisories including a CRITICAL auth bypass. The vLLM upstreams listen on 127.0.0.1 behind
+# llama-swap. A short expiry: re-check for a fixed orjson then (plan 2026-12-07-spaceship-
+# llama-swap-serves-a-vllm-with-sixty-advisories, Phase 3).
+CVE-2026-111182 exp:2027-01-15
+CVE-2026-111186 exp:2027-01-15
+CVE-2026-111189 exp:2027-01-15
+CVE-2026-120506 exp:2027-01-15

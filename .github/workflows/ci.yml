@@ -419,8 +419,9 @@ jobs:
         run: bash .github/scripts/fetch-pinned-binary.sh
 
       # TRIVY_FILE_PATTERNS makes Trivy read every hash-locked requirements-<name>.txt:
-      # docker/imagegen/requirements-runtime.txt (the image facade's venv) and
-      # docker/aria-ui/requirements-aria.txt (the Aria-UI backend venv), both installed by
+      # docker/imagegen/requirements-runtime.txt (the image facade's venv),
+      # docker/aria-ui/requirements-aria.txt (the Aria-UI backend venv) and
+      # docker/llama-swap/requirements-vllm.txt (the vLLM backend venv), all installed by
       # the llama-swap image with --require-hashes. Trivy's
       # pip analyzer otherwise matches only files named requirements.txt, so the shipped
       # runtime went unscanned. The action has no input for --file-patterns; its README

@@ -3910,3 +3910,116 @@ def test_r5a2_a_valueless_rpc_before_a_flag_is_named_empty() -> None:
     assert info.value.code == 5
     assert "<empty>" in info.value.message
     assert "--port" not in info.value.message
+
+
+# X1: an alias OSV lists but does not serve (404 on GET /vulns/<id>) is rated UNRATED and named,
+# not read as an outage. Measured 2026-12-12: PYSEC-2026-4403 (orjson 3.13.0) names
+# GHSA-8w9h-qcf8-jg86, which OSV answered 404 for, and the whole lock check exited 5 (UNKNOWN).
+
+
+def _serve_osv_with_an_unserved_alias(root_severity: str | None) -> tuple[ThreadingHTTPServer, str]:
+    root: dict[str, Any] = {"id": "PYSEC-9", "aliases": ["CVE-2099-1", "GHSA-gone"]}
+    root["database_specific"] = {"severity": root_severity} if root_severity else {}
+    return _serve(
+        {
+            ("POST", "/v1/query"): (200, {"vulns": [{"id": "PYSEC-9"}]}),
+            ("GET", "/v1/vulns/PYSEC-9"): (200, root),
+            # GET /v1/vulns/GHSA-gone is unrouted, so the stub answers 404.
+        }
+    )
+
+
+def test_x1_osv_an_unserved_alias_is_unrated_exit_4_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server, url = _serve_osv_with_an_unserved_alias(None)
+    monkeypatch.setattr(OSV, "OSV_API", f"{url}/v1")
+    try:
+        code = OSV.main([str(_requirements(tmp_path, "somelib==1.0.0\n"))])
+    finally:
+        server.shutdown()
+    out = capsys.readouterr().out
+    assert code == 4
+    assert "UNRATED" in out
+    assert "alias not served by OSV (rated UNRATED): GHSA-gone" in out
+
+
+def test_x1_osv_an_unserved_alias_does_not_lower_a_high_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, url = _serve_osv_with_an_unserved_alias("HIGH")
+    monkeypatch.setattr(OSV, "OSV_API", f"{url}/v1")
+    try:
+        code = OSV.main([str(_requirements(tmp_path, "somelib==1.0.0\n"))])
+    finally:
+        server.shutdown()
+    assert code == 3
+
+
+def test_x1_osv_an_ignored_direct_id_clears_a_finding_with_an_unserved_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, url = _serve_osv_with_an_unserved_alias(None)
+    monkeypatch.setattr(OSV, "OSV_API", f"{url}/v1")
+    ignore = tmp_path / "ignore"
+    ignore.write_text("CVE-2099-1 exp:2099-01-01\n", encoding="utf-8")
+    try:
+        code = OSV.main([str(_requirements(tmp_path, "somelib==1.0.0\n")), "--ignore-file", str(ignore)])
+    finally:
+        server.shutdown()
+    assert code == 0
+
+
+def test_x1_osv_an_unserved_root_record_is_still_unknown_exit_5(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The query listed PYSEC-9 itself, so a 404 for it is OSV contradicting itself: UNKNOWN.
+    server, url = _serve({("POST", "/v1/query"): (200, {"vulns": [{"id": "PYSEC-9"}]})})
+    monkeypatch.setattr(OSV, "OSV_API", f"{url}/v1")
+    try:
+        code = OSV.main([str(_requirements(tmp_path, "somelib==1.0.0\n"))])
+    finally:
+        server.shutdown()
+    assert code == 5
+
+
+def test_x1_osv_a_404_on_the_query_is_still_unknown_exit_5(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, url = _serve({})  # every route answers 404, /v1/query included
+    monkeypatch.setattr(OSV, "OSV_API", f"{url}/v1")
+    try:
+        code = OSV.main([str(_requirements(tmp_path, "somelib==1.0.0\n"))])
+    finally:
+        server.shutdown()
+    assert code == 5
+
+
+# X2: pip's index options at the top of a `uv pip compile --emit-index-url` lock name no
+# requirement, so they are skipped; a line that does pull requirements in stays UNSCANNED.
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--index-url https://pypi.org/simple",
+        "--extra-index-url https://download.pytorch.org/whl/cu128",
+        "-i https://pypi.org/simple",
+        "--trusted-host pypi.org",
+        "--no-index",
+        "--find-links=/wheels",
+    ],
+)
+def test_x2_osv_skips_an_index_option_line(option: str, tmp_path: Path) -> None:
+    reqs = _requirements(tmp_path, f"{option}\n\nsomelib==1.0.0 \\\n    --hash=sha256:00\n")
+    assert OSV.main([str(reqs)], client=_FakeOsv({}, {})) == 0
+
+
+@pytest.mark.parametrize(
+    "line", ["-r other.txt", "-e ./pkg", "-c constraints.txt", "--index-urlx https://x"]
+)
+def test_x2_osv_still_refuses_a_line_that_is_not_an_index_option(
+    line: str, tmp_path: Path
+) -> None:
+    reqs = _requirements(tmp_path, f"{line}\nsomelib==1.0.0\n")
+    assert OSV.main([str(reqs)], client=_FakeOsv({}, {})) == 5
