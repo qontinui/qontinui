@@ -1,17 +1,23 @@
-"""Static checks on the llama-swap image's Aria-UI backend: its venv, its supply-chain pins,
-and the entries and images plan phase 2 removed.
+"""Static checks on the llama-swap image: the Aria-UI and vLLM backend venvs, their
+supply-chain pins, the CUDA base, the llama.cpp build, and the entries and images the Aria plan's
+phase 2 removed.
 
 The Aria venv (plan 2026-12-07-the-llama-swap-images-aria-venv-pins-a-transformers-with-six-
 high-advisories-that-no-scanner-sees, Phase 1) is built from a hash-locked requirements file
 on Stage 3's CPython, with no system site-packages, so Trivy and Dependabot see every
-advisory and nothing is inherited from vLLM's install. The weights revision is pinned in the
-Dockerfile download and in the llama-swap `cmd` for Aria-UI-base.
+advisory and nothing is inherited from the system python3. The weights revision is pinned in
+the Dockerfile download and in the llama-swap `cmd` for Aria-UI-base.
+
+The vLLM venv (plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories, Phase 3)
+has the same shape, from requirements-vllm.txt, on a CUDA 13.0 base whose major matches the
+lock's torch build.
 """
 
 import re
 from pathlib import Path
 
 import yaml
+from dockerfile_parse import instructions
 
 REPO = Path(__file__).resolve().parents[3]
 DOCKER = REPO / "docker"
@@ -21,12 +27,18 @@ COMPOSE = REPO / "docker" / "llama-swap" / "docker-compose.yml"
 CI = REPO / ".github" / "workflows" / "ci.yml"
 LOCK = REPO / "docker" / "aria-ui" / "requirements-aria.txt"
 RUNTIME_LOCK = REPO / "docker" / "imagegen" / "requirements-runtime.txt"
+VLLM_IN = REPO / "docker" / "llama-swap" / "requirements-vllm.in"
+VLLM_LOCK = REPO / "docker" / "llama-swap" / "requirements-vllm.txt"
 
 SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
 
 
-def _logical_lines(path: Path) -> list[str]:
-    """Join backslash continuations into one line per instruction."""
+def _dockerfile() -> list[str]:
+    return instructions(DOCKERFILE.read_text(encoding="utf-8"))
+
+
+def _lock_lines(path: Path) -> list[str]:
+    """A requirements lock's lines with backslash continuations joined (not a Dockerfile)."""
     out: list[str] = []
     buf = ""
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -45,7 +57,7 @@ def _logical_lines(path: Path) -> list[str]:
 def _lock_requirements(path: Path) -> list[tuple[str, str, bool]]:
     """(name, version spec, has_hash) for each requirement in a pip-compile style lock."""
     reqs: list[tuple[str, str, bool]] = []
-    for line in _logical_lines(path):
+    for line in _lock_lines(path):
         if not line or line.startswith(("-", "--")):
             continue
         m = re.match(r"^([A-Za-z0-9_.\-]+)(==|>=|~=|<=|>|<)?([^\s;]*)", line)
@@ -79,7 +91,7 @@ def test_aria_lock_lifts_transformers():
 def test_aria_backend_files_are_copied():
     """serve.py imports aria_inputs and reads aria_config.json beside it, so the image carries
     all three."""
-    copies = [ln for ln in _logical_lines(DOCKERFILE) if ln.startswith("COPY aria-ui/")]
+    copies = [ln for ln in _dockerfile() if ln.startswith("COPY aria-ui/")]
     copied = {Path(src).name for ln in copies for src in ln.split()[1:-1]}
     assert {"serve.py", "aria_inputs.py", "aria_config.json"} <= copied, copies
 
@@ -87,7 +99,7 @@ def test_aria_backend_files_are_copied():
 def test_aria_venv_is_isolated_on_the_stage3_interpreter():
     runs = [
         ln
-        for ln in _logical_lines(DOCKERFILE)
+        for ln in _dockerfile()
         if "/opt/venvs/aria-ui" in ln and ln.startswith("RUN") and "venv /opt/venvs/aria-ui" in ln
     ]
     assert len(runs) == 1, runs
@@ -99,12 +111,12 @@ def test_aria_venv_is_isolated_on_the_stage3_interpreter():
         ln.startswith("COPY")
         and "aria-ui/requirements-aria.txt" in ln
         and "/tmp/aria-requirements.txt" in ln
-        for ln in _logical_lines(DOCKERFILE)
+        for ln in _dockerfile()
     )
 
 
 def test_interpreter_is_copied_before_the_aria_venv_uses_it():
-    lines = _logical_lines(DOCKERFILE)
+    lines = _dockerfile()
     copy_idx = next(
         i for i, ln in enumerate(lines) if ln.startswith("COPY --from=imagegen-python /opt/python")
     )
@@ -117,14 +129,12 @@ def test_trivy_reads_every_requirements_lock():
     m = re.search(r"TRIVY_FILE_PATTERNS:\s*'pip:([^']+)'", text)
     assert m, "TRIVY_FILE_PATTERNS not found in ci.yml"
     pattern = re.compile(m.group(1))
-    for lock in (LOCK, RUNTIME_LOCK):
+    for lock in (LOCK, RUNTIME_LOCK, VLLM_LOCK):
         assert pattern.fullmatch(lock.name), f"{lock.name} not matched by {m.group(1)!r}"
 
 
 def test_aria_weights_revision_is_pinned_everywhere():
-    download = [
-        ln for ln in _logical_lines(DOCKERFILE) if "snapshot_download('Aria-UI/Aria-UI-base'" in ln
-    ]
+    download = [ln for ln in _dockerfile() if "snapshot_download('Aria-UI/Aria-UI-base'" in ln]
     assert len(download) == 1
     docker_shas = set(re.findall(r"revision='([0-9a-f]{40})'", download[0]))
     assert len(docker_shas) == 1, download[0]
@@ -154,3 +164,172 @@ def test_the_tracked_compose_publishes_8100_on_loopback_by_default():
     """
     compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
     assert compose["services"]["llama-swap"]["ports"] == ["${LLAMA_SWAP_BIND:-127.0.0.1}:8100:8100"]
+
+
+# --- Phase 3: the vLLM venv, the CUDA base, the llama.cpp build ---------------------------------
+# Plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories. Every expected value is
+# spelled as a literal, so a test cannot pass by reading back the constant it checks.
+
+# The PaddleOCR venv still installs from a bare pip line on the system python3. Phase 5 of the plan
+# moves it to a hash lock and deletes this exemption; test_the_paddleocr_exemption_is_still_needed
+# fails once it is not needed, so the exemption cannot outlive its reason.
+PADDLEOCR_VENV = "/opt/venvs/paddleocr"
+
+
+def _runs() -> list[str]:
+    return [ln for ln in _dockerfile() if ln.startswith("RUN")]
+
+
+def _pip_runs() -> list[str]:
+    return [ln for ln in _runs() if re.search(r"\bpip3?\s+install\b", ln)]
+
+
+def test_no_pip_run_line_installs_vllm():
+    """vLLM is installed only from the hash lock, never from a `pip install vllm` line."""
+    # A `vllm` package argument (bare, pinned or with extras) in the arguments of a pip install;
+    # the venv's own path (/opt/venvs/vllm/bin/pip) and the lock's file name are not one.
+    package = re.compile(
+        r"\bpip3?\s+install\b[^&;]*?(?<![/\w-])vllm(?:\[[^\]]*\])?(?:[=<>~!]|\s|$)"
+    )
+    for run in _pip_runs():
+        assert not package.search(run), run
+
+
+def test_no_pip_run_line_installs_outside_a_hash_lock():
+    """Every pip install reads a lock with --require-hashes, so Trivy and the dependency graph see
+    what the image installs. The system torch and the system vLLM are gone."""
+    for run in _pip_runs():
+        if PADDLEOCR_VENV in run:
+            continue
+        assert re.search(r"--require-hashes\s+-r\s+/tmp/[a-z-]+requirements\.txt", run), run
+
+
+def test_the_paddleocr_exemption_is_still_needed():
+    paddle = [run for run in _pip_runs() if PADDLEOCR_VENV in run]
+    assert len(paddle) == 1, paddle
+    assert "--require-hashes" not in paddle[0], (
+        "the PaddleOCR venv is hash-locked now: delete PADDLEOCR_VENV's exemption"
+    )
+
+
+def test_vllm_lock_is_hash_locked_and_pins_what_the_in_file_pins():
+    reqs = _lock_requirements(VLLM_LOCK)
+    assert len(reqs) > 100, f"an implausibly small vLLM lock: {len(reqs)} requirements"
+    for name, spec, has_hash in reqs:
+        assert spec.startswith("=="), f"{name} is not pinned with ==: {spec!r}"
+        assert has_hash, f"{name} carries no --hash="
+    pinned_in = {name: spec for name, spec, _ in _lock_requirements(VLLM_IN)}
+    assert pinned_in["vllm"] == "==0.34.0"
+    assert {name: spec for name, spec, _ in reqs}["vllm"] == pinned_in["vllm"]
+
+
+def test_vllm_lock_targets_the_venv_interpreter_and_the_cooldown():
+    header = VLLM_LOCK.read_text(encoding="utf-8").split("\n--", 1)[0]
+    assert re.search(r"--python-version 3\.12(\s|$)", header), header
+    assert re.search(r"--exclude-newer \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", header), header
+    assert "--generate-hashes" in header, header
+    interpreter = re.search(
+        r"^ARG IMAGEGEN_PYTHON=(\d+\.\d+)\.\d+$", DOCKERFILE.read_text(encoding="utf-8"), re.M
+    )
+    assert interpreter and interpreter.group(1) == "3.12", interpreter
+
+
+def test_vllm_venv_is_isolated_on_the_stage3_interpreter():
+    runs = [ln for ln in _runs() if "-m venv /opt/venvs/vllm" in ln]
+    assert len(runs) == 1, runs
+    run = runs[0]
+    assert run.startswith(
+        'RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3"'
+    )
+    assert "--system-site-packages" not in run
+    assert re.search(r"--require-hashes\s+-r\s+/tmp/vllm-requirements\.txt", run), run
+    assert any(
+        ln.startswith("COPY")
+        and "llama-swap/requirements-vllm.txt" in ln
+        and "/tmp/vllm-requirements.txt" in ln
+        for ln in _dockerfile()
+    )
+    lines = _dockerfile()
+    copy_idx = next(
+        i for i, ln in enumerate(lines) if ln.startswith("COPY --from=imagegen-python /opt/python")
+    )
+    assert copy_idx < lines.index(run)
+
+
+def test_every_vllm_entry_runs_from_the_venv():
+    models = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))["models"]
+    vllm_cmds = {mid: m["cmd"] for mid, m in models.items() if "vllm" in m["cmd"]}
+    assert len(vllm_cmds) >= 6, sorted(vllm_cmds)
+    for mid, cmd in vllm_cmds.items():
+        assert cmd.strip().startswith("/opt/venvs/vllm/bin/vllm serve "), (mid, cmd)
+    for name in ("config.yaml", "Dockerfile"):
+        assert "vllm.entrypoints" not in (DOCKER / "llama-swap" / name).read_text(
+            encoding="utf-8"
+        ), name
+
+
+def test_cuda_bases_match_and_match_the_lock():
+    """Both CUDA stages share one digest-pinned base whose major equals the lock's CUDA toolkit:
+    FlashInfer and Triton JIT-compile through torch's cpp_extension, which refuses an nvcc of
+    another CUDA major."""
+    bases = [ln.split()[1] for ln in _dockerfile() if ln.startswith("FROM nvidia/cuda:")]
+    assert len(bases) == 2, bases
+    assert bases[0] == bases[1], bases
+    m = re.fullmatch(
+        r"nvidia/cuda:(\d+)\.(\d+)\.(\d+)-devel-ubuntu22\.04@sha256:[0-9a-f]{64}", bases[0]
+    )
+    assert m, bases[0]
+    assert m.group(1) == "13"
+    toolkit = {name: spec for name, spec, _ in _lock_requirements(VLLM_LOCK)}["cuda-toolkit"]
+    assert re.fullmatch(r"==(\d+)\.(\d+)\..*", toolkit), toolkit
+    assert toolkit.startswith(f"=={m.group(1)}.{m.group(2)}."), (toolkit, bases[0])
+
+
+def test_llama_cpp_build_excludes_rpc():
+    """GGML_RPC=OFF keeps ggml-rpc's advisories (CVE-2026-137567) inapplicable."""
+    configure = [ln for ln in _runs() if "cmake -S /src/llama.cpp" in ln]
+    assert len(configure) == 1, configure
+    assert re.search(r"-DGGML_RPC=OFF(\s|$)", configure[0]), configure[0]
+    assert "-DGGML_RPC=ON" not in configure[0]
+    assert '-j"${LLAMA_CPP_JOBS:-$(nproc)}"' in configure[0]
+
+
+def test_llama_cpp_pin_is_a_tag_and_a_full_commit():
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    tag = re.search(r"^ARG LLAMA_CPP_TAG=(\S+)$", text, re.M)
+    commit = re.search(r"^ARG LLAMA_CPP_COMMIT=([0-9a-f]{40})$", text, re.M)
+    assert tag and commit, (tag, commit)
+    assert tag.group(1) == "v1.1.0"
+    assert commit.group(1) == "171527522610996f5f0acf12334e185156ca8f44"
+
+
+def test_weights_prefetch_is_optional_and_never_uses_the_system_python():
+    lines = _dockerfile()
+    assert "ARG PREFETCH_WEIGHTS=1" in lines
+    downloads = [ln for ln in _runs() if "snapshot_download(" in ln]
+    assert len(downloads) == 2, downloads
+    for run in downloads:
+        assert run.startswith('RUN if [ "${PREFETCH_WEIGHTS}" = "1" ]; then'), run
+        assert run.rstrip().endswith("fi"), run
+        assert re.search(r"/opt/venvs/[a-z-]+/bin/python3? -c ", run), run
+        assert not re.search(r"(^|[\s;])python3? -c ", run.split("then", 1)[1]), run
+
+
+def test_binaries_are_copied_after_every_venv():
+    """A llama-swap or llama.cpp bump rebuilds no venv and re-pulls no weights."""
+    lines = _dockerfile()
+    venvs = [
+        i
+        for i, ln in enumerate(lines)
+        if ln.startswith("RUN")
+        and re.search(r"-m venv /opt/venvs/(vllm|aria-ui|paddleocr|imagegen)\b", ln)
+    ]
+    assert len(venvs) == 4, venvs
+    copies = [
+        i
+        for i, ln in enumerate(lines)
+        if ln.startswith("COPY --from=llama-swap-download")
+        or ln.startswith("COPY --from=llama-cpp-build")
+    ]
+    assert len(copies) == 4, copies
+    assert min(copies) > max(venvs), (copies, venvs)

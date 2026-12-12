@@ -3964,7 +3964,9 @@ def test_x1_osv_an_ignored_direct_id_clears_a_finding_with_an_unserved_alias(
     ignore = tmp_path / "ignore"
     ignore.write_text("CVE-2099-1 exp:2099-01-01\n", encoding="utf-8")
     try:
-        code = OSV.main([str(_requirements(tmp_path, "somelib==1.0.0\n")), "--ignore-file", str(ignore)])
+        code = OSV.main(
+            [str(_requirements(tmp_path, "somelib==1.0.0\n")), "--ignore-file", str(ignore)]
+        )
     finally:
         server.shutdown()
     assert code == 0
@@ -4018,8 +4020,6 @@ def test_x2_osv_skips_an_index_option_line(option: str, tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "line", ["-r other.txt", "-e ./pkg", "-c constraints.txt", "--index-urlx https://x"]
 )
-def test_x2_osv_still_refuses_a_line_that_is_not_an_index_option(
-    line: str, tmp_path: Path
-) -> None:
+def test_x2_osv_still_refuses_a_line_that_is_not_an_index_option(line: str, tmp_path: Path) -> None:
     reqs = _requirements(tmp_path, f"{line}\nsomelib==1.0.0\n")
     assert OSV.main([str(reqs)], client=_FakeOsv({}, {})) == 5

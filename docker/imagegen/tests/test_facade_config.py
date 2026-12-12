@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from dockerfile_parse import instructions
 from facade_fakes import real_catalogue
 from packaging.tags import Tag, compatible_tags, cpython_tags
 from packaging.utils import parse_wheel_filename
@@ -518,29 +519,6 @@ def test_the_wheel_rule_refuses_an_arch_it_does_not_model() -> None:
         _accepted_tags((3, 12), "linux", "aarch64", 28)
 
 
-def _instructions(dockerfile: str) -> list[str]:
-    """The Dockerfile's instructions, one per entry, joined as Docker's parser
-    joins continuations (default ``\\`` escape, no heredocs; an escape directive
-    or a heredoc is refused rather than misread).
-
-    Comment lines and blank lines are dropped first (Docker skips both inside a
-    continuation, and a trailing backslash on a comment continues nothing), then
-    each backslash continuation, trailing spaces or tabs allowed, is joined to
-    the next line with nothing between them.
-    """
-    assert not re.search(r"(?im)^\s*#\s*escape\s*=", dockerfile), (
-        "an escape directive is not modelled"
-    )
-    assert not re.search(r"<<-?\s*[\"']?\w", dockerfile), "a heredoc is not modelled"
-    kept = "\n".join(
-        line
-        for line in dockerfile.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    )
-    joined = re.sub(r"\\[ \t]*\n", "", kept)
-    return [line.strip() for line in joined.splitlines()]
-
-
 def test_instructions_joins_continuations_and_skips_comments_as_docker_does() -> None:
     text = (
         "ENV A=1 \\  \n"
@@ -552,13 +530,13 @@ def test_instructions_joins_continuations_and_skips_comments_as_docker_does() ->
         "ARG IMAGEGEN_\\\n"
         "PYTHON=3\n"
     )
-    assert _instructions(text) == ["ENV A=1     B=2", "ARG C=3", "ARG IMAGEGEN_PYTHON=3"]
+    assert instructions(text) == ["ENV A=1     B=2", "ARG C=3", "ARG IMAGEGEN_PYTHON=3"]
 
 
 @pytest.mark.parametrize("text", ["# escape=`\nARG A=1\n", "RUN <<EOF\necho hi\nEOF\n"])
 def test_instructions_refuses_what_it_does_not_model(text: str) -> None:
     with pytest.raises(AssertionError):
-        _instructions(text)
+        instructions(text)
 
 
 def test_the_image_interpreter_matches_the_manifest_target(manifest: dict) -> None:
@@ -576,7 +554,7 @@ def test_the_image_interpreter_matches_the_manifest_target(manifest: dict) -> No
     # a value, in either ENV spelling.
     declared = [
         line
-        for line in _instructions(text)
+        for line in instructions(text)
         if re.match(r"(?i)(ARG|ENV)\b", line) and re.search(r"(?<![{$])\bIMAGEGEN_PYTHON\b", line)
     ]
     valued = [d for d in declared if " ".join(d.split()).upper() != "ARG IMAGEGEN_PYTHON"]
@@ -628,13 +606,13 @@ def test_uv_is_pinned_to_a_version_and_checksum() -> None:
     assert 'echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum -c -' in uv_stage, (
         "the uv tarball is not checked against UV_SHA256"
     )
-    # The whole file goes through _instructions once, so its escape-directive
+    # The whole file goes through instructions() once, so its escape-directive
     # and heredoc refusals see the top of the file; the stage-wide guards below
     # read the stage's joined instructions, so a keyword split across a
     # continuation or named in a comment is read as Docker reads it.
-    _instructions(DOCKERFILE.read_text(encoding="utf-8"))
-    instructions = _instructions(uv_stage)
-    stage = "\n".join(instructions)
+    instructions(DOCKERFILE.read_text(encoding="utf-8"))
+    stage_lines = instructions(uv_stage)
+    stage = "\n".join(stage_lines)
     assert "latest" not in stage, "the uv stage must not download 'latest'"
     # Textual guards, not a shell parse: the stage runs `uv python install` once,
     # in one RUN where the download, the sha256 check, the extraction and the
@@ -642,7 +620,7 @@ def test_uv_is_pinned_to_a_version_and_checksum() -> None:
     # failed check stops the chain; curl is named once in the apt install and
     # once in that RUN, never wget; the stage extracts once and has no ADD/COPY.
     assert stage.count("uv python install") == 1, "expected one `uv python install`"
-    runs = [i for i in instructions if "uv python install" in i]
+    runs = [i for i in stage_lines if "uv python install" in i]
     assert len(runs) == 1, f"expected one RUN that installs the interpreter: {runs}"
     chain = (
         r'curl -fsSL -o /tmp/uv\.tar\.gz\s+"([^"]*)"\s*&&\s*'
@@ -657,7 +635,7 @@ def test_uv_is_pinned_to_a_version_and_checksum() -> None:
         "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/"
         "uv-x86_64-unknown-linux-gnu.tar.gz"
     ), f"the download ignores UV_VERSION: {linked.group(1)}"
-    apt = [i for i in instructions if "apt-get install" in i]
+    apt = [i for i in stage_lines if "apt-get install" in i]
     assert len(apt) == 1 and len(re.findall(r"\bcurl\b", apt[0])) == 1, apt
     assert len(re.findall(r"\bcurl\b", runs[0])) == 1, "a second curl in the install RUN"
     assert len(re.findall(r"\bcurl\b", stage)) == 2, (

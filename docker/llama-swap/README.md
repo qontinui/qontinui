@@ -114,6 +114,47 @@ not load on a 32GB GPU — see VRAM Reality.
 
 For additional models, uncomment lines in the Dockerfile and rebuild.
 
+Both downloads sit behind the build argument `PREFETCH_WEIGHTS` (default `1`). A deploy that mounts
+`llama-swap-hf-cache` over `/root/.cache/huggingface` (both compose files do) only seeds an EMPTY
+volume from the baked weights, so a host whose volume is already populated builds with
+`--build-arg PREFETCH_WEIGHTS=0` and skips ~55 GB. `LLAMA_CPP_JOBS` sets llama.cpp's parallel
+compile jobs (empty means `nproc`); halve it when nvcc or cc1plus is killed for memory:
+
+```bash
+docker build -f docker/llama-swap/Dockerfile -t qontinui-llama-swap:<tag> \
+  --build-arg PREFETCH_WEIGHTS=0 --build-arg LLAMA_CPP_JOBS=8 docker/
+```
+
+## Backend interpreters and locks
+
+| Venv | Interpreter | Installed from |
+|---|---|---|
+| `/opt/venvs/vllm` (UI-TARS, grounding, World-State) | Stage 3's uv CPython 3.12 | `llama-swap/requirements-vllm.txt`, `--require-hashes` |
+| `/opt/venvs/aria-ui` | Stage 3's uv CPython 3.12 | `aria-ui/requirements-aria.txt`, `--require-hashes` |
+| `/opt/venvs/imagegen` | Stage 3's uv CPython 3.12 | `imagegen/requirements-runtime.txt`, `--require-hashes` |
+| `/opt/venvs/paddleocr` | the base image's python3 (3.10) | pinned pip line (plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories, Phase 5) |
+
+vLLM runs from its own venv, not the base image's python3, because every vLLM release free of high
+and critical advisories needs Python 3.11 or later. Its pin lives in a hash-locked lock file rather
+than a `pip install` RUN line because Trivy (`TRIVY_FILE_PATTERNS` in `.github/workflows/ci.yml`)
+and GitHub's dependency graph read a `requirements-*.txt` lock and read no RUN line. Each vLLM
+entry in `config.yaml` starts with `/opt/venvs/vllm/bin/vllm serve`.
+
+To move vLLM, pick the newest final release first published at least 14 days ago, set it in
+`requirements-vllm.in`, and recompile from this directory with uv 0.13.7 (the Dockerfile's
+`UV_VERSION`) and the same cutoff instant:
+
+```bash
+CUTOFF=$(date -u -d '14 days ago' +%Y-%m-%dT%H:%M:%SZ)
+uv pip compile requirements-vllm.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 \
+  --generate-hashes --emit-index-url --exclude-newer "$CUTOFF" -o requirements-vllm.txt
+python validation/osv_check.py --ignore-file ../../.trivyignore requirements-vllm.txt
+```
+
+The lock's `cuda-toolkit` major must equal the CUDA base image's major (both `FROM nvidia/cuda`
+lines, one digest): FlashInfer and Triton JIT-compile kernels through torch's `cpp_extension`, which
+refuses an nvcc of another CUDA major. `docker/imagegen/tests/test_llama_swap_image.py` checks it.
+
 ## Local LLM candidates (llama.cpp)
 
 The image builds llama.cpp's `llama-server` from a pinned release tag
@@ -255,7 +296,8 @@ One entry, `qontinui-imagegen`, serves every image alias (D1.1: one GPU owner). 
 `docker/imagegen` (`python -m qontinui_imagegen.serve`) from its own venv,
 `/opt/venvs/imagegen`, built from the hash-locked `docker/imagegen/requirements-runtime.txt`
 on a uv-managed CPython 3.12 (the Dockerfile's `imagegen-python` stage), not on the image's
-system Python 3.10 that the other backends use.
+system Python 3.10, which now serves only the PaddleOCR venv (see "Backend interpreters and
+locks").
 
 - **Wire:** OpenAI `POST /v1/images/generations` (JSON) and `POST /v1/images/edits`
   (multipart), `model` = an alias above, optional `recipe`, `seed`, `negative_prompt`,
@@ -360,6 +402,10 @@ GPU with materially more than 32GB.
 | 16–24GB | any single 7B model with headroom; co-load two small ones via `groups` |
 | 32GB | full 7B stack time-shared (grounding + UI-TARS + WSM + paddleocr), plus one GGUF LLM at a time (≤ 30B-class at 4–6-bit); **Aria-UI still does not fit** |
 | >40GB | required to load `Aria-UI/Aria-UI-base` (25B MoE) |
+
+**Driver floor.** The image is built on CUDA 13.0 (`nvidia/cuda:13.0.3-devel-ubuntu22.04`), so
+the host needs a CUDA 13 capable NVIDIA driver: 580 or later on Linux, and a Windows driver whose
+`nvidia-smi` reports CUDA 13.0 or later for Docker Desktop's WSL backend.
 
 ## Validating an image change (A/B on 127.0.0.1:8101)
 
@@ -591,6 +637,9 @@ keeps one trailing newline, which is written double-quoted so the line stays who
 --no-hashes` file) and `--commit SHA` values against OSV. Extras and an environment marker are
 accepted. Any other requirement line (a range, a `name @ url` direct reference, `-e`, `-r`, a
 wildcard) is printed as `UNSCANNED file:line` and the run exits 5: it is never read as clean.
+pip's index options (`--index-url`, `--extra-index-url`, `-i`, `--trusted-host`, `--no-index`,
+`--find-links`, `-f`), which `uv pip compile --emit-index-url` writes at the top of a lock, name no
+requirement and are skipped, so a hash-locked `requirements-*.txt` can be checked as it is.
 Zero scannable inputs also exits 5. `--accept ID=REASON` needs its reason (exit 2 without it); the
 ID and the reason are both trimmed, so `GHSA-y =reviewed` matches the finding `GHSA-y`. An
 `--accept` or `--ignore-file` entry matches a finding only through its direct ids: the finding's
@@ -621,6 +670,13 @@ UNRATED ranks above MODERATE and LOW, so an unscorable entry on an alias is not 
 rating elsewhere in the group. Within a group of more than one record, a record with no rating at all
 is UNRATED as well, so a MODERATE alias beside an alias nothing rates is UNRATED (exit 4), not
 MODERATE. A lone record with no rating is UNRATED as before.
+
+An alias OSV lists but does not serve (`GET /vulns/<id>` answers 404 for an id another record names)
+is rated UNRATED and printed under its finding as `alias not served by OSV (rated UNRATED): <id>`.
+OSV imports advisory databases on its own schedule, so a fresh GHSA can be named as an alias days
+before its record exists (measured 2026-12-12: the four orjson 3.13.0 advisories); that is a gap in
+the rating, not an outage. A 404 for the finding's own id, which the query itself listed, and a 404
+on `/query` are still UNKNOWN (exit 5).
 
 An OSV reply over 8 MiB is UNKNOWN (exit 5): the read stops one byte past the cap, and an oversized
 reply is refused rather than parsed.
