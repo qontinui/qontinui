@@ -42,9 +42,7 @@ You agree to notify qontinui of any facts or circumstances of which you become a
 
 ## 7. Signing
 
-This CLA is administered electronically via [cla-assistant.io](https://cla-assistant.io/). When you open your first pull request, the CLA bot will comment with a one-click sign link; signing applies across all qontinui repositories.
-
-If electronic signing is unavailable, you may sign by submitting a pull request that adds your name and the date to a `CONTRIBUTORS` file in the repository, with a commit message that says "I agree to the qontinui CLA at v1.0".
+No signing bot or electronic signing service is used. You sign by submitting a pull request that adds your name and the date to a `CONTRIBUTORS` file in the repository, with a commit message that says "I agree to the qontinui CLA at v1.0". Signing applies across all qontinui repositories.
 
 ---
 
