@@ -8,6 +8,11 @@
 # Models not managed here (they use non-OpenAI APIs):
 #   - OmniParser (custom /parse endpoint, port 8080)
 #   - PRM (custom /v1/score endpoint, port 8400)
+#
+# Every vLLM entry sets useModelName to the one name its `vllm serve` answers to
+# (--served-model-name, else the model id). Without it llama-swap forwards the
+# alias the client sent (`cua-wsm`, `grounding-v1`, ...) and vLLM answers 404:
+# the runner's `cua-wsm` verifier got 404 on every request until this was set.
 
 healthCheckTimeout: 900  # AriaUI 25B MoE (50.6 GB on disk): ~3min cached, ~12min first download (12 shards x ~50s each)
 logLevel: info
@@ -45,6 +50,7 @@ models:
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
+    useModelName: "ByteDance-Seed/UI-TARS-2B-SFT"
     aliases:
       - ui-tars-2b
 
@@ -59,6 +65,7 @@ models:
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
+    useModelName: "ByteDance-Seed/UI-TARS-7B-SFT"
     aliases:
       - ui-tars-7b
 
@@ -77,6 +84,7 @@ models:
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
+    useModelName: "ByteDance-Seed/UI-TARS-1.5-7B"
     aliases:
       - ui-tars-1.5-7b
 
@@ -96,6 +104,7 @@ models:
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
+    useModelName: "qontinui-grounding-v1"
     aliases:
       - qontinui-grounding
       - grounding-v1
@@ -115,6 +124,7 @@ models:
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
+    useModelName: "qontinui-grounding-v5"
     aliases:
       - grounding-v5
 
@@ -134,6 +144,7 @@ models:
   #   proxy: "http://127.0.0.1:${PORT}"
   #   checkEndpoint: /health
   #   ttl: 300
+  #   useModelName: "qontinui-grounding-v6"
   #   aliases:
   #     - grounding-v6
 
@@ -174,6 +185,7 @@ models:
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
+    useModelName: "Zery/CUA_World_State_Model"
     aliases:
       - cua-wsm
       - world-state-verifier

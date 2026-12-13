@@ -268,6 +268,32 @@ def test_every_vllm_entry_runs_from_the_venv():
         ), name
 
 
+def test_every_vllm_entry_sends_vllm_its_served_name():
+    """llama-swap forwards the requested alias unless useModelName is set, and vLLM answers 404
+    to any name but the one it serves: the runner's `cua-wsm` got 404 on every request."""
+    models = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))["models"]
+    expected = {
+        "ByteDance-Seed/UI-TARS-2B-SFT": "ByteDance-Seed/UI-TARS-2B-SFT",
+        "ByteDance-Seed/UI-TARS-7B-SFT": "ByteDance-Seed/UI-TARS-7B-SFT",
+        "ByteDance-Seed/UI-TARS-1.5-7B": "ByteDance-Seed/UI-TARS-1.5-7B",
+        "qontinui-grounding-v1": "qontinui-grounding-v1",
+        "qontinui-grounding-v5": "qontinui-grounding-v5",
+        "Zery/CUA_World_State_Model": "Zery/CUA_World_State_Model",
+    }
+    vllm = {mid: m for mid, m in models.items() if "vllm serve" in m["cmd"]}
+    assert sorted(vllm) == sorted(expected)
+    for mid, entry in vllm.items():
+        args = entry["cmd"].split()
+        served = (
+            args[args.index("--served-model-name") + 1]
+            if "--served-model-name" in args
+            else args[args.index("serve") + 1]
+        )
+        assert served == expected[mid], (mid, served)
+        assert entry.get("useModelName") == expected[mid], (mid, entry.get("useModelName"))
+    assert "cua-wsm" in models["Zery/CUA_World_State_Model"]["aliases"]
+
+
 def test_cuda_bases_match_and_match_the_lock():
     """Both CUDA stages share one digest-pinned base whose major equals the lock's CUDA toolkit:
     FlashInfer and Triton JIT-compile through torch's cpp_extension, which refuses an nvcc of
