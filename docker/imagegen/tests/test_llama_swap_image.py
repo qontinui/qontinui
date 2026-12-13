@@ -180,19 +180,26 @@ def _runs() -> list[str]:
     return [ln for ln in _dockerfile() if ln.startswith("RUN")]
 
 
+# `[<interp> -m ]<path>pip[3[.x]] [<global option> [<value>]]... install`: pip takes global
+# options, with `=value` or a separate value, before its subcommand.
+PIP_INSTALL = re.compile(
+    r"(?:(\S+)\s+-m\s+)?(\S*?)\bpip[\d.]*"
+    r"(?:\s+--?[\w-]+(?:(?:=|\s+)(?!-)(?!install\b)\S+)?)*\s+install\b"
+)
+
+
 def _pip_runs() -> list[str]:
-    return [ln for ln in _runs() if re.search(r"\bpip3?\s+install\b", ln)]
+    return [ln for ln in _runs() if PIP_INSTALL.search(ln)]
 
 
 def test_no_pip_run_line_installs_vllm():
     """vLLM is installed only from the hash lock, never from a `pip install vllm` line."""
     # A `vllm` package argument (bare, pinned or with extras) in the arguments of a pip install;
     # the venv's own path (/opt/venvs/vllm/bin/pip) and the lock's file name are not one.
-    package = re.compile(
-        r"\bpip3?\s+install\b[^&;]*?(?<![/\w-])vllm(?:\[[^\]]*\])?(?:[=<>~!]|\s|$)"
-    )
+    package = re.compile(r"[^&;]*?(?<![/\w-])vllm(?:\[[^\]]*\])?(?:[=<>~!]|\s|$)")
     for run in _pip_runs():
-        assert not package.search(run), run
+        for m in PIP_INSTALL.finditer(run):
+            assert not package.match(run, m.end()), run
 
 
 def test_no_pip_run_line_installs_outside_a_hash_lock():
@@ -202,6 +209,37 @@ def test_no_pip_run_line_installs_outside_a_hash_lock():
         if PADDLEOCR_VENV in run:
             continue
         assert re.search(r"--require-hashes\s+-r\s+/tmp/[a-z-]+requirements\.txt", run), run
+
+
+def test_no_pip_install_into_the_system_python():
+    """Every pip install runs through a venv's own pip, never the system python3's (Aria plan,
+    Phase 5). Once the apt step drops the system python3, no RUN may call a bare python3 either;
+    until then the PaddleOCR venv is still created from it, so that half waits on the apt line."""
+    venv_bin = r"/opt/venvs/[a-z0-9_-]+/bin/"
+    installs = 0
+    for run in _runs():
+        for m in PIP_INSTALL.finditer(run):
+            installs += 1
+            interp, path = m.group(1), m.group(2)
+            if interp:
+                assert re.fullmatch(venv_bin + r"python[\d.]*", interp) and not path, run
+            else:
+                assert re.fullmatch(venv_bin, path), run
+    assert installs >= 4, installs  # the Aria, vLLM, PaddleOCR and facade venvs
+
+    # The system python3 exactly: not python3-dev, not `uv python install`, not a venv's or
+    # the standalone CPython's bin/python3 -- but /usr/bin/python3 and python3.10 are it.
+    system_python = re.compile(r"(?<![\w./-])(?:/usr(?:/local)?/bin/)?python3(?:\.\d+)?(?![\w.-])")
+    # Only the apt-get package list counts, not a later command on the same RUN line.
+    apt_lists = [
+        m.group(1)
+        for run in _runs()
+        for m in re.finditer(r"\bapt(?:-get)?\s+(?:-\S+\s+)*install\b([^&;|]*)", run)
+    ]
+    apt_python = any(system_python.search(pkgs) for pkgs in apt_lists)
+    if not apt_python:
+        for run in _runs():
+            assert not system_python.search(run), run
 
 
 def test_the_paddleocr_exemption_is_still_needed():
