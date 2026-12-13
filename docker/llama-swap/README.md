@@ -263,7 +263,7 @@ docker compose config --format json | python3 -c 'import json,sys; print(json.du
 these entries up.** `config.yaml` is bind-mounted, so without a rebuild the three
 entries load into an image that has no `/usr/local/bin/llama-server` and every
 request to them fails at exec time (the vision entries are unaffected). The
-llama-swap binary is pinned in the Dockerfile (`LLAMA_SWAP_VERSION=217`, checked
+llama-swap binary is pinned in the Dockerfile (`LLAMA_SWAP_VERSION=277`, checked
 against the release's sha256), so stage 1 no longer drifts with `latest` and no
 longer invalidates the ~29 GB weight layers on a rebuild.
 
@@ -357,9 +357,11 @@ locks").
   their transformer between host and card on every job. `facade.yaml` `load_estimate`
   turns the manifest's bytes into disk-load times, and `busy`'s `Retry-After` and
   `/qontinui/status` (`expected_end_in_s`) include them (the host<->card moves are not
-  estimated). At llama-swap v217 the first request after the facade is swapped in holds
-  the process group's lock, so a second image request waits INSIDE llama-swap -- it gets a
-  slow answer, not a typed `busy`. Size client timeouts for loads + cap, twice over for a
+  estimated). At llama-swap v277 (measured 2026-12-13, `validation/measure_routing.py`)
+  two requests that arrive while the facade is cold both wait for its start inside
+  llama-swap and then both reach the facade, whose admission answers the second (it waits as
+  the one interactive request, or gets a typed `busy`). v217 instead held the second inside
+  llama-swap until the first request ENDED. Size client timeouts for loads + cap, twice over for a
   request that may queue behind a cold one.
 - **Qwen needs host memory:** Qwen-Image's 15.4 GiB text encoder and 19.0 GiB FP8
   transformer cannot share the 32 GB card (34.7 GiB of weights), so they take turns on it

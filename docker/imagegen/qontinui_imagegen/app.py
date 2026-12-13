@@ -1,12 +1,13 @@
 """The image facade: OpenAI-compatible ``/v1/images/*`` over the engine (plan Phase 10, PD1).
 
-llama-swap (pinned v217) routes ``POST /v1/images/generations`` by the JSON body's ``model``
+llama-swap (pinned v277) routes ``POST /v1/images/generations`` by the JSON body's ``model``
 and ``POST /v1/images/edits`` by the multipart form's ``model`` field, and with
 ``useModelName`` unset it forwards the alias unchanged, so the facade picks the recipe from
-it. Two v217 details shape this module: the form is rebuilt from Go maps, so field ORDER is
-not preserved across keys (multiple input images must share one key, whose order is kept),
-and every uploaded file arrives as ``application/octet-stream`` (images are identified by
-their bytes, never by a declared type).
+it. Images are identified by their bytes, never by a declared type or a field's position:
+v217 rebuilt the form from Go maps, losing field order across keys and re-typing every file
+as ``application/octet-stream``. v277 forwards both as sent (measured 2026-12-13,
+``docker/llama-swap/validation/measure_routing.py``), so a client may rely on neither and
+lose nothing.
 
 Wire:
 
@@ -18,8 +19,8 @@ Wire:
   ``qontinui.queued {position}`` and ``qontinui.running {step, total}``, or an ``error``
   event carrying the refusal envelope (:mod:`qontinui_imagegen.errors`);
 * ``GET /health`` is llama-swap's ``checkEndpoint``: 200 when ready, 503 with
-  ``{"progress": <0..1>}`` while a weight verification runs (v217 reads only the status;
-  later llama-swap versions also read the progress body);
+  ``{"progress": <0..1>}`` while a weight verification runs (llama-swap waits for the 200;
+  at v277 a 20 s 503-with-progress start was measured to end in a served first request);
 * ``GET /qontinui/status`` reports the switch, the card and what is resident (read-only),
   and ``recipes``: ``{<recipe id>: <sha256 hex>}`` for EVERY recipe the catalogue loaded
   (those reachable only through a request's ``recipe`` as well as the aliases' defaults).

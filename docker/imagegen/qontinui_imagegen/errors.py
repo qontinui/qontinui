@@ -1,8 +1,9 @@
 """The facade's one refusal envelope (plan Phase 10, "Admission").
 
 Every answer that is not an image is OpenAI's error shape, extended so a client can branch on
-``error.type`` and never on the HTTP status alone (llama-swap itself also answers 429, as a
-plain-text "Too many requests" at v217, when its per-model concurrency limit is hit)::
+``error.type`` and never on the HTTP status alone (llama-swap itself also answers 429 when
+its per-model concurrency limit is hit -- at v277 as ``{"src": "llama-swap", "error":
+{"type": "rate_limit_error", "code": "concurrency_limit", ...}}``, measured 2026-12-13)::
 
     {"error": {"message": ..., "type": "busy" | "deferred" | "disabled" | "failed"
                                         | "invalid_request_error",

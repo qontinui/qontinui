@@ -1,0 +1,41 @@
+# llama-swap config for the routing measurement (plan
+# 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories, Phase 4).
+#
+# Four stub upstreams (stub_upstream.py, mounted at /stubs) stand in for the real models, so
+# measure_routing.py can check what the image facade relies on without loading a model:
+#   stub-a  carries the capability metadata the runner's svc:imagegen probe reads
+#   stub-b  the swap target
+#   stub-c  concurrencyLimit 1, to record llama-swap's own 429
+#   stub-d  answers 503 with progress on /health for 20 s, as a loading model does
+# No groups: every model is in the default exclusive group, as in config.yaml, so loading one
+# swaps out the other.
+healthCheckTimeout: 120
+startPort: 5800
+
+models:
+  stub-a:
+    cmd: python3 /stubs/stub_upstream.py --port ${PORT} --name stub-a
+    proxy: http://127.0.0.1:${PORT}
+    checkEndpoint: /health
+    ttl: 60
+    metadata:
+      qontinui_capability: image_generation
+
+  stub-b:
+    cmd: python3 /stubs/stub_upstream.py --port ${PORT} --name stub-b
+    proxy: http://127.0.0.1:${PORT}
+    checkEndpoint: /health
+    ttl: 60
+
+  stub-c:
+    cmd: python3 /stubs/stub_upstream.py --port ${PORT} --name stub-c
+    proxy: http://127.0.0.1:${PORT}
+    checkEndpoint: /health
+    ttl: 60
+    concurrencyLimit: 1
+
+  stub-d:
+    cmd: python3 /stubs/stub_upstream.py --port ${PORT} --name stub-d --health-progress-secs 20
+    proxy: http://127.0.0.1:${PORT}
+    checkEndpoint: /health
+    ttl: 60

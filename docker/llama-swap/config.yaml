@@ -276,22 +276,25 @@ models:
   # request waiting, bulk work refused `busy`/`deferred` with Retry-After (see
   # qontinui_imagegen/admission.py for why a deeper queue would hold the whole card).
   # concurrencyLimit is set above the facade's own bound (1 running + 1 waiting) so the
-  # facade's typed refusals answer first; llama-swap's own limit answers a plain-text 429
-  # "Too many requests" at v217 (proxy/process.go), which clients must not mistake for
+  # facade's typed refusals answer first; llama-swap's own limit answers a JSON 429 at v277
+  # (measured 2026-12-13: {"src":"llama-swap","error":{"type":"rate_limit_error",
+  # "code":"concurrency_limit",...}}), which clients must not mistake for the facade's
   # `deferred` -- they branch on error.type.
   #
-  # Timeouts: at v217 the first request after llama-swap swaps this entry in is proxied
-  # while the process group's lock is held, so a concurrent image request waits inside
-  # llama-swap (no typed `busy`) until it ends; clients size timeouts for the job's loads
-  # (a cold start, plus per-job text-encoder loads or host<->card moves for the diffusion
-  # aliases) + the facade's 120 s compute cap (README "Image generation").
+  # Timeouts: at v277 two requests that arrive while this entry is cold both wait inside
+  # llama-swap for its start, then both reach the facade, whose admission answers the second
+  # (measured 2026-12-13; v217 held the second inside llama-swap until the first ended).
+  # Clients size timeouts for the job's loads (a cold start, plus per-job text-encoder loads
+  # or host<->card moves for the diffusion aliases) + the facade's 120 s compute cap (README
+  # "Image generation").
   #
-  # No group configuration: Phase 0 measured at v217 that a swap does not kill a held
-  # request or an SSE stream (rule R-swap PASS) -- Process.Stop() waits for in-flight
-  # requests. Never mark this entry persistent: it would pin tens of GB against every alias.
+  # No group configuration: measured at v277 (and at v217 by the image plan's Phase 0) that
+  # a swap does not kill a held request or an SSE stream (rule R-swap PASS) -- the swap waits
+  # for in-flight requests. Never mark this entry persistent: it would pin tens of GB against
+  # every alias.
   #
-  # metadata: v217 has no per-model `capabilities`; /v1/models serves this map under
-  # meta.llamaswap, which is what Phase 25's svc:imagegen probe keys on.
+  # metadata: /v1/models serves this map under meta.llamaswap (measured at v277), which is
+  # what Phase 25's svc:imagegen probe keys on.
   #
   # QONTINUI_IMAGEGEN (the machine switch, plan Phase 12 step 4) reaches the facade through
   # llama-swap's own environment (children inherit it; docker-compose.yml passes it through).

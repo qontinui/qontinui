@@ -37,8 +37,7 @@ admission:
   # under the sequential placement, outside it (between two moves) under offload. So a job's wall
   # time is its loads (load_estimate below says how long) plus at most the cap, and a request
   # queued behind it waits for both. Clients size their timeout for the loads + cap
-  # (admission.py says why llama-swap v217 adds a wait of its own during a cold first
-  # request).
+  # (admission.py says what llama-swap adds during a cold first request).
   interactive_gpu_seconds_cap: 120
   # Every recipe's largest size preset is 1328x1328 (1,763,584 px); 1536x1536 leaves room
   # for a preset added later without letting an interactive job grow past what T5 measured.

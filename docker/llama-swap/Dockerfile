@@ -25,16 +25,20 @@
 ARG IMAGEGEN_PYTHON=3.12.16
 
 # --- Stage 1: Download llama-swap binary ---
-# PINNED to v217, the version Phase 0 measured (plan 2026-10-13-image-generation-and-visual-
-# judgment, rule R-route: /v1/images/generations and multipart /v1/images/edits route by
-# `model`; rule R-swap: a swap waits for an in-flight request instead of killing it). The
-# tarball is checked against the release's own checksums file (llama-swap_217_checksums.txt,
-# read 2026-10-17). Bump both together, and only after re-measuring R-route and R-swap on a
-# scratch instance: the image facade's admission relies on v217's swap semantics.
+# PINNED to v277, the newest release at least 14 days old on 2026-12-13 (plan
+# 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories, Phase 4). Measured that
+# day on a scratch instance with validation/measure_routing.py against stub upstreams, beside
+# a v217 run that passed and a --control unload run that failed: rule R-route (JSON
+# /v1/images/generations and multipart /v1/images/edits route by `model`, files intact), rule
+# R-swap (a swap waits for a 60 s held request and a 30 s SSE stream instead of killing them),
+# the /v1/models meta.llamaswap metadata path, and the repository config.yaml's ids all hold.
+# The tarball is checked against the release's own checksums file (llama-swap_277_checksums.txt,
+# read 2026-12-13). Bump both together, and only after re-running that measurement: the image
+# facade's admission relies on R-swap.
 FROM ubuntu:22.04 AS llama-swap-download
 
-ARG LLAMA_SWAP_VERSION=217
-ARG LLAMA_SWAP_SHA256=273b14da7f37e0d97fc2a2ec2ebfa50d32455710f85024eb04af429a11fe0975
+ARG LLAMA_SWAP_VERSION=277
+ARG LLAMA_SWAP_SHA256=4491652acd9d43c6858a3bdc41a6dfd45b991aef75f654f227da689ff1c08d40
 
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
     rm -rf /var/lib/apt/lists/*
