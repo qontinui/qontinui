@@ -264,6 +264,22 @@ def test_paddleocr_venv_is_isolated_on_the_venv_interpreter():
     assert interpreter_idx < lines.index(copy[0]) < lines.index(run)
 
 
+def test_paddleocr_models_are_baked_and_checksummed():
+    """PaddleOCR() otherwise fetches its models from a CDN on every container start, and that
+    CDN truncated every in-container fetch on 2026-12-13 (the entry then answered HTTP 500)."""
+    runs = [ln for ln in _runs() if "/root/.paddleocr/whl/" in ln]
+    assert len(runs) == 1, runs
+    run = runs[0]
+    assert "sha256sum -c -" in run, run
+    dests = set(re.findall(r"/root/\.paddleocr/whl/(?:det|rec|cls)/[\w./-]+", run))
+    assert dests == {
+        "/root/.paddleocr/whl/det/en/en_PP-OCRv3_det_infer",
+        "/root/.paddleocr/whl/rec/en/en_PP-OCRv4_rec_infer",
+        "/root/.paddleocr/whl/cls/ch_ppocr_mobile_v2.0_cls_infer",
+    }, dests
+    assert len(re.findall(r"\bfetch [0-9a-f]{64} ", run)) == 3, run
+
+
 def test_paddleocr_lock_is_hash_locked_for_the_venv_interpreter():
     reqs = _lock_requirements(PADDLEOCR_LOCK)
     assert len(reqs) > 20, f"an implausibly small PaddleOCR lock: {len(reqs)} requirements"

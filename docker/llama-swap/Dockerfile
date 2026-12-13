@@ -221,6 +221,32 @@ RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m ven
     rm /tmp/paddleocr-requirements.txt && \
     /opt/venvs/paddleocr/bin/python -c "import cv2, numpy, paddle; from paddleocr import PaddleOCR; print('cv2', cv2.__version__, cv2.__file__, 'numpy', numpy.__version__, 'paddle', paddle.__version__)"
 
+# PaddleOCR's default English models (~15 MB), baked so a container start needs no network.
+# Without them PaddleOCR() fetches them from paddleocr.bj.bcebos.com on every recreate, and that
+# CDN truncated 2 of 2 in-container fetches on 2026-12-13, leaving the entry answering HTTP 500.
+# The URLs are paddleocr 2.10.0's MODEL_URLS for lang=en (PP-OCRv4: v3 det, v4 rec, mobile v2.0
+# cls); each tar is checked against its sha256 and extracted to the directory PaddleOCR checks
+# for inference.pdmodel and inference.pdiparams before it downloads. A paddleocr bump that
+# changes those defaults makes PaddleOCR download again at start; update this list with it.
+RUN set -e; \
+    fetch() { \
+        tarball="/tmp/$(basename "$2")"; \
+        curl -fsSL --retry 10 --retry-all-errors --retry-delay 3 -C - -o "$tarball" \
+            "https://paddleocr.bj.bcebos.com/$2"; \
+        echo "$1  $tarball" | sha256sum -c -; \
+        mkdir -p "$3"; \
+        tar -xf "$tarball" -C "$3" --strip-components=1 --wildcards '*/inference.*'; \
+        test -f "$3/inference.pdmodel"; \
+        test -f "$3/inference.pdiparams"; \
+        rm "$tarball"; \
+    }; \
+    fetch e740eb522521827cc83da3ba33e1c70ccfd9b3cf7d9a24a420ce4ca5ebb8794f \
+        PP-OCRv3/english/en_PP-OCRv3_det_infer.tar /root/.paddleocr/whl/det/en/en_PP-OCRv3_det_infer; \
+    fetch d5ae153a6fbdacd5776543d3194c4258154ed6f83467d55de1cc345f7dd20322 \
+        PP-OCRv4/english/en_PP-OCRv4_rec_infer.tar /root/.paddleocr/whl/rec/en/en_PP-OCRv4_rec_infer; \
+    fetch 507352585040d035da3b1e6374694ad679a850acb0a36a8d0d47984176357717 \
+        dygraph_v2.0/ch/ch_ppocr_mobile_v2.0_cls_infer.tar /root/.paddleocr/whl/cls/ch_ppocr_mobile_v2.0_cls_infer
+
 # llama-server's runtime libraries: libcudart/libcublas/libnccl (this base image),
 # libcuda.so.1 (the host driver) and libgomp.so.1 — installed explicitly here rather
 # than relied on via the PaddleOCR layer, so removing that layer cannot break
