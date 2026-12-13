@@ -277,7 +277,29 @@ def test_paddleocr_models_are_baked_and_checksummed():
         "/root/.paddleocr/whl/rec/en/en_PP-OCRv4_rec_infer",
         "/root/.paddleocr/whl/cls/ch_ppocr_mobile_v2.0_cls_infer",
     }, dests
-    assert len(re.findall(r"\bfetch [0-9a-f]{64} ", run)) == 3, run
+    # Each tar must land in its own model's directory: a swapped pair passes the build's
+    # `test -f` probes while PaddleOCR silently loads the wrong model.
+    fetches = re.findall(r"\bfetch\s+([0-9a-f]{64})\s+(\S+\.tar)\s+(/root/\.paddleocr/whl/[^\s;]+)", run)
+    assert fetches == [
+        (
+            "e740eb522521827cc83da3ba33e1c70ccfd9b3cf7d9a24a420ce4ca5ebb8794f",
+            "PP-OCRv3/english/en_PP-OCRv3_det_infer.tar",
+            "/root/.paddleocr/whl/det/en/en_PP-OCRv3_det_infer",
+        ),
+        (
+            "d5ae153a6fbdacd5776543d3194c4258154ed6f83467d55de1cc345f7dd20322",
+            "PP-OCRv4/english/en_PP-OCRv4_rec_infer.tar",
+            "/root/.paddleocr/whl/rec/en/en_PP-OCRv4_rec_infer",
+        ),
+        (
+            "507352585040d035da3b1e6374694ad679a850acb0a36a8d0d47984176357717",
+            "dygraph_v2.0/ch/ch_ppocr_mobile_v2.0_cls_infer.tar",
+            "/root/.paddleocr/whl/cls/ch_ppocr_mobile_v2.0_cls_infer",
+        ),
+    ], fetches
+    # PaddleOCR looks in $PADDLE_OCR_BASE_DIR, else ~/.paddleocr/: pin it to the baked tree.
+    envs = [ln for ln in _dockerfile() if ln.startswith("ENV") and "PADDLE_OCR_BASE_DIR" in ln]
+    assert envs and all("PADDLE_OCR_BASE_DIR=/root/.paddleocr/" in ln for ln in envs), envs
 
 
 def test_paddleocr_lock_is_hash_locked_for_the_venv_interpreter():

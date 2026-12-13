@@ -246,6 +246,9 @@ RUN set -e; \
         PP-OCRv4/english/en_PP-OCRv4_rec_infer.tar /root/.paddleocr/whl/rec/en/en_PP-OCRv4_rec_infer; \
     fetch 507352585040d035da3b1e6374694ad679a850acb0a36a8d0d47984176357717 \
         dygraph_v2.0/ch/ch_ppocr_mobile_v2.0_cls_infer.tar /root/.paddleocr/whl/cls/ch_ppocr_mobile_v2.0_cls_infer
+# PaddleOCR resolves its model directory as $PADDLE_OCR_BASE_DIR, else ~/.paddleocr/. Pinning it
+# keeps the baked models found if a later USER line or HOME override moves ~.
+ENV PADDLE_OCR_BASE_DIR=/root/.paddleocr/
 
 # llama-server's runtime libraries: libcudart/libcublas/libnccl (this base image),
 # libcuda.so.1 (the host driver) and libgomp.so.1 — installed explicitly here rather
