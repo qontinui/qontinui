@@ -172,14 +172,16 @@ models:
   # --- CUA World State Model: 7B VLM judge for action verification ---
   # SEAgent's verifier; Qwen2.5-VL-7B-Instruct fine-tune.
   # Consumed by qontinui-runner's WorldStateVerifier via /v1/chat/completions.
-  # Sends TWO images per call (pre/post), hence image=2.
+  # Sends TWO images per call (pre/post), hence image=2. Two 2560x1440 frames
+  # plus the judge prompt are 9,648 prompt tokens, so 8192 refused every
+  # full-resolution pair with a 400; 16384 leaves room for the 512-token verdict.
   Zery/CUA_World_State_Model:
     cmd: >
       /opt/venvs/vllm/bin/vllm serve Zery/CUA_World_State_Model
       --host 127.0.0.1
       --port ${PORT}
       --dtype bfloat16
-      --max-model-len 8192
+      --max-model-len 16384
       --limit-mm-per-prompt '{"image":2}'
       --trust-remote-code
     proxy: "http://127.0.0.1:${PORT}"

@@ -294,6 +294,14 @@ def test_every_vllm_entry_sends_vllm_its_served_name():
     assert "cua-wsm" in models["Zery/CUA_World_State_Model"]["aliases"]
 
 
+def test_world_state_model_context_holds_two_full_frames():
+    """A pre/post pair of 2560x1440 frames plus the judge prompt measured 9,648 prompt tokens on
+    vLLM 0.34.0, so a context of 8192 answered every full-resolution pair with HTTP 400."""
+    models = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))["models"]
+    args = models["Zery/CUA_World_State_Model"]["cmd"].split()
+    assert int(args[args.index("--max-model-len") + 1]) >= 16384
+
+
 def test_cuda_bases_match_and_match_the_lock():
     """Both CUDA stages share one digest-pinned base whose major equals the lock's CUDA toolkit:
     FlashInfer and Triton JIT-compile through torch's cpp_extension, which refuses an nvcc of
