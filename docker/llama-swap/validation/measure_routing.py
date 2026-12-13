@@ -445,6 +445,15 @@ def wait_ready(client: Client, timeout: float = 60.0) -> bool:
     return False
 
 
+def _held_request_cut(check: Check) -> bool:
+    if not check.name.startswith("R-swap") or check.result != "FAIL":
+        return False
+    held = check.detail.get("a")
+    if not isinstance(held, dict):
+        return False  # a crash recorded by guarded() carries no held-request detail
+    return held.get("complete_body") is False or held.get("every_event") is False
+
+
 def run(args: argparse.Namespace) -> dict[str, Any]:
     client = Client(args.base_url)
     report: dict[str, Any] = {
@@ -492,10 +501,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     gated = [c for c in checks if c.gated]
     report["verdict"] = "PASS" if gated and all(c.result == "PASS" for c in gated) else "FAIL"
     if args.control != "none":
-        # A control run exists to show R-swap CAN fail: it is effective only when it did.
-        report["control_effective"] = any(
-            c.name.startswith("R-swap") and c.result == "FAIL" for c in checks
-        )
+        # A control run exists to show R-swap CAN fail: it is effective only when it cut a held
+        # request (an incomplete body, or a stream missing events) -- not when a check crashed
+        # or only the swap's own request failed.
+        report["control_effective"] = any(_held_request_cut(c) for c in checks)
     report["checks"] = [asdict(c) for c in checks]
     return report
 
