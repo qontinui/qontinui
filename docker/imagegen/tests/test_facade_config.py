@@ -143,7 +143,10 @@ def test_only_the_loopback_override_attests_the_listener() -> None:
 
 def test_llama_swap_is_pinned_to_the_measured_version_and_checksum() -> None:
     text = DOCKERFILE.read_text(encoding="utf-8")
-    assert "ARG LLAMA_SWAP_VERSION=217\n" in text
+    assert "ARG LLAMA_SWAP_VERSION=277\n" in text
+    assert (
+        "ARG LLAMA_SWAP_SHA256=4491652acd9d43c6858a3bdc41a6dfd45b991aef75f654f227da689ff1c08d40\n" in text
+    )
     assert re.search(r"ARG LLAMA_SWAP_SHA256=[0-9a-f]{64}\n", text)
     assert "sha256sum -c" in text and "latest" not in text.split("# --- Stage 2")[0]
 

@@ -2,9 +2,10 @@
 
 Why the queue is this short. Every request the facade holds open is a request llama-swap
 counts as in flight to the facade's process, and llama-swap will not swap that process out
-while it has one: at the pinned v217 an exclusive swap calls ``Process.Stop()``, which waits
-for in-flight requests (``proxy/process.go``), and a swap within a group waits in
-``ProcessGroup.ProxyRequest`` behind the group lock. A queue inside the facade would
+while it has one: at the pinned v277 an exclusive swap waits for in-flight requests -- a 60 s
+held request and a 30 s stream both completed across a swap (rule R-swap, measured
+2026-12-13 by ``docker/llama-swap/validation/measure_routing.py``). A queue inside the
+facade would
 therefore hold the whole card -- ``paddleocr``, ``qontinui-grounding-v1`` and every other
 alias would wait behind image work. So bulk work never waits here: it is refused with
 ``busy`` while a job runs, and ``deferred`` outside the bulk window, and queues in studio's
@@ -22,12 +23,11 @@ cap under the sequential placement, and outside it under offload, where it sits 
 two moves. So a job's wall time is its loads plus at most the cap, and a waiting request waits
 for that much on top of its own. A client must size its timeout for the loads plus the cap;
 the runner's 300 s vision-client timeout covers a warm job, not a cold one queued behind
-another cold one. At the pinned llama-swap v217 a further wait sits OUTSIDE the facade: the
-first request after llama-swap swaps the facade in is proxied while the process group's
-lock is held (``ProcessGroup.ProxyRequest``), so a second request for any image alias waits
-inside llama-swap until that first request ends and never reaches the facade to get a typed
-``busy``. A client therefore sees, during a cold first request, a slow answer rather than a
-fast refusal, and needs the same loads-plus-cap timeout.
+another cold one. At the pinned llama-swap v277 a cold start adds no further wait OUTSIDE
+the facade: two requests that arrive while the facade is cold both wait in llama-swap for it
+to start, then both reach it, and admission answers the second (measured 2026-12-13). At
+v217 the first request was proxied under the process group's lock, so the second waited
+inside llama-swap until the first ENDED and never got a typed ``busy``.
 
 When a running job should end is therefore its remaining expected load (``Ticket.begin_load``,
 from facade.yaml's ``load_estimate``) plus the cap while it loads, and its cap deadline once
