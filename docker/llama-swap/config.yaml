@@ -281,9 +281,9 @@ models:
   # "code":"concurrency_limit",...}}), which clients must not mistake for the facade's
   # `deferred` -- they branch on error.type.
   #
-  # Timeouts: at v277 two requests that arrive while this entry is cold both wait inside
-  # llama-swap for its start, then both reach the facade, whose admission answers the second
-  # (measured 2026-12-13; v217 held the second inside llama-swap until the first ended).
+  # Timeouts: at v277 two concurrent requests to a cold entry both reached the upstream at
+  # once (measured 2026-12-13 against stubs; v217 forwarded the second only after the first
+  # ended), so a second image request during a cold start reaches the facade's admission.
   # Clients size timeouts for the job's loads (a cold start, plus per-job text-encoder loads
   # or host<->card moves for the diffusion aliases) + the facade's 120 s compute cap (README
   # "Image generation").

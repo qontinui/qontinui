@@ -10,18 +10,23 @@ Gated checks (each PASS or FAIL; the run PASSes only when every one does):
   passthrough     GET and POST on /upstream/stub-a/echo/x reach /echo/x
   R-swap-hold     a 60 s request held on stub-a completes, whole, while a stub-b request
                   sent at t=10 s waits for it and completes after it
+  R-swap-hold-generations
+                  the same, held on the facade's own route (/v1/images/generations)
   R-swap-sse      the same with a 30 s server-sent-event stream: every event arrives
   metadata        /v1/models serves stub-a's data[].meta.llamaswap.qontinui_capability
-  health-progress the first request to stub-d (503 with progress for 20 s) succeeds
+  health-progress the first request to stub-d (503 with progress for 20 s, on every route)
+                  is served, and no sooner than the load ends
   config-parse    (--expect-ids-from) /v1/models lists exactly the ids the file's models: name
 
 Recorded only: llama-swap's own 429 on concurrencyLimit, whether two concurrent requests to a
-cold model are served together or one after the other, and the multipart field order and the
+cold model reach the upstream together or one after the other, and the multipart field order and the
 files' content types as the upstream received them.
 
 --control unload sends GET /unload while the held request is in flight. That must make
-R-swap FAIL, or the check cannot fail and proves nothing.
+R-swap FAIL, or the check cannot fail and proves nothing: a control run prints CONTROL
+EFFECTIVE and exits 0 only when an R-swap check FAILed, and exits 1 otherwise.
 
+A check that raises is recorded as that check's FAIL; the report is always written.
 Standard library only, except PyYAML for --expect-ids-from. Exit 0 on PASS, 1 on FAIL.
 """
 
@@ -45,6 +50,7 @@ HOLD_SECS = 60
 SSE_SECS = 30
 SWAP_AT_SECS = 10
 HOLD_PAD_BYTES = 65536  # stub_upstream.HOLD_PAD_BYTES
+HEALTH_PROGRESS_SECS = 20  # routing-scratch.yaml's stub-d --health-progress-secs
 CAPABILITY = "image_generation"
 
 
@@ -121,6 +127,15 @@ class Client:
         return self.request(
             "POST", path, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json"}
         )
+
+
+def _json_or_none(resp: Response) -> dict[str, Any]:
+    """The response body as a JSON object, or {} when it is not one."""
+    try:
+        value = json.loads(resp.body)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def multipart(
@@ -228,12 +243,22 @@ def _swap_during(client: Client, held: Callable[[], Response], control: str) -> 
     return {"a": a, "b": b, "unload": unload}
 
 
-def check_swap_hold(client: Client, control: str) -> Check:
+def check_swap_hold(client: Client, control: str, route: str = "upstream") -> Check:
+    """R-swap for a held request: over /upstream (`route="upstream"`), or over the facade's own
+    route, a JSON generation whose `hold_secs` makes the stub answer late (`"generations"`)."""
     # Load stub-a first, so the held request does not also measure a cold start.
     warm = client.request("GET", "/upstream/stub-a/echo/warm")
-    run = _swap_during(
-        client, lambda: client.request("GET", f"/upstream/stub-a/hold?secs={HOLD_SECS}"), control
-    )
+    if route == "generations":
+        payload = {"model": "stub-a", "prompt": "held", "hold_secs": HOLD_SECS}
+
+        def held() -> Response:
+            return client.post_json("/v1/images/generations", payload)
+    else:
+
+        def held() -> Response:
+            return client.request("GET", f"/upstream/stub-a/hold?secs={HOLD_SECS}")
+
+    run = _swap_during(client, held, control)
     a, b = run["a"], run["b"]
     complete = False
     if a.status == 200:
@@ -242,8 +267,8 @@ def check_swap_hold(client: Client, control: str) -> Check:
             complete = body.get("name") == "stub-a" and len(body.get("pad", "")) == HOLD_PAD_BYTES
         except ValueError:
             complete = False
-    b_ok = b.status == 200 and b.body and json.loads(b.body).get("name") == "stub-b"
-    ok = complete and bool(b_ok) and b.finished >= a.finished
+    b_ok = b.status == 200 and _json_or_none(b).get("name") == "stub-b"
+    ok = complete and b_ok and b.finished >= a.finished
     detail = {
         "warm": _summary(warm),
         "a": {**_summary(a), "complete_body": complete},
@@ -252,7 +277,8 @@ def check_swap_hold(client: Client, control: str) -> Check:
     }
     if run["unload"] is not None:
         detail["unload"] = _summary(run["unload"])
-    return Check("R-swap-hold", True, "PASS" if ok else "FAIL", detail)
+    name = "R-swap-hold" if route == "upstream" else f"R-swap-hold-{route}"
+    return Check(name, True, "PASS" if ok else "FAIL", detail)
 
 
 def check_swap_sse(client: Client, control: str) -> Check:
@@ -277,8 +303,8 @@ def check_swap_sse(client: Client, control: str) -> Check:
     a, b = run["a"], run["b"]
     want = [json.dumps({"name": "stub-a", "i": i}) for i in range(SSE_SECS)] + ["[DONE]"]
     every = events == want
-    b_ok = b.status == 200 and b.body and json.loads(b.body).get("name") == "stub-b"
-    ok = a.status == 200 and every and bool(b_ok) and b.finished >= a.finished
+    b_ok = b.status == 200 and _json_or_none(b).get("name") == "stub-b"
+    ok = a.status == 200 and every and b_ok and b.finished >= a.finished
     detail = {
         "warm": _summary(warm),
         "a": {
@@ -302,20 +328,31 @@ def check_metadata(client: Client) -> Check:
     if models.status == 200:
         for entry in models.json().get("data", []):
             if entry.get("id") == "stub-a":
-                value = (entry.get("meta") or {}).get("llamaswap", {}).get("qontinui_capability")
+                meta = (entry.get("meta") or {}).get("llamaswap") or {}
+                value = meta.get("qontinui_capability")
                 detail["stub_a_entry"] = entry
     detail["meta.llamaswap.qontinui_capability"] = value
     return Check("metadata", True, "PASS" if value == CAPABILITY else "FAIL", detail)
 
 
 def check_health_progress(client: Client) -> Check:
+    """stub-d answers 503 on every route for HEALTH_PROGRESS_SECS, so a 200 that came back
+    sooner, or a 503 that reached the client, means llama-swap forwarded before /health said
+    ready. PASS needs the first request served, and no sooner than the load could end."""
     resp = client.post_json("/v1/images/generations", {"model": "stub-d", "prompt": "slow load"})
-    ok = resp.status == 200 and json.loads(resp.body).get("name") == "stub-d"
+    load_secs = round(resp.finished - resp.started, 3)
+    served = resp.status == 200 and _json_or_none(resp).get("name") == "stub-d"
+    waited = load_secs >= HEALTH_PROGRESS_SECS - 1
     return Check(
         "health-progress",
         True,
-        "PASS" if ok else "FAIL",
-        {"first_request": _summary(resp), "load_secs": round(resp.finished - resp.started, 3)},
+        "PASS" if served and waited else "FAIL",
+        {
+            "first_request": _summary(resp),
+            "load_secs": load_secs,
+            "waited_for_health": waited,
+            "health_progress_secs": HEALTH_PROGRESS_SECS,
+        },
     )
 
 
@@ -353,6 +390,7 @@ def record_cold_concurrency(client: Client) -> Check:
     unload = client.request("GET", "/unload")
     first, second = _concurrently(client, "/upstream/stub-a/hold?secs=3", stagger=0.1)
     span = round(max(first.finished, second.finished) - min(first.started, second.started), 3)
+    # Both requests hold 3 s. Together they span about 3 s; one after the other, about 6 s.
     served = "together" if span < 5.5 else "one-after-the-other"
     return Check(
         "cold-concurrency",
@@ -382,7 +420,8 @@ def expected_ids(path: Path) -> list[str]:
 def check_config_parse(client: Client, path: Path) -> Check:
     want = expected_ids(path)
     models = client.request("GET", "/v1/models")
-    got = sorted(e.get("id") for e in models.json().get("data", [])) if models.status == 200 else []
+    entries = _json_or_none(models).get("data", []) if models.status == 200 else []
+    got = sorted(str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id"))
     return Check(
         "config-parse",
         True,
@@ -422,23 +461,41 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         )
         return report
     checks: list[Check] = []
+
+    def guarded(name: str, gated: bool, fn: Callable[[], Check | tuple[Check, ...]]) -> None:
+        """Run one check; an exception is that check's FAIL, never the end of the report."""
+        try:
+            result = fn()
+        except Exception as exc:  # noqa: BLE001 - a crashed check is a recorded FAIL
+            checks.append(Check(name, gated, "FAIL", {"exception": f"{type(exc).__name__}: {exc}"}))
+            return
+        checks.extend(result if isinstance(result, tuple) else (result,))
+
     if args.expect_ids_from:
-        checks.append(check_config_parse(client, Path(args.expect_ids_from)))
+        guarded(
+            "config-parse", True, lambda: check_config_parse(client, Path(args.expect_ids_from))
+        )
     if not args.config_parse_only:
-        route, shape = check_route(client)
-        checks += [
-            route,
-            shape,
-            check_passthrough(client),
-            check_metadata(client),
-            check_swap_hold(client, args.control),
-            check_swap_sse(client, args.control),
-            check_health_progress(client),
-            record_concurrency_limit(client),
-            record_cold_concurrency(client),
-        ]
+        guarded("R-route", True, lambda: check_route(client))
+        guarded("passthrough", True, lambda: check_passthrough(client))
+        guarded("metadata", True, lambda: check_metadata(client))
+        guarded("R-swap-hold", True, lambda: check_swap_hold(client, args.control))
+        guarded(
+            "R-swap-hold-generations",
+            True,
+            lambda: check_swap_hold(client, args.control, route="generations"),
+        )
+        guarded("R-swap-sse", True, lambda: check_swap_sse(client, args.control))
+        guarded("health-progress", True, lambda: check_health_progress(client))
+        guarded("concurrency-limit-429", False, lambda: record_concurrency_limit(client))
+        guarded("cold-concurrency", False, lambda: record_cold_concurrency(client))
     gated = [c for c in checks if c.gated]
     report["verdict"] = "PASS" if gated and all(c.result == "PASS" for c in gated) else "FAIL"
+    if args.control != "none":
+        # A control run exists to show R-swap CAN fail: it is effective only when it did.
+        report["control_effective"] = any(
+            c.name.startswith("R-swap") and c.result == "FAIL" for c in checks
+        )
     report["checks"] = [asdict(c) for c in checks]
     return report
 
@@ -463,6 +520,9 @@ def main(argv: list[str] | None = None) -> int:
     for check in report["checks"]:
         print(f"{check['result']:8} {check['name']}")
     print(f"VERDICT {report['verdict']}")
+    if "control_effective" in report:
+        print(f"CONTROL {'EFFECTIVE' if report['control_effective'] else 'INEFFECTIVE'}")
+        return 0 if report["control_effective"] else 1
     return 0 if report["verdict"] == "PASS" else 1
 
 

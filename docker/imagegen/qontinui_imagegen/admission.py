@@ -23,11 +23,11 @@ cap under the sequential placement, and outside it under offload, where it sits 
 two moves. So a job's wall time is its loads plus at most the cap, and a waiting request waits
 for that much on top of its own. A client must size its timeout for the loads plus the cap;
 the runner's 300 s vision-client timeout covers a warm job, not a cold one queued behind
-another cold one. At the pinned llama-swap v277 a cold start adds no further wait OUTSIDE
-the facade: two requests that arrive while the facade is cold both wait in llama-swap for it
-to start, then both reach it, and admission answers the second (measured 2026-12-13). At
-v217 the first request was proxied under the process group's lock, so the second waited
-inside llama-swap until the first ENDED and never got a typed ``busy``.
+another cold one. At the pinned llama-swap v277, two concurrent requests to a cold entry both
+reached the upstream at once (measured 2026-12-13 against stub upstreams), so a second
+request during a cold start reaches this admission rather than waiting inside llama-swap. At
+v217 llama-swap forwarded the second only after the first ENDED, so it never got a typed
+``busy``.
 
 When a running job should end is therefore its remaining expected load (``Ticket.begin_load``,
 from facade.yaml's ``load_estimate``) plus the cap while it loads, and its cap deadline once

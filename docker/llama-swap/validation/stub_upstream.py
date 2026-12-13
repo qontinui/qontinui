@@ -7,7 +7,9 @@ than Python 3.10.
 
 Routes:
   GET  /health                 200, or 503 {"progress": x} for --health-progress-secs after start
-  POST /v1/images/generations  JSON; echoes --name, the received model and its fields in order
+                               (every other route answers 503 "loading" for that window too)
+  POST /v1/images/generations  JSON; echoes --name, the received model and its fields in order;
+                               a `hold_secs` field answers that late, with /hold's padding
   POST /v1/images/edits        multipart; also echoes each file's content type and sha256
   GET  /hold?secs=N            answers after N seconds, with a body of known length
   GET  /sse?secs=N             one server-sent event a second, then `data: [DONE]`
@@ -62,8 +64,25 @@ def make_handler(name: str, health_progress_secs: float, started: float) -> type
             return
 
         def _body(self) -> bytes:
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                out = bytearray()
+                while True:
+                    size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                    if size == 0:
+                        while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                            pass  # trailers
+                        return bytes(out)
+                    out += self.rfile.read(size)
+                    self.rfile.readline()  # the CRLF after each chunk
             length = int(self.headers.get("Content-Length") or 0)
             return self.rfile.read(length) if length else b""
+
+        def _loading(self) -> float | None:
+            """Progress while the simulated load runs, else None (ready)."""
+            elapsed = time.monotonic() - started
+            if elapsed < health_progress_secs:
+                return round(elapsed / health_progress_secs, 3)
+            return None
 
         def _json(self, status: int, payload: dict[str, Any]) -> None:
             data = json.dumps(payload).encode("utf-8")
@@ -76,7 +95,13 @@ def make_handler(name: str, health_progress_secs: float, started: float) -> type
         def _route(self, method: str) -> None:
             url = urlsplit(self.path)
             query = parse_qs(url.query)
-            if url.path.startswith("/echo/") or url.path == "/echo":
+            progress = self._loading()
+            if url.path != "/health" and progress is not None:
+                # A request that reaches a still-loading upstream is refused, so a proxy that
+                # forwards before /health turns 200 is caught, not served.
+                self._body()
+                self._json(503, {"name": name, "error": "loading", "progress": progress})
+            elif url.path.startswith("/echo/") or url.path == "/echo":
                 body = self._body()
                 self._json(
                     200,
@@ -89,13 +114,14 @@ def make_handler(name: str, health_progress_secs: float, started: float) -> type
                     },
                 )
             elif url.path == "/health" and method == "GET":
-                elapsed = time.monotonic() - started
-                if elapsed < health_progress_secs:
-                    self._json(503, {"progress": round(elapsed / health_progress_secs, 3)})
+                if progress is not None:
+                    self._json(503, {"progress": progress})
                 else:
                     self._json(200, {"status": "ok", "name": name})
             elif url.path == "/v1/images/generations" and method == "POST":
                 received = json.loads(self._body() or b"{}")
+                # hold_secs: answer late, so a held request can travel the facade's own route.
+                time.sleep(float(received.get("hold_secs", 0)))
                 self._json(
                     200,
                     {
@@ -104,6 +130,7 @@ def make_handler(name: str, health_progress_secs: float, started: float) -> type
                         "model": received.get("model"),
                         "fields": list(received),
                         "files": [],
+                        "pad": "x" * HOLD_PAD_BYTES if received.get("hold_secs") else "",
                     },
                 )
             elif url.path == "/v1/images/edits" and method == "POST":
