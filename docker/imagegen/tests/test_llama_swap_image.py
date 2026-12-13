@@ -279,7 +279,9 @@ def test_paddleocr_models_are_baked_and_checksummed():
     }, dests
     # Each tar must land in its own model's directory: a swapped pair passes the build's
     # `test -f` probes while PaddleOCR silently loads the wrong model.
-    fetches = re.findall(r"\bfetch\s+([0-9a-f]{64})\s+(\S+\.tar)\s+(/root/\.paddleocr/whl/[^\s;]+)", run)
+    fetches = re.findall(
+        r"\bfetch\s+([0-9a-f]{64})\s+(\S+\.tar)\s+(/root/\.paddleocr/whl/[^\s;]+)", run
+    )
     assert fetches == [
         (
             "e740eb522521827cc83da3ba33e1c70ccfd9b3cf7d9a24a420ce4ca5ebb8794f",
