@@ -683,11 +683,10 @@ Add a step to parse custom test results:
 
 - **Documentation:** [qontinui.github.io](https://qontinui.github.io)
 - **Issues:** [github.com/qontinui/qontinui/issues](https://github.com/qontinui/qontinui/issues)
-- **Discussions:** [github.com/qontinui/qontinui/discussions](https://github.com/qontinui/qontinui/discussions)
 - **Discord:** [discord.gg/qontinui](https://discord.gg/qontinui)
 
 ---
 
 ## License
 
-These templates are provided under the MIT License, same as Qontinui itself.
+These templates are covered by the repository's `AGPL-3.0-or-later` licence (see [LICENSE](../LICENSE)).

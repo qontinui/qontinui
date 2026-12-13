@@ -79,7 +79,7 @@ Be respectful, constructive, and collaborative. We're all here to build somethin
 
 ```bash
 # Clone your fork
-git clone https://github.com/yourusername/qontinui.git
+git clone https://github.com/<your-username>/qontinui.git
 cd qontinui
 
 # Install dependencies (including multistate)

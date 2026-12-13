@@ -415,7 +415,6 @@ ci-templates/
 - **Quick Start:** [QUICKSTART.md](QUICKSTART.md)
 - **Migration Guide:** [MIGRATION.md](MIGRATION.md)
 - **GitHub Issues:** [github.com/qontinui/qontinui/issues](https://github.com/qontinui/qontinui/issues)
-- **Discussions:** [github.com/qontinui/qontinui/discussions](https://github.com/qontinui/qontinui/discussions)
 - **Discord:** [discord.gg/qontinui](https://discord.gg/qontinui)
 
 ---
