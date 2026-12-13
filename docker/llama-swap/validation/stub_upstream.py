@@ -121,7 +121,12 @@ def make_handler(name: str, health_progress_secs: float, started: float) -> type
             elif url.path == "/v1/images/generations" and method == "POST":
                 received = json.loads(self._body() or b"{}")
                 # hold_secs: answer late, so a held request can travel the facade's own route.
-                time.sleep(float(received.get("hold_secs", 0)))
+                try:
+                    hold = float(received.get("hold_secs") or 0)
+                except (TypeError, ValueError):
+                    self._json(400, {"name": name, "error": "hold_secs must be a number"})
+                    return
+                time.sleep(hold)
                 self._json(
                     200,
                     {
@@ -169,17 +174,23 @@ def make_handler(name: str, health_progress_secs: float, started: float) -> type
                     404, {"name": name, "error": "no route", "method": method, "path": url.path}
                 )
 
+        def _serve(self, method: str) -> None:
+            try:
+                self._route(method)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass  # the client (or a proxy that cut it) went away mid-answer: nothing to send
+
         def do_GET(self) -> None:  # noqa: N802 - stdlib naming
-            self._route("GET")
+            self._serve("GET")
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib naming
-            self._route("POST")
+            self._serve("POST")
 
         def do_PUT(self) -> None:  # noqa: N802 - stdlib naming
-            self._route("PUT")
+            self._serve("PUT")
 
         def do_DELETE(self) -> None:  # noqa: N802 - stdlib naming
-            self._route("DELETE")
+            self._serve("DELETE")
 
     return Handler
 

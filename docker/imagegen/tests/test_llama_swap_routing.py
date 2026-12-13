@@ -271,6 +271,7 @@ class _Gateway:
                     ]
                     self._send(200, "application/json", json.dumps({"data": data}).encode())
                 elif self.path == "/unload":
+                    gateway.kill_all()
                     self._send(200, "text/plain", b"OK")
                 else:
                     self._upstream("GET", b"")
@@ -322,14 +323,7 @@ class _Gateway:
 
             def _relay(self, model: str, method: str, path: str, body: bytes, ctype: str) -> None:
                 if mode == "kill":
-                    with gateway.active_lock:
-                        for other, other_model in list(gateway.active.items()):
-                            if other_model != model:
-                                # The flag ends a relay between chunks; the shutdown ends one
-                                # still waiting for its first byte.
-                                gateway.killed.add(other)
-                                if other.sock is not None:
-                                    other.sock.shutdown(socket.SHUT_RDWR)
+                    gateway.kill_all(sparing=model)
                 self._wait_healthy(model)
                 conn = http.client.HTTPConnection("127.0.0.1", gateway.ports[model], timeout=120)
                 with gateway.active_lock:
@@ -364,6 +358,18 @@ class _Gateway:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.base_url = f"http://127.0.0.1:{_serve(self.server)[1]}"
+
+    def kill_all(self, sparing: str | None = None) -> None:
+        """Abort every in-flight relay (but `sparing`'s), as a swap that kills or /unload does.
+
+        The flag ends a relay between chunks; the shutdown ends one still waiting for its
+        first byte."""
+        with self.active_lock:
+            for conn, model in list(self.active.items()):
+                if model != sparing:
+                    self.killed.add(conn)
+                    if conn.sock is not None:
+                        conn.sock.shutdown(socket.SHUT_RDWR)
 
     def close(self) -> None:
         self.server.shutdown()
@@ -529,10 +535,16 @@ def test_a_control_run_succeeds_only_when_it_broke_r_swap(
     monkeypatch.setattr(
         MEASURE,
         "check_swap_hold",
-        lambda c, ctl, route="upstream": MEASURE.Check("R-swap-hold", True, swap_result),
+        lambda c, ctl, route="upstream": MEASURE.Check(
+            "R-swap-hold", True, swap_result, {"a": {"complete_body": swap_result == "PASS"}}
+        ),
     )
     monkeypatch.setattr(
-        MEASURE, "check_swap_sse", lambda c, ctl: MEASURE.Check("R-swap-sse", True, swap_result)
+        MEASURE,
+        "check_swap_sse",
+        lambda c, ctl: MEASURE.Check(
+            "R-swap-sse", True, swap_result, {"a": {"every_event": swap_result == "PASS"}}
+        ),
     )
     monkeypatch.setattr(
         MEASURE, "check_health_progress", lambda c: MEASURE.Check("health-progress", True, "PASS")
@@ -550,6 +562,40 @@ def test_a_control_run_succeeds_only_when_it_broke_r_swap(
     report = json.loads(out.read_text(encoding="utf-8"))
     assert code == exit_code
     assert report["control_effective"] is (swap_result == "FAIL")
+
+
+@pytest.mark.usefixtures("fast_swap")
+def test_a_control_unload_run_end_to_end_is_effective(gateway_factory: Any, tmp_path: Path) -> None:
+    """--control unload against a gateway whose /unload aborts in-flight requests, as
+    llama-swap's does: R-swap FAILs on a cut held request, so the control run exits 0."""
+    out = tmp_path / "control.json"
+    code = MEASURE.main(
+        ["--base-url", gateway_factory().base_url, "--out", str(out), "--control", "unload"]
+    )
+    report = json.loads(out.read_text(encoding="utf-8"))
+    swap = {c["name"]: c for c in report["checks"] if c["name"].startswith("R-swap")}
+    assert code == 0 and report["control_effective"] is True
+    assert swap["R-swap-hold"]["detail"]["a"]["complete_body"] is False
+    assert swap["R-swap-sse"]["detail"]["a"]["every_event"] is False
+
+
+def test_a_control_run_that_only_crashed_is_not_effective(
+    gateway_factory: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("no held request")
+
+    for name in ("check_swap_hold", "check_swap_sse"):
+        monkeypatch.setattr(MEASURE, name, boom)
+    monkeypatch.setattr(
+        MEASURE, "check_health_progress", lambda c: MEASURE.Check("health-progress", True, "PASS")
+    )
+    out = tmp_path / "control.json"
+    code = MEASURE.main(
+        ["--base-url", gateway_factory().base_url, "--out", str(out), "--control", "unload"]
+    )
+    assert code == 1
+    assert json.loads(out.read_text(encoding="utf-8"))["control_effective"] is False
 
 
 def test_config_parse_follows_the_repository_config_not_a_literal(
