@@ -29,6 +29,7 @@ LOCK = REPO / "docker" / "aria-ui" / "requirements-aria.txt"
 RUNTIME_LOCK = REPO / "docker" / "imagegen" / "requirements-runtime.txt"
 VLLM_IN = REPO / "docker" / "llama-swap" / "requirements-vllm.in"
 VLLM_LOCK = REPO / "docker" / "llama-swap" / "requirements-vllm.txt"
+PADDLEOCR_LOCK = REPO / "docker" / "paddleocr" / "requirements-paddleocr.txt"
 
 SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
 
@@ -129,7 +130,7 @@ def test_trivy_reads_every_requirements_lock():
     m = re.search(r"TRIVY_FILE_PATTERNS:\s*'pip:([^']+)'", text)
     assert m, "TRIVY_FILE_PATTERNS not found in ci.yml"
     pattern = re.compile(m.group(1))
-    for lock in (LOCK, RUNTIME_LOCK, VLLM_LOCK):
+    for lock in (LOCK, RUNTIME_LOCK, VLLM_LOCK, PADDLEOCR_LOCK):
         assert pattern.fullmatch(lock.name), f"{lock.name} not matched by {m.group(1)!r}"
 
 
@@ -170,11 +171,6 @@ def test_the_tracked_compose_publishes_8100_on_loopback_by_default():
 # Plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories. Every expected value is
 # spelled as a literal, so a test cannot pass by reading back the constant it checks.
 
-# The PaddleOCR venv still installs from a bare pip line on the system python3. Phase 5 of the plan
-# moves it to a hash lock and deletes this exemption; test_the_paddleocr_exemption_is_still_needed
-# fails once it is not needed, so the exemption cannot outlive its reason.
-PADDLEOCR_VENV = "/opt/venvs/paddleocr"
-
 
 def _runs() -> list[str]:
     return [ln for ln in _dockerfile() if ln.startswith("RUN")]
@@ -204,17 +200,17 @@ def test_no_pip_run_line_installs_vllm():
 
 def test_no_pip_run_line_installs_outside_a_hash_lock():
     """Every pip install reads a lock with --require-hashes, so Trivy and the dependency graph see
-    what the image installs. The system torch and the system vLLM are gone."""
+    what the image installs. The system torch, the system vLLM and the PaddleOCR venv's bare pip
+    line are gone."""
     for run in _pip_runs():
-        if PADDLEOCR_VENV in run:
-            continue
         assert re.search(r"--require-hashes\s+-r\s+/tmp/[a-z-]+requirements\.txt", run), run
 
 
 def test_no_pip_install_into_the_system_python():
     """Every pip install runs through a venv's own pip, never the system python3's (Aria plan,
-    Phase 5). Once the apt step drops the system python3, no RUN may call a bare python3 either;
-    until then the PaddleOCR venv is still created from it, so that half waits on the apt line."""
+    Phase 5), and no RUN calls the system python3 at all: since the PaddleOCR venv moved to
+    Stage 3's CPython (this plan's Phase 5), the system python3 is installed only for
+    validation/stub_upstream.py, which llama-swap starts at run time, not at build time."""
     venv_bin = r"/opt/venvs/[a-z0-9_-]+/bin/"
     installs = 0
     for run in _runs():
@@ -230,24 +226,63 @@ def test_no_pip_install_into_the_system_python():
     # The system python3 exactly: not python3-dev, not `uv python install`, not a venv's or
     # the standalone CPython's bin/python3 -- but /usr/bin/python3 and python3.10 are it.
     system_python = re.compile(r"(?<![\w./-])(?:/usr(?:/local)?/bin/)?python3(?:\.\d+)?(?![\w.-])")
-    # Only the apt-get package list counts, not a later command on the same RUN line.
-    apt_lists = [
-        m.group(1)
-        for run in _runs()
-        for m in re.finditer(r"\bapt(?:-get)?\s+(?:-\S+\s+)*install\b([^&;|]*)", run)
+    # An apt-get package list may name the python3 package; a command on the same RUN line may not.
+    # The list ends at a shell separator, a command substitution or a newline.
+    apt_list = re.compile(r"\bapt(?:-get)?\s+(?:-\S+\s+)*install\b[^&;|$`\n]*")
+    for run in _runs():
+        assert not system_python.search(apt_list.sub("", run)), run
+
+
+# --- Phase 5: the PaddleOCR venv ----------------------------------------------------------------
+
+
+def test_paddleocr_venv_is_isolated_on_the_venv_interpreter():
+    """The PaddleOCR venv leaves the system python3 (3.10), whose newest Pillow is 12.3.0: it is
+    built from Stage 3's CPython with no system site-packages and installed from its hash lock."""
+    runs = [ln for ln in _runs() if "-m venv /opt/venvs/paddleocr" in ln]
+    assert len(runs) == 1, runs
+    run = runs[0]
+    assert run.startswith(
+        'RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3"'
+    ), run
+    assert "--system-site-packages" not in run
+    assert re.search(r"--require-hashes\s+-r\s+/tmp/paddleocr-requirements\.txt", run), run
+    # An import-time break (numpy 2, OpenCV 5, Paddle 3) fails the build, not the first request.
+    assert re.search(r"/opt/venvs/paddleocr/bin/python -c \"[^\"]*from paddleocr import", run), run
+    lines = _dockerfile()
+    copy = [
+        ln
+        for ln in lines
+        if ln.startswith("COPY")
+        and "paddleocr/requirements-paddleocr.txt" in ln
+        and "/tmp/paddleocr-requirements.txt" in ln
     ]
-    apt_python = any(system_python.search(pkgs) for pkgs in apt_lists)
-    if not apt_python:
-        for run in _runs():
-            assert not system_python.search(run), run
-
-
-def test_the_paddleocr_exemption_is_still_needed():
-    paddle = [run for run in _pip_runs() if PADDLEOCR_VENV in run]
-    assert len(paddle) == 1, paddle
-    assert "--require-hashes" not in paddle[0], (
-        "the PaddleOCR venv is hash-locked now: delete PADDLEOCR_VENV's exemption"
+    assert len(copy) == 1, copy
+    interpreter_idx = next(
+        i for i, ln in enumerate(lines) if ln.startswith("COPY --from=imagegen-python /opt/python")
     )
+    assert interpreter_idx < lines.index(copy[0]) < lines.index(run)
+
+
+def test_paddleocr_lock_is_hash_locked_for_the_venv_interpreter():
+    reqs = _lock_requirements(PADDLEOCR_LOCK)
+    assert len(reqs) > 20, f"an implausibly small PaddleOCR lock: {len(reqs)} requirements"
+    for name, spec, has_hash in reqs:
+        assert spec.startswith("=="), f"{name} is not pinned with ==: {spec!r}"
+        assert has_hash, f"{name} carries no --hash="
+    pinned = {name: spec for name, spec, _ in reqs}
+    assert pinned["paddleocr"] == "==2.10.0"
+    assert _version(reqs, "paddlepaddle") >= (3, 0, 0)
+    header = PADDLEOCR_LOCK.read_text(encoding="utf-8").split("\n--", 1)[0]
+    assert re.search(r"--python-version 3\.12(\s|$)", header), header
+    assert re.search(r"--exclude-newer \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", header), header
+
+
+def test_paddleocr_lock_floors_pillow_at_13():
+    """Pillow 12.3.0, the newest the system python3 (3.10) can install, carries CRITICAL and HIGH
+    advisories in OSV; 13 is the first release fixing them, and serve.py decodes caller-supplied
+    images with it."""
+    assert _version(_lock_requirements(PADDLEOCR_LOCK), "pillow")[0] >= 13
 
 
 def test_vllm_lock_is_hash_locked_and_pins_what_the_in_file_pins():

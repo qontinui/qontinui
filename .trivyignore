@@ -3,9 +3,11 @@
 # `security` job passes none, so these plain-format entries apply REPO-WIDE, to every
 # manifest a scan from the root reads: the root poetry.lock, docker/imagegen's poetry.lock,
 # docker/imagegen/requirements-runtime.txt (the facade runtime),
-# docker/aria-ui/requirements-aria.txt (the Aria-UI backend venv) and
-# docker/llama-swap/requirements-vllm.txt (the vLLM backend venv); the setuptools and torch
-# entries below also apply to those locks. Trivy's pip analyzer matches only files named
+# docker/aria-ui/requirements-aria.txt (the Aria-UI backend venv),
+# docker/llama-swap/requirements-vllm.txt (the vLLM backend venv) and
+# docker/paddleocr/requirements-paddleocr.txt (the PaddleOCR backend venv, which needs no
+# entry: it resolved with no known advisory); the setuptools and torch entries below also
+# apply to those locks. Trivy's pip analyzer matches only files named
 # requirements.txt, so the `security` job reads those locks through
 # TRIVY_FILE_PATTERNS='pip:requirements-[a-z0-9-]+\.txt'; pass the same --file-patterns to a
 # local scan. No entry covers transformers: the Aria lock carries a 5.x release with no open

@@ -132,7 +132,7 @@ docker build -f docker/llama-swap/Dockerfile -t qontinui-llama-swap:<tag> \
 | `/opt/venvs/vllm` (UI-TARS, grounding, World-State) | Stage 3's uv CPython 3.12 | `llama-swap/requirements-vllm.txt`, `--require-hashes` |
 | `/opt/venvs/aria-ui` | Stage 3's uv CPython 3.12 | `aria-ui/requirements-aria.txt`, `--require-hashes` |
 | `/opt/venvs/imagegen` | Stage 3's uv CPython 3.12 | `imagegen/requirements-runtime.txt`, `--require-hashes` |
-| `/opt/venvs/paddleocr` | the base image's python3 (3.10) | pinned pip line (plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories, Phase 5) |
+| `/opt/venvs/paddleocr` | Stage 3's uv CPython 3.12 | `paddleocr/requirements-paddleocr.txt`, `--require-hashes` |
 
 vLLM runs from its own venv, not the base image's python3, because every vLLM release free of high
 and critical advisories needs Python 3.11 or later. Its pin lives in a hash-locked lock file rather
@@ -304,7 +304,7 @@ One entry, `qontinui-imagegen`, serves every image alias (D1.1: one GPU owner). 
 `docker/imagegen` (`python -m qontinui_imagegen.serve`) from its own venv,
 `/opt/venvs/imagegen`, built from the hash-locked `docker/imagegen/requirements-runtime.txt`
 on a uv-managed CPython 3.12 (the Dockerfile's `imagegen-python` stage), not on the image's
-system Python 3.10, which now serves only the PaddleOCR venv (see "Backend interpreters and
+system Python 3.10, which now runs no backend venv, only `validation/stub_upstream.py` (see "Backend interpreters and
 locks").
 
 - **Wire:** OpenAI `POST /v1/images/generations` (JSON) and `POST /v1/images/edits`

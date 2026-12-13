@@ -1,0 +1,23 @@
+# PaddleOCR backend venv (/opt/venvs/paddleocr in docker/llama-swap/Dockerfile), on Stage 3's
+# uv-managed CPython 3.12, with no system site-packages. Not the base image's system python3
+# (3.10): Pillow 13, the first release that fixes Pillow 12.3.0's advisories, needs Python >=3.11,
+# and paddlepaddle 2.6.2's two HIGH advisories are fixed only in 3.x (plan 2026-12-07-spaceship-
+# llama-swap-serves-a-vllm-with-sixty-advisories, Phase 5). Installed with --require-hashes from
+# requirements-paddleocr.txt, which Trivy (TRIVY_FILE_PATTERNS in .github/workflows/ci.yml) and
+# GitHub's dependency graph read by name. Compile from docker/paddleocr with:
+#   uv pip compile requirements-paddleocr.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 \
+#     --generate-hashes --emit-index-url --exclude-newer <run time minus 14 days> \
+#     -o requirements-paddleocr.txt
+# then run ../llama-swap/validation/osv_check.py --ignore-file ../../.trivyignore on the lock.
+# paddleocr 2.10.0 is the last 2.x release: it takes no PyMuPDF (2.7.0.3 capped it below any
+# cp311+ wheel) and is the first to drop the albumentations==1.4.10 pin, and it loads Paddle 3.x
+# models. serve.py speaks its 2.x API (PaddleOCR(use_gpu=, show_log=), .ocr(cls=)).
+paddleocr==2.10.0
+# CPU wheel; a GPU host swaps to paddlepaddle-gpu from Paddle's own index (paddleocr/README.md).
+paddlepaddle==3.3.1
+# The versions docker/imagegen/requirements-runtime.in already vets.
+fastapi==0.142.2
+starlette==1.7.0
+uvicorn==0.54.0
+# Pillow decodes caller-supplied images: floored at 13, the release that fixes 12.3.0's advisories.
+pillow>=13

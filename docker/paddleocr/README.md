@@ -61,21 +61,24 @@ worth it.
 
 ## GPU variant
 
-The paddleocr venv in `../llama-swap/Dockerfile` installs
-`paddlepaddle==2.6.2` (CPU). There is no separate PaddleOCR image. For a
-GPU host, swap that line for the CUDA-specific GPU build and rebuild the
-llama-swap image:
+The paddleocr venv in `../llama-swap/Dockerfile` runs on the image's
+uv-managed CPython 3.12 and installs, with `--require-hashes`, from
+`requirements-paddleocr.txt`, compiled from `requirements-paddleocr.in`
+(the compile command is in the `.in` file's header). It carries the CPU
+`paddlepaddle` wheel. There is no separate PaddleOCR image. For a GPU
+host, swap the `.in` line for the CUDA-specific GPU build, re-compile
+the lock with that index added, and rebuild the llama-swap image:
 
 ```diff
--    paddlepaddle==2.6.2 \
-+    -f https://www.paddlepaddle.org.cn/packages/stable/cu120/paddlepaddle-gpu/ \
-+    paddlepaddle-gpu==2.6.2.post120 \
+-paddlepaddle==3.3.1
++--extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cu130/
++paddlepaddle-gpu==3.3.1
 ```
 
-`cu120` / `post120` is the CUDA 12.0 build. For another CUDA release,
-use that release's index and suffix, and first check that its index
-lists a 2.6.2 wheel: not every CUDA index carries every version. PyPI
-carries only one generic `paddlepaddle-gpu` build. Paddle's GPU builds
+`cu130` is the CUDA 13.0 index, the base image's CUDA. For another CUDA
+release, use that release's index, and first check that it lists a
+cp312 `linux_x86_64` wheel of the version: not every CUDA index carries
+every version. PyPI carries only one generic `paddlepaddle-gpu` build. Paddle's GPU builds
 also load cuDNN at runtime, and the llama-swap base image is not a
 `-cudnn` tag, so add cuDNN before relying on the GPU path. PaddleOCR's
 GPU wheel matrix is documented at

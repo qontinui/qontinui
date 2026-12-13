@@ -105,8 +105,9 @@ RUN ln -s /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/lib
     echo "${LLAMA_CPP_TAG} ${LLAMA_CPP_COMMIT}" > /install/llama-cpp-version
 
 # --- Stage 3: The image facade's interpreter, a uv-managed CPython 3.12 ---
-# It runs the facade, Aria-UI and vLLM venvs (/opt/venvs/{imagegen,aria-ui,vllm}, in Stage 4).
-# The base image's python3 (3.10) now serves only the PaddleOCR venv. For the facade:
+# It runs every backend venv: the facade, Aria-UI, vLLM and PaddleOCR
+# (/opt/venvs/{imagegen,aria-ui,vllm,paddleocr}, in Stage 4). The base image's python3 (3.10)
+# builds and runs none of them. For the facade:
 # Pillow 13.0.0 and filelock 4.2.1 are the first releases that fix the advisories against the newest ones 3.10 can install
 # (Pillow 12.3.0, filelock 4.1.0), and both require Python >=3.11; Pillow decodes
 # caller-supplied images (plan 2026-11-05-dependency-advisory-followups-after-the-pillow-13-
@@ -141,9 +142,9 @@ RUN set -e && \
 # The same digest-pinned CUDA 13.0 base as Stage 2 (see there for why 13.0).
 FROM nvidia/cuda:13.0.3-devel-ubuntu22.04@sha256:3869b846a8cc495ce11c172d87cfc0da8874b910d14a9810bec6b6182e9ee9f8
 
-# Python + system deps
+# System deps. No venv is built from the system python3, so it carries no pip, venv or headers.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-pip python3-dev python3-venv gcc g++ curl && \
+    python3 gcc g++ curl && \
     rm -rf /var/lib/apt/lists/*
 
 # --- AriaUI virtualenv: hash-locked, isolated, on Stage 3's CPython ---
@@ -195,32 +196,30 @@ RUN if [ "${PREFETCH_WEIGHTS}" = "1" ]; then \
 # RUN /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-7B-SFT')"
 # RUN /opt/venvs/vllm/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ByteDance-Seed/UI-TARS-1.5-7B')"
 
-# --- PaddleOCR virtualenv ---
+# --- PaddleOCR virtualenv: hash-locked, isolated, on Stage 3's CPython ---
 # Phase 4 of the UI Bridge Vision Pipeline plan: runner's OcrClient routes
 # `model: paddleocr` requests through llama-swap, and docker/paddleocr/serve.py
 # satisfies the OpenAI chat-completions contract by wrapping PaddleOCR.
-# Isolated venv because paddlepaddle pins its own numpy/protobuf. CPU-only paddlepaddle wheel — the container already has CUDA from
-# the base image, so a GPU variant is a swap to the `paddlepaddle-gpu`
-# 2.6.2.postNNN build for the host's CUDA (Paddle's own index, see
-# paddleocr/README.md) when a host needs it.
-# Pillow is capped by the interpreter, not by paddleocr (which asks only
-# >=10): this venv runs on the image's system python3 (3.10), and the
-# Pillow 13 advisory fixes need >=3.11. 12.3.0 is the newest Pillow 3.10
-# can take. The venv cannot move to a newer interpreter either, because
-# paddleocr 2.7.0.3 caps PyMuPDF <1.21, which ships no cp311+ wheels.
+# Same shape as the Aria and vLLM venvs: no system site-packages, installed with
+# --require-hashes from paddleocr/requirements-paddleocr.txt, which Trivy and the dependency
+# graph read by name (plan 2026-12-07-spaceship-llama-swap-serves-a-vllm-with-sixty-advisories,
+# Phase 5). On CPython 3.12 because Pillow 13, which fixes 12.3.0's advisories, needs >=3.11, and
+# paddleocr 2.10.0 takes no PyMuPDF (2.7.0.3 capped it below any cp311+ wheel). CPU-only
+# paddlepaddle; a GPU host swaps to `paddlepaddle-gpu` for its CUDA (paddleocr/README.md).
+# The import check at the end of the RUN fails the build on an import-time break (numpy 2, OpenCV 5
+# and Paddle 3 all moved a major) without downloading a model: only the PaddleOCR() constructor
+# does that. It also logs which of the three cv2 distributions the lock installs won.
 # PaddleOCR pulls full opencv-python, which dlopens libGL/libglib at import;
 # the CUDA base image lacks them → `ImportError: libGL.so.1` at runtime.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 libglib2.0-0 libgomp1 && \
     rm -rf /var/lib/apt/lists/*
-RUN python3 -m venv /opt/venvs/paddleocr --system-site-packages && \
-    /opt/venvs/paddleocr/bin/pip install --no-cache-dir \
-    paddlepaddle==2.6.2 \
-    paddleocr==2.7.0.3 \
-    fastapi==0.115.5 \
-    "uvicorn[standard]==0.32.1" \
-    Pillow==12.3.0 \
-    numpy==1.26.4
+COPY paddleocr/requirements-paddleocr.txt /tmp/paddleocr-requirements.txt
+RUN "/opt/python/cpython-${IMAGEGEN_PYTHON}-linux-x86_64-gnu/bin/python3" -m venv /opt/venvs/paddleocr && \
+    /opt/venvs/paddleocr/bin/pip install --no-cache-dir --require-hashes \
+        -r /tmp/paddleocr-requirements.txt && \
+    rm /tmp/paddleocr-requirements.txt && \
+    /opt/venvs/paddleocr/bin/python -c "import cv2, numpy, paddle; from paddleocr import PaddleOCR; print('cv2', cv2.__version__, cv2.__file__, 'numpy', numpy.__version__, 'paddle', paddle.__version__)"
 
 # llama-server's runtime libraries: libcudart/libcublas/libnccl (this base image),
 # libcuda.so.1 (the host driver) and libgomp.so.1 — installed explicitly here rather
