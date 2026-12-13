@@ -283,7 +283,7 @@ def test_every_vllm_entry_sends_vllm_its_served_name():
     vllm = {mid: m for mid, m in models.items() if "vllm serve" in m["cmd"]}
     assert sorted(vllm) == sorted(expected)
     for mid, entry in vllm.items():
-        args = entry["cmd"].split()
+        args = entry["cmd"].replace("--served-model-name=", "--served-model-name ").split()
         served = (
             args[args.index("--served-model-name") + 1]
             if "--served-model-name" in args
