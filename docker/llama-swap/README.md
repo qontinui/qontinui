@@ -320,7 +320,8 @@ locks").
   the 00:00-06:00 bulk window), `disabled` (503, `QONTINUI_IMAGEGEN=0`), `failed` (500,
   e.g. `weights_unverified`). `busy` and `deferred` always carry `retry_after_s` and a
   `Retry-After` header. Branch on `error.type`: llama-swap's own concurrency limit also
-  answers 429, as plain text.
+  answers 429, at v277 as JSON with `error.type` `rate_limit_error` (code
+  `concurrency_limit`), never the facade's `deferred`.
 - **Weights** are never baked in: mount the volume with
   `QONTINUI_IMAGEGEN_WEIGHTS=<absolute path>` (a stock Hugging Face hub cache under
   `hub/` plus `stamps.json`), then install and verify them with the facade's own tool,
