@@ -266,7 +266,7 @@ poetry run pytest tests/json_executor/test_json_runner.py
 
 ## Contributing
 
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+Outside pull requests are not accepted at present. Bug reports are welcome as [GitHub issues](https://github.com/qontinui/qontinui/issues); see [CONTRIBUTING.md](CONTRIBUTING.md) for how to report one and for the terms that would apply if outside contributions open.
 
 Please note that this project is released with a [Code of Conduct](CODE_OF_CONDUCT.md). By participating in this project you agree to abide by its terms.
 

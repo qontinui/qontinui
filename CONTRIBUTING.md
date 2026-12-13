@@ -26,7 +26,7 @@ Be respectful, constructive, and collaborative. We're all here to build somethin
 
 ### Reporting Bugs
 
-1. Check if the bug has already been reported in [Issues](https://github.com/yourusername/qontinui/issues)
+1. Check if the bug has already been reported in [Issues](https://github.com/qontinui/qontinui/issues)
 2. If not, create a new issue with:
    - Clear title describing the problem
    - Steps to reproduce
@@ -36,7 +36,7 @@ Be respectful, constructive, and collaborative. We're all here to build somethin
 
 ### Suggesting Features
 
-1. Check existing [Issues](https://github.com/yourusername/qontinui/issues)
+1. Check existing [Issues](https://github.com/qontinui/qontinui/issues)
 2. Create a new issue describing:
    - The problem you're trying to solve
    - Your proposed solution
@@ -191,6 +191,6 @@ Qontinui depends on:
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the MIT License.
+This project is licensed under `AGPL-3.0-or-later`, and non-trivial contributions are made under the qontinui CLA, as "License & CLA" at the top of this document sets out.
 
 Thank you for contributing! 🎉
