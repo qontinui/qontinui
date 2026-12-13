@@ -357,11 +357,11 @@ locks").
   their transformer between host and card on every job. `facade.yaml` `load_estimate`
   turns the manifest's bytes into disk-load times, and `busy`'s `Retry-After` and
   `/qontinui/status` (`expected_end_in_s`) include them (the host<->card moves are not
-  estimated). At llama-swap v277 (measured 2026-12-13, `validation/measure_routing.py`)
-  two requests that arrive while the facade is cold both wait for its start inside
-  llama-swap and then both reach the facade, whose admission answers the second (it waits as
-  the one interactive request, or gets a typed `busy`). v217 instead held the second inside
-  llama-swap until the first request ENDED. Size client timeouts for loads + cap, twice over for a
+  estimated). At llama-swap v277, two concurrent requests to a cold entry both
+  reached the upstream at once (measured 2026-12-13 against stubs,
+  `validation/measure_routing.py`); v217 forwarded the second only after the first ENDED. So
+  at v277 a second image request during a cold start reaches the facade, and its admission
+  decides it (one interactive request waits, the rest get a typed `busy`). Size client timeouts for loads + cap, twice over for a
   request that may queue behind a cold one.
 - **Qwen needs host memory:** Qwen-Image's 15.4 GiB text encoder and 19.0 GiB FP8
   transformer cannot share the 32 GB card (34.7 GiB of weights), so they take turns on it

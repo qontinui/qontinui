@@ -117,6 +117,7 @@ def test_stub_upstream_echoes_a_json_generation_in_field_order(stub: tuple[str, 
         "model": "stub-x",
         "fields": ["size", "model", "prompt"],
         "files": [],
+        "pad": "",
     }
 
 
@@ -126,6 +127,15 @@ def test_stub_upstream_reports_health_progress_then_ready() -> None:
     try:
         status, _, raw = _call(addr, "GET", "/health")
         assert status == 503 and 0 <= json.loads(raw)["progress"] < 1
+        # Every other route refuses while loading, so a proxy that does not wait is caught.
+        status, _, raw = _call(
+            addr,
+            "POST",
+            "/v1/images/generations",
+            b'{"model": "stub-d"}',
+            {"Content-Type": "application/json"},
+        )
+        assert status == 503 and json.loads(raw)["error"] == "loading"
         time.sleep(1.1)
         status, _, raw = _call(addr, "GET", "/health")
         assert status == 200 and json.loads(raw)["name"] == "stub-d"
@@ -136,7 +146,7 @@ def test_stub_upstream_reports_health_progress_then_ready() -> None:
 def test_stub_upstream_hold_sse_and_echo(stub: tuple[str, int]) -> None:
     started = time.monotonic()
     status, _, raw = _call(stub, "GET", "/hold?secs=0.3")
-    assert status == 200 and time.monotonic() - started >= 0.3
+    assert status == 200 and time.monotonic() - started >= 0.25  # Windows clock ticks ~16 ms
     assert len(json.loads(raw)["pad"]) == STUB.HOLD_PAD_BYTES == MEASURE.HOLD_PAD_BYTES
 
     status, headers, raw = _call(stub, "GET", "/sse?secs=2")
@@ -157,11 +167,28 @@ def test_stub_upstream_hold_sse_and_echo(stub: tuple[str, int]) -> None:
     }
 
 
-def test_stub_upstream_needs_no_python_newer_than_310() -> None:
-    """It runs under the llama-swap image's system python3, which is 3.10."""
+def test_stub_upstream_reads_a_chunked_request_body(stub: tuple[str, int]) -> None:
+    conn = http.client.HTTPConnection(*stub, timeout=30)
+    try:
+        conn.request(
+            "POST",
+            "/echo/c",
+            body=iter([b"chunk-one/", b"chunk-two"]),
+            headers={"Transfer-Encoding": "chunked"},
+            encode_chunked=True,
+        )
+        echo = json.loads(conn.getresponse().read())
+    finally:
+        conn.close()
+    assert echo["body_sha256"] == hashlib.sha256(b"chunk-one/chunk-two").hexdigest()
+
+
+def test_stub_upstream_parses_as_python_310_and_imports_only_the_stdlib() -> None:
+    """It runs under the llama-swap image's system python3, which is 3.10. This checks the
+    grammar and the import list only; the scratch measurement runs it under the real 3.10."""
     source = (VALIDATION / "stub_upstream.py").read_text(encoding="utf-8")
     ast.parse(source, "stub_upstream.py", feature_version=(3, 10))
-    imports = set(re.findall(r"^(?:from|import) (\w+)", source, re.MULTILINE))
+    imports = set(re.findall(r"^\s*(?:from|import) (\w+)", source, re.MULTILINE))
     assert imports <= {
         "__future__",
         "argparse",
@@ -201,17 +228,32 @@ def test_routing_scratch_config_runs_every_stub_with_the_checked_shapes() -> Non
 class _Gateway:
     """A llama-swap stand-in: routes by `model` (or /upstream/<model>/) to in-process stubs.
 
-    `waits_for_in_flight=True` serialises every proxied request behind one lock, so a swap
-    waits for an in-flight request, as R-swap requires; False forwards concurrently, so a
-    second model's request overtakes the held one, as a swap that does not wait would let it.
+    Modes, each the behaviour one gated check must tell apart:
+      wait      serialises every proxied request behind one lock, so a swap waits for an
+                in-flight request (R-swap PASS)
+      overtake  forwards concurrently, so a second model's request finishes first
+      kill      a request for another model aborts the in-flight one, as /unload does
+      misroute  sends every request to stub-a whatever its model (R-route FAIL)
+    `waits_for_health=False` forwards before the upstream's /health says ready.
     """
 
-    def __init__(self, waits_for_in_flight: bool, metadata: dict[str, Any] | None) -> None:
+    def __init__(
+        self,
+        mode: str,
+        metadata: dict[str, Any] | None,
+        waits_for_health: bool,
+        health_progress_secs: float,
+    ) -> None:
         self.stubs = {
-            name: STUB.build_server("127.0.0.1", 0, name) for name in ("stub-a", "stub-b")
+            "stub-a": STUB.build_server("127.0.0.1", 0, "stub-a"),
+            "stub-b": STUB.build_server("127.0.0.1", 0, "stub-b"),
+            "stub-d": STUB.build_server("127.0.0.1", 0, "stub-d", health_progress_secs),
         }
         self.ports = {name: _serve(server)[1] for name, server in self.stubs.items()}
-        self.lock = threading.Lock() if waits_for_in_flight else None
+        self.lock = threading.Lock() if mode == "wait" else None
+        self.active: dict[http.client.HTTPConnection, str] = {}
+        self.killed: set[http.client.HTTPConnection] = set()
+        self.active_lock = threading.Lock()
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -260,28 +302,57 @@ class _Gateway:
                 )
 
             def _forward(self, model: str, method: str, path: str, body: bytes, ctype: str) -> None:
+                if mode == "misroute":
+                    model = "stub-a"
                 if gateway.lock:
                     with gateway.lock:
                         # A margin, so the request that waited cannot overtake the one that
                         # held the lock on the way back to the client.
-                        time.sleep(0.05)
+                        time.sleep(0.2)
                         self._relay(model, method, path, body, ctype)
                         self.connection.shutdown(socket.SHUT_WR)
                 else:
                     self._relay(model, method, path, body, ctype)
 
+            def _wait_healthy(self, model: str) -> None:
+                if not waits_for_health:
+                    return
+                while _call(("127.0.0.1", gateway.ports[model]), "GET", "/health")[0] != 200:
+                    time.sleep(0.1)
+
             def _relay(self, model: str, method: str, path: str, body: bytes, ctype: str) -> None:
+                if mode == "kill":
+                    with gateway.active_lock:
+                        for other, other_model in list(gateway.active.items()):
+                            if other_model != model:
+                                # The flag ends a relay between chunks; the shutdown ends one
+                                # still waiting for its first byte.
+                                gateway.killed.add(other)
+                                if other.sock is not None:
+                                    other.sock.shutdown(socket.SHUT_RDWR)
+                self._wait_healthy(model)
                 conn = http.client.HTTPConnection("127.0.0.1", gateway.ports[model], timeout=120)
-                conn.request(method, path, body=body or None, headers={"Content-Type": ctype})
-                resp = conn.getresponse()
-                self.send_response(resp.status)
-                self.send_header("Content-Type", resp.getheader("Content-Type", ""))
-                self.end_headers()
-                while chunk := resp.read1(65536):
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
-                conn.close()
-                self.close_connection = True
+                with gateway.active_lock:
+                    gateway.active[conn] = model
+                headers_sent = False
+                try:
+                    conn.request(method, path, body=body or None, headers={"Content-Type": ctype})
+                    resp = conn.getresponse()
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", resp.getheader("Content-Type", ""))
+                    self.end_headers()
+                    headers_sent = True
+                    while (chunk := resp.read1(65536)) and conn not in gateway.killed:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except (OSError, http.client.HTTPException):
+                    if not headers_sent:
+                        self._send(502, "text/plain", b"upstream killed")
+                finally:
+                    with gateway.active_lock:
+                        gateway.active.pop(conn, None)
+                    conn.close()
+                    self.close_connection = True
 
             def _send(self, status: int, ctype: str, data: bytes) -> None:
                 self.send_response(status)
@@ -305,16 +376,23 @@ def fast_swap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(MEASURE, "HOLD_SECS", 2)
     monkeypatch.setattr(MEASURE, "SSE_SECS", 2)
     monkeypatch.setattr(MEASURE, "SWAP_AT_SECS", 0.5)
+    monkeypatch.setattr(MEASURE, "HEALTH_PROGRESS_SECS", 2)
 
 
 @pytest.fixture
 def gateway_factory() -> Iterator[Any]:
     made: list[_Gateway] = []
 
-    def make(waits_for_in_flight: bool = True, metadata: dict[str, Any] | None = None) -> _Gateway:
+    def make(
+        mode: str = "wait",
+        metadata: dict[str, Any] | None = None,
+        waits_for_health: bool = True,
+    ) -> _Gateway:
         gw = _Gateway(
-            waits_for_in_flight,
+            mode,
             metadata if metadata is not None else {"qontinui_capability": MEASURE.CAPABILITY},
+            waits_for_health,
+            float(MEASURE.HEALTH_PROGRESS_SECS),
         )
         made.append(gw)
         return gw
@@ -336,6 +414,12 @@ def test_route_passthrough_and_metadata_pass_through_a_routing_gateway(
     assert MEASURE.check_metadata(client).result == "PASS"
 
 
+def test_route_fails_when_the_gateway_ignores_the_model(gateway_factory: Any) -> None:
+    client = MEASURE.Client(gateway_factory(mode="misroute").base_url)
+    route, _ = MEASURE.check_route(client)
+    assert route.result == "FAIL" and route.detail["edit_echo"]["name"] == "stub-a"
+
+
 def test_metadata_fails_when_the_capability_is_not_served(gateway_factory: Any) -> None:
     client = MEASURE.Client(gateway_factory(metadata={}).base_url)
     check = MEASURE.check_metadata(client)
@@ -344,21 +428,128 @@ def test_metadata_fails_when_the_capability_is_not_served(gateway_factory: Any) 
 
 @pytest.mark.usefixtures("fast_swap")
 def test_r_swap_passes_when_the_swap_waits_for_the_in_flight_request(gateway_factory: Any) -> None:
-    client = MEASURE.Client(gateway_factory(waits_for_in_flight=True).base_url)
+    client = MEASURE.Client(gateway_factory(mode="wait").base_url)
     hold = MEASURE.check_swap_hold(client, "none")
+    held_on_generations = MEASURE.check_swap_hold(client, "none", route="generations")
     sse = MEASURE.check_swap_sse(client, "none")
     assert hold.result == "PASS", hold.detail
+    assert held_on_generations.result == "PASS", held_on_generations.detail
+    assert held_on_generations.name == "R-swap-hold-generations"
     assert sse.result == "PASS", sse.detail
     assert sse.detail["a"]["events_received"] == 3
 
 
 @pytest.mark.usefixtures("fast_swap")
 def test_r_swap_fails_when_the_swap_does_not_wait(gateway_factory: Any) -> None:
-    client = MEASURE.Client(gateway_factory(waits_for_in_flight=False).base_url)
+    client = MEASURE.Client(gateway_factory(mode="overtake").base_url)
     hold = MEASURE.check_swap_hold(client, "none")
     sse = MEASURE.check_swap_sse(client, "none")
     assert hold.result == "FAIL" and hold.detail["b_finished_after_a"] is False
     assert sse.result == "FAIL" and sse.detail["b_finished_after_a"] is False
+
+
+@pytest.mark.usefixtures("fast_swap")
+def test_r_swap_fails_when_the_swap_kills_the_in_flight_request(gateway_factory: Any) -> None:
+    client = MEASURE.Client(gateway_factory(mode="kill").base_url)
+    hold = MEASURE.check_swap_hold(client, "none")
+    held_on_generations = MEASURE.check_swap_hold(client, "none", route="generations")
+    sse = MEASURE.check_swap_sse(client, "none")
+    assert hold.result == "FAIL" and hold.detail["a"]["complete_body"] is False
+    assert held_on_generations.result == "FAIL"
+    assert held_on_generations.detail["a"]["complete_body"] is False
+    assert sse.result == "FAIL" and sse.detail["a"]["every_event"] is False
+
+
+@pytest.mark.usefixtures("fast_swap")
+def test_health_progress_passes_only_when_the_gateway_waits_for_health(
+    gateway_factory: Any,
+) -> None:
+    waits = MEASURE.check_health_progress(MEASURE.Client(gateway_factory().base_url))
+    assert waits.result == "PASS", waits.detail
+    rushes = MEASURE.check_health_progress(
+        MEASURE.Client(gateway_factory(waits_for_health=False).base_url)
+    )
+    assert rushes.result == "FAIL"
+    assert rushes.detail["first_request"]["status"] == 503
+
+
+def test_a_crashing_check_is_a_recorded_fail_and_the_report_is_written(
+    gateway_factory: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(client: Any) -> Any:
+        raise KeyError("name")
+
+    monkeypatch.setattr(MEASURE, "check_passthrough", boom)
+    monkeypatch.setattr(
+        MEASURE, "check_swap_hold", lambda *a, **k: MEASURE.Check("R-swap-hold", True, "PASS")
+    )
+    monkeypatch.setattr(
+        MEASURE, "check_swap_sse", lambda *a, **k: MEASURE.Check("R-swap-sse", True, "PASS")
+    )
+    monkeypatch.setattr(
+        MEASURE, "check_health_progress", lambda c: MEASURE.Check("health-progress", True, "PASS")
+    )
+    monkeypatch.setattr(
+        MEASURE, "record_concurrency_limit", lambda c: MEASURE.Check("c", False, "RECORDED")
+    )
+    monkeypatch.setattr(
+        MEASURE, "record_cold_concurrency", lambda c: MEASURE.Check("d", False, "RECORDED")
+    )
+    out = tmp_path / "report.json"
+    code = MEASURE.main(["--base-url", gateway_factory().base_url, "--out", str(out)])
+    report = json.loads(out.read_text(encoding="utf-8"))
+    crashed = next(c for c in report["checks"] if c["name"] == "passthrough")
+    assert code == 1 and report["verdict"] == "FAIL"
+    assert crashed["result"] == "FAIL" and "KeyError" in crashed["detail"]["exception"]
+
+
+@pytest.mark.parametrize(("swap_result", "exit_code"), [("FAIL", 0), ("PASS", 1)])
+def test_a_control_run_succeeds_only_when_it_broke_r_swap(
+    gateway_factory: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    swap_result: str,
+    exit_code: int,
+) -> None:
+    for name in ("check_route",):
+        monkeypatch.setattr(
+            MEASURE,
+            name,
+            lambda c: (
+                MEASURE.Check("R-route", True, "PASS"),
+                MEASURE.Check("s", False, "RECORDED"),
+            ),
+        )
+    monkeypatch.setattr(
+        MEASURE, "check_passthrough", lambda c: MEASURE.Check("passthrough", True, "PASS")
+    )
+    monkeypatch.setattr(
+        MEASURE, "check_metadata", lambda c: MEASURE.Check("metadata", True, "PASS")
+    )
+    monkeypatch.setattr(
+        MEASURE,
+        "check_swap_hold",
+        lambda c, ctl, route="upstream": MEASURE.Check("R-swap-hold", True, swap_result),
+    )
+    monkeypatch.setattr(
+        MEASURE, "check_swap_sse", lambda c, ctl: MEASURE.Check("R-swap-sse", True, swap_result)
+    )
+    monkeypatch.setattr(
+        MEASURE, "check_health_progress", lambda c: MEASURE.Check("health-progress", True, "PASS")
+    )
+    monkeypatch.setattr(
+        MEASURE, "record_concurrency_limit", lambda c: MEASURE.Check("c", False, "RECORDED")
+    )
+    monkeypatch.setattr(
+        MEASURE, "record_cold_concurrency", lambda c: MEASURE.Check("d", False, "RECORDED")
+    )
+    out = tmp_path / "report.json"
+    code = MEASURE.main(
+        ["--base-url", gateway_factory().base_url, "--out", str(out), "--control", "unload"]
+    )
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert code == exit_code
+    assert report["control_effective"] is (swap_result == "FAIL")
 
 
 def test_config_parse_follows_the_repository_config_not_a_literal(
@@ -368,12 +559,15 @@ def test_config_parse_follows_the_repository_config_not_a_literal(
     assert ids and "qontinui-imagegen" in ids
     config = tmp_path / "config.yaml"
     config.write_text(
-        "models:\n  stub-a: {cmd: x}\n  stub-b: {cmd: x}\n  hidden: {cmd: x, unlisted: true}\n",
+        "models:\n  stub-a: {cmd: x}\n  stub-b: {cmd: x}\n  stub-d: {cmd: x}\n"
+        "  hidden: {cmd: x, unlisted: true}\n",
         encoding="utf-8",
     )
     client = MEASURE.Client(gateway_factory().base_url)
     assert MEASURE.check_config_parse(client, config).result == "PASS"
-    config.write_text("models:\n  stub-a: {cmd: x}\n  stub-z: {cmd: x}\n", encoding="utf-8")
+    config.write_text(
+        "models:\n  stub-a: {cmd: x}\n  stub-d: {cmd: x}\n  stub-z: {cmd: x}\n", encoding="utf-8"
+    )
     check = MEASURE.check_config_parse(client, config)
     assert check.result == "FAIL"
     assert check.detail["missing"] == ["stub-z"] and check.detail["unexpected"] == ["stub-b"]
