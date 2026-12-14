@@ -49,7 +49,6 @@
 #      c. "Install Playwright browsers" is `poetry run playwright install
 #         --with-deps chromium`; `--with-deps` shells out to the distro package
 #         manager under sudo, so it inherits blocker (a).
-#    "Upload coverage to Codecov" is additionally a marketplace Action.
 #    docker/imagegen/tests are no longer part of this job: they moved to ci.yml's own
 #    `imagegen` job (their own project, docker/imagegen/pyproject.toml), which IS
 #    mirrored below by the `imagegen-install` and `imagegen-tests` steps.

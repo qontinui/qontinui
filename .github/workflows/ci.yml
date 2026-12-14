@@ -232,14 +232,6 @@ jobs:
           # keyboard_operations → from pynput import keyboard).
           xvfb-run -a poetry run pytest --cov=src/qontinui --cov-report=xml --cov-report=term
 
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v4
-        with:
-          file: ./coverage.xml
-          flags: unittests
-          name: codecov-umbrella
-          fail_ci_if_error: false
-
   imagegen:
     # The image provider (docker/imagegen): its licence manifest and recipe tests (plan
     # 2026-10-13-image-generation-and-visual-judgment, Phase 2) and the image facade's tests
