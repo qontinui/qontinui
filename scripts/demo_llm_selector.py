@@ -254,7 +254,7 @@ async def main():
     )
     parser.add_argument(
         "--provider",
-        choices=["anthropic", "openai", "litellm"],
+        choices=["anthropic", "openai"],
         help="LLM provider to use",
     )
     parser.add_argument(

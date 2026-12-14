@@ -9,7 +9,6 @@ Supported Providers
 -------------------
 - **AnthropicClient**: Claude models (claude-3-5-sonnet, claude-3-opus, etc.)
 - **OpenAIClient**: GPT models (gpt-4o, gpt-4-turbo, etc.)
-- **LiteLLMClient**: 100+ providers via LiteLLM (Ollama, Cohere, etc.)
 - **MockLLMClient**: Testing client with predefined responses
 
 Factory Function
@@ -18,7 +17,6 @@ Use `create_llm_client()` to create clients without knowing the specific class::
 
     client = create_llm_client("anthropic")  # Uses ANTHROPIC_API_KEY
     client = create_llm_client("openai", model="gpt-4-turbo")
-    client = create_llm_client("litellm", model="ollama/llama3.2")
 
 Usage Examples
 --------------
@@ -385,95 +383,6 @@ class OpenAIClient(BaseLLMClient):
             raise
 
 
-class LiteLLMClient(BaseLLMClient):
-    """
-    LLM client using LiteLLM for provider-agnostic access.
-
-    Supports 100+ LLM providers through a unified interface including
-    OpenAI, Anthropic, Cohere, Ollama, and many more.
-
-    Requires the `litellm` package::
-
-        pip install litellm
-
-    Example
-    -------
-    ::
-
-        # OpenAI models
-        client = LiteLLMClient(model="gpt-4o")
-
-        # Anthropic models
-        client = LiteLLMClient(model="claude-3-5-sonnet-20241022")
-
-        # Local Ollama models
-        client = LiteLLMClient(model="ollama/llama3.2")
-
-        # Cohere models
-        client = LiteLLMClient(model="cohere/command-r-plus")
-
-        # Usage
-        response = await client.complete("Hello!")
-
-    Notes
-    -----
-    API keys are automatically read from environment variables based on
-    the model provider (OPENAI_API_KEY, ANTHROPIC_API_KEY, etc.).
-    """
-
-    def __init__(
-        self,
-        model: str = "gpt-4o",
-        api_key: str | None = None,
-        config: LLMConfig | None = None,
-    ):
-        """
-        Initialize the LiteLLM client.
-
-        Args:
-            model: Model identifier (e.g., "gpt-4o", "claude-3-5-sonnet-20241022")
-            api_key: API key (optional, uses env vars by default)
-            config: Optional LLMConfig for advanced settings.
-        """
-        self.api_key = api_key
-
-        if config:
-            super().__init__(config)
-        else:
-            super().__init__(LLMConfig(model=model))
-
-    def _default_config(self) -> LLMConfig:
-        return LLMConfig(model="gpt-4o")
-
-    async def complete(self, prompt: str) -> str:
-        """Complete a prompt using LiteLLM."""
-        try:
-            import litellm
-        except ImportError as e:
-            raise ImportError(
-                "litellm package not installed. Install with: pip install litellm"
-            ) from e
-
-        try:
-            response = await litellm.acompletion(
-                model=self.config.model,
-                max_tokens=self.config.max_tokens,
-                temperature=self.config.temperature,
-                messages=[{"role": "user", "content": prompt}],
-                api_key=self.api_key,
-                **self.config.extra_params,
-            )
-
-            # Extract text from response
-            if response.choices and len(response.choices) > 0:
-                return response.choices[0].message.content or ""
-            return ""
-
-        except Exception as e:
-            logger.error(f"LiteLLM API error: {e}")
-            raise
-
-
 class MockLLMClient(BaseLLMClient):
     """
     Mock LLM client for testing.
@@ -552,12 +461,11 @@ def create_llm_client(
     Parameters
     ----------
     provider : str
-        Provider name: "anthropic", "openai", "litellm", or "mock".
+        Provider name: "anthropic", "openai", or "mock".
     model : str, optional
         Model name. Uses provider default if not specified:
         - anthropic: claude-3-5-sonnet-20241022
         - openai: gpt-4o
-        - litellm: gpt-4o
     api_key : str, optional
         API key. Uses environment variable if not specified.
     **kwargs
@@ -583,9 +491,6 @@ def create_llm_client(
         # OpenAI with specific model
         client = create_llm_client("openai", model="gpt-4-turbo")
 
-        # Local LLM via LiteLLM
-        client = create_llm_client("litellm", model="ollama/llama3.2")
-
         # Mock for testing
         client = create_llm_client("mock", responses={"test": "response"})
     """
@@ -597,11 +502,7 @@ def create_llm_client(
         )
     elif provider == "openai":
         return OpenAIClient(api_key=api_key, model=model or "gpt-4o", **kwargs)
-    elif provider == "litellm":
-        return LiteLLMClient(model=model or "gpt-4o", api_key=api_key, **kwargs)
     elif provider == "mock":
         return MockLLMClient(**kwargs)
     else:
-        raise ValueError(
-            f"Unknown provider: {provider}. Supported: anthropic, openai, litellm, mock"
-        )
+        raise ValueError(f"Unknown provider: {provider}. Supported: anthropic, openai, mock")

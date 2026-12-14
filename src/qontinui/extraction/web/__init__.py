@@ -27,7 +27,7 @@ The module is organized into several capability layers:
 **AI-Powered Selection**
     - `NaturalLanguageSelector`: Find elements by description
     - `SelectorHealer`: Auto-repair broken selectors
-    - `llm_clients`: Anthropic, OpenAI, LiteLLM adapters
+    - `llm_clients`: Anthropic, OpenAI adapters
 
 **Multimodal Context**
     - `HybridExtractor`: Combined DOM + screenshot context
@@ -90,7 +90,7 @@ Module Index
 - `interactive_element_extractor`: Core DOM extraction
 - `frame_manager`: Multi-frame support
 - `accessibility_extractor`: A11y tree extraction
-- `llm_clients`: LLM adapters (Anthropic, OpenAI, LiteLLM)
+- `llm_clients`: LLM adapters (Anthropic, OpenAI)
 - `natural_language_selector`: AI element selection
 - `selector_healer`: Automatic selector repair
 - `hybrid_extractor`: Multimodal context
@@ -354,10 +354,6 @@ def __getattr__(name: str):
         from qontinui.extraction.web.llm_clients import OpenAIClient
 
         return OpenAIClient
-    if name == "LiteLLMClient":
-        from qontinui.extraction.web.llm_clients import LiteLLMClient
-
-        return LiteLLMClient
     if name == "MockLLMClient":
         from qontinui.extraction.web.llm_clients import MockLLMClient
 
@@ -506,7 +502,6 @@ __all__ = [
     # LLM clients - for natural language selection (lazy import)
     "AnthropicClient",
     "OpenAIClient",
-    "LiteLLMClient",
     "MockLLMClient",
     "create_llm_client",
     "LLMConfig",

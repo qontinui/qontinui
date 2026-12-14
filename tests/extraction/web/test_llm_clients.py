@@ -126,6 +126,14 @@ class TestCreateLLMClient:
         with pytest.raises(ValueError, match="Unknown provider"):
             create_llm_client("unknown_provider")
 
+    def test_litellm_provider_is_refused(self) -> None:
+        """The LiteLLM adapter was removed, so "litellm" is an unknown provider."""
+        with pytest.raises(ValueError, match="Unknown provider: litellm") as excinfo:
+            create_llm_client("litellm")
+
+        supported = str(excinfo.value).split("Supported:", 1)[1]
+        assert "litellm" not in supported
+
     def test_anthropic_without_key(self) -> None:
         """Test that Anthropic client requires API key."""
         # This should raise an error if ANTHROPIC_API_KEY is not set
@@ -146,6 +154,19 @@ class TestCreateLLMClient:
         assert isinstance(client1, MockLLMClient)
         assert isinstance(client2, MockLLMClient)
         assert isinstance(client3, MockLLMClient)
+
+
+class TestNoLiteLLMAdapter:
+    """The unpinned LiteLLM adapter is gone from the module and the package."""
+
+    def test_no_litellm_adapter(self) -> None:
+        """Neither llm_clients nor the package exports a LiteLLMClient."""
+        import qontinui.extraction.web as web
+        from qontinui.extraction.web import llm_clients
+
+        assert not hasattr(llm_clients, "LiteLLMClient")
+        assert "LiteLLMClient" not in web.__all__
+        assert not hasattr(web, "LiteLLMClient")
 
 
 class TestBaseLLMClient:

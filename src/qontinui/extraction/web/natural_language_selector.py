@@ -72,7 +72,7 @@ Using FallbackSelector directly::
 
 See Also
 --------
-- llm_clients: LLM client adapters (Anthropic, OpenAI, LiteLLM)
+- llm_clients: LLM client adapters (Anthropic, OpenAI)
 - selector_healer: Automatic selector repair
 - llm_formatter: Format elements for LLM consumption
 """
