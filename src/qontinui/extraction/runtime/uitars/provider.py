@@ -162,8 +162,14 @@ class UITARSProviderBase(ABC):
                 )
             else:
                 width, height = image_size
-                action.x = int(float(bare.group(1)) * width / _BARE_CLICK_SCALE)
-                action.y = int(float(bare.group(2)) * height / _BARE_CLICK_SCALE)
+                try:
+                    x = int(float(bare.group(1)) * width / _BARE_CLICK_SCALE)
+                    y = int(float(bare.group(2)) * height / _BARE_CLICK_SCALE)
+                except OverflowError:
+                    # A number too large for a float is no coordinate.
+                    pass
+                else:
+                    action.x, action.y = x, y
 
         return thought, action
 

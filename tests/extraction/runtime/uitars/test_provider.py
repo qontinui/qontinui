@@ -659,6 +659,7 @@ class TestValidateEntriesMirrorsParseOutput:
         "(810,936) (1,1)",
         "(-5,7)",
         "(1.5,2.5)",
+        "(" + "9" * 400 + ",1)",
         "click at (810,936)",
         "no coordinate here",
         "",

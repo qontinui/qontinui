@@ -800,10 +800,14 @@ def _click_xy(answer: str, kind: dict[str, Any]) -> tuple[float, float] | None:
     if bare is None or scale is None:
         return None
     width, height = kind["image_size"]
-    return (
-        float(int(float(bare.group(1)) * width / scale)),
-        float(int(float(bare.group(2)) * height / scale)),
-    )
+    try:
+        return (
+            float(int(float(bare.group(1)) * width / scale)),
+            float(int(float(bare.group(2)) * height / scale)),
+        )
+    except OverflowError:
+        # A number too large for a float is no coordinate, as parse_output reads it.
+        return None
 
 
 def _in_box(box: list[int], x: float, y: float) -> bool:
