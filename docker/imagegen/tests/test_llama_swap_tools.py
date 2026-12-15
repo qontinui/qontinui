@@ -1479,10 +1479,11 @@ def test_f5_smoke_exits_3_when_the_runner_would_have_no_caption(
         ('```\n{"description": "d", "structured": {}}\n```', "d", "envelope"),
         ('{"description": "d", "structured": {}}```', "d", "envelope"),
         ("```\nhello\n```", "```\nhello\n```", "prose"),
-        # serde_json refuses what Python accepts: an overflowing number, nesting past 128.
+        # serde_json refuses what Python accepts: an overflowing number, nesting of 128 or more.
         ("1e400", "1e400", "prose"),
-        ("[" * 129 + "]" * 129, "[" * 129 + "]" * 129, "prose"),
-        ("[" * 128 + "]" * 128, "", "prose"),
+        ("1" + "0" * 400, "1" + "0" * 400, "prose"),
+        ("[" * 128 + "]" * 128, "[" * 128 + "]" * 128, "prose"),
+        ("[" * 127 + "]" * 127, "", "prose"),
         # Rust's trim keeps U+001C (not White_Space), so the runner has a caption.
         ("\x1c", "\x1c", "prose"),
     ],

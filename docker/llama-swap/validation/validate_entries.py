@@ -832,8 +832,9 @@ _RUST_WHITESPACE = (
     "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
     "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 )
-# serde_json's default recursion limit: a deeper document is an error, so not JSON to the runner.
-_SERDE_MAX_DEPTH = 128
+# serde_json's default recursion limit counts down from 128 and errors on reaching 0, so 127 levels
+# parse and 128 do not (measured on serde_json 1.0.157, the runner's pin).
+_SERDE_MAX_DEPTH = 127
 
 
 def _trim(text: str) -> str:
@@ -866,6 +867,12 @@ def _finite_float(text: str) -> float:
     return value
 
 
+def _finite_int(text: str) -> int:
+    # serde_json refuses an integer literal too large for f64 as well (NumberOutOfRange).
+    _finite_float(text)
+    return int(text)
+
+
 def _depth(value: Any) -> int:
     """Nesting depth of arrays and objects, iteratively (a deep document must not recurse here)."""
     deepest, stack = 0, [(value, 1)]
@@ -886,7 +893,12 @@ _NOT_JSON = object()
 def _strict_json(text: str) -> Any:
     """json.loads where serde_json would also succeed, else _NOT_JSON."""
     try:
-        value = json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
+        value = json.loads(
+            text,
+            parse_constant=_refuse_constant,
+            parse_float=_finite_float,
+            parse_int=_finite_int,
+        )
     except (ValueError, RecursionError):
         return _NOT_JSON
     return _NOT_JSON if _depth(value) > _SERDE_MAX_DEPTH else value

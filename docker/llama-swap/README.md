@@ -551,8 +551,9 @@ For `describe_runner` alone, smoke's contract is the runner's, not `run`'s: a re
 exactly when qontinui-runner's `classify_vlm_reply` (`src-tauri/src/mcp/ui_bridge/vision_ai.rs`)
 would produce a non-empty caption. A complete envelope answers on its `description`; a reply that
 is not JSON to serde (including an envelope `max_tokens` cut short, which is how both
-`qontinui-grounding-v1` and `-v5` answered at 1024 tokens in the 2026-12-15 A/B; the v1 reply is
-the test fixture `describe_truncated_grounding_v1.txt`) answers on its raw text; a bare JSON string on its text; an object with a
+`qontinui-grounding-v1` and `-v5` answered at 1024 tokens in the 2026-12-15 A/B, `ab-final-p9.json`:
+both replies are cut inside `structured`, v5's in a repetition loop; the v1 reply is the test
+fixture `describe_truncated_grounding_v1.txt`) answers on its raw text; a bare JSON string on its text; an object with a
 string `description` on that string, else on the raw text; and JSON `null`, a boolean, a number or
 an array, or anything empty after trimming, does not answer. Each line prints the arm that accepted
 the reply, `answered=envelope` (an object offering a twin: a string `description` and a non-null
