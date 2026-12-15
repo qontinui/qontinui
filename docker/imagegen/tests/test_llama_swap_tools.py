@@ -4240,6 +4240,14 @@ def test_p2_bare_uitars_reply_maps_to_pixels_inside_just_once() -> None:
     assert VALIDATE._hit(kind, kind["cases"]["just_once"]["box"], "(810,936)")
 
 
+def test_p2_overflowing_bare_reply_is_no_coordinate_not_a_crash() -> None:
+    kind = PROBES["kinds"]["ground_click_uitars"]
+    huge = "(" + "9" * 400 + ",1)"
+    assert VALIDATE._click_xy(huge, kind) is None
+    old = _record("(810,936)", "just_once")
+    assert VALIDATE.judge_case(kind, old, _record(huge, "just_once")) == "FAIL"
+
+
 def test_p2_malformed_uitars_15_replies_are_no_baseline() -> None:
     kind = PROBES["kinds"]["ground_click_uitars"]
     for answer in ("Action: click(x1, 976)", "Action: click(x='2064,1337)"):
