@@ -550,11 +550,13 @@ entry has no probe, and 5 when `/running` cannot be read or a probe gets no HTTP
 For `describe_runner` alone, smoke's contract is the runner's, not `run`'s: a reply is answered
 exactly when qontinui-runner's `classify_vlm_reply` (`src-tauri/src/mcp/ui_bridge/vision_ai.rs`)
 would produce a non-empty caption. A complete envelope answers on its `description`; a reply that
-is not JSON (including an envelope `max_tokens` cut short, which is how the grounding fine-tunes
-answer at 1024 tokens) answers on its raw text; a bare JSON string on its text; an object with a
+is not JSON to serde (including an envelope `max_tokens` cut short, which is how both
+`qontinui-grounding-v1` and `-v5` answered at 1024 tokens in the 2026-12-15 A/B; the v1 reply is
+the test fixture `describe_truncated_grounding_v1.txt`) answers on its raw text; a bare JSON string on its text; an object with a
 string `description` on that string, else on the raw text; and JSON `null`, a boolean, a number or
 an array, or anything empty after trimming, does not answer. Each line prints the arm that accepted
-the reply, `answered=envelope` or `answered=prose` (`answered=contract` for every other kind, which
+the reply, `answered=envelope` (an object offering a twin: a string `description` and a non-null
+`structured`, which smoke does not re-check against the runner's strict schema) or `answered=prose` (`answered=contract` for every other kind, which
 keeps `run`'s contract, and `answered=no` for a reply that did not answer), so a model that falls
 from the envelope to prose stays visible. `run` and `compare` still require the strict envelope for
 `describe_runner`: prose on both sides is UNTESTED there, never PASS.

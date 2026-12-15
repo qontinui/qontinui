@@ -41,6 +41,7 @@ import base64
 import hashlib
 import http.client
 import json
+import math
 import re
 import sys
 import time
@@ -826,16 +827,30 @@ def _judge_wsm(old: dict[str, Any], new: dict[str, Any]) -> str:
     return "PASS" if old_status == new_status else "DIFF"
 
 
+# Rust's str::trim strips Unicode White_Space only; Python's str.strip also strips U+001C-U+001F.
+_RUST_WHITESPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+# serde_json's default recursion limit: a deeper document is an error, so not JSON to the runner.
+_SERDE_MAX_DEPTH = 128
+
+
+def _trim(text: str) -> str:
+    """Rust's str::trim."""
+    return text.strip(_RUST_WHITESPACE)
+
+
 def _strip_fence(text: str) -> str:
     """The runner's strip_fence (vision_ai.rs): trim, drop one leading ```json or ```, one trailing ```."""
-    body = text.strip()
+    body = _trim(text)
     if body.startswith("```json"):
         body = body[len("```json") :]
     elif body.startswith("```"):
         body = body[len("```") :]
     if body.endswith("```"):
         body = body[: -len("```")]
-    return body.strip()
+    return _trim(body)
 
 
 def _refuse_constant(name: str) -> Any:
@@ -843,14 +858,38 @@ def _refuse_constant(name: str) -> Any:
     raise ValueError(f"not JSON: {name}")
 
 
+def _finite_float(text: str) -> float:
+    # serde_json refuses a number that overflows to infinity (NumberOutOfRange).
+    value = float(text)
+    if math.isinf(value):
+        raise ValueError(f"not JSON: number out of range {text}")
+    return value
+
+
+def _depth(value: Any) -> int:
+    """Nesting depth of arrays and objects, iteratively (a deep document must not recurse here)."""
+    deepest, stack = 0, [(value, 1)]
+    while stack:
+        node, level = stack.pop()
+        if isinstance(node, dict):
+            deepest = max(deepest, level)
+            stack.extend((child, level + 1) for child in node.values())
+        elif isinstance(node, list):
+            deepest = max(deepest, level)
+            stack.extend((child, level + 1) for child in node)
+    return deepest
+
+
 _NOT_JSON = object()
 
 
 def _strict_json(text: str) -> Any:
+    """json.loads where serde_json would also succeed, else _NOT_JSON."""
     try:
-        return json.loads(text, parse_constant=_refuse_constant)
-    except ValueError:
+        value = json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
+    except (ValueError, RecursionError):
         return _NOT_JSON
+    return _NOT_JSON if _depth(value) > _SERDE_MAX_DEPTH else value
 
 
 def _describe_caption(answer: str) -> tuple[str, str]:
@@ -858,24 +897,25 @@ def _describe_caption(answer: str) -> tuple[str, str]:
 
     The runner answers a describe with this caption, and an empty one as
     unknown{model_reply_unparseable}, so a reply is answered exactly when the caption is non-empty.
-    `arm` is `envelope` for an object carrying a string `description` and a non-null `structured`
-    (the runner's strict serde check of `structured` is not repeated here: it changes the twin, never
-    the caption), else `prose`.
+    `arm` is `envelope` for an object OFFERING a twin: a string `description` and a non-null
+    `structured`. The runner's strict serde check of `structured` (enums, unknown keys) is not
+    repeated, so `envelope` does not mean the twin is valid; that check changes the twin, never the
+    caption. Everything else is `prose`.
     """
     value = _strict_json(_strip_fence(answer))
     if value is _NOT_JSON:
         # Not JSON, including an envelope truncated by max_tokens: the runner keeps the raw text.
-        return answer.strip(), "prose"
+        return _trim(answer), "prose"
     if isinstance(value, str):
-        return value.strip(), "prose"
+        return _trim(value), "prose"
     if not isinstance(value, dict):
         # null, a boolean, a number or an array: no caption at all.
         return "", "prose"
     description = value.get("description")
     if isinstance(description, str):
         structured = value.get("structured") is not None
-        return description.strip(), "envelope" if structured else "prose"
-    return answer.strip(), "prose"
+        return _trim(description), "envelope" if structured else "prose"
+    return _trim(answer), "prose"
 
 
 def _smoke_contract(kind: dict[str, Any], rec: dict[str, Any]) -> str | None:

@@ -1474,12 +1474,30 @@ def test_f5_smoke_exits_3_when_the_runner_would_have_no_caption(
         ("null", "", "prose"),
         ("[1, 2]", "", "prose"),
         ('{"description": "   ", "structured": {}}', "", "envelope"),
+        # strip_fence's other arms: a bare ``` fence, a closing fence alone, and a fenced reply
+        # that is not JSON, which the runner captions raw, fences included.
+        ('```\n{"description": "d", "structured": {}}\n```', "d", "envelope"),
+        ('{"description": "d", "structured": {}}```', "d", "envelope"),
+        ("```\nhello\n```", "```\nhello\n```", "prose"),
+        # serde_json refuses what Python accepts: an overflowing number, nesting past 128.
+        ("1e400", "1e400", "prose"),
+        ("[" * 129 + "]" * 129, "[" * 129 + "]" * 129, "prose"),
+        ("[" * 128 + "]" * 128, "", "prose"),
+        # Rust's trim keeps U+001C (not White_Space), so the runner has a caption.
+        ("\x1c", "\x1c", "prose"),
     ],
 )
 def test_f5_describe_caption_mirrors_classify_vlm_reply(
     content: str, caption: str, arm: str
 ) -> None:
     assert VALIDATE._describe_caption(content) == (caption, arm)
+
+
+def test_f5_a_runaway_nesting_is_raw_text_not_a_crash() -> None:
+    # A repetition loop can emit thousands of "[": serde stops at 128 and the runner keeps the raw
+    # text, so smoke must not die on a RecursionError.
+    runaway = "[" * 5000
+    assert VALIDATE._describe_caption(runaway) == (runaway, "prose")
 
 
 def test_f5_smoke_keeps_the_strict_contract_for_every_other_kind() -> None:
