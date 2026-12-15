@@ -1409,6 +1409,85 @@ def test_f3_describe_both_envelopes_is_pass_and_agrees_with_contract() -> None:
     assert VALIDATE._contract(kind, _record("prose", "notepad")) is False
 
 
+# F5: smoke accepts a describe reply exactly when the runner's classify_vlm_reply (vision_ai.rs)
+# would caption it. The grounding fine-tunes' envelope is cut by max_tokens inside `structured`; the
+# runner keeps that reply's raw text as the caption, so smoke must answer it (as prose).
+
+TRUNCATED_DESCRIBE = (FIXTURES / "describe_truncated_grounding_v1.txt").read_text(encoding="utf-8")
+
+
+def _describe_smoke(content: str) -> tuple[int, list[str]]:
+    routes = _side_routes(["qontinui-grounding-v1"])
+    routes[("POST", "/v1/chat/completions")] = (
+        200,
+        {"choices": [{"message": {"content": content}}]},
+    )
+    return _main_smoke(PROBES_PATH, "qontinui-grounding-v1", routes)
+
+
+def test_f5_fixture_is_the_measured_truncated_envelope() -> None:
+    # The real v1 reply from the 2026-12-15 A/B: not JSON, and _contract's strict envelope refuses it.
+    assert VALIDATE._json_or_none(TRUNCATED_DESCRIBE) is None
+    assert '"structured"' in TRUNCATED_DESCRIBE
+    kind = PROBES["kinds"]["describe_runner"]
+    assert VALIDATE._contract(kind, _record(TRUNCATED_DESCRIBE, "notepad")) is False
+
+
+def test_f5_smoke_answers_a_truncated_envelope_as_prose(capsys: pytest.CaptureFixture[str]) -> None:
+    code, _hits = _describe_smoke(TRUNCATED_DESCRIBE)
+    assert code == 0
+    assert "answered=prose" in capsys.readouterr().out
+
+
+def test_f5_smoke_answers_a_complete_envelope_as_envelope(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, _hits = _describe_smoke(json.dumps({"description": "a window", "structured": {}}))
+    assert code == 0
+    assert "answered=envelope" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "content", ["", "   \n", "null", "[]", "true", "42", '"  "', "```json\n[]\n```"]
+)
+def test_f5_smoke_exits_3_when_the_runner_would_have_no_caption(
+    content: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _hits = _describe_smoke(content)
+    assert code == 3
+    assert "answered=no" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("content", "caption", "arm"),
+    [
+        (TRUNCATED_DESCRIBE, TRUNCATED_DESCRIBE.strip(), "prose"),
+        ("  a plain caption  ", "a plain caption", "prose"),
+        ('"a bare string"', "a bare string", "prose"),
+        ('{"description": " d ", "structured": {"x": 1}}', "d", "envelope"),
+        ('```json\n{"description": "d", "structured": {}}\n```', "d", "envelope"),
+        ('{"description": "d"}', "d", "prose"),
+        ('{"description": "d", "structured": null}', "d", "prose"),
+        ('{"structured": {}}', '{"structured": {}}', "prose"),
+        ('{"description": 3}', '{"description": 3}', "prose"),
+        ("NaN", "NaN", "prose"),
+        ("null", "", "prose"),
+        ("[1, 2]", "", "prose"),
+        ('{"description": "   ", "structured": {}}', "", "envelope"),
+    ],
+)
+def test_f5_describe_caption_mirrors_classify_vlm_reply(
+    content: str, caption: str, arm: str
+) -> None:
+    assert VALIDATE._describe_caption(content) == (caption, arm)
+
+
+def test_f5_smoke_keeps_the_strict_contract_for_every_other_kind() -> None:
+    chat = {"kind": "gguf_chat"}
+    assert VALIDATE._smoke_contract(chat, _record("OK", "ok", probe="gguf_chat")) == "contract"
+    assert VALIDATE._smoke_contract(chat, _record("Sorry", "ok", probe="gguf_chat")) is None
+
+
 # F4: a redirect from the loopback peer is an error, and its target is never requested.
 
 

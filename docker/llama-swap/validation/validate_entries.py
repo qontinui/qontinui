@@ -661,13 +661,14 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
                 image_bytes,
                 args.load_timeout,
             )
-            # A reply counts only when it meets the probe's own contract, the same one run judges by.
-            answered = _answered(result) and _contract(kind, result)
+            # A reply counts only when it meets what the probe's consumer accepts (_smoke_contract).
+            # answered=<arm>: envelope | prose (describe_runner), contract (every other kind), or no.
+            arm = _smoke_contract(kind, result) if _answered(result) else None
             print(
                 f"{entry}  {probe_ids[0]}/{case_id}  HTTP {result['http_status']}  "
-                f"{result['elapsed_s']}s  answered={answered}  error={result['error']}"
+                f"{result['elapsed_s']}s  answered={arm or 'no'}  error={result['error']}"
             )
-            if not answered:
+            if arm is None:
                 reason = result["error"] or "reply does not meet the probe contract"
                 failures.append(f"{entry}: {probe_ids[0]}/{case_id} did not answer ({reason})")
         finally:
@@ -823,6 +824,72 @@ def _judge_wsm(old: dict[str, Any], new: dict[str, Any]) -> str:
     if new_status is None:
         return "FAIL"
     return "PASS" if old_status == new_status else "DIFF"
+
+
+def _strip_fence(text: str) -> str:
+    """The runner's strip_fence (vision_ai.rs): trim, drop one leading ```json or ```, one trailing ```."""
+    body = text.strip()
+    if body.startswith("```json"):
+        body = body[len("```json") :]
+    elif body.startswith("```"):
+        body = body[len("```") :]
+    if body.endswith("```"):
+        body = body[: -len("```")]
+    return body.strip()
+
+
+def _refuse_constant(name: str) -> Any:
+    # serde_json refuses NaN / Infinity, so the runner reads such a reply as not JSON.
+    raise ValueError(f"not JSON: {name}")
+
+
+_NOT_JSON = object()
+
+
+def _strict_json(text: str) -> Any:
+    try:
+        return json.loads(text, parse_constant=_refuse_constant)
+    except ValueError:
+        return _NOT_JSON
+
+
+def _describe_caption(answer: str) -> tuple[str, str]:
+    """(caption, arm) as the runner's classify_vlm_reply (vision_ai.rs) would read this reply.
+
+    The runner answers a describe with this caption, and an empty one as
+    unknown{model_reply_unparseable}, so a reply is answered exactly when the caption is non-empty.
+    `arm` is `envelope` for an object carrying a string `description` and a non-null `structured`
+    (the runner's strict serde check of `structured` is not repeated here: it changes the twin, never
+    the caption), else `prose`.
+    """
+    value = _strict_json(_strip_fence(answer))
+    if value is _NOT_JSON:
+        # Not JSON, including an envelope truncated by max_tokens: the runner keeps the raw text.
+        return answer.strip(), "prose"
+    if isinstance(value, str):
+        return value.strip(), "prose"
+    if not isinstance(value, dict):
+        # null, a boolean, a number or an array: no caption at all.
+        return "", "prose"
+    description = value.get("description")
+    if isinstance(description, str):
+        structured = value.get("structured") is not None
+        return description.strip(), "envelope" if structured else "prose"
+    return answer.strip(), "prose"
+
+
+def _smoke_contract(kind: dict[str, Any], rec: dict[str, Any]) -> str | None:
+    """The arm an answered record is accepted on by smoke, or None when it is not accepted.
+
+    Smoke judges what the consumer judges. For describe_runner that is the runner's own
+    classify_vlm_reply, which is looser than _contract's strict envelope: the grounding fine-tunes
+    never close their envelope inside the probe's max_tokens, and the runner still captions them.
+    Every other kind keeps _contract, and run/compare keep _contract for describe_runner too.
+    """
+    if kind["kind"] == "describe_runner":
+        caption, arm = _describe_caption(rec["answer"])
+        return arm if caption else None
+    return "contract" if _contract(kind, rec) else None
 
 
 def _contract(kind: dict[str, Any], rec: dict[str, Any]) -> bool:
