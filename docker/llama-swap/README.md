@@ -483,15 +483,32 @@ gate for the same images). Standard library only, Python 3.10 or later.
 Verdicts: `PASS`; `DIFF` (both answered, outside tolerance, needs adjudication); `FAIL` (OLD
 answered and NEW did not, or broke the consumer's contract, or NEW's reload did not answer);
 `DROPPED`; `NEW_PASS` / `NEW_FAIL` (only in NEW); `UNTESTED` (no probe, no baseline answer, or
-skipped; never counted as a pass, and it blocks until adjudicated; `describe_runner` prose on both
-sides is UNTESTED, since PASS needs the JSON envelope on both sides; a grounding probe whose two
-answers both miss the target box is UNTESTED too, because neither side located the element, so the
-probe shows nothing either way); `LATENCY` (a `--reload` entry that answered, over 300 s; where OLD
+skipped; never counted as a pass, and it blocks until adjudicated; a `describe_runner` caption
+from OLD that lacks one of the probe's `expected` strings is UNTESTED, and the detail names them; a
+grounding answer whose point cannot be read is UNTESTED as OLD and FAIL as NEW); `LATENCY` (a `--reload` entry that answered, over 300 s; where OLD
 has a measurement, NEW must also be slower than it). An entry only NEW lists meets the same LATENCY
 rule, so its answered reload over 300 s blocks too (a contract failure on such an entry stays
-NEW_FAIL, and its detail still names the slow reload). For UI-TARS (`ground_click_uitars`) only an
-`Action: click(x, y)` answer carries a coordinate, and NEW must meet that contract: a prose answer
-that happens to hold two numbers is FAIL. Exit 0 when nothing blocks, 3 when something does, which
+NEW_FAIL, and its detail still names the slow reload).
+
+Each vision probe is judged as its consumer reads the reply, and the consumer's own tests run the
+validator's reader over a shared corpus, so the two cannot drift apart unnoticed.
+`ground_click_uitars` follows `UITARSProviderBase.parse_output`
+(`src/qontinui/extraction/runtime/uitars/provider.py`, tested in
+`tests/extraction/runtime/uitars/test_provider.py`). An `Action: click(x, y)` is in screenshot
+pixels, which is UI-TARS-1.5-7B's form. A reply that is exactly `(x, y)` is a 0-1000 normalized
+click, scaled by `image_size`, which is the UI-TARS-2B-SFT and 7B-SFT form. A prose answer that
+happens to hold two numbers carries no coordinate, so as NEW it is FAIL. `ground_click_vga` follows
+`VgaClient._parse_response` (`src/qontinui/vga/client.py`, which
+`find/backends/grounding_vlm_backend.py` wraps; tested in
+`tests/vga/test_validate_entries_mirror.py`). A `<point>` is read on 0-1000, except that a point
+whose larger coordinate is at most 1.0 is read as a 0-1 fraction, as the consumer reads it. A
+grounding case passes on its box when either side hits it, and a hit OLD that NEW misses is FAIL.
+When neither side hits the box, the two points are compared with the parity tolerance (16, or 2%
+of OLD's value): within it is PASS, otherwise DIFF. The detail then says `parity only: OLD misses
+the box`, since the probe showed that NEW behaves like OLD, not that either one found the element.
+`describe_runner` judges the caption the runner's `classify_vlm_reply` extracts, envelope or
+prose (smoke's reading, below), against the probe's `expected` strings, case-insensitively, the
+same way OCR is judged. Exit 0 when nothing blocks, 3 when something does, which
 includes an unadjudicated UNTESTED or a `probes.json` mismatch. `compare` exits 5 when either run
 lists no model, since there is nothing to judge against. `compare` also exits 5 when either run
 file is unreadable, unparseable, or not a run document, or when a listed entry has no record (or a
@@ -559,8 +576,9 @@ an array, or anything empty after trimming, does not answer. Each line prints th
 the reply, `answered=envelope` (an object offering a twin: a string `description` and a non-null
 `structured`, which smoke does not re-check against the runner's strict schema) or `answered=prose` (`answered=contract` for every other kind, which
 keeps `run`'s contract, and `answered=no` for a reply that did not answer), so a model that falls
-from the envelope to prose stays visible. `run` and `compare` still require the strict envelope for
-`describe_runner`: prose on both sides is UNTESTED there, never PASS.
+from the envelope to prose stays visible. `run` and `compare` read the same caption, and also
+require it to contain every one of the probe's `expected` strings. A run recorded before
+`describe_runner` carried `expected` is still judged by the strict envelope.
 
 `GET /unload` names no model, so it unloads EVERY model on the instance it is sent to, not only the
 entry just probed. `run` sends it to the side instance. `smoke` sends it to the live one after each

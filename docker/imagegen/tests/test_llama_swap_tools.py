@@ -234,13 +234,14 @@ def test_compare_marks_an_unprobed_entry_untested_never_pass() -> None:
 
 
 def test_ground_click_parity_tolerance() -> None:
+    # Both points miss the notepad_option box, so the parity arm compares them.
     kind = PROBES["kinds"]["ground_click_uitars"]
-    old = _record("Action: click(1700, 985)", "notepad_option")
+    old = _record("Action: click(1000, 500)", "notepad_option")
 
-    diff = VALIDATE.judge_case(kind, old, _record("Action: click(1700, 1010)", "notepad_option"))
+    diff = VALIDATE.judge_case(kind, old, _record("Action: click(1000, 525)", "notepad_option"))
     assert diff == "DIFF"
 
-    within = VALIDATE.judge_case(kind, old, _record("Action: click(1705, 990)", "notepad_option"))
+    within = VALIDATE.judge_case(kind, old, _record("Action: click(1005, 505)", "notepad_option"))
     assert within == "PASS"
 
 
@@ -1041,9 +1042,10 @@ def test_m1_ocr_with_no_baseline_expected_text_is_untested_not_pass() -> None:
 # M2: describe must parse the envelope; a non-envelope NEW is not a pass.
 
 
-def test_m2_describe_judges_the_envelope_and_not_any_text() -> None:
+def test_m2_describe_judges_the_caption_against_expected_and_not_any_text() -> None:
     kind = PROBES["kinds"]["describe_runner"]
-    envelope = json.dumps({"description": "a window", "structured": {}})
+    full = "A terminal beside a dialog: Select an app to open 'notepad'."
+    envelope = json.dumps({"description": full, "structured": {}})
     assert (
         VALIDATE.judge_case(kind, _record(envelope, "notepad"), _record("a caption", "notepad"))
         == "FAIL"
@@ -1052,7 +1054,11 @@ def test_m2_describe_judges_the_envelope_and_not_any_text() -> None:
         VALIDATE.judge_case(kind, _record(envelope, "notepad"), _record(envelope, "notepad"))
         == "PASS"
     )
-    # Prose on both sides is not a PASS: the probe's max_tokens note names it as the defect.
+    # The caption is what the runner extracts, so prose holding every expected string is judged.
+    assert (
+        VALIDATE.judge_case(kind, _record(full, "notepad"), _record(envelope, "notepad")) == "PASS"
+    )
+    # Prose that lacks the expected strings is no baseline: the max_tokens note's defect stays out.
     assert (
         VALIDATE.judge_case(kind, _record("prose", "notepad"), _record("prose", "notepad"))
         == "UNTESTED"
@@ -1079,7 +1085,7 @@ def test_m3_ground_click_none_answer_is_the_contract_and_regresses_only_a_hit() 
     kind = PROBES["kinds"]["ground_click_vga"]
     miss = _record("<point>100 100</point>", "just_once")
     hit = _record("<point>770 935</point>", "just_once")
-    # Neither side places the element in the box, so the probe has no evidence: UNTESTED (R3).
+    # Neither side hits the box and NEW gives no point to compare by parity: UNTESTED (R3).
     assert VALIDATE.judge_case(kind, miss, _record("<none/>", "just_once")) == "UNTESTED"
     assert VALIDATE.judge_case(kind, hit, _record("<none/>", "just_once")) == "FAIL"
 
@@ -1178,7 +1184,7 @@ def test_l1_compare_refuses_an_adjudication_without_a_reason(tmp_path: Path) -> 
                 ["ground_click_uitars"],
                 [
                     _record(
-                        "Action: click(1700, 985)", "notepad_option", probe="ground_click_uitars"
+                        "Action: click(1000, 500)", "notepad_option", probe="ground_click_uitars"
                     )
                 ],
             )
@@ -1190,7 +1196,7 @@ def test_l1_compare_refuses_an_adjudication_without_a_reason(tmp_path: Path) -> 
                 ["ground_click_uitars"],
                 [
                     _record(
-                        "Action: click(1700, 1010)", "notepad_option", probe="ground_click_uitars"
+                        "Action: click(1000, 525)", "notepad_option", probe="ground_click_uitars"
                     )
                 ],
             )
@@ -1391,7 +1397,7 @@ def test_f2_compare_exits_5_when_a_run_lists_no_models(tmp_path: Path) -> None:
 # F3: describe is PASS only when OLD and NEW both carry the envelope, as _contract requires.
 
 
-def test_f3_describe_both_prose_is_untested_not_pass() -> None:
+def test_f3_describe_prose_without_the_expected_strings_is_untested_not_pass() -> None:
     kind = PROBES["kinds"]["describe_runner"]
     assert (
         VALIDATE.judge_case(kind, _record("prose", "notepad"), _record("prose", "notepad"))
@@ -1399,14 +1405,34 @@ def test_f3_describe_both_prose_is_untested_not_pass() -> None:
     )
 
 
-def test_f3_describe_both_envelopes_is_pass_and_agrees_with_contract() -> None:
+def test_f3_describe_verdict_agrees_with_contract() -> None:
     kind = PROBES["kinds"]["describe_runner"]
-    envelope = json.dumps({"description": "a window", "structured": {}})
+    envelope = json.dumps(
+        {"description": "Terminal; Select an app to open 'notepad'", "structured": {}}
+    )
+    bare = json.dumps({"description": "a window", "structured": {}})
     assert VALIDATE.judge_case(
         kind, _record(envelope, "notepad"), _record(envelope, "notepad")
     ) == ("PASS")
     assert VALIDATE._contract(kind, _record(envelope, "notepad")) is True
+    # An envelope whose caption lacks an expected string meets no contract, envelope or not.
+    assert VALIDATE._contract(kind, _record(bare, "notepad")) is False
     assert VALIDATE._contract(kind, _record("prose", "notepad")) is False
+
+
+def test_f3_describe_recorded_before_expected_keeps_the_strict_envelope() -> None:
+    kind = {k: v for k, v in PROBES["kinds"]["describe_runner"].items() if k != "expected"}
+    envelope = json.dumps({"description": "a window", "structured": {}})
+    caption = "Terminal; Select an app to open 'notepad'"
+    assert VALIDATE._contract(kind, _record(caption, "notepad")) is False
+    assert (
+        VALIDATE.judge_case(kind, _record(caption, "notepad"), _record(caption, "notepad"))
+        == "UNTESTED"
+    )
+    assert (
+        VALIDATE.judge_case(kind, _record(envelope, "notepad"), _record(caption, "notepad"))
+        == "FAIL"
+    )
 
 
 # F5: smoke accepts a describe reply exactly when the runner's classify_vlm_reply (vision_ai.rs)
@@ -1426,11 +1452,14 @@ def _describe_smoke(content: str) -> tuple[int, list[str]]:
 
 
 def test_f5_fixture_is_the_measured_truncated_envelope() -> None:
-    # The real v1 reply from the 2026-12-15 A/B: not JSON, and _contract's strict envelope refuses it.
+    # The real v1 reply from the 2026-12-15 A/B: not JSON, so the runner captions its raw text,
+    # and compare's contract (the caption holds every expected string) accepts it as smoke does.
     assert VALIDATE._json_or_none(TRUNCATED_DESCRIBE) is None
     assert '"structured"' in TRUNCATED_DESCRIBE
     kind = PROBES["kinds"]["describe_runner"]
-    assert VALIDATE._contract(kind, _record(TRUNCATED_DESCRIBE, "notepad")) is False
+    assert VALIDATE._contract(kind, _record(TRUNCATED_DESCRIBE, "notepad")) is True
+    rec = _record(TRUNCATED_DESCRIBE, "notepad")
+    assert VALIDATE.judge_case(kind, rec, rec) == "PASS"
 
 
 def test_f5_smoke_answers_a_truncated_envelope_as_prose(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1802,11 +1831,14 @@ def test_r2_a_vector_missing_a_base_metric_is_unscorable_so_unrated() -> None:
 # R3: when neither side places the element in the box, the probe is UNTESTED, never PASS.
 
 
-def test_r3_both_answers_missing_the_box_is_untested() -> None:
+def test_r3_both_answers_missing_the_box_are_judged_by_parity() -> None:
     kind = PROBES["kinds"]["ground_click_vga"]
     miss = _record("<point>100 100</point>", "just_once")
     assert VALIDATE.judge_case(kind, miss, _record("<point>100 100</point>", "just_once")) == (
-        "UNTESTED"
+        "PASS"
+    )
+    assert VALIDATE.judge_case(kind, miss, _record("<point>100 140</point>", "just_once")) == (
+        "DIFF"
     )
 
 
@@ -4144,3 +4176,138 @@ def test_x2_osv_skips_an_index_option_line(
 def test_x2_osv_still_refuses_a_line_that_is_not_an_index_option(line: str, tmp_path: Path) -> None:
     reqs = _requirements(tmp_path, f"{line}\nsomelib==1.0.0\n")
     assert OSV.main([str(reqs)], client=_FakeOsv({}, {})) == 5
+
+
+# P2 (plan 2026-12-13-llama-swap-vision-entries-refuse-full-frames-and-the-ab-cannot-judge-them,
+# Phase 2): every vision probe judges a real recorded answer as its consumer reads it. Each recorded
+# answer below is verbatim from the 2026-12-15 A/B on notepad_file_menu.png; a recorded answer
+# PASSes against itself (OLD vs OLD) and a mutated one FAILs.
+
+RECORDED_UITARS = {
+    "UI-TARS-2B-SFT": {
+        "notepad_option": "(674,684)",
+        "just_once": "(810,936)",
+        "terminal_tab": "(330,55)",
+    },
+    "UI-TARS-7B-SFT": {
+        "notepad_option": "(770,685)",
+        "just_once": "(808,936)",
+        "terminal_tab": "(331,56)",
+    },
+    "UI-TARS-1.5-7B": {"terminal_tab": "Action: click(840, 80)"},
+}
+# Both grounding checkpoints' recorded <point>s miss every box (the scale mismatch coord finding
+# records), so they are judged by parity.
+RECORDED_VGA = {
+    "qontinui-grounding-v1": {"notepad_option": "<point>778 968</point>"},
+    "qontinui-grounding-v5": {
+        "notepad_option": "<point>0.7680 0.7741</point>",
+        "just_once": "<point>0.7680 0.9796</point>",
+        "terminal_tab": "<point>0.3984 0.0648</point>",
+    },
+}
+RECORDED_V5_CAPTION = (
+    "A terminal window displays a log of a software build process, with output from a Bash command"
+    " and various status messages. The terminal is part of a development environment, likely a code"
+    " editor or IDE, as indicated by the sidebar on the left, which contains a list of files and a"
+    " file explorer. A pop-up dialog in the bottom right corner asks to select an app to open"
+    " 'notepad', with options including Notepad, Visual Studio Code, and others. The overall layout"
+    " suggests a focus on software development and debugging."
+)
+
+
+@pytest.mark.parametrize(
+    ("model", "case", "answer"),
+    [(m, c, a) for m, cases in RECORDED_UITARS.items() for c, a in cases.items()],
+)
+def test_p2_recorded_uitars_answer_hits_its_box_and_passes(
+    model: str, case: str, answer: str
+) -> None:
+    kind = PROBES["kinds"]["ground_click_uitars"]
+    rec = _record(answer, case, probe="ground_click_uitars")
+    assert VALIDATE._contract(kind, rec), model
+    assert VALIDATE._hit(kind, kind["cases"][case]["box"], answer), model
+    assert VALIDATE.judge_case(kind, rec, rec) == "PASS"
+    # Mutated: the element moved out of the box, then the reply lost its coordinate.
+    moved = _record("(100,100)" if answer.startswith("(") else "Action: click(100, 100)", case)
+    assert VALIDATE.judge_case(kind, rec, moved) == "FAIL"
+    assert VALIDATE.judge_case(kind, rec, _record("Action: click(x1, 976)", case)) == "FAIL"
+
+
+def test_p2_bare_uitars_reply_maps_to_pixels_inside_just_once() -> None:
+    kind = PROBES["kinds"]["ground_click_uitars"]
+    assert VALIDATE._click_xy("(810,936)", kind) == (2073.0, 1347.0)
+    assert VALIDATE._hit(kind, kind["cases"]["just_once"]["box"], "(810,936)")
+
+
+def test_p2_malformed_uitars_15_replies_are_no_baseline() -> None:
+    kind = PROBES["kinds"]["ground_click_uitars"]
+    for answer in ("Action: click(x1, 976)", "Action: click(x='2064,1337)"):
+        rec = _record(answer, "just_once")
+        assert VALIDATE._contract(kind, rec) is False
+        assert VALIDATE.judge_case(kind, rec, rec) == "UNTESTED"
+
+
+def test_p2_uitars_kind_recorded_before_bare_replies_takes_no_bare_coordinate() -> None:
+    kind = dict(PROBES["kinds"]["ground_click_uitars"], coord_scale=None)
+    kind["cases"] = {
+        c: {k: v for k, v in case.items() if k != "box"} for c, case in kind["cases"].items()
+    }
+    assert VALIDATE._click_xy("(810,936)", kind) is None
+    old = _record("Action: click(1000, 500)", "just_once")
+    assert (
+        VALIDATE.judge_case(kind, old, _record("Action: click(1004, 503)", "just_once")) == "PASS"
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "case", "answer"),
+    [(m, c, a) for m, cases in RECORDED_VGA.items() for c, a in cases.items()],
+)
+def test_p2_recorded_vga_point_passes_by_parity(model: str, case: str, answer: str) -> None:
+    kind = PROBES["kinds"]["ground_click_vga"]
+    rec = _record(answer, case, probe="ground_click_vga")
+    assert not VALIDATE._hit(kind, kind["cases"][case]["box"], answer), model
+    assert VALIDATE.judge_case(kind, rec, rec) == "PASS"
+    # Mutated: the reply lost its point (v1's recorded malformed form), or moved by parity.
+    broken = _record("<point>7695 133760)", case)
+    assert VALIDATE.judge_case(kind, rec, broken) == "FAIL"
+    assert VALIDATE.judge_case(kind, broken, rec) == "UNTESTED"
+
+
+def test_p2_vga_parity_mixing_scales_is_diff() -> None:
+    kind = PROBES["kinds"]["ground_click_vga"]
+    v1 = _record("<point>778 968</point>", "notepad_option")
+    v5 = _record("<point>0.7680 0.7741</point>", "notepad_option")
+    assert VALIDATE.judge_case(kind, v1, v5) == "DIFF"
+
+
+def test_p2_parity_verdict_says_parity_only_in_the_report() -> None:
+    entry = "qontinui-grounding-v5"
+    recs = [_record(a, c, probe="ground_click_vga") for c, a in RECORDED_VGA[entry].items()]
+    old = _run_doc({entry: _probed(["ground_click_vga"], recs)})
+    new = _run_doc({entry: _probed(["ground_click_vga"], [dict(r) for r in recs])})
+    report = VALIDATE.compare_docs(old, new)["entries"][entry]
+    assert report["verdict"] == "PASS"
+    assert "parity only: OLD misses the box" in report["detail"]
+
+
+def test_p2_recorded_describe_caption_passes_and_a_mutation_fails() -> None:
+    kind = PROBES["kinds"]["describe_runner"]
+    envelope_head = json.dumps({"description": RECORDED_V5_CAPTION})[:-1] + ', "structured": {'
+    for answer in (TRUNCATED_DESCRIBE, envelope_head, RECORDED_V5_CAPTION):
+        rec = _record(answer, "notepad", probe="describe_runner")
+        assert VALIDATE.judge_case(kind, rec, rec) == "PASS"
+        lost = _record("A dark code editor.", "notepad", probe="describe_runner")
+        assert VALIDATE.judge_case(kind, rec, lost) == "FAIL"
+        assert VALIDATE.judge_case(kind, rec, _record("", "notepad")) == "FAIL"
+
+
+def test_p2_describe_untested_names_the_strings_old_did_not_find() -> None:
+    entry = "qontinui-grounding-v1"
+    rec = _record("A Notepad window.", "notepad", probe="describe_runner")
+    old = _run_doc({entry: _probed(["describe_runner"], [rec])})
+    new = _run_doc({entry: _probed(["describe_runner"], [dict(rec)])})
+    report = VALIDATE.compare_docs(old, new)["entries"][entry]
+    assert report["verdict"] == "UNTESTED"
+    assert "OLD did not find: select an app, terminal" in report["detail"]
