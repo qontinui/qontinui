@@ -73,13 +73,15 @@ models:
   # UI-TARS 1.5 uses Qwen2.5-VL architecture which ExLlamaV3 supports natively.
   # When EXL3-quantized weights are available, switch cmd to TabbyAPI for
   # faster inference and lower VRAM (~4GB for 7B EXL3 vs ~14GB bfloat16).
+  # One 2560x1440 frame plus the grounding prompt is 4,687 prompt tokens, so
+  # 4096 refused every full-resolution frame with a 400; 8192 holds one frame.
   ByteDance-Seed/UI-TARS-1.5-7B:
     cmd: >
       /opt/venvs/vllm/bin/vllm serve ByteDance-Seed/UI-TARS-1.5-7B
       --host 127.0.0.1
       --port ${PORT}
       --dtype bfloat16
-      --max-model-len 4096
+      --max-model-len 8192
       --trust-remote-code
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
