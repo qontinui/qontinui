@@ -728,35 +728,113 @@ def _wsm_status(answer: str) -> str | None:
     return parsed["status"]
 
 
-_POINT = re.compile(r"<point>\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*</point>")
-# The UI-TARS executor's documented output (probes.json ground_click_uitars asks for it).
-_CLICK = re.compile(r"Action:\s*click\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)")
+# The consumer of ground_click_vga is qontinui's VgaClient._parse_response (src/qontinui/vga/
+# client.py), which find/backends/grounding_vlm_backend.py wraps; _point and _is_none mirror it.
+_POINT = re.compile(r"<point>\s*([0-9.]+)\s+([0-9.]+)\s*</point>", re.IGNORECASE)
+_NONE = re.compile(r"<none\s*/?>", re.IGNORECASE)
+# The consumer of ground_click_uitars is qontinui's UI-TARS provider
+# (src/qontinui/extraction/runtime/uitars/provider.py, UITARSProviderBase.parse_output), and
+# _click_xy mirrors exactly the coordinates it yields. Change the two together; the library's
+# tests/extraction/runtime/uitars/test_provider.py runs both over one corpus of replies.
+_ACTION = re.compile(r"Action:\s*(\w+)\(([^)]*)\)", re.IGNORECASE)
+_BARE_CLICK = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)")
+# Action types whose parameters parse_output reads a coordinate from, and how many it needs.
+_ACTION_XY_PARAMS = {
+    "click": 2,
+    "double_click": 2,
+    "right_click": 2,
+    "hover": 2,
+    "type": 3,
+    "scroll": 4,
+    "drag": 4,
+}
+
+
+def _is_none(answer: str) -> bool:
+    """The consumer's explicit "not on screen" answer, which it checks before any point."""
+    return _NONE.search(answer) is not None
 
 
 def _point(answer: str) -> tuple[float, float] | None:
+    """The 0-1000 point VgaClient._parse_response reads from a reply, or None when it reads none.
+
+    None for a `<none/>` (the consumer reads that first), for no `<point>` tag, and for a tag whose
+    numbers float() refuses. Like the consumer, a point whose larger coordinate is at most 1.0 is
+    read as a 0-1 fraction and scaled to 0-1000 (qontinui-grounding-v5 answers that way).
+    """
+    if _is_none(answer):
+        return None
     match = _POINT.search(answer)
     if match is None:
         return None
-    return float(match.group(1)), float(match.group(2))
-
-
-def _click_xy(answer: str) -> tuple[float, float] | None:
-    """The coordinate of an `Action: click(x, y)` answer. Any other two numbers are not one."""
-    match = _CLICK.search(answer)
-    if match is None:
+    try:
+        x, y = float(match.group(1)), float(match.group(2))
+    except ValueError:
         return None
-    return float(match.group(1)), float(match.group(2))
+    if max(abs(x), abs(y)) <= 1.0:
+        x, y = x * 1000.0, y * 1000.0
+    return x, y
+
+
+def _click_xy(answer: str, kind: dict[str, Any]) -> tuple[float, float] | None:
+    """The pixel coordinate parse_output takes from a UI-TARS reply, or None when it takes none.
+
+    An `Action: <type>(...)` (the first one, as parse_output reads it) gives pixels: its first two
+    parameters, each `int(float(p))` after stripping quotes, for the action types that carry a
+    coordinate. A reply that is exactly a bare `(x, y)` is a 0-1000 normalized click, converted to
+    pixels with the kind's image_size; a kind with no numeric coord_scale (one a run recorded
+    before the bare form was read) takes no coordinate from it.
+    """
+    action = _ACTION.search(answer)
+    if action is not None:
+        needed = _ACTION_XY_PARAMS.get(action.group(1).lower())
+        params = [p.strip().strip("'\"") for p in action.group(2).split(",") if p.strip()]
+        if needed is None or len(params) < needed:
+            return None
+        try:
+            return float(int(float(params[0]))), float(int(float(params[1])))
+        except (ValueError, OverflowError):
+            return None
+    bare = _BARE_CLICK.fullmatch(answer.strip())
+    scale = kind.get("coord_scale")
+    if bare is None or scale is None:
+        return None
+    width, height = kind["image_size"]
+    return (
+        float(int(float(bare.group(1)) * width / scale)),
+        float(int(float(bare.group(2)) * height / scale)),
+    )
+
+
+def _in_box(box: list[int], x: float, y: float) -> bool:
+    x0, y0, x1, y1 = box
+    return x0 <= x <= x1 and y0 <= y <= y1
+
+
+def _ground_xy(kind: dict[str, Any], answer: str) -> tuple[float, float] | None:
+    """The coordinate a grounding answer gives, as its consumer reads it, before any box scaling.
+
+    UI-TARS: the pixels _click_xy yields. VGA: the 0-1000 point _point yields, on coord_scale.
+    """
+    if _is_uitars(kind):
+        return _click_xy(answer, kind)
+    return _point(answer)
 
 
 def _hit(kind: dict[str, Any], box: list[int], answer: str) -> bool:
-    point = _point(answer)
-    if point is None:
+    xy = _ground_xy(kind, answer)
+    if xy is None:
         return False
+    if _is_uitars(kind):
+        return _in_box(box, *xy)
     width, height = kind["image_size"]
     scale = kind["coord_scale"]
-    x, y = point[0] * width / scale, point[1] * height / scale
-    x0, y0, x1, y1 = box
-    return x0 <= x <= x1 and y0 <= y <= y1
+    return _in_box(box, xy[0] * width / scale, xy[1] * height / scale)
+
+
+def _within_parity(old_xy: tuple[float, float], new_xy: tuple[float, float]) -> bool:
+    """Two coordinates agree within the grounding parity tolerance (16, or 2% of OLD's value)."""
+    return all(abs(n - o) <= max(16.0, 0.02 * abs(o)) for n, o in zip(new_xy, old_xy, strict=True))
 
 
 def _ocr_unmatched(kind: dict[str, Any], old: dict[str, Any]) -> list[str] | None:
@@ -784,37 +862,76 @@ def _judge_ocr(kind: dict[str, Any], old: dict[str, Any], new: dict[str, Any]) -
     return "FAIL" if lost else "PASS"
 
 
-def _judge_describe(old: dict[str, Any], new: dict[str, Any]) -> str:
-    """An envelope OLD must stay an envelope. Without an envelope in OLD there is no baseline.
+def _describe_unmatched(kind: dict[str, Any], answer: str) -> list[str] | None:
+    """The probe's expected strings the runner's caption of this reply lacks (case-insensitive).
 
-    Prose on both sides is UNTESTED, not PASS: probes.json's describe_runner note names a
-    both-unparseable PASS as the defect its max_tokens choice exists to avoid, and _contract marks
-    prose as a contract failure, so PASS needs an envelope on both sides.
+    None when the runner would caption nothing (an empty caption is no answer at all).
     """
-    if _is_envelope(old["answer"]):
-        return "PASS" if _is_envelope(new["answer"]) else "FAIL"
-    return "UNTESTED"
+    caption, _arm = _describe_caption(answer)
+    if not caption:
+        return None
+    folded = caption.casefold()
+    return [text for text in kind["expected"] if text.casefold() not in folded]
+
+
+def _judge_describe(kind: dict[str, Any], old: dict[str, Any], new: dict[str, Any]) -> str:
+    """The caption the runner extracts (envelope or prose, as smoke reads it) is what is judged.
+
+    Like OCR: PASS needs OLD's caption to contain every expected string and NEW's to still contain
+    every one. Any expected string OLD's caption lacks makes the case UNTESTED (_judge_both names
+    the strings), and so does a probe with no expected strings. A kind recorded before describe
+    carried `expected` keeps the older rule: an envelope OLD must stay an envelope.
+    """
+    if "expected" not in kind:
+        if _is_envelope(old["answer"]):
+            return "PASS" if _is_envelope(new["answer"]) else "FAIL"
+        return "UNTESTED"
+    unmatched = _describe_unmatched(kind, old["answer"])
+    if not kind["expected"] or unmatched is None or unmatched:
+        return "UNTESTED"
+    lost = _describe_unmatched(kind, new["answer"])
+    return "FAIL" if lost is None or lost else "PASS"
+
+
+def _is_uitars(kind: dict[str, Any]) -> bool:
+    """A UI-TARS grounding kind. A run recorded before `request` mattered is told by its null scale."""
+    return kind.get("request") == "uitars" or kind["coord_scale"] is None
+
+
+def _parity_only(kind: dict[str, Any], old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Whether _judge_ground decided this case by parity alone: both points parse, neither hits."""
+    if kind["kind"] != "ground_click" or not (_answered(old) and _answered(new)):
+        return False
+    box = kind["cases"].get(old["case"], {}).get("box")
+    old_xy, new_xy = _ground_xy(kind, old["answer"]), _ground_xy(kind, new["answer"])
+    if old_xy is None or new_xy is None:
+        return False
+    return box is None or not (_hit(kind, box, old["answer"]) or _hit(kind, box, new["answer"]))
 
 
 def _judge_ground(kind: dict[str, Any], old: dict[str, Any], new: dict[str, Any]) -> str:
+    """A box hit when the case has a box; parity between the two points when neither hits it.
+
+    An OLD that breaks the contract is no baseline (UNTESTED); a NEW that breaks it is FAIL. A hit
+    OLD that NEW misses is FAIL. When neither side hits the box (or the case has no box, as a
+    UI-TARS kind recorded before boxes did) and both sides give a point, the points are compared
+    with the parity tolerance: PASS within it, DIFF otherwise. The point compared is what the
+    consumer reads: pixels for UI-TARS (_click_xy), the 0-1000 point for VGA (_point). With no
+    point on one side (a `<none/>`) and no hit, nothing was measured: UNTESTED.
+    """
     if not _contract(kind, old):
         return "UNTESTED"
     if not _contract(kind, new):
         return "FAIL"
-    if kind["coord_scale"] is None:
-        # UI-TARS parity: both sides met the `Action: click(x, y)` contract, so compare the two.
-        old_xy, new_xy = _click_xy(old["answer"]), _click_xy(new["answer"])
-        within = all(
-            abs(n - o) <= max(16.0, 0.02 * abs(o)) for n, o in zip(new_xy, old_xy, strict=True)
-        )
-        return "PASS" if within else "DIFF"
-    box = kind["cases"][old["case"]]["box"]
-    old_hit = _hit(kind, box, old["answer"])
-    new_hit = _hit(kind, box, new["answer"])
-    if not old_hit and not new_hit:
-        # Neither answer places the element in the box, so the probe has no evidence either way.
+    box = kind["cases"][old["case"]].get("box")
+    old_hit = box is not None and _hit(kind, box, old["answer"])
+    new_hit = box is not None and _hit(kind, box, new["answer"])
+    if old_hit or new_hit:
+        return "FAIL" if old_hit and not new_hit else "PASS"
+    old_xy, new_xy = _ground_xy(kind, old["answer"]), _ground_xy(kind, new["answer"])
+    if old_xy is None or new_xy is None:
         return "UNTESTED"
-    return "FAIL" if old_hit and not new_hit else "PASS"
+    return "PASS" if _within_parity(old_xy, new_xy) else "DIFF"
 
 
 def _judge_wsm(old: dict[str, Any], new: dict[str, Any]) -> str:
@@ -934,9 +1051,10 @@ def _smoke_contract(kind: dict[str, Any], rec: dict[str, Any]) -> str | None:
     """The arm an answered record is accepted on by smoke, or None when it is not accepted.
 
     Smoke judges what the consumer judges. For describe_runner that is the runner's own
-    classify_vlm_reply, which is looser than _contract's strict envelope: the grounding fine-tunes
-    never close their envelope inside the probe's max_tokens, and the runner still captions them.
-    Every other kind keeps _contract, and run/compare keep _contract for describe_runner too.
+    classify_vlm_reply: the grounding fine-tunes never close their envelope inside the probe's
+    max_tokens, and the runner still captions them. Smoke accepts any caption; run/compare judge
+    the same caption against the probe's expected strings (_judge_describe). Every other kind
+    keeps _contract.
     """
     if kind["kind"] == "describe_runner":
         caption, arm = _describe_caption(rec["answer"])
@@ -951,11 +1069,14 @@ def _contract(kind: dict[str, Any], rec: dict[str, Any]) -> bool:
     if name == "ocr_runner":
         return _ocr_texts(answer) is not None
     if name == "describe_runner":
-        return _is_envelope(answer)
+        if "expected" not in kind:
+            # A kind recorded before describe carried `expected` keeps its strict envelope.
+            return _is_envelope(answer)
+        return _describe_unmatched(kind, answer) == []
     if name == "ground_click":
-        if kind["coord_scale"] is None:
-            return _click_xy(answer) is not None
-        return _point(answer) is not None or "<none/>" in answer
+        if _is_uitars(kind):
+            return _click_xy(answer, kind) is not None
+        return _point(answer) is not None or _is_none(answer)
     if name == "wsm_pair":
         return _wsm_status(answer) is not None
     if name == "gguf_upstream":
@@ -1014,7 +1135,7 @@ def judge_case(
     if name == "ocr_runner":
         return _judge_ocr(kind, old, new)
     if name == "describe_runner":
-        return _judge_describe(old, new)
+        return _judge_describe(kind, old, new)
     if name == "ground_click":
         return _judge_ground(kind, old, new)
     if name == "wsm_pair":
@@ -1049,11 +1170,26 @@ def _judge_both(
         old_rec = old_index.get(key)
         verdict = judge_case(old_kind, old_rec, new_index.get(key), new_kind)
         verdicts.append(verdict)
-        if verdict != "PASS":
+        new_rec = new_index.get(key)
+        parity_only = (
+            verdict in ("PASS", "DIFF")
+            and old_kind == new_kind
+            and old_rec is not None
+            and new_rec is not None
+            and _parity_only(old_kind, old_rec, new_rec)
+        )
+        if verdict != "PASS" or parity_only:
             note = f"{key[0]}/{key[1]}={verdict}"
-            # An OCR UNTESTED names the expected strings OLD did not find, so the operator sees why.
-            if verdict == "UNTESTED" and old_kind["kind"] == "ocr_runner" and _answered(old_rec):
-                missed = _ocr_unmatched(old_kind, old_rec) or []
+            # A grounding verdict by parity alone says so: neither side placed the element.
+            if parity_only:
+                note += " (parity only: OLD misses the box)"
+            # An UNTESTED names the expected strings OLD did not find, so the operator sees why.
+            if verdict == "UNTESTED" and _answered(old_rec):
+                missed: list[str] = []
+                if old_kind["kind"] == "ocr_runner":
+                    missed = _ocr_unmatched(old_kind, old_rec) or []
+                elif old_kind["kind"] == "describe_runner" and "expected" in old_kind:
+                    missed = _describe_unmatched(old_kind, old_rec["answer"]) or []
                 if missed:
                     note += f" (OLD did not find: {', '.join(missed)})"
             notes.append(note)

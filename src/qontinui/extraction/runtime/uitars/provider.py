@@ -36,6 +36,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# A reply that is only "(x, y)": UI-TARS-2B/7B-SFT's grounding answer, on a 0-1000 grid.
+_BARE_CLICK = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)")
+_BARE_CLICK_SCALE = 1000.0
+
+
+def _image_size(image: np.ndarray[Any, Any]) -> tuple[int, int]:
+    """(width, height) of an RGB numpy screenshot."""
+    return int(image.shape[1]), int(image.shape[0])
+
+
 class UITARSProviderBase(ABC):
     """Abstract base class for UI-TARS inference providers."""
 
@@ -70,15 +80,34 @@ class UITARSProviderBase(ABC):
         """
         pass
 
-    def parse_output(self, raw_output: str) -> tuple[UITARSThought, UITARSAction]:
+    def parse_output(
+        self,
+        raw_output: str,
+        image_size: tuple[int, int] | None = None,
+    ) -> tuple[UITARSThought, UITARSAction]:
         """Parse UI-TARS raw output into Thought and Action.
 
         UI-TARS outputs in format:
             Thought: <reasoning about the UI and task>
             Action: <action_type>(param1, param2, ...)
 
+        The parameters of an ``Action:`` are screenshot pixels. UI-TARS-1.5-7B answers a grounding
+        prompt in that form, in pixels of the frame it was sent (measured 2026-12-15 on a
+        2560x1440 frame).
+
+        A reply with no ``Action:`` that is exactly a bare ``(x, y)`` is a click on a 0-1000
+        normalized grid, converted to pixels with ``image_size``. UI-TARS-2B-SFT and 7B-SFT
+        answer a grounding prompt that way: their recorded answers on the same frame
+        (``(810,936)`` for the "Just once" button) land on the element only at that scale. With
+        no ``image_size`` the bare form yields no coordinate, since its scale cannot be applied.
+
+        ``docker/llama-swap/validation/validate_entries.py`` (``_click_xy``) mirrors exactly
+        the coordinates this method yields, so the llama-swap A/B judges what this consumer
+        receives. Change the two together.
+
         Args:
             raw_output: Raw text output from the model
+            image_size: (width, height) of the screenshot the model was shown, in pixels
 
         Returns:
             Tuple of (UITARSThought, UITARSAction)
@@ -120,6 +149,21 @@ class UITARSProviderBase(ABC):
 
             # Parse parameters based on action type
             action = self._parse_action_params(action, params_str)
+            return thought, action
+
+        bare = _BARE_CLICK.fullmatch(raw_output.strip())
+        if bare is not None:
+            action.action_type = UITARSActionType.CLICK
+            if image_size is None:
+                logger.warning(
+                    "UI-TARS answered a bare normalized click %r with no screenshot size; "
+                    "no coordinate is taken",
+                    raw_output.strip(),
+                )
+            else:
+                width, height = image_size
+                action.x = int(float(bare.group(1)) * width / _BARE_CLICK_SCALE)
+                action.y = int(float(bare.group(2)) * height / _BARE_CLICK_SCALE)
 
         return thought, action
 
@@ -148,7 +192,7 @@ class UITARSProviderBase(ABC):
                 try:
                     action.x = int(float(params[0]))
                     action.y = int(float(params[1]))
-                except (ValueError, IndexError):
+                except (ValueError, IndexError, OverflowError):
                     pass
 
         elif action.action_type == UITARSActionType.TYPE:
@@ -158,7 +202,7 @@ class UITARSProviderBase(ABC):
                     action.x = int(float(params[0]))
                     action.y = int(float(params[1]))
                     action.text = params[2]
-                except (ValueError, IndexError):
+                except (ValueError, IndexError, OverflowError):
                     action.text = params[0] if params else None
             elif len(params) >= 1:
                 action.text = params[0]
@@ -171,7 +215,7 @@ class UITARSProviderBase(ABC):
                     action.y = int(float(params[1]))
                     action.scroll_direction = params[2].lower()
                     action.scroll_amount = int(float(params[3]))
-                except (ValueError, IndexError):
+                except (ValueError, IndexError, OverflowError):
                     pass
             elif len(params) >= 1:
                 action.scroll_direction = params[0].lower()
@@ -185,7 +229,7 @@ class UITARSProviderBase(ABC):
                     action.y = int(float(params[1]))
                     action.end_x = int(float(params[2]))
                     action.end_y = int(float(params[3]))
-                except (ValueError, IndexError):
+                except (ValueError, IndexError, OverflowError):
                     pass
 
         elif action.action_type == UITARSActionType.HOTKEY:
@@ -197,7 +241,7 @@ class UITARSProviderBase(ABC):
             if params:
                 try:
                     action.duration = float(params[0])
-                except (ValueError, IndexError):
+                except (ValueError, IndexError, OverflowError):
                     action.duration = 1.0
 
         return action
@@ -318,7 +362,7 @@ class HuggingFaceEndpointProvider(UITARSProviderBase):
                 raw_output = result.get("generated_text", "") or result.get("text", "")
 
             inference_time = (time.time() - start_time) * 1000
-            thought, action = self.parse_output(raw_output)
+            thought, action = self.parse_output(raw_output, _image_size(request.image))
 
             return UITARSInferenceResult(
                 thought=thought,
@@ -533,7 +577,7 @@ class LocalTransformersProvider(UITARSProviderBase):
             )
 
             inference_time = (time.time() - start_time) * 1000
-            thought, action = self.parse_output(raw_output)
+            thought, action = self.parse_output(raw_output, _image_size(request.image))
 
             return UITARSInferenceResult(
                 thought=thought,
@@ -664,7 +708,7 @@ class VLLMProvider(UITARSProviderBase):
             tokens_used = result.get("usage", {}).get("completion_tokens", 0)
 
             inference_time = (time.time() - start_time) * 1000
-            thought, action = self.parse_output(raw_output)
+            thought, action = self.parse_output(raw_output, _image_size(request.image))
 
             return UITARSInferenceResult(
                 thought=thought,

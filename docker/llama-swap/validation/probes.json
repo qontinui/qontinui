@@ -1,5 +1,5 @@
 {
-  "$comment": "Probe definitions for validate_entries.py. Generated once from the runner's and the library's own prompt sources (see each kind's source note); the judging rules are in validate_entries.py. Boxes are full-resolution pixels of notepad_file_menu.png (2560x1440). Do not edit by hand without re-measuring.",
+  "$comment": "Probe definitions for validate_entries.py. Generated once from the runner's and the library's own prompt sources (see each kind's source note); the judging rules are in validate_entries.py. Boxes are full-resolution pixels of notepad_file_menu.png (2560x1440). Boxes re-measured 2026-12-15. Do not edit by hand without re-measuring.",
   "images_dir": "../../../benchmarks/screenshots",
   "kinds": {
     "ocr_runner": {
@@ -22,7 +22,7 @@
     "describe_runner": {
       "kind": "describe_runner",
       "source": "qontinui-runner src-tauri/src/mcp/ui_bridge/vision_ai.rs VlmClient::describe (system prompt :76-96)",
-      "note": "max_tokens is 1024, not the route default of 256 (clamped 64-4096 at vision_routes.rs). A truncated envelope at 256 would fail to parse on both sides and read as PASS; 1024 lets the envelope complete so the comparison is real. In the 2026-12-15 A/B both qontinui-grounding-v1 and -v5 still did not close it inside 1024 (cut inside `structured`), so run/compare read them as UNTESTED; smoke instead accepts any reply the runner's classify_vlm_reply would caption, and prints answered=envelope or answered=prose.",
+      "note": "max_tokens is 1024, not the route default of 256 (clamped 64-4096 at vision_routes.rs). A truncated envelope at 256 would fail to parse on both sides and read as PASS; 1024 lets the envelope complete so the comparison is real. In the 2026-12-15 A/B both qontinui-grounding-v1 and -v5 still did not close it inside 1024 (cut inside `structured`), so run/compare judge the caption the runner's classify_vlm_reply extracts (envelope or prose, as smoke does) against `expected`, case-insensitively; smoke accepts any non-empty caption and prints answered=envelope or answered=prose. `expected` holds strings every recorded caption of both grounding checkpoints contains (measured over the 2026-12-15 A/B runs).",
       "system": "You are describing a UI screenshot for an automation agent. Respond with a SINGLE JSON object, no markdown fence, no prose outside it, with EXACTLY these two keys:\n\n1. \"description\": a concise one-paragraph human-readable caption — visible text, interactive elements (buttons, links, inputs), and their approximate layout. Do not invent text or elements that aren't visible. If a region is blank or all-whitespace, say so here.\n\n2. \"structured\": a machine-readable object with EXACTLY these keys:\n- \"elements\": array of {\"role\": string (e.g. button|link|input|heading), \"text\"?: string, \"state\"?: array of (\"disabled\"|\"loading\"|\"selected\"|\"focused\"), \"color\"?: string, \"bbox\"?: {\"x\":int,\"y\":int,\"w\":int,\"h\":int}}\n- \"modals\": array of {\"kind\": \"confirm\"|\"alert\"|\"form\", \"title\"?: string, \"ctas\"?: array of string (button labels)}\n- \"overlays\": array of {\"kind\": \"tooltip\"|\"dropdown\"|\"menu\", \"text\"?: string}\n- \"layout\": one of \"centered\"|\"split\"|\"list\"|\"grid\"|\"custom\"\n- \"confidence\": float in [0,1]\n\nUse ONLY the enumerated values for state/kind/layout. Omit optional keys rather than emitting null. Empty arrays are fine. Do not add keys not listed above.",
       "user_text": "Describe this UI screenshot as the specified JSON object.",
       "max_tokens": 1024,
@@ -33,7 +33,12 @@
         "notepad": {
           "image": "notepad_file_menu.png"
         }
-      }
+      },
+      "expected": [
+        "notepad",
+        "select an app",
+        "terminal"
+      ]
     },
     "ground_click_vga": {
       "kind": "ground_click",
@@ -51,19 +56,19 @@
           "image": "notepad_file_menu.png",
           "target": "the Notepad option in the 'Select an app' dialog",
           "box": [
-            1600,
-            950,
-            2250,
-            1020
+            1605,
+            944,
+            2235,
+            1027
           ]
         },
         "just_once": {
           "image": "notepad_file_menu.png",
           "target": "the 'Just once' button",
           "box": [
-            1928,
-            1325,
-            2220,
+            1927,
+            1324,
+            2221,
             1372
           ]
         },
@@ -71,21 +76,22 @@
           "image": "notepad_file_menu.png",
           "target": "the TERMINAL tab of the bottom panel",
           "box": [
-            805,
-            68,
-            885,
-            92
+            804,
+            56,
+            886,
+            98
           ]
         }
-      }
+      },
+      "note": "The consumer (src/qontinui/find/backends/grounding_vlm_backend.py) reads <point> on 0-1000, so coord_scale stays 1000. qontinui-grounding-v5 answered on 0-1 and v1 mixed both scales in the 2026-12-15 A/B: those points miss every box, and compare then judges the two raw points by parity (validate_entries.py _judge_ground)."
     },
     "ground_click_uitars": {
       "kind": "ground_click",
       "request": "uitars",
-      "source": "qontinui src/qontinui/extraction/runtime/uitars/executor.py:259-263",
+      "source": "qontinui src/qontinui/extraction/runtime/uitars/executor.py:259-263 (prompt) and provider.py UITARSProviderBase.parse_output (reply)",
       "template": "Find the exact location of: {target}\nOutput the center coordinates as Action: click(x, y)",
       "max_tokens": 128,
-      "coord_scale": null,
+      "coord_scale": 1000,
       "image_size": [
         2560,
         1440
@@ -93,17 +99,36 @@
       "cases": {
         "notepad_option": {
           "image": "notepad_file_menu.png",
-          "target": "the Notepad option in the 'Select an app' dialog"
+          "target": "the Notepad option in the 'Select an app' dialog",
+          "box": [
+            1605,
+            944,
+            2235,
+            1027
+          ]
         },
         "just_once": {
           "image": "notepad_file_menu.png",
-          "target": "the 'Just once' button"
+          "target": "the 'Just once' button",
+          "box": [
+            1927,
+            1324,
+            2221,
+            1372
+          ]
         },
         "terminal_tab": {
           "image": "notepad_file_menu.png",
-          "target": "the TERMINAL tab of the bottom panel"
+          "target": "the TERMINAL tab of the bottom panel",
+          "box": [
+            804,
+            56,
+            886,
+            98
+          ]
         }
-      }
+      },
+      "note": "Judged as parse_output reads the reply (validate_entries.py _click_xy mirrors it): an `Action: click(x, y)` is screenshot pixels (UI-TARS-1.5-7B's form), and a reply that is only `(x, y)` is a 0-1000 normalized click scaled by image_size (UI-TARS-2B-SFT and 7B-SFT's form, so coord_scale is 1000). Boxes are the ground_click_vga boxes, in pixels."
     },
     "wsm_pair": {
       "kind": "wsm_pair",

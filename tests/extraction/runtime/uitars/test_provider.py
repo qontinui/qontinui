@@ -552,3 +552,134 @@ Action:   click(  100  ,  200  )  """
 
         assert "Lots of spaces" in thought.reasoning
         assert action.action_type == UITARSActionType.CLICK
+
+
+# The grounding replies the llama-swap A/B recorded on 2026-12-15 for a 2560x1440 frame
+# (benchmarks/screenshots/notepad_file_menu.png), and the pixel each must yield.
+FRAME = (2560, 1440)
+RECORDED_GROUNDING = [
+    # UI-TARS-2B-SFT: a bare (x, y) on a 0-1000 grid.
+    ("(674,684)", (1725, 984)),
+    ("(810,936)", (2073, 1347)),
+    ("(330,55)", (844, 79)),
+    # UI-TARS-7B-SFT: the same form.
+    ("(770,685)", (1971, 986)),
+    ("(808,936)", (2068, 1347)),
+    ("(331,56)", (847, 80)),
+    # UI-TARS-1.5-7B: `Action: click` in pixels of the frame, and two malformed replies.
+    ("Action: click(840, 80)", (840, 80)),
+    ("Action: click(x1, 976)", None),
+    ("Action: click(x='2064,1337)", None),
+]
+
+
+class TestRecordedGroundingReplies:
+    """parse_output on the grounding replies the deployed UI-TARS checkpoints actually give."""
+
+    def setup_method(self):
+        self.provider = LocalTransformersProvider(UITARSSettings())
+
+    def test_each_recorded_reply_yields_its_pixel(self):
+        for raw, expected in RECORDED_GROUNDING:
+            _thought, action = self.provider.parse_output(raw, FRAME)
+            got = None if action.x is None or action.y is None else (action.x, action.y)
+            assert got == expected, raw
+
+    def test_bare_just_once_reply_lands_in_the_just_once_button(self):
+        _thought, action = self.provider.parse_output("(810,936)", FRAME)
+        assert action.action_type == UITARSActionType.CLICK
+        # The 'Just once' button of the frame, measured: x 1927-2221, y 1324-1372.
+        assert 1927 <= action.x <= 2221 and 1324 <= action.y <= 1372
+
+    def test_bare_reply_without_a_frame_size_yields_no_coordinate(self):
+        _thought, action = self.provider.parse_output("(810,936)")
+        assert action.action_type == UITARSActionType.CLICK
+        assert action.x is None and action.y is None
+
+    def test_bare_numbers_inside_prose_are_not_a_click(self):
+        _thought, action = self.provider.parse_output("It is near (810,936).", FRAME)
+        assert action.action_type == UITARSActionType.WAIT
+        assert action.x is None
+
+    def test_overflowing_coordinate_is_no_coordinate(self):
+        _thought, action = self.provider.parse_output("Action: click(inf, 5)", FRAME)
+        assert action.x is None
+
+    def test_infer_passes_the_screenshot_size(self):
+        provider = VLLMProvider(UITARSSettings())
+        provider._initialized = True
+        provider._client = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {
+            "choices": [{"message": {"content": "(810,936)"}}]
+        }
+        provider._client.post.return_value = response
+        image = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        result = provider.infer(UITARSInferenceRequest(image=image, prompt="p"))
+        assert (result.action.x, result.action.y) == (2073, 1347)
+
+
+def _load_validate_entries():
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[4]
+    path = root / "docker" / "llama-swap" / "validation" / "validate_entries.py"
+    spec = importlib.util.spec_from_file_location("validate_entries_for_parity", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module, root
+
+
+class TestValidateEntriesMirrorsParseOutput:
+    """The llama-swap A/B judges UI-TARS replies exactly as this consumer reads them."""
+
+    CORPUS = [raw for raw, _ in RECORDED_GROUNDING] + [
+        "Thought: the button.\nAction: click(500, 300)",
+        "Action: double_click(250, 150)",
+        "Action: type(10, 20, hello)",
+        "Action: type(hello)",
+        "Action: scroll(100, 200, down, 5)",
+        "Action: scroll(down)",
+        "Action: drag(1, 2, 3, 4)",
+        "Action: drag(1, 2)",
+        "Action: hotkey(ctrl, c)",
+        "Action: wait(2)",
+        "Action: done()",
+        "Action: teleport(1, 2)",
+        "Action: click(500)",
+        "Action: click(-5, 7)",
+        "Action: click('12', \"34\")",
+        "Action: click(1.7, 2.2)",
+        "action: CLICK(9, 9)",
+        "Action: click(inf, 5)",
+        "Action: click(nan, 5)",
+        "(810, 936)",
+        " (810,936) \n",
+        "(810,936) (1,1)",
+        "(-5,7)",
+        "(1.5,2.5)",
+        "click at (810,936)",
+        "no coordinate here",
+        "",
+    ]
+
+    def test_click_xy_equals_parse_output_on_the_corpus(self):
+        validate, root = _load_validate_entries()
+        import json
+
+        probes = json.loads(
+            (root / "docker" / "llama-swap" / "validation" / "probes.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        kind = probes["kinds"]["ground_click_uitars"]
+        frame = tuple(kind["image_size"])
+        provider = LocalTransformersProvider(UITARSSettings())
+        for raw in self.CORPUS:
+            _thought, action = provider.parse_output(raw, frame)
+            consumer = (
+                None if action.x is None or action.y is None else (action.x, action.y)
+            )
+            mirror = validate._click_xy(raw, kind)
+            assert mirror == consumer, raw
