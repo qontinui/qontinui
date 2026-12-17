@@ -585,17 +585,24 @@ RECORDED_GROUNDING_UITARS15 = [
     ("Action: click(point='(187,1105)')", None),
     ("Action: click(start_box='<point>1 2</point>')", None),
     ("Action: click(start_box='<|box_start|>(1,2)')", None),
+    # Prose "action:" before the real action is passed over.
+    (
+        "Thought: the next action: press OK.\nAction: click(start_box='(2063,1337)')",
+        (2072, 1348),
+    ),
+    ("Thought: Transaction: approve it\nAction: click(start_box='(2063,1337)')", (2072, 1348)),
     # Only the first Action: is read.
     ("Action: type(content='x')\nAction: click(start_box='(500,500)')", None),
 ]
-UITARS15 = UITARSSettings(model_size="1.5-7B")
+UITARS15 = UITARSSettings(model_size="1.5-7B", vllm_model_name=None)
+SFT = UITARSSettings(model_size="2B", vllm_model_name=None)
 
 
 class TestRecordedGroundingReplies:
     """parse_output on the grounding replies the deployed UI-TARS checkpoints actually give."""
 
     def setup_method(self):
-        self.provider = LocalTransformersProvider(UITARSSettings())
+        self.provider = LocalTransformersProvider(SFT)
 
     def test_each_recorded_reply_yields_its_pixel(self):
         for raw, expected in RECORDED_GROUNDING:
@@ -756,7 +763,7 @@ class TestValidateEntriesMirrorsParseOutput:
         )
         kind = probes["kinds"]["ground_click_uitars"]
         frame = tuple(kind["image_size"])
-        provider = LocalTransformersProvider(UITARSSettings())
+        provider = LocalTransformersProvider(SFT)
         for raw in self.CORPUS:
             _thought, action = provider.parse_output(raw, frame)
             consumer = None if action.x is None or action.y is None else (action.x, action.y)
@@ -776,6 +783,27 @@ class TestUITARS15Grounding:
         assert UITARSSettings(model_size="7B").resolved_model_id() == (
             "ByteDance-Seed/UI-TARS-7B-SFT"
         )
+
+    def test_is_uitars15_follows_the_served_name(self):
+        assert UITARSSettings(model_size="7B", vllm_model_name="ui-tars-1.5-7b").is_uitars15()
+        assert not UITARSSettings(
+            model_size="1.5-7B", vllm_model_name="ByteDance-Seed/UI-TARS-7B-SFT"
+        ).is_uitars15()
+
+    def test_unknown_reply_form_is_refused_at_load(self, tmp_path):
+        import json
+
+        validate, root = _load_validate_entries()
+        src = root / "docker" / "llama-swap" / "validation" / "probes.json"
+        doc = json.loads(src.read_text(encoding="utf-8"))
+        doc["kinds"]["ground_click_uitars15"]["reply_form"] = "uitars1.5"
+        doc["images_dir"] = str((src.parent / doc["images_dir"]).resolve())
+        bad = tmp_path / "probes.json"
+        bad.write_text(json.dumps(doc), encoding="utf-8")
+        import pytest
+
+        with pytest.raises(validate.Refusal, match="reply_form"):
+            validate._load_probes(bad)
 
     def test_grounding_prompt_selects_by_model(self):
         from qontinui.extraction.runtime.uitars.executor import (

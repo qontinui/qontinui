@@ -283,6 +283,12 @@ def _check_kind(path: Path, kind_id: str, kind: Any) -> None:
                 f"probe kind {kind_id} template cannot be filled for case {case_id}: "
                 f"{type(exc).__name__}: {exc} (a placeholder the request does not supply)",
             ) from exc
+    if kind.get("reply_form", "uitars15") != "uitars15":
+        raise _bad_probes(
+            path,
+            f"probe kind {kind_id} names an unknown reply_form: {kind['reply_form']!r} "
+            "(the only one is 'uitars15')",
+        )
     fault = _recorded_kind_fault(kind_id, kind)
     if fault is not None:
         raise _bad_probes(path, f"{fault}, so compare could not judge a run of it")
@@ -750,7 +756,9 @@ _UITARS15_CLICK = re.compile(
     r")\s*\)",
     re.IGNORECASE,
 )
-_FIRST_ACTION = re.compile(r"Action:", re.IGNORECASE)
+# The first well-formed `Action: <word>(`, where the generic parse also starts; an "action:" in
+# prose (a Thought's "next action:", "Transaction:") opens no parenthesis and is passed over.
+_FIRST_ACTION = re.compile(r"Action:\s*\w+\(", re.IGNORECASE)
 _RESIZE_FACTOR = 28
 _RESIZE_MIN_PIXELS = 100 * 28 * 28
 _RESIZE_MAX_PIXELS = 16384 * 28 * 28

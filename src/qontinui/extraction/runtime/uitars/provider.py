@@ -46,8 +46,8 @@ _BARE_CLICK_SCALE = 1000.0
 # click(start_box='<|box_start|>(x,y)<|box_end|>') and click(point='<point>x y</point>'). The
 # whole action is matched, so the ')' inside the quoted value does not end it; an unbalanced
 # quote, a mixed form or a non-numeric value matches nothing. It is read only at the reply's
-# FIRST `Action:`, as the generic parse reads only the first, and only for a 1.5 model: an SFT
-# checkpoint's start_box is a 0-1000 grid, not smart_resize pixels.
+# first well-formed `Action: <word>(`, and only for a 1.5 model: smart_resize pixels are
+# documented for UI-TARS-1.5 (README_coordinates.md), not for the SFT checkpoints.
 _UITARS15_CLICK = re.compile(
     r"Action:\s*click\(\s*(?:"
     r"start_box\s*=\s*'\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*'"
@@ -56,7 +56,9 @@ _UITARS15_CLICK = re.compile(
     r")\s*\)",
     re.IGNORECASE,
 )
-_FIRST_ACTION = re.compile(r"Action:", re.IGNORECASE)
+# The first well-formed `Action: <word>(`, where the generic parse also starts; an "action:" in
+# prose (a Thought's "next action:", "Transaction:") opens no parenthesis and is passed over.
+_FIRST_ACTION = re.compile(r"Action:\s*\w+\(", re.IGNORECASE)
 # Qwen2.5-VL's smart_resize, as README_coordinates.md gives it: UI-TARS-1.5 answers in pixels
 # of the image resized to these bounds, not of the frame it was sent.
 _RESIZE_FACTOR = 28
