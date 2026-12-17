@@ -61,7 +61,7 @@ _UITARS15_CLICK = re.compile(
 # when a parenthesis follows: a Thought's "Transaction: approve(it)" or "next action: press(OK)".
 # The cost: a reply that puts Action on the Thought's line ("Thought: x Action: click(1,2)") gives
 # no action, and so does one whose Action line starts with anything but spaces or tabs (a BOM, a
-# no-break space, "> ", "1. ", or a line break other than LF, such as a bare CR before Action).
+# no-break space, "> ", "1. ") or that follows a line break with no LF in it, such as a bare CR.
 # Group "a" is where `Action:` itself starts, which is where _UITARS15_CLICK matches.
 _FIRST_ACTION = re.compile(r"^[ \t]*(?P<a>Action:)\s*\w+\(", re.IGNORECASE | re.MULTILINE)
 # The generic action parse, at the same line-anchored `Action:` as _FIRST_ACTION.
