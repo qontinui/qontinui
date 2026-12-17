@@ -447,9 +447,7 @@ class TestVLLMProvider:
 
         mock_response = MagicMock()
         mock_response.json.return_value = {
-            "choices": [
-                {"message": {"content": "Thought: Test\nAction: click(100, 200)"}}
-            ],
+            "choices": [{"message": {"content": "Thought: Test\nAction: click(100, 200)"}}],
             "usage": {"completion_tokens": 10},
         }
         mock_client = MagicMock()
@@ -571,15 +569,26 @@ RECORDED_GROUNDING = [
     ("Action: click(840, 80)", (840, 80)),
     ("Action: click(x1, 976)", None),
     ("Action: click(x='2064,1337)", None),
-    # UI-TARS-1.5-7B under its own template (executor UITARS15_GROUNDING_TEMPLATE), recorded
-    # 2026-12-17 on 18a180dcf200: pixels of the 2548x1428 smart_resize'd frame, mapped back.
+]
+
+# UI-TARS-1.5-7B under its own template (executor UITARS15_GROUNDING_TEMPLATE), recorded
+# 2026-12-17 on 18a180dcf200: pixels of the 2548x1428 smart_resize'd frame, mapped back. Read
+# only when the settings name a 1.5 model.
+RECORDED_GROUNDING_UITARS15 = [
     ("Action: click(start_box='(1719,977)')", (1727, 985)),
     ("Action: click(start_box='(2063,1337)')", (2072, 1348)),
     ("Action: click(start_box='(840,80)')", (843, 80)),
     # The other two documented forms of the same click.
     ("Action: click(start_box='<|box_start|>(2063,1337)<|box_end|>')", (2072, 1348)),
     ("Action: click(point='<point>2063 1337</point>')", (2072, 1348)),
+    # Mixed or undocumented forms are no coordinate.
+    ("Action: click(point='(187,1105)')", None),
+    ("Action: click(start_box='<point>1 2</point>')", None),
+    ("Action: click(start_box='<|box_start|>(1,2)')", None),
+    # Only the first Action: is read.
+    ("Action: type(content='x')\nAction: click(start_box='(500,500)')", None),
 ]
+UITARS15 = UITARSSettings(model_size="1.5-7B")
 
 
 class TestRecordedGroundingReplies:
@@ -593,6 +602,17 @@ class TestRecordedGroundingReplies:
             _thought, action = self.provider.parse_output(raw, FRAME)
             got = None if action.x is None or action.y is None else (action.x, action.y)
             assert got == expected, raw
+
+    def test_each_recorded_uitars15_reply_yields_its_pixel(self):
+        provider = LocalTransformersProvider(UITARS15)
+        for raw, expected in RECORDED_GROUNDING_UITARS15:
+            _thought, action = provider.parse_output(raw, FRAME)
+            got = None if action.x is None or action.y is None else (action.x, action.y)
+            assert got == expected, raw
+
+    def test_sft_start_box_reply_is_not_read_as_smart_resize_pixels(self):
+        _thought, action = self.provider.parse_output("Action: click(start_box='(500,500)')", FRAME)
+        assert action.x is None and action.y is None
 
     def test_bare_just_once_reply_lands_in_the_just_once_button(self):
         _thought, action = self.provider.parse_output("(810,936)", FRAME)
@@ -619,9 +639,7 @@ class TestRecordedGroundingReplies:
         provider._initialized = True
         provider._client = MagicMock()
         response = MagicMock()
-        response.json.return_value = {
-            "choices": [{"message": {"content": "(810,936)"}}]
-        }
+        response.json.return_value = {"choices": [{"message": {"content": "(810,936)"}}]}
         provider._client.post.return_value = response
         image = np.zeros((1440, 2560, 3), dtype=np.uint8)
         result = provider.infer(UITARSInferenceRequest(image=image, prompt="p"))
@@ -643,45 +661,52 @@ def _load_validate_entries():
 class TestValidateEntriesMirrorsParseOutput:
     """The llama-swap A/B judges UI-TARS replies exactly as this consumer reads them."""
 
-    CORPUS = [raw for raw, _ in RECORDED_GROUNDING] + [
-        "Thought: the button.\nAction: click(500, 300)",
-        "Action: double_click(250, 150)",
-        "Action: type(10, 20, hello)",
-        "Action: type(hello)",
-        "Action: scroll(100, 200, down, 5)",
-        "Action: scroll(down)",
-        "Action: drag(1, 2, 3, 4)",
-        "Action: drag(1, 2)",
-        "Action: hotkey(ctrl, c)",
-        "Action: wait(2)",
-        "Action: done()",
-        "Action: teleport(1, 2)",
-        "Action: click(500)",
-        "Action: click(-5, 7)",
-        "Action: click('12', \"34\")",
-        "Action: click(1.7, 2.2)",
-        "action: CLICK(9, 9)",
-        "Action: click(inf, 5)",
-        "Action: click(nan, 5)",
-        "(810, 936)",
-        " (810,936) \n",
-        "(810,936) (1,1)",
-        "(-5,7)",
-        "(1.5,2.5)",
-        "(" + "9" * 400 + ",1)",
-        "click at (810,936)",
-        "no coordinate here",
-        "",
-        "Thought: the tab.\nAction: click(start_box='(840,80)')",
-        "Action: click(start_box=' ( 840 , 80 ) ')",
-        "Action: click(start_box='(840,80)",
-        "Action: click(start_box='(840,80))",
-        "Action: click(start_box='(x1,80)')",
-        "Action: click(start_box=(840,80))",
-        "Action: click(point='<point>840 80</point>'')",
-        "Action: click(point='(187,1105)')",
-        "Action: click(start_box='(" + "9" * 400 + ",1)')",
-    ]
+    CORPUS = (
+        [raw for raw, _ in RECORDED_GROUNDING]
+        + [
+            "Thought: the button.\nAction: click(500, 300)",
+            "Action: double_click(250, 150)",
+            "Action: type(10, 20, hello)",
+            "Action: type(hello)",
+            "Action: scroll(100, 200, down, 5)",
+            "Action: scroll(down)",
+            "Action: drag(1, 2, 3, 4)",
+            "Action: drag(1, 2)",
+            "Action: hotkey(ctrl, c)",
+            "Action: wait(2)",
+            "Action: done()",
+            "Action: teleport(1, 2)",
+            "Action: click(500)",
+            "Action: click(-5, 7)",
+            "Action: click('12', \"34\")",
+            "Action: click(1.7, 2.2)",
+            "action: CLICK(9, 9)",
+            "Action: click(inf, 5)",
+            "Action: click(nan, 5)",
+            "(810, 936)",
+            " (810,936) \n",
+            "(810,936) (1,1)",
+            "(-5,7)",
+            "(1.5,2.5)",
+            "(" + "9" * 400 + ",1)",
+            "click at (810,936)",
+            "no coordinate here",
+            "",
+            "Thought: the tab.\nAction: click(start_box='(840,80)')",
+            "Action: click(start_box=' ( 840 , 80 ) ')",
+            "Action: click(start_box='(840,80)",
+            "Action: click(start_box='(840,80))",
+            "Action: click(start_box='(x1,80)')",
+            "Action: click(start_box=(840,80))",
+            "Action: click(point='<point>840 80</point>'')",
+            "Action: click(point='(187,1105)')",
+            "Action: click(start_box='(" + "9" * 400 + ",1)')",
+            "Action: click(start_box='<point>1 2</point>')",
+            "Action: click(start_box='(1,2)<|box_end|>')",
+            "Action: type(content='x')\nAction: click(start_box='(500,500)')",
+        ]
+        + [raw for raw, _ in RECORDED_GROUNDING_UITARS15]
+    )
 
     def test_uitars15_kind_carries_the_executor_template_and_system(self):
         import json
@@ -712,13 +737,13 @@ class TestValidateEntriesMirrorsParseOutput:
             )
         )
         kind = probes["kinds"]["ground_click_uitars15"]
-        provider = LocalTransformersProvider(UITARSSettings())
-        for raw in self.CORPUS:
-            _thought, action = provider.parse_output(raw, tuple(kind["image_size"]))
-            consumer = (
-                None if action.x is None or action.y is None else (action.x, action.y)
-            )
-            assert validate._click_xy(raw, kind) == consumer, raw
+        provider = LocalTransformersProvider(UITARS15)
+        for size in (tuple(kind["image_size"]), (7680, 4320), (200, 100), (1920, 1080)):
+            kind = dict(kind, image_size=list(size))
+            for raw in self.CORPUS:
+                _thought, action = provider.parse_output(raw, size)
+                consumer = None if action.x is None or action.y is None else (action.x, action.y)
+                assert validate._click_xy(raw, kind) == consumer, (raw, size)
 
     def test_click_xy_equals_parse_output_on_the_corpus(self):
         validate, root = _load_validate_entries()
@@ -734,9 +759,7 @@ class TestValidateEntriesMirrorsParseOutput:
         provider = LocalTransformersProvider(UITARSSettings())
         for raw in self.CORPUS:
             _thought, action = provider.parse_output(raw, frame)
-            consumer = (
-                None if action.x is None or action.y is None else (action.x, action.y)
-            )
+            consumer = None if action.x is None or action.y is None else (action.x, action.y)
             mirror = validate._click_xy(raw, kind)
             assert mirror == consumer, raw
 
@@ -761,16 +784,16 @@ class TestUITARS15Grounding:
             grounding_prompt,
         )
 
-        system, prompt = grounding_prompt("ByteDance-Seed/UI-TARS-1.5-7B", "the OK button")
+        system, prompt = grounding_prompt(UITARS15, "the OK button")
         assert system == ""
         assert prompt == UITARS15_GROUNDING_TEMPLATE.format(target="the OK button")
         assert "start_box" in prompt and prompt.endswith("the OK button")
-        system, prompt = grounding_prompt("ByteDance-Seed/UI-TARS-7B-SFT", "the OK button")
+        system, prompt = grounding_prompt(UITARSSettings(model_size="7B"), "the OK button")
         assert system is None
         assert prompt == SFT_GROUNDING_TEMPLATE.format(target="the OK button")
 
     def _vllm_messages(self, system_prompt):
-        provider = VLLMProvider(UITARSSettings())
+        provider = VLLMProvider(UITARS15)
         provider._initialized = True
         provider._client = MagicMock()
         response = MagicMock()
@@ -799,9 +822,12 @@ class TestUITARS15Grounding:
 
         assert smart_resize(2560, 1440) == (2548, 1428)
         assert smart_resize(1920, 1080) == (1932, 1092)
+        # The max_pixels and min_pixels branches.
+        assert smart_resize(7680, 4320) == (4760, 2688)
+        assert smart_resize(200, 100) == (420, 224)
 
     def test_uitars15_click_without_a_frame_size_yields_no_coordinate(self):
-        provider = LocalTransformersProvider(UITARSSettings())
+        provider = LocalTransformersProvider(UITARS15)
         _thought, action = provider.parse_output("Action: click(start_box='(840,80)')")
         assert action.action_type == UITARSActionType.CLICK
         assert action.x is None and action.y is None

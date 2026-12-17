@@ -56,14 +56,15 @@ SFT_GROUNDING_TEMPLATE = (
 )
 
 
-def grounding_prompt(model_id: str, target: str) -> tuple[str | None, str]:
-    """(system_prompt, prompt) for grounding ``target`` with the model named ``model_id``.
+def grounding_prompt(settings: UITARSSettings, target: str) -> tuple[str | None, str]:
+    """(system_prompt, prompt) for grounding ``target`` with the model ``settings`` resolve to.
 
     A system prompt of None means the settings' default; an empty string sends none.
     """
-    if "ui-tars-1.5" in model_id.lower():
+    if settings.is_uitars15():
         return UITARS15_GROUNDING_SYSTEM, UITARS15_GROUNDING_TEMPLATE.format(target=target)
     return None, SFT_GROUNDING_TEMPLATE.format(target=target)
+
 
 # Module-level cache for the interactability detector. Lazy-constructed on
 # first use so UI-TARS doesn't pay for OmniParser imports unless the
@@ -119,9 +120,7 @@ def _get_interactability_detector() -> Any | None:
             return None
 
 
-def _gate_click_coordinate(
-    screenshot: np.ndarray[Any, Any], x: int, y: int
-) -> str | None:
+def _gate_click_coordinate(screenshot: np.ndarray[Any, Any], x: int, y: int) -> str | None:
     """Check whether a UI-TARS click coordinate lands on an interactive element.
 
     Returns None on pass (gate disabled, or point is interactive).
@@ -286,8 +285,11 @@ class UITARSExecutor:
 
         start_time = time.time()
 
-        system_prompt, prompt = grounding_prompt(
-            self.settings.resolved_model_id(), element_description
+        system_prompt, prompt = grounding_prompt(self.settings, element_description)
+        logger.debug(
+            "UI-TARS grounding template for %s: %s",
+            self.settings.resolved_model_id(),
+            "1.5" if self.settings.is_uitars15() else "SFT",
         )
 
         request = UITARSInferenceRequest(
@@ -402,9 +404,7 @@ class UITARSExecutor:
         # fire an input action at an arbitrary pixel.
         gate_rejected: str | None = None
         if result.action.x is not None and result.action.y is not None:
-            gate_rejected = _gate_click_coordinate(
-                screenshot, result.action.x, result.action.y
-            )
+            gate_rejected = _gate_click_coordinate(screenshot, result.action.x, result.action.y)
         if gate_rejected is not None:
             logger.info(
                 "UI-TARS execute_action rejected by OmniParser interactability "

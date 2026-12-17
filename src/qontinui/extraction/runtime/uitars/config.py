@@ -168,6 +168,10 @@ class UITARSSettings(BaseSettings):
         """
         return self.vllm_model_name or self.get_model_id()
 
+    def is_uitars15(self) -> bool:
+        """Whether the resolved model is a UI-TARS-1.5 checkpoint (its grounding and reply forms differ)."""
+        return "ui-tars-1.5" in self.resolved_model_id().lower()
+
     def is_local(self) -> bool:
         """Check if using local inference."""
         return self.provider in ("local_transformers", "local_vllm")

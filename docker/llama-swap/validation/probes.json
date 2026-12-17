@@ -136,6 +136,7 @@
       "source": "qontinui src/qontinui/extraction/runtime/uitars/executor.py UITARS15_GROUNDING_TEMPLATE and UITARS15_GROUNDING_SYSTEM (prompt; upstream bytedance/UI-TARS GROUNDING_DOUBAO in the start_box form) and provider.py UITARSProviderBase.parse_output (reply)",
       "template": "You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task. \n\n## Output Format\n\nAction: ...\n\n\n## Action Space\nclick(start_box='<|box_start|>(x1,y1)<|box_end|>')\n\n## User Instruction\n{target}",
       "system": "",
+      "reply_form": "uitars15",
       "max_tokens": 128,
       "coord_scale": 1000,
       "image_size": [

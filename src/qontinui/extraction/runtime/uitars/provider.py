@@ -41,18 +41,22 @@ logger = logging.getLogger(__name__)
 _BARE_CLICK = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)")
 _BARE_CLICK_SCALE = 1000.0
 
-# UI-TARS-1.5's documented click forms (bytedance/UI-TARS README_coordinates.md and
-# codes/ui_tars/prompt.py): click(start_box='(x,y)'), click(start_box='<|box_start|>(x,y)<|box_end|>')
-# and click(point='<point>x y</point>'). The whole action is matched, so the ')' inside the
-# quoted value does not end it; an unbalanced quote or a non-numeric value matches nothing.
+# UI-TARS-1.5's documented click forms, and only those three (bytedance/UI-TARS
+# README_coordinates.md and codes/ui_tars/prompt.py): click(start_box='(x,y)'),
+# click(start_box='<|box_start|>(x,y)<|box_end|>') and click(point='<point>x y</point>'). The
+# whole action is matched, so the ')' inside the quoted value does not end it; an unbalanced
+# quote, a mixed form or a non-numeric value matches nothing. It is read only at the reply's
+# FIRST `Action:`, as the generic parse reads only the first, and only for a 1.5 model: an SFT
+# checkpoint's start_box is a 0-1000 grid, not smart_resize pixels.
 _UITARS15_CLICK = re.compile(
-    r"Action:\s*click\(\s*(?:start_box|point)\s*=\s*'\s*"
-    r"(?:<\|box_start\|>\s*)?"
-    r"(?:\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)"
-    r"|<point>\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*</point>)"
-    r"\s*(?:<\|box_end\|>\s*)?'\s*\)",
+    r"Action:\s*click\(\s*(?:"
+    r"start_box\s*=\s*'\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*'"
+    r"|start_box\s*=\s*'\s*<\|box_start\|>\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*<\|box_end\|>\s*'"
+    r"|point\s*=\s*'\s*<point>\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*</point>\s*'"
+    r")\s*\)",
     re.IGNORECASE,
 )
+_FIRST_ACTION = re.compile(r"Action:", re.IGNORECASE)
 # Qwen2.5-VL's smart_resize, as README_coordinates.md gives it: UI-TARS-1.5 answers in pixels
 # of the image resized to these bounds, not of the frame it was sent.
 _RESIZE_FACTOR = 28
@@ -140,7 +144,8 @@ class UITARSProviderBase(ABC):
         prompt in that form, in pixels of the frame it was sent (measured 2026-12-15 on a
         2560x1440 frame).
 
-        UI-TARS-1.5-7B, given the executor's 1.5 grounding template, answers
+        When the settings name a UI-TARS-1.5 model, its first ``Action:`` is read in the 1.5
+        forms first. UI-TARS-1.5-7B, given the executor's 1.5 grounding template, answers
         ``Action: click(start_box='(x,y)')`` (or the ``<|box_start|>`` / ``point='<point>x y</point>'``
         forms upstream documents). Those are pixels of the frame after Qwen2.5-VL's
         ``smart_resize`` (2548x1428 for a 2560x1440 frame), mapped back here with ``image_size``;
@@ -173,7 +178,10 @@ class UITARSProviderBase(ABC):
         if thought_match:
             thought.reasoning = thought_match.group(1).strip()
 
-        click15 = _UITARS15_CLICK.search(raw_output)
+        click15 = None
+        first_action = _FIRST_ACTION.search(raw_output)
+        if first_action is not None and self.settings.is_uitars15():
+            click15 = _UITARS15_CLICK.match(raw_output, first_action.start())
         if click15 is not None:
             action.action_type = UITARSActionType.CLICK
             groups = [g for g in click15.groups() if g is not None]
@@ -194,9 +202,7 @@ class UITARSProviderBase(ABC):
             return thought, action
 
         # Parse Action
-        action_match = re.search(
-            r"Action:\s*(\w+)\(([^)]*)\)", raw_output, re.IGNORECASE
-        )
+        action_match = re.search(r"Action:\s*(\w+)\(([^)]*)\)", raw_output, re.IGNORECASE)
         if action_match:
             action_type_str = action_match.group(1).lower()
             params_str = action_match.group(2).strip()
@@ -214,9 +220,7 @@ class UITARSProviderBase(ABC):
                 "wait": UITARSActionType.WAIT,
                 "done": UITARSActionType.DONE,
             }
-            action.action_type = action_type_map.get(
-                action_type_str, UITARSActionType.WAIT
-            )
+            action.action_type = action_type_map.get(action_type_str, UITARSActionType.WAIT)
 
             # Parse parameters based on action type
             action = self._parse_action_params(action, params_str)
@@ -244,9 +248,7 @@ class UITARSProviderBase(ABC):
 
         return thought, action
 
-    def _parse_action_params(
-        self, action: UITARSAction, params_str: str
-    ) -> UITARSAction:
+    def _parse_action_params(self, action: UITARSAction, params_str: str) -> UITARSAction:
         """Parse action parameters from string.
 
         Args:
@@ -500,9 +502,7 @@ class LocalTransformersProvider(UITARSProviderBase):
                 torch_dtype = torch.float32
 
             # Load processor
-            self._processor = AutoProcessor.from_pretrained(
-                model_id, trust_remote_code=True
-            )
+            self._processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
 
             # Load model with quantization if configured
             if self.settings.quantization == "int4":
@@ -545,9 +545,7 @@ class LocalTransformersProvider(UITARSProviderBase):
                         trust_remote_code=True,
                     )
                 except ImportError:
-                    logger.warning(
-                        "bitsandbytes not installed, falling back to float16"
-                    )
+                    logger.warning("bitsandbytes not installed, falling back to float16")
                     self._model = AutoModelForImageTextToText.from_pretrained(
                         model_id,
                         torch_dtype=torch_dtype,
@@ -634,9 +632,7 @@ class LocalTransformersProvider(UITARSProviderBase):
                 outputs = self._model.generate(
                     **inputs,
                     max_new_tokens=request.max_new_tokens,
-                    temperature=(
-                        request.temperature if request.temperature > 0 else None
-                    ),
+                    temperature=(request.temperature if request.temperature > 0 else None),
                     do_sample=request.temperature > 0,
                     top_p=self.settings.top_p if request.temperature > 0 else None,
                     pad_token_id=self._processor.tokenizer.eos_token_id,
@@ -644,9 +640,7 @@ class LocalTransformersProvider(UITARSProviderBase):
 
             # Decode output
             generated_ids = outputs[0][inputs["input_ids"].shape[1] :]
-            raw_output = self._processor.tokenizer.decode(
-                generated_ids, skip_special_tokens=True
-            )
+            raw_output = self._processor.tokenizer.decode(generated_ids, skip_special_tokens=True)
 
             inference_time = (time.time() - start_time) * 1000
             thought, action = self.parse_output(raw_output, _image_size(request.image))

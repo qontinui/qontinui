@@ -393,7 +393,7 @@ def _request(
     if name == "ground_click":
         text = _template_text(kind, case)
         parts = [_image_part(image_bytes, case["image"]), {"type": "text", "text": text}]
-        # A kind's `system` is what its consumer sends as the system message; "" sends none.
+        # A kind's `system`, when it has one, is sent as the system message; "" sends none.
         system = kind.get("system") or None
         return CHAT_PATH, _chat(entry, system, parts, kind["max_tokens"], 0.0)
     if name == "wsm_pair":
@@ -740,15 +740,17 @@ _NONE = re.compile(r"<none\s*/?>", re.IGNORECASE)
 # tests/extraction/runtime/uitars/test_provider.py runs both over one corpus of replies.
 _ACTION = re.compile(r"Action:\s*(\w+)\(([^)]*)\)", re.IGNORECASE)
 _BARE_CLICK = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)")
-# UI-TARS-1.5's documented click forms, matched as a whole action (provider.py _UITARS15_CLICK).
+# UI-TARS-1.5's three documented click forms, matched as a whole action at the first `Action:`
+# (provider.py _UITARS15_CLICK), for a kind whose reply_form is uitars15 only.
 _UITARS15_CLICK = re.compile(
-    r"Action:\s*click\(\s*(?:start_box|point)\s*=\s*'\s*"
-    r"(?:<\|box_start\|>\s*)?"
-    r"(?:\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)"
-    r"|<point>\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*</point>)"
-    r"\s*(?:<\|box_end\|>\s*)?'\s*\)",
+    r"Action:\s*click\(\s*(?:"
+    r"start_box\s*=\s*'\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*'"
+    r"|start_box\s*=\s*'\s*<\|box_start\|>\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*<\|box_end\|>\s*'"
+    r"|point\s*=\s*'\s*<point>\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*</point>\s*'"
+    r")\s*\)",
     re.IGNORECASE,
 )
+_FIRST_ACTION = re.compile(r"Action:", re.IGNORECASE)
 _RESIZE_FACTOR = 28
 _RESIZE_MIN_PIXELS = 100 * 28 * 28
 _RESIZE_MAX_PIXELS = 16384 * 28 * 28
@@ -815,10 +817,14 @@ def _click_xy(answer: str, kind: dict[str, Any]) -> tuple[float, float] | None:
     pixels with the kind's image_size; a kind with no numeric coord_scale (one a run recorded
     before the bare form was read) takes no coordinate from it.
 
-    UI-TARS-1.5's `click(start_box='(x,y)')` forms are read first: pixels of the frame after
-    smart_resize, mapped back to the kind's image_size.
+    For a kind whose reply_form is uitars15 (parse_output: settings naming a 1.5 model), the
+    first `Action:` is read in UI-TARS-1.5's `click(start_box='(x,y)')` forms first: pixels of the
+    frame after smart_resize, mapped back to the kind's image_size.
     """
-    click15 = _UITARS15_CLICK.search(answer)
+    click15 = None
+    first_action = _FIRST_ACTION.search(answer)
+    if first_action is not None and kind.get("reply_form") == "uitars15":
+        click15 = _UITARS15_CLICK.match(answer, first_action.start())
     if click15 is not None:
         if "image_size" not in kind:
             return None
