@@ -156,8 +156,17 @@ class UITARSSettings(BaseSettings):
             "2B": "ByteDance-Seed/UI-TARS-2B-SFT",
             "7B": "ByteDance-Seed/UI-TARS-7B-SFT",
             "72B": "ByteDance-Seed/UI-TARS-72B-SFT",
+            "1.5-7B": "ByteDance-Seed/UI-TARS-1.5-7B",
         }
         return model_map.get(self.model_size, self.model_size)
+
+    def resolved_model_id(self) -> str:
+        """The model name a request actually carries: ``vllm_model_name``, else ``get_model_id()``.
+
+        The executor picks its grounding template by this name, because UI-TARS-1.5 and the SFT
+        checkpoints answer grounding in different forms.
+        """
+        return self.vllm_model_name or self.get_model_id()
 
     def is_local(self) -> bool:
         """Check if using local inference."""

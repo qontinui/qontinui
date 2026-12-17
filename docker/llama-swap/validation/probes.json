@@ -88,7 +88,7 @@
     "ground_click_uitars": {
       "kind": "ground_click",
       "request": "uitars",
-      "source": "qontinui src/qontinui/extraction/runtime/uitars/executor.py:259-263 (prompt) and provider.py UITARSProviderBase.parse_output (reply)",
+      "source": "qontinui src/qontinui/extraction/runtime/uitars/executor.py SFT_GROUNDING_TEMPLATE (prompt, sent with the settings' default system prompt by the product, none by this probe) and provider.py UITARSProviderBase.parse_output (reply)",
       "template": "Find the exact location of: {target}\nOutput the center coordinates as Action: click(x, y)",
       "max_tokens": 128,
       "coord_scale": 1000,
@@ -128,7 +128,53 @@
           ]
         }
       },
-      "note": "Judged as parse_output reads the reply (validate_entries.py _click_xy mirrors it): an `Action: click(x, y)` is screenshot pixels (UI-TARS-1.5-7B's form), and a reply that is only `(x, y)` is a 0-1000 normalized click scaled by image_size (UI-TARS-2B-SFT and 7B-SFT's form, so coord_scale is 1000). Boxes are the ground_click_vga boxes, in pixels."
+      "note": "The UI-TARS SFT checkpoints' kind (UI-TARS-2B-SFT, UI-TARS-7B-SFT): they answer a bare (x, y) on a 0-1000 grid, scaled by image_size (so coord_scale is 1000); an `Action: click(x, y)` is screenshot pixels. Judged as parse_output reads the reply (validate_entries.py _click_xy mirrors it). UI-TARS-1.5-7B has its own kind, ground_click_uitars15. Boxes are the ground_click_vga boxes, in pixels."
+    },
+    "ground_click_uitars15": {
+      "kind": "ground_click",
+      "request": "uitars",
+      "source": "qontinui src/qontinui/extraction/runtime/uitars/executor.py UITARS15_GROUNDING_TEMPLATE and UITARS15_GROUNDING_SYSTEM (prompt; upstream bytedance/UI-TARS GROUNDING_DOUBAO in the start_box form) and provider.py UITARSProviderBase.parse_output (reply)",
+      "template": "You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task. \n\n## Output Format\n\nAction: ...\n\n\n## Action Space\nclick(start_box='<|box_start|>(x1,y1)<|box_end|>')\n\n## User Instruction\n{target}",
+      "system": "",
+      "max_tokens": 128,
+      "coord_scale": 1000,
+      "image_size": [
+        2560,
+        1440
+      ],
+      "cases": {
+        "notepad_option": {
+          "image": "notepad_file_menu.png",
+          "target": "the Notepad option in the 'Select an app' dialog",
+          "box": [
+            1605,
+            944,
+            2235,
+            1027
+          ]
+        },
+        "just_once": {
+          "image": "notepad_file_menu.png",
+          "target": "the 'Just once' button",
+          "box": [
+            1927,
+            1324,
+            2221,
+            1372
+          ]
+        },
+        "terminal_tab": {
+          "image": "notepad_file_menu.png",
+          "target": "the TERMINAL tab of the bottom panel",
+          "box": [
+            804,
+            56,
+            886,
+            98
+          ]
+        }
+      },
+      "note": "UI-TARS-1.5-7B answers `Action: click(start_box='(x,y)')` in pixels of the frame after Qwen2.5-VL smart_resize (2548x1428 for 2560x1440), which parse_output and _click_xy map back to image_size. `system` is what the executor sends: empty, so no system message. Measured 2026-12-17 on 18a180dcf200: 3/3 parsed and landed in their boxes."
     },
     "wsm_pair": {
       "kind": "wsm_pair",
@@ -190,7 +236,7 @@
       "ground_click_uitars"
     ],
     "ByteDance-Seed/UI-TARS-1.5-7B": [
-      "ground_click_uitars"
+      "ground_click_uitars15"
     ],
     "Zery/CUA_World_State_Model": [
       "wsm_pair"

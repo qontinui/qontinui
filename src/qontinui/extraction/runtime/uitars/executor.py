@@ -35,6 +35,36 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+# UI-TARS-1.5-7B's grounding template: bytedance/UI-TARS codes/ui_tars/prompt.py GROUNDING_DOUBAO,
+# with its action space written in the start_box form README_coordinates.md documents. Sent as
+# the user turn with NO system message, as upstream sends it. Measured 2026-12-17 on a 2560x1440
+# frame (llama-swap 18a180dcf200, vLLM): 3/3 replies parsed and landed in their boxes, where
+# GROUNDING_DOUBAO's own point form and the SFT template below each failed at least one.
+# docker/llama-swap/validation/probes.json kind ground_click_uitars15 carries these same two
+# strings; tests/extraction/runtime/uitars/test_provider.py pins that they stay equal.
+UITARS15_GROUNDING_TEMPLATE = (
+    "You are a GUI agent. You are given a task and your action history, with screenshots. "
+    "You need to perform the next action to complete the task. \n\n## Output Format\n\n"
+    "Action: ...\n\n\n## Action Space\n"
+    "click(start_box='<|box_start|>(x1,y1)<|box_end|>')\n\n## User Instruction\n{target}"
+)
+UITARS15_GROUNDING_SYSTEM = ""
+# The SFT checkpoints' template, sent with the settings' default system prompt.
+SFT_GROUNDING_TEMPLATE = (
+    "Find the exact location of: {target}\nOutput the center coordinates as Action: click(x, y)"
+)
+
+
+def grounding_prompt(model_id: str, target: str) -> tuple[str | None, str]:
+    """(system_prompt, prompt) for grounding ``target`` with the model named ``model_id``.
+
+    A system prompt of None means the settings' default; an empty string sends none.
+    """
+    if "ui-tars-1.5" in model_id.lower():
+        return UITARS15_GROUNDING_SYSTEM, UITARS15_GROUNDING_TEMPLATE.format(target=target)
+    return None, SFT_GROUNDING_TEMPLATE.format(target=target)
+
 # Module-level cache for the interactability detector. Lazy-constructed on
 # first use so UI-TARS doesn't pay for OmniParser imports unless the
 # pre-filter env flag is on. Guarded by a lock so concurrent callers from
@@ -256,15 +286,14 @@ class UITARSExecutor:
 
         start_time = time.time()
 
-        # Build grounding prompt
-        prompt = (
-            f"Find the exact location of: {element_description}\n"
-            "Output the center coordinates as Action: click(x, y)"
+        system_prompt, prompt = grounding_prompt(
+            self.settings.resolved_model_id(), element_description
         )
 
         request = UITARSInferenceRequest(
             image=screenshot,
             prompt=prompt,
+            system_prompt=system_prompt,
             max_new_tokens=128,  # Shorter for grounding
             temperature=0.0,  # Deterministic
         )

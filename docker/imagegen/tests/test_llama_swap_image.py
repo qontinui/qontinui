@@ -417,8 +417,10 @@ def test_world_state_model_context_holds_two_full_frames():
 
 
 def test_uitars_15_context_holds_one_full_frame():
-    """One 2560x1440 frame plus the ground_click_uitars prompt measured 4,687 prompt tokens on
-    vLLM 0.19 and 0.34, so a context of 4096 answered every full-resolution frame with HTTP 400."""
+    """One 2560x1440 frame plus the ground_click_uitars15 prompt (UI-TARS-1.5's grounding template)
+    measured 4,728-4,734 prompt tokens on vLLM 0.34 (2026-12-17), and the SFT prompt 4,687 on vLLM
+    0.19 and 0.34, so a context of 4096 answered every full-resolution frame with HTTP 400; 8192
+    holds either prompt plus its 128-token reply."""
     models = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))["models"]
     args = models["ByteDance-Seed/UI-TARS-1.5-7B"]["cmd"].split()
     assert int(args[args.index("--max-model-len") + 1]) >= 8192
@@ -426,8 +428,8 @@ def test_uitars_15_context_holds_one_full_frame():
 
 @pytest.mark.parametrize("model", ["ByteDance-Seed/UI-TARS-2B-SFT", "ByteDance-Seed/UI-TARS-7B-SFT"])
 def test_uitars_sft_context_holds_one_full_frame(model):
-    """The SFT entries share the 1.5 model's ground_click_uitars prompt and frame size (4,687
-    prompt tokens at 2560x1440), so they need the same 8192 floor."""
+    """The SFT entries' ground_click_uitars prompt on the 1.5 model's frame size measured 4,687
+    prompt tokens at 2560x1440, so they need the same 8192 floor."""
     models = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))["models"]
     args = models[model]["cmd"].split()
     assert int(args[args.index("--max-model-len") + 1]) >= 8192

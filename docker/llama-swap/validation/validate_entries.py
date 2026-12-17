@@ -393,7 +393,9 @@ def _request(
     if name == "ground_click":
         text = _template_text(kind, case)
         parts = [_image_part(image_bytes, case["image"]), {"type": "text", "text": text}]
-        return CHAT_PATH, _chat(entry, None, parts, kind["max_tokens"], 0.0)
+        # A kind's `system` is what its consumer sends as the system message; "" sends none.
+        system = kind.get("system") or None
+        return CHAT_PATH, _chat(entry, system, parts, kind["max_tokens"], 0.0)
     if name == "wsm_pair":
         text = _template_text(kind, case)
         parts = [
@@ -738,6 +740,18 @@ _NONE = re.compile(r"<none\s*/?>", re.IGNORECASE)
 # tests/extraction/runtime/uitars/test_provider.py runs both over one corpus of replies.
 _ACTION = re.compile(r"Action:\s*(\w+)\(([^)]*)\)", re.IGNORECASE)
 _BARE_CLICK = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)")
+# UI-TARS-1.5's documented click forms, matched as a whole action (provider.py _UITARS15_CLICK).
+_UITARS15_CLICK = re.compile(
+    r"Action:\s*click\(\s*(?:start_box|point)\s*=\s*'\s*"
+    r"(?:<\|box_start\|>\s*)?"
+    r"(?:\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)"
+    r"|<point>\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*</point>)"
+    r"\s*(?:<\|box_end\|>\s*)?'\s*\)",
+    re.IGNORECASE,
+)
+_RESIZE_FACTOR = 28
+_RESIZE_MIN_PIXELS = 100 * 28 * 28
+_RESIZE_MAX_PIXELS = 16384 * 28 * 28
 # Action types whose parameters parse_output reads a coordinate from, and how many it needs.
 _ACTION_XY_PARAMS = {
     "click": 2,
@@ -776,6 +790,22 @@ def _point(answer: str) -> tuple[float, float] | None:
     return x, y
 
 
+def _smart_resize(width: int, height: int) -> tuple[int, int]:
+    """(width, height) UI-TARS-1.5 sees a frame as: provider.py smart_resize, README_coordinates.md."""
+    factor = _RESIZE_FACTOR
+    h_bar = max(factor, round(height / factor) * factor)
+    w_bar = max(factor, round(width / factor) * factor)
+    if h_bar * w_bar > _RESIZE_MAX_PIXELS:
+        beta = math.sqrt((height * width) / _RESIZE_MAX_PIXELS)
+        h_bar = math.floor(height / beta / factor) * factor
+        w_bar = math.floor(width / beta / factor) * factor
+    elif h_bar * w_bar < _RESIZE_MIN_PIXELS:
+        beta = math.sqrt(_RESIZE_MIN_PIXELS / (height * width))
+        h_bar = math.ceil(height * beta / factor) * factor
+        w_bar = math.ceil(width * beta / factor) * factor
+    return w_bar, h_bar
+
+
 def _click_xy(answer: str, kind: dict[str, Any]) -> tuple[float, float] | None:
     """The pixel coordinate parse_output takes from a UI-TARS reply, or None when it takes none.
 
@@ -784,7 +814,24 @@ def _click_xy(answer: str, kind: dict[str, Any]) -> tuple[float, float] | None:
     coordinate. A reply that is exactly a bare `(x, y)` is a 0-1000 normalized click, converted to
     pixels with the kind's image_size; a kind with no numeric coord_scale (one a run recorded
     before the bare form was read) takes no coordinate from it.
+
+    UI-TARS-1.5's `click(start_box='(x,y)')` forms are read first: pixels of the frame after
+    smart_resize, mapped back to the kind's image_size.
     """
+    click15 = _UITARS15_CLICK.search(answer)
+    if click15 is not None:
+        if "image_size" not in kind:
+            return None
+        width, height = kind["image_size"]
+        resized_w, resized_h = _smart_resize(width, height)
+        x_raw, y_raw = [g for g in click15.groups() if g is not None]
+        try:
+            return (
+                float(int(float(x_raw) / resized_w * width)),
+                float(int(float(y_raw) / resized_h * height)),
+            )
+        except OverflowError:
+            return None
     action = _ACTION.search(answer)
     if action is not None:
         needed = _ACTION_XY_PARAMS.get(action.group(1).lower())

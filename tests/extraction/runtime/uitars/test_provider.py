@@ -566,10 +566,19 @@ RECORDED_GROUNDING = [
     ("(770,685)", (1971, 986)),
     ("(808,936)", (2068, 1347)),
     ("(331,56)", (847, 80)),
-    # UI-TARS-1.5-7B: `Action: click` in pixels of the frame, and two malformed replies.
+    # UI-TARS-1.5-7B under the SFT template: `Action: click` in pixels of the frame, and two
+    # malformed replies.
     ("Action: click(840, 80)", (840, 80)),
     ("Action: click(x1, 976)", None),
     ("Action: click(x='2064,1337)", None),
+    # UI-TARS-1.5-7B under its own template (executor UITARS15_GROUNDING_TEMPLATE), recorded
+    # 2026-12-17 on 18a180dcf200: pixels of the 2548x1428 smart_resize'd frame, mapped back.
+    ("Action: click(start_box='(1719,977)')", (1727, 985)),
+    ("Action: click(start_box='(2063,1337)')", (2072, 1348)),
+    ("Action: click(start_box='(840,80)')", (843, 80)),
+    # The other two documented forms of the same click.
+    ("Action: click(start_box='<|box_start|>(2063,1337)<|box_end|>')", (2072, 1348)),
+    ("Action: click(point='<point>2063 1337</point>')", (2072, 1348)),
 ]
 
 
@@ -663,7 +672,53 @@ class TestValidateEntriesMirrorsParseOutput:
         "click at (810,936)",
         "no coordinate here",
         "",
+        "Thought: the tab.\nAction: click(start_box='(840,80)')",
+        "Action: click(start_box=' ( 840 , 80 ) ')",
+        "Action: click(start_box='(840,80)",
+        "Action: click(start_box='(840,80))",
+        "Action: click(start_box='(x1,80)')",
+        "Action: click(start_box=(840,80))",
+        "Action: click(point='<point>840 80</point>'')",
+        "Action: click(point='(187,1105)')",
+        "Action: click(start_box='(" + "9" * 400 + ",1)')",
     ]
+
+    def test_uitars15_kind_carries_the_executor_template_and_system(self):
+        import json
+
+        from qontinui.extraction.runtime.uitars.executor import (
+            UITARS15_GROUNDING_SYSTEM,
+            UITARS15_GROUNDING_TEMPLATE,
+        )
+
+        _validate, root = _load_validate_entries()
+        probes = json.loads(
+            (root / "docker" / "llama-swap" / "validation" / "probes.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        kind = probes["kinds"]["ground_click_uitars15"]
+        assert kind["template"] == UITARS15_GROUNDING_TEMPLATE
+        assert kind["system"] == UITARS15_GROUNDING_SYSTEM
+        assert probes["entries"]["ByteDance-Seed/UI-TARS-1.5-7B"] == ["ground_click_uitars15"]
+
+    def test_click_xy_equals_parse_output_on_the_uitars15_kind(self):
+        validate, root = _load_validate_entries()
+        import json
+
+        probes = json.loads(
+            (root / "docker" / "llama-swap" / "validation" / "probes.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        kind = probes["kinds"]["ground_click_uitars15"]
+        provider = LocalTransformersProvider(UITARSSettings())
+        for raw in self.CORPUS:
+            _thought, action = provider.parse_output(raw, tuple(kind["image_size"]))
+            consumer = (
+                None if action.x is None or action.y is None else (action.x, action.y)
+            )
+            assert validate._click_xy(raw, kind) == consumer, raw
 
     def test_click_xy_equals_parse_output_on_the_corpus(self):
         validate, root = _load_validate_entries()
@@ -684,3 +739,69 @@ class TestValidateEntriesMirrorsParseOutput:
             )
             mirror = validate._click_xy(raw, kind)
             assert mirror == consumer, raw
+
+
+class TestUITARS15Grounding:
+    """UI-TARS-1.5-7B gets its own grounding template and no system message."""
+
+    def test_resolved_model_id_prefers_the_vllm_name(self):
+        assert UITARSSettings(model_size="1.5-7B").resolved_model_id() == (
+            "ByteDance-Seed/UI-TARS-1.5-7B"
+        )
+        settings = UITARSSettings(vllm_model_name="ByteDance-Seed/UI-TARS-1.5-7B")
+        assert settings.resolved_model_id() == "ByteDance-Seed/UI-TARS-1.5-7B"
+        assert UITARSSettings(model_size="7B").resolved_model_id() == (
+            "ByteDance-Seed/UI-TARS-7B-SFT"
+        )
+
+    def test_grounding_prompt_selects_by_model(self):
+        from qontinui.extraction.runtime.uitars.executor import (
+            SFT_GROUNDING_TEMPLATE,
+            UITARS15_GROUNDING_TEMPLATE,
+            grounding_prompt,
+        )
+
+        system, prompt = grounding_prompt("ByteDance-Seed/UI-TARS-1.5-7B", "the OK button")
+        assert system == ""
+        assert prompt == UITARS15_GROUNDING_TEMPLATE.format(target="the OK button")
+        assert "start_box" in prompt and prompt.endswith("the OK button")
+        system, prompt = grounding_prompt("ByteDance-Seed/UI-TARS-7B-SFT", "the OK button")
+        assert system is None
+        assert prompt == SFT_GROUNDING_TEMPLATE.format(target="the OK button")
+
+    def _vllm_messages(self, system_prompt):
+        provider = VLLMProvider(UITARSSettings())
+        provider._initialized = True
+        provider._client = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {
+            "choices": [{"message": {"content": "Action: click(start_box='(840,80)')"}}]
+        }
+        provider._client.post.return_value = response
+        image = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        result = provider.infer(
+            UITARSInferenceRequest(image=image, prompt="p", system_prompt=system_prompt)
+        )
+        payload = provider._client.post.call_args.kwargs["json"]
+        return payload["messages"], result
+
+    def test_empty_system_prompt_sends_no_system_message(self):
+        messages, result = self._vllm_messages("")
+        assert [m["role"] for m in messages] == ["user"]
+        assert (result.action.x, result.action.y) == (843, 80)
+
+    def test_unset_system_prompt_sends_the_default(self):
+        messages, _result = self._vllm_messages(None)
+        assert messages[0] == {"role": "system", "content": UITARSSettings().system_prompt}
+
+    def test_smart_resize_of_a_full_hd_and_a_qhd_frame(self):
+        from qontinui.extraction.runtime.uitars.provider import smart_resize
+
+        assert smart_resize(2560, 1440) == (2548, 1428)
+        assert smart_resize(1920, 1080) == (1932, 1092)
+
+    def test_uitars15_click_without_a_frame_size_yields_no_coordinate(self):
+        provider = LocalTransformersProvider(UITARSSettings())
+        _thought, action = provider.parse_output("Action: click(start_box='(840,80)')")
+        assert action.action_type == UITARSActionType.CLICK
+        assert action.x is None and action.y is None

@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import math
 import re
 import time
 from abc import ABC, abstractmethod
@@ -39,6 +40,50 @@ logger = logging.getLogger(__name__)
 # A reply that is only "(x, y)": UI-TARS-2B/7B-SFT's grounding answer, on a 0-1000 grid.
 _BARE_CLICK = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)")
 _BARE_CLICK_SCALE = 1000.0
+
+# UI-TARS-1.5's documented click forms (bytedance/UI-TARS README_coordinates.md and
+# codes/ui_tars/prompt.py): click(start_box='(x,y)'), click(start_box='<|box_start|>(x,y)<|box_end|>')
+# and click(point='<point>x y</point>'). The whole action is matched, so the ')' inside the
+# quoted value does not end it; an unbalanced quote or a non-numeric value matches nothing.
+_UITARS15_CLICK = re.compile(
+    r"Action:\s*click\(\s*(?:start_box|point)\s*=\s*'\s*"
+    r"(?:<\|box_start\|>\s*)?"
+    r"(?:\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)"
+    r"|<point>\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*</point>)"
+    r"\s*(?:<\|box_end\|>\s*)?'\s*\)",
+    re.IGNORECASE,
+)
+# Qwen2.5-VL's smart_resize, as README_coordinates.md gives it: UI-TARS-1.5 answers in pixels
+# of the image resized to these bounds, not of the frame it was sent.
+_RESIZE_FACTOR = 28
+_RESIZE_MIN_PIXELS = 100 * 28 * 28
+_RESIZE_MAX_PIXELS = 16384 * 28 * 28
+
+
+def smart_resize(width: int, height: int) -> tuple[int, int]:
+    """(width, height) UI-TARS-1.5 sees a ``width`` x ``height`` frame as (README_coordinates.md).
+
+    A 2560x1440 frame becomes 2548x1428.
+    """
+    factor = _RESIZE_FACTOR
+    h_bar = max(factor, round(height / factor) * factor)
+    w_bar = max(factor, round(width / factor) * factor)
+    if h_bar * w_bar > _RESIZE_MAX_PIXELS:
+        beta = math.sqrt((height * width) / _RESIZE_MAX_PIXELS)
+        h_bar = math.floor(height / beta / factor) * factor
+        w_bar = math.floor(width / beta / factor) * factor
+    elif h_bar * w_bar < _RESIZE_MIN_PIXELS:
+        beta = math.sqrt(_RESIZE_MIN_PIXELS / (height * width))
+        h_bar = math.ceil(height * beta / factor) * factor
+        w_bar = math.ceil(width * beta / factor) * factor
+    return w_bar, h_bar
+
+
+def _system_prompt(request: UITARSInferenceRequest, settings: UITARSSettings) -> str:
+    """The request's system prompt when it sets one (an empty string sends none), else the default."""
+    if request.system_prompt is not None:
+        return request.system_prompt
+    return settings.system_prompt
 
 
 def _image_size(image: np.ndarray[Any, Any]) -> tuple[int, int]:
@@ -95,6 +140,12 @@ class UITARSProviderBase(ABC):
         prompt in that form, in pixels of the frame it was sent (measured 2026-12-15 on a
         2560x1440 frame).
 
+        UI-TARS-1.5-7B, given the executor's 1.5 grounding template, answers
+        ``Action: click(start_box='(x,y)')`` (or the ``<|box_start|>`` / ``point='<point>x y</point>'``
+        forms upstream documents). Those are pixels of the frame after Qwen2.5-VL's
+        ``smart_resize`` (2548x1428 for a 2560x1440 frame), mapped back here with ``image_size``;
+        with no ``image_size`` they yield no coordinate.
+
         A reply with no ``Action:`` that is exactly a bare ``(x, y)`` is a click on a 0-1000
         normalized grid, converted to pixels with ``image_size``. UI-TARS-2B-SFT and 7B-SFT
         answer a grounding prompt that way: their recorded answers on the same frame
@@ -121,6 +172,26 @@ class UITARSProviderBase(ABC):
         )
         if thought_match:
             thought.reasoning = thought_match.group(1).strip()
+
+        click15 = _UITARS15_CLICK.search(raw_output)
+        if click15 is not None:
+            action.action_type = UITARSActionType.CLICK
+            groups = [g for g in click15.groups() if g is not None]
+            if image_size is None:
+                logger.warning(
+                    "UI-TARS-1.5 answered %r with no screenshot size; no coordinate is taken",
+                    click15.group(0),
+                )
+            else:
+                width, height = image_size
+                resized_w, resized_h = smart_resize(width, height)
+                try:
+                    action.x = int(float(groups[0]) / resized_w * width)
+                    action.y = int(float(groups[1]) / resized_h * height)
+                except OverflowError:
+                    # A number too large for a float is no coordinate.
+                    action.x = action.y = None
+            return thought, action
 
         # Parse Action
         action_match = re.search(
@@ -348,10 +419,9 @@ class HuggingFaceEndpointProvider(UITARSProviderBase):
         }
 
         # Add system prompt if provided
-        if request.system_prompt or self.settings.system_prompt:
-            payload["system_prompt"] = (
-                request.system_prompt or self.settings.system_prompt
-            )
+        system_prompt = _system_prompt(request, self.settings)
+        if system_prompt:
+            payload["system_prompt"] = system_prompt
 
         try:
             response = self._client.post(
@@ -528,13 +598,9 @@ class LocalTransformersProvider(UITARSProviderBase):
 
             # Build conversation (content can be str or list of dicts for multimodal)
             messages: list[dict[str, Any]] = []
-            if request.system_prompt or self.settings.system_prompt:
-                messages.append(
-                    {
-                        "role": "system",
-                        "content": request.system_prompt or self.settings.system_prompt,
-                    }
-                )
+            system_prompt = _system_prompt(request, self.settings)
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
 
             # Add history if present
             if request.history:
@@ -671,13 +737,9 @@ class VLLMProvider(UITARSProviderBase):
 
         # Build messages for chat completion (content can be str or list for multimodal)
         messages: list[dict[str, Any]] = []
-        if request.system_prompt or self.settings.system_prompt:
-            messages.append(
-                {
-                    "role": "system",
-                    "content": request.system_prompt or self.settings.system_prompt,
-                }
-            )
+        system_prompt = _system_prompt(request, self.settings)
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
 
         # Add current request with image
         messages.append(
