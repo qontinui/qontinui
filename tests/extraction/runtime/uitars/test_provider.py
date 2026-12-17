@@ -634,6 +634,11 @@ class TestRecordedGroundingReplies:
         assert thought.reasoning == "the next action: press OK."
         assert (action.x, action.y) == (500, 300)
 
+    def test_empty_thought_does_not_take_the_action_line_as_its_reasoning(self):
+        thought, action = self.provider.parse_output("Thought:\nAction: click(5, 6)", FRAME)
+        assert thought.reasoning == ""
+        assert (action.x, action.y) == (5, 6)
+
     def test_sft_start_box_reply_is_not_read_as_smart_resize_pixels(self):
         _thought, action = self.provider.parse_output("Action: click(start_box='(500,500)')", FRAME)
         assert action.x is None and action.y is None

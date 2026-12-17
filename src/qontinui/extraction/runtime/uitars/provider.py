@@ -60,13 +60,14 @@ _UITARS15_CLICK = re.compile(
 # every recorded UI-TARS reply puts it. An "action:" anywhere else is prose and is skipped, even
 # when a parenthesis follows: a Thought's "Transaction: approve(it)" or "next action: press(OK)".
 # The cost: a reply that puts Action on the Thought's line ("Thought: x Action: click(1,2)") gives
-# no action. Group "a" is where `Action:` itself starts, which is where _UITARS15_CLICK matches.
+# no action, and so does one whose Action line starts with anything but spaces or tabs (a BOM, a
+# no-break space, "> " or "1. ") or that ends lines with a bare CR. Group "a" is where `Action:` itself starts, which is where _UITARS15_CLICK matches.
 _FIRST_ACTION = re.compile(r"^[ \t]*(?P<a>Action:)\s*\w+\(", re.IGNORECASE | re.MULTILINE)
 # The generic action parse, at the same line-anchored `Action:` as _FIRST_ACTION.
 _ACTION = re.compile(r"^[ \t]*Action:\s*(\w+)\(([^)]*)\)", re.IGNORECASE | re.MULTILINE)
 # A Thought runs to the line-anchored `Action:`, so an "action:" in its prose does not cut it short.
 _THOUGHT = re.compile(
-    r"Thought:\s*(.+?)(?=^[ \t]*Action:|\Z)", re.DOTALL | re.IGNORECASE | re.MULTILINE
+    r"Thought:[ \t]*(.*?)(?=^[ \t]*Action:|\Z)", re.DOTALL | re.IGNORECASE | re.MULTILINE
 )
 # Qwen2.5-VL's smart_resize, as README_coordinates.md gives it: UI-TARS-1.5 answers in pixels
 # of the image resized to these bounds, not of the frame it was sent.
