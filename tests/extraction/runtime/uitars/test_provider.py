@@ -749,6 +749,37 @@ class TestValidateEntriesMirrorsParseOutput:
         assert kind["system"] == UITARS15_GROUNDING_SYSTEM
         assert probes["entries"]["ByteDance-Seed/UI-TARS-1.5-7B"] == ["ground_click_uitars15"]
 
+    def test_sft_kind_carries_the_executor_template_and_system(self):
+        from qontinui.extraction.runtime.uitars.executor import (
+            SFT_GROUNDING_TEMPLATE,
+            grounding_prompt,
+        )
+        from qontinui.extraction.runtime.uitars.provider import _system_prompt
+
+        _validate, root = _load_validate_entries()
+        probes = json.loads(
+            (root / "docker" / "llama-swap" / "validation" / "probes.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        kind = probes["kinds"]["ground_click_uitars"]
+        assert kind["template"] == SFT_GROUNDING_TEMPLATE
+        # The system prompt the product's SFT grounding request resolves to, with every setting
+        # explicit so no QONTINUI_UITARS_* variable leaks in.
+        sft = UITARSSettings(
+            model_size="2B",
+            vllm_model_name=None,
+            system_prompt="the settings' own system prompt",
+        )
+        request = UITARSInferenceRequest(
+            image=np.zeros((4, 4, 3), dtype=np.uint8),
+            prompt="p",
+            system_prompt=grounding_prompt(sft, "x")[0],
+        )
+        assert kind["system"] == _system_prompt(request, sft)
+        assert probes["entries"]["ByteDance-Seed/UI-TARS-2B-SFT"] == ["ground_click_uitars"]
+        assert probes["entries"]["ByteDance-Seed/UI-TARS-7B-SFT"] == ["ground_click_uitars"]
+
     def test_click_xy_equals_parse_output_on_the_uitars15_kind(self):
         validate, root = _load_validate_entries()
         probes = json.loads(
@@ -824,7 +855,7 @@ class TestUITARS15Grounding:
         assert prompt == UITARS15_GROUNDING_TEMPLATE.format(target="the OK button")
         assert "start_box" in prompt and prompt.endswith("the OK button")
         system, prompt = grounding_prompt(UITARSSettings(model_size="7B"), "the OK button")
-        assert system is None
+        assert system == ""
         assert prompt == SFT_GROUNDING_TEMPLATE.format(target="the OK button")
 
     def _vllm_messages(self, system_prompt):

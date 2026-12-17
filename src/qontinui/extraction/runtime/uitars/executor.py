@@ -50,20 +50,27 @@ UITARS15_GROUNDING_TEMPLATE = (
     "click(start_box='<|box_start|>(x1,y1)<|box_end|>')\n\n## User Instruction\n{target}"
 )
 UITARS15_GROUNDING_SYSTEM = ""
-# The SFT checkpoints' template, sent with the settings' default system prompt.
+# The SFT checkpoints' (UI-TARS-2B-SFT, -7B-SFT) template, sent with NO system message. The
+# settings' default system prompt made them worse: measured 2026-12-18 on a 2560x1440 frame
+# (llama-swap 18a180dcf200, vLLM, temperature 0), with it UI-TARS-7B-SFT put the TERMINAL tab
+# click at (256,60) on the 0-1000 grid, outside the tab, twice in a row; with none, both SFT
+# checkpoints landed 3/3. docker/llama-swap/validation/probes.json kind ground_click_uitars
+# carries these same two strings; tests/extraction/runtime/uitars/test_provider.py pins that.
 SFT_GROUNDING_TEMPLATE = (
     "Find the exact location of: {target}\nOutput the center coordinates as Action: click(x, y)"
 )
+SFT_GROUNDING_SYSTEM = ""
 
 
-def grounding_prompt(settings: UITARSSettings, target: str) -> tuple[str | None, str]:
+def grounding_prompt(settings: UITARSSettings, target: str) -> tuple[str, str]:
     """(system_prompt, prompt) for grounding ``target`` with the model ``settings`` resolve to.
 
-    A system prompt of None means the settings' default; an empty string sends none.
+    Both families' system prompt is an empty string, which sends no system message: the
+    settings' default system prompt is not used for grounding.
     """
     if settings.is_uitars15():
         return UITARS15_GROUNDING_SYSTEM, UITARS15_GROUNDING_TEMPLATE.format(target=target)
-    return None, SFT_GROUNDING_TEMPLATE.format(target=target)
+    return SFT_GROUNDING_SYSTEM, SFT_GROUNDING_TEMPLATE.format(target=target)
 
 
 # Module-level cache for the interactability detector. Lazy-constructed on
