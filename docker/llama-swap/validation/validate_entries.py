@@ -761,7 +761,9 @@ _UITARS15_CLICK = re.compile(
 # every recorded UI-TARS reply puts it. An "action:" anywhere else is prose and is skipped, even
 # when a parenthesis follows: a Thought's "Transaction: approve(it)" or "next action: press(OK)".
 # The cost: a reply that puts Action on the Thought's line ("Thought: x Action: click(1,2)") gives
-# no action. Group "a" is where `Action:` itself starts, which is where _UITARS15_CLICK matches.
+# no action, and so does one whose Action line starts with anything but spaces or tabs (a BOM, a
+# no-break space, "> ", "1. ", or a line break other than LF, such as a bare CR before Action).
+# Group "a" is where `Action:` itself starts, which is where _UITARS15_CLICK matches.
 _FIRST_ACTION = re.compile(r"^[ \t]*(?P<a>Action:)\s*\w+\(", re.IGNORECASE | re.MULTILINE)
 _RESIZE_FACTOR = 28
 _RESIZE_MIN_PIXELS = 100 * 28 * 28
