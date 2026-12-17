@@ -46,8 +46,8 @@ _BARE_CLICK_SCALE = 1000.0
 # click(start_box='<|box_start|>(x,y)<|box_end|>') and click(point='<point>x y</point>'). The
 # whole action is matched, so the ')' inside the quoted value does not end it; an unbalanced
 # quote, a mixed form or a non-numeric value matches nothing. It is read only at the reply's
-# first well-formed `Action: <word>(`, and only for a 1.5 model: smart_resize pixels are
-# documented for UI-TARS-1.5 (README_coordinates.md), not for the SFT checkpoints.
+# first line-anchored `Action: <word>(` (_FIRST_ACTION), and only for a 1.5 model: smart_resize
+# pixels are documented for UI-TARS-1.5 (README_coordinates.md), not for the SFT checkpoints.
 _UITARS15_CLICK = re.compile(
     r"Action:\s*click\(\s*(?:"
     r"start_box\s*=\s*'\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*'"
@@ -56,9 +56,18 @@ _UITARS15_CLICK = re.compile(
     r")\s*\)",
     re.IGNORECASE,
 )
-# The first well-formed `Action: <word>(`, where the generic parse also starts; an "action:" in
-# prose (a Thought's "next action:", "Transaction:") opens no parenthesis and is passed over.
-_FIRST_ACTION = re.compile(r"Action:\s*\w+\(", re.IGNORECASE)
+# An action is read only where a line starts with `Action:` (after optional spaces or tabs), as
+# every recorded UI-TARS reply puts it. An "action:" anywhere else is prose and is skipped, even
+# when a parenthesis follows: a Thought's "Transaction: approve(it)" or "next action: press(OK)".
+# The cost: a reply that puts Action on the Thought's line ("Thought: x Action: click(1,2)") gives
+# no action. Group "a" is where `Action:` itself starts, which is where _UITARS15_CLICK matches.
+_FIRST_ACTION = re.compile(r"^[ \t]*(?P<a>Action:)\s*\w+\(", re.IGNORECASE | re.MULTILINE)
+# The generic action parse, at the same line-anchored `Action:` as _FIRST_ACTION.
+_ACTION = re.compile(r"^[ \t]*Action:\s*(\w+)\(([^)]*)\)", re.IGNORECASE | re.MULTILINE)
+# A Thought runs to the line-anchored `Action:`, so an "action:" in its prose does not cut it short.
+_THOUGHT = re.compile(
+    r"Thought:\s*(.+?)(?=^[ \t]*Action:|\Z)", re.DOTALL | re.IGNORECASE | re.MULTILINE
+)
 # Qwen2.5-VL's smart_resize, as README_coordinates.md gives it: UI-TARS-1.5 answers in pixels
 # of the image resized to these bounds, not of the frame it was sent.
 _RESIZE_FACTOR = 28
@@ -146,6 +155,10 @@ class UITARSProviderBase(ABC):
         prompt in that form, in pixels of the frame it was sent (measured 2026-12-15 on a
         2560x1440 frame).
 
+        An action is read only from a line that starts with ``Action:`` (after optional spaces
+        or tabs); an "action:" inside a Thought's prose is skipped, and the Thought runs to that
+        line.
+
         When the settings name a UI-TARS-1.5 model, its first ``Action:`` is read in the 1.5
         forms first. UI-TARS-1.5-7B, given the executor's 1.5 grounding template, answers
         ``Action: click(start_box='(x,y)')`` (or the ``<|box_start|>`` / ``point='<point>x y</point>'``
@@ -174,16 +187,14 @@ class UITARSProviderBase(ABC):
         action = UITARSAction(action_type=UITARSActionType.WAIT, raw_output=raw_output)
 
         # Parse Thought
-        thought_match = re.search(
-            r"Thought:\s*(.+?)(?=Action:|$)", raw_output, re.DOTALL | re.IGNORECASE
-        )
+        thought_match = _THOUGHT.search(raw_output)
         if thought_match:
             thought.reasoning = thought_match.group(1).strip()
 
         click15 = None
         first_action = _FIRST_ACTION.search(raw_output)
         if first_action is not None and self.settings.is_uitars15():
-            click15 = _UITARS15_CLICK.match(raw_output, first_action.start())
+            click15 = _UITARS15_CLICK.match(raw_output, first_action.start("a"))
         if click15 is not None:
             action.action_type = UITARSActionType.CLICK
             groups = [g for g in click15.groups() if g is not None]
@@ -204,7 +215,7 @@ class UITARSProviderBase(ABC):
             return thought, action
 
         # Parse Action
-        action_match = re.search(r"Action:\s*(\w+)\(([^)]*)\)", raw_output, re.IGNORECASE)
+        action_match = _ACTION.search(raw_output)
         if action_match:
             action_type_str = action_match.group(1).lower()
             params_str = action_match.group(2).strip()

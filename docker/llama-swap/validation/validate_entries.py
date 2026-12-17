@@ -744,10 +744,11 @@ _NONE = re.compile(r"<none\s*/?>", re.IGNORECASE)
 # (src/qontinui/extraction/runtime/uitars/provider.py, UITARSProviderBase.parse_output), and
 # _click_xy mirrors exactly the coordinates it yields. Change the two together; the library's
 # tests/extraction/runtime/uitars/test_provider.py runs both over one corpus of replies.
-_ACTION = re.compile(r"Action:\s*(\w+)\(([^)]*)\)", re.IGNORECASE)
+# Line-anchored like _FIRST_ACTION below (provider.py _ACTION).
+_ACTION = re.compile(r"^[ \t]*Action:\s*(\w+)\(([^)]*)\)", re.IGNORECASE | re.MULTILINE)
 _BARE_CLICK = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)")
-# UI-TARS-1.5's three documented click forms, matched as a whole action at the first `Action:`
-# (provider.py _UITARS15_CLICK), for a kind whose reply_form is uitars15 only.
+# UI-TARS-1.5's three documented click forms, matched as a whole action at the first
+# line-anchored `Action:` (provider.py _UITARS15_CLICK), for a kind whose reply_form is uitars15.
 _UITARS15_CLICK = re.compile(
     r"Action:\s*click\(\s*(?:"
     r"start_box\s*=\s*'\s*\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*'"
@@ -756,9 +757,12 @@ _UITARS15_CLICK = re.compile(
     r")\s*\)",
     re.IGNORECASE,
 )
-# The first well-formed `Action: <word>(`, where the generic parse also starts; an "action:" in
-# prose (a Thought's "next action:", "Transaction:") opens no parenthesis and is passed over.
-_FIRST_ACTION = re.compile(r"Action:\s*\w+\(", re.IGNORECASE)
+# An action is read only where a line starts with `Action:` (after optional spaces or tabs), as
+# every recorded UI-TARS reply puts it. An "action:" anywhere else is prose and is skipped, even
+# when a parenthesis follows: a Thought's "Transaction: approve(it)" or "next action: press(OK)".
+# The cost: a reply that puts Action on the Thought's line ("Thought: x Action: click(1,2)") gives
+# no action. Group "a" is where `Action:` itself starts, which is where _UITARS15_CLICK matches.
+_FIRST_ACTION = re.compile(r"^[ \t]*(?P<a>Action:)\s*\w+\(", re.IGNORECASE | re.MULTILINE)
 _RESIZE_FACTOR = 28
 _RESIZE_MIN_PIXELS = 100 * 28 * 28
 _RESIZE_MAX_PIXELS = 16384 * 28 * 28
@@ -819,6 +823,9 @@ def _smart_resize(width: int, height: int) -> tuple[int, int]:
 def _click_xy(answer: str, kind: dict[str, Any]) -> tuple[float, float] | None:
     """The pixel coordinate parse_output takes from a UI-TARS reply, or None when it takes none.
 
+    Only a line that starts with `Action:` (after optional spaces or tabs) is an action; an
+    "action:" anywhere else is prose, as parse_output reads it.
+
     An `Action: <type>(...)` (the first one, as parse_output reads it) gives pixels: its first two
     parameters, each `int(float(p))` after stripping quotes, for the action types that carry a
     coordinate. A reply that is exactly a bare `(x, y)` is a 0-1000 normalized click, converted to
@@ -832,7 +839,7 @@ def _click_xy(answer: str, kind: dict[str, Any]) -> tuple[float, float] | None:
     click15 = None
     first_action = _FIRST_ACTION.search(answer)
     if first_action is not None and kind.get("reply_form") == "uitars15":
-        click15 = _UITARS15_CLICK.match(answer, first_action.start())
+        click15 = _UITARS15_CLICK.match(answer, first_action.start("a"))
     if click15 is not None:
         if "image_size" not in kind:
             return None

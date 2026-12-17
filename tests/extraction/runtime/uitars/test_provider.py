@@ -1,10 +1,12 @@
 """Tests for UI-TARS inference providers."""
 
+import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pytest
 
 # Add src to path for direct import
 src_path = Path(__file__).parent.parent.parent.parent.parent / "src"
@@ -341,8 +343,6 @@ class TestHuggingFaceEndpointProvider:
 
     def test_initialize_creates_client(self):
         """Test initialize creates HTTP client."""
-        import sys
-
         mock_httpx = MagicMock()
         mock_client_instance = MagicMock()
         mock_httpx.Client.return_value = mock_client_instance
@@ -358,8 +358,6 @@ class TestHuggingFaceEndpointProvider:
 
     def test_infer_returns_result(self):
         """Test inference returns parsed result."""
-        import sys
-
         mock_response = MagicMock()
         mock_response.json.return_value = {
             "generated_text": "Thought: Test\nAction: click(100, 200)"
@@ -426,8 +424,6 @@ class TestVLLMProvider:
 
     def test_initialize_creates_client(self):
         """Test initialize creates HTTP client."""
-        import sys
-
         mock_httpx = MagicMock()
         mock_client_instance = MagicMock()
         mock_httpx.Client.return_value = mock_client_instance
@@ -443,8 +439,6 @@ class TestVLLMProvider:
 
     def test_infer_uses_openai_format(self):
         """Test inference uses OpenAI-compatible format."""
-        import sys
-
         mock_response = MagicMock()
         mock_response.json.return_value = {
             "choices": [{"message": {"content": "Thought: Test\nAction: click(100, 200)"}}],
@@ -569,6 +563,10 @@ RECORDED_GROUNDING = [
     ("Action: click(840, 80)", (840, 80)),
     ("Action: click(x1, 976)", None),
     ("Action: click(x='2064,1337)", None),
+    # A Thought whose prose opens a parenthesis after "action:" does not hide the real action.
+    ("Thought: Transaction: approve(it)\nAction: click(500, 300)", (500, 300)),
+    # An Action on the Thought's own line is not read: actions are line-anchored.
+    ("Thought: x Action: click(1,2)", None),
 ]
 
 # UI-TARS-1.5-7B under its own template (executor UITARS15_GROUNDING_TEMPLATE), recorded
@@ -585,12 +583,24 @@ RECORDED_GROUNDING_UITARS15 = [
     ("Action: click(point='(187,1105)')", None),
     ("Action: click(start_box='<point>1 2</point>')", None),
     ("Action: click(start_box='<|box_start|>(1,2)')", None),
-    # Prose "action:" before the real action is passed over.
+    # Prose "action:" before the real action is skipped, with or without a parenthesis: only a
+    # line that starts with `Action:` is an action.
     (
         "Thought: the next action: press OK.\nAction: click(start_box='(2063,1337)')",
         (2072, 1348),
     ),
     ("Thought: Transaction: approve it\nAction: click(start_box='(2063,1337)')", (2072, 1348)),
+    ("Thought: Transaction: approve(it)\nAction: click(start_box='(2063,1337)')", (2072, 1348)),
+    (
+        "Thought: the next action: press(OK).\nAction: click(start_box='(2063,1337)')",
+        (2072, 1348),
+    ),
+    # An indented Action line is still an action.
+    ("Thought: x\n  Action: click(start_box='(2063,1337)')", (2072, 1348)),
+    ("Thought: x\n\tAction: click(start_box='(2063,1337)')", (2072, 1348)),
+    # The cost of line-anchoring: an Action on the Thought's own line is not read.
+    ("Thought: x Action: click(1,2)", None),
+    ("Thought: x Action: click(start_box='(2063,1337)')", None),
     # Only the first Action: is read.
     ("Action: type(content='x')\nAction: click(start_box='(500,500)')", None),
 ]
@@ -616,6 +626,13 @@ class TestRecordedGroundingReplies:
             _thought, action = provider.parse_output(raw, FRAME)
             got = None if action.x is None or action.y is None else (action.x, action.y)
             assert got == expected, raw
+
+    def test_prose_action_in_the_thought_does_not_cut_the_reasoning_short(self):
+        thought, action = self.provider.parse_output(
+            "Thought: the next action: press OK.\nAction: click(500, 300)", FRAME
+        )
+        assert thought.reasoning == "the next action: press OK."
+        assert (action.x, action.y) == (500, 300)
 
     def test_sft_start_box_reply_is_not_read_as_smart_resize_pixels(self):
         _thought, action = self.provider.parse_output("Action: click(start_box='(500,500)')", FRAME)
@@ -716,8 +733,6 @@ class TestValidateEntriesMirrorsParseOutput:
     )
 
     def test_uitars15_kind_carries_the_executor_template_and_system(self):
-        import json
-
         from qontinui.extraction.runtime.uitars.executor import (
             UITARS15_GROUNDING_SYSTEM,
             UITARS15_GROUNDING_TEMPLATE,
@@ -736,8 +751,6 @@ class TestValidateEntriesMirrorsParseOutput:
 
     def test_click_xy_equals_parse_output_on_the_uitars15_kind(self):
         validate, root = _load_validate_entries()
-        import json
-
         probes = json.loads(
             (root / "docker" / "llama-swap" / "validation" / "probes.json").read_text(
                 encoding="utf-8"
@@ -754,8 +767,6 @@ class TestValidateEntriesMirrorsParseOutput:
 
     def test_click_xy_equals_parse_output_on_the_corpus(self):
         validate, root = _load_validate_entries()
-        import json
-
         probes = json.loads(
             (root / "docker" / "llama-swap" / "validation" / "probes.json").read_text(
                 encoding="utf-8"
@@ -791,8 +802,6 @@ class TestUITARS15Grounding:
         ).is_uitars15()
 
     def test_unknown_reply_form_is_refused_at_load(self, tmp_path):
-        import json
-
         validate, root = _load_validate_entries()
         src = root / "docker" / "llama-swap" / "validation" / "probes.json"
         doc = json.loads(src.read_text(encoding="utf-8"))
@@ -800,8 +809,6 @@ class TestUITARS15Grounding:
         doc["images_dir"] = str((src.parent / doc["images_dir"]).resolve())
         bad = tmp_path / "probes.json"
         bad.write_text(json.dumps(doc), encoding="utf-8")
-        import pytest
-
         with pytest.raises(validate.Refusal, match="reply_form"):
             validate._load_probes(bad)
 
