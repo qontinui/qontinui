@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from qontinui_schemas.config.models import Category
 
 from ..config.schema import Workflow
@@ -252,7 +252,9 @@ class Pattern(BaseModel):
     id: str = ""
     name: str = ""
     image_id: str | None = Field(
-        default=None, alias="imageId"
+        default=None,
+        validation_alias=AliasChoices("imageId", "image"),
+        serialization_alias="imageId",
     )  # Reference to image in images array
     mask: str | None = None  # Optional mask data (None = match entire image)
     search_regions: list[SearchRegion] = Field(

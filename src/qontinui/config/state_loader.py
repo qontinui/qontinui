@@ -136,6 +136,7 @@ def _load_single_state(
     # Process images - support both legacy "identifyingImages" and new "stateImages" format
     image_count = 0
     unregistered: list[str] = []
+    unregistered_shared: list[str] = []
 
     # Try new stateImages format first (v2.x)
     state_images_list = state_def.get("stateImages", [])
@@ -154,11 +155,15 @@ def _load_single_state(
             si_name = si.get("name", si_id)
             patterns = si.get("patterns", [])
 
+            shared = bool(si.get("shared", False))
+            image_ids = [p.get("imageId") or p.get("image") for p in patterns]
             registered, missing = registry.resolve_state_image(
-                str(si_id),
-                [str(p.get("imageId") or p.get("image") or si_id) for p in patterns],
+                None if si_id is None else str(si_id),
+                [None if i is None else str(i) for i in image_ids],
             )
-            unregistered += [f"'{image_id}' of '{si_name}'" for image_id in missing]
+            (unregistered_shared if shared else unregistered).extend(
+                f"'{image_id}' of '{si_name or '<unnamed>'}'" for image_id in missing
+            )
             if not registered:
                 if not missing:
                     logger.warning(
@@ -172,6 +177,7 @@ def _load_single_state(
                 name=si_name or registered[0][0],
                 additional_images=images[1:],
             )
+            state_image.set_shared(shared)
             if si.get("threshold") is not None:
                 state_image.set_similarity(si["threshold"])
 
@@ -246,6 +252,7 @@ def _load_single_state(
     # Set the integer ID
     state.id = int_id
     state.unregistered_images = unregistered
+    state.unregistered_shared_images = unregistered_shared
 
     # Store isInitial flag as state property
     # This boolean flag from the config indicates the starting state

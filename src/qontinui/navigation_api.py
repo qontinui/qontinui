@@ -306,58 +306,86 @@ def _resolve_targets(state_identifiers: list[str | int]) -> list[State] | None:
 async def _search_screen(
     targets: list[State], monitor_index: int | None
 ) -> Visibility[int]:
-    """Search for the targets and, if that loses our position, for the rest."""
+    """Look for the targets and the states believed active.
+
+    Unless that puts one of them on screen by an image of its own, every other
+    state is searched too, to find where we are. What is believed is checked
+    first because memory alone never justifies real input.
+    """
     from qontinui.navigation_visibility import Visibility
 
     assert _state_memory and _state_service
+    believed = set(_state_memory.active_states)
+    states = _state_service.get_all_states()
+    wanted = believed | {cast(int, state.id) for state in targets}
+    checked = [s for s in states if s.id in wanted]
     try:
-        seen = await _search_states(targets, monitor_index)
-        target_ids = [cast(int, state.id) for state in targets]
-        seen.require_decided(target_ids)
+        seen = await _search_states(checked, monitor_index)
+        seen.require_decided([cast(int, state.id) for state in checked])
     except Exception as e:
         logger.error(f"Not navigating: {e}")
         raise
 
-    if seen.found or _state_memory.active_states - seen.not_found:
+    if any(s.id in seen.found and _has_own_images(s) for s in checked):
         return seen
 
     others = await _search_states(
-        [s for s in _state_service.get_all_states() if s.id not in target_ids],
-        monitor_index,
+        [s for s in states if s.id not in wanted], monitor_index, shared=False
     )
+    not_found = seen.not_found | others.not_found
+    if others.found and believed & seen.not_found:
+        # Memory is proven stale, so what it cannot confirm is dropped too
+        not_found |= believed - seen.found
     return Visibility(
-        found=others.found,
-        not_found=seen.not_found | others.not_found,
+        found=seen.found | others.found,
+        not_found=not_found,
         undecided=others.undecided,
         patterns_searched=seen.patterns_searched + others.patterns_searched,
     )
 
 
+def _has_own_images(state: State) -> bool:
+    """Whether any image identifies this state alone."""
+    return bool(state.unregistered_images) or not all(
+        state_image.is_shared for state_image in state.state_images
+    )
+
+
 async def _search_states(
-    states: list[State], monitor_index: int | None
+    states: list[State], monitor_index: int | None, *, shared: bool = True
 ) -> Visibility[int]:
-    """Search the screen for these states."""
+    """Search the screen for these states.
+
+    A state with images of its own is identified by those only. A state with
+    only shared images is identified by them if `shared`, else not searched.
+    """
     from qontinui.navigation_visibility import (
         ImageSearch,
         find_visible_states,
         unregistered_image_search,
     )
 
-    searches = {
-        cast(int, state.id): [
+    searches = {}
+    for state in states:
+        images = list(state.state_images)
+        missing = state.unregistered_images
+        if _has_own_images(state):
+            images = [i for i in images if not i.is_shared]
+        elif shared:
+            missing = state.unregistered_shared_images
+        else:
+            images = []
+        searches[cast(int, state.id)] = [
             ImageSearch(
                 label=f"state '{state.name}' image '{state_image.name}'",
                 patterns=state_image.get_patterns,
                 state_image=state_image,
             )
-            for state_image in state.state_images
-        ]
-        + [
+            for state_image in images
+        ] + [
             unregistered_image_search(f"state '{state.name}' image {image}")
-            for image in state.unregistered_images
+            for image in missing
         ]
-        for state in states
-    }
     return await find_visible_states(searches, monitor_index=monitor_index)
 
 

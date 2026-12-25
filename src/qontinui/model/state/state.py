@@ -98,6 +98,9 @@ class State:
     """Images the configuration identifies this state by that were not registered,
     so navigation cannot search for them."""
 
+    unregistered_shared_images: list[str] = field(default_factory=list)
+    """The same, for images the configuration marks as shared between states."""
+
     # Properties that delegate to managers
     @property
     def state_text(self) -> set[str]:

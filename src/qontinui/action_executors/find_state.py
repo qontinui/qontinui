@@ -93,9 +93,13 @@ class FindStateExecutor(ActionExecutorBase):
                 logger.warning(f"State '{state_id}' not found in state_map")
                 continue
 
+            # As in navigation: a shared image does not identify a state that
+            # has images of its own
+            images = state.identifying_images
+            images = [i for i in images if not i.shared] or images
             searches[state_id] = [
                 search
-                for state_image in state.identifying_images
+                for state_image in images
                 for search in config_image_searches(
                     f"state '{state.name}' image '{state_image.name}'", state_image
                 )

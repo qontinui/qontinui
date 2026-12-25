@@ -462,3 +462,162 @@ async def test_find_state_and_navigation_search_at_the_same_similarity(
     assert await _run(FindStateExecutor, "FIND_STATE", context)
 
     assert screen.similarities == [threshold or 0.7] * 2
+
+
+def _shared_bar(state: dict[str, Any], index: int = -1) -> dict[str, Any]:
+    """Mark one of a state's StateImages as shared with other states."""
+    state["stateImages"][index]["shared"] = True
+    return state
+
+
+@pytest.mark.parametrize(
+    "c_images", [(["bar"],), (["c"], ["bar"])], ids=["only", "beside-its-own"]
+)
+def test_shared_image_alone_does_not_activate_a_state(
+    screen: _Screen, c_images: tuple[list[str], ...]
+):
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _state("B", ["b"]),
+            _shared_bar(_state("C", *c_images)),
+        ],
+        [_transition("a-b", "A", "B"), _transition("c-b", "C", "B")],
+    )
+    assert navigation_api.open_state("B")
+
+    screen.visible = {"bar"}
+    with pytest.raises(Exception, match="No state is known to be active"):
+        navigation_api.open_state("B")
+
+    assert workflows.ran == ["a-b"]
+
+
+def test_shared_image_does_not_confirm_a_target_that_has_its_own(screen: _Screen):
+    screen.visible = {"bar"}
+    workflows = _load(
+        [_state("A", initial=True), _shared_bar(_state("B", ["b"], ["bar"]))],
+        [_transition("a-b", "A", "B")],
+    )
+
+    assert navigation_api.open_state("B")
+
+    assert workflows.ran == ["a-b"]
+
+
+async def test_find_state_does_not_accept_a_shared_image_for_a_distinct_one(
+    screen: _Screen,
+):
+    _register("b")
+    _register("bar")
+    screen.visible = {"bar"}
+    context = _context()
+    images = context.config.state_map["id-B"].identifying_images
+    images.append(
+        images[0].model_copy(
+            update={
+                "id": "si-bar",
+                "shared": True,
+                "patterns": [
+                    images[0].patterns[0].model_copy(update={"image_id": "bar"})
+                ],
+            }
+        )
+    )
+
+    assert not await _run(FindStateExecutor, "FIND_STATE", context)
+
+
+def test_imageless_memory_does_not_outrank_another_state_on_screen(screen: _Screen):
+    workflows = _load(
+        [_state("A", initial=True), _state("B", ["b"]), _state("C", ["c"])],
+        [
+            _transition("a-b", "A", "B", staysVisible=True),
+            _transition("c-b", "C", "B"),
+        ],
+    )
+    assert navigation_api.open_state("B")
+    assert _active() == {"A", "B"}
+
+    screen.visible = {"c"}
+    assert navigation_api.open_state("B")
+
+    assert workflows.ran == ["a-b", "c-b"]
+
+
+def _b_from_c_or_d() -> _Workflows:
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _state("B", ["b"]),
+            _state("C", ["c"]),
+            _state("D", ["d"]),
+        ],
+        [_transition("c-b", "C", "B"), _transition("d-b", "D", "B")],
+    )
+    navigation_api.set_active_states(["id-C"])
+    return workflows
+
+
+def test_remembered_state_that_left_the_screen_is_not_navigated_from(
+    screen: _Screen,
+):
+    screen.visible = {"d"}
+    workflows = _b_from_c_or_d()
+
+    assert navigation_api.open_state("B")
+
+    assert workflows.ran == ["d-b"]
+
+
+def test_remembered_state_that_cannot_be_searched_fails_navigation(screen: _Screen):
+    screen.errors = {"c": "raise"}
+    workflows = _b_from_c_or_d()
+
+    with pytest.raises(Exception, match="'C'"):
+        navigation_api.open_state("B")
+
+    assert workflows.ran == []
+
+
+def test_pattern_without_an_image_id_is_skipped_when_others_resolve(screen: _Screen):
+    states = [_state("A", initial=True), _state("B", ["b"])]
+    states[1]["stateImages"][0]["patterns"].append({})
+    workflows = _load(states, [_transition("a-b", "A", "B")])
+
+    assert navigation_api.open_state("B")
+
+    assert workflows.ran == ["a-b"]
+
+
+def test_missing_image_is_never_named_none(screen: _Screen):
+    states = [_state("A", initial=True), _state("B", ["b"])]
+    states[1]["stateImages"] = [{"patterns": [{}]}]
+    registry.clear_images()
+    workflows = _load(states, [_transition("a-b", "A", "B")])
+
+    with pytest.raises(Exception, match="unnamed") as raised:
+        navigation_api.open_state("B")
+
+    assert "'None'" not in str(raised.value)
+    assert workflows.ran == []
+
+
+async def test_find_state_skips_a_pattern_without_an_image_id(screen: _Screen):
+    _register("b")
+    context = _context()
+    image = context.config.state_map["id-B"].identifying_images[0]
+    image.patterns.append(image.patterns[0].model_copy(update={"image_id": None}))
+
+    assert not await _run(FindStateExecutor, "FIND_STATE", context)
+
+
+async def test_find_state_reads_the_image_key_the_loader_reads(screen: _Screen):
+    _register("b")
+    screen.visible = {"b"}
+    state = _state("B", ["b"])
+    state["stateImages"][0]["patterns"] = [{"image": "b"}]
+    context = _context()
+    context.config.state_map["id-B"] = ConfigState(**state)
+
+    assert await _run(FindStateExecutor, "FIND_STATE", context)

@@ -615,29 +615,32 @@ def get_state_image_pattern_ids(state_image_id: str) -> list[str] | None:
 
 
 def resolve_state_image(
-    state_image_id: str, pattern_image_ids: list[str]
+    state_image_id: str | None, pattern_image_ids: list[str | None]
 ) -> tuple[list[tuple[str, Image]], list[str]]:
     """Find the images a StateImage is searched by, and those that are missing.
 
     They are the given pattern images plus those registered for the StateImage.
     An image registered under the StateImage ID itself stands in for the first
-    one when none of them is registered.
+    one when none of them is registered. Patterns without an image ID are
+    skipped, and count as missing only if nothing at all can be searched.
 
     Args:
-        state_image_id: Unique identifier of the StateImage
-        pattern_image_ids: Image IDs of the StateImage's configured patterns
+        state_image_id: Unique identifier of the StateImage, if it has one
+        pattern_image_ids: Image ID of each configured pattern, or None
 
     Returns:
         The registered (image ID, image) pairs, and the IDs with no image
     """
-    image_ids = dict.fromkeys(
-        pattern_image_ids + (get_state_image_pattern_ids(state_image_id) or [])
-    )
+    listed = [i for i in pattern_image_ids if i]
+    mapped = get_state_image_pattern_ids(state_image_id) if state_image_id else None
+    image_ids = dict.fromkeys(listed + (mapped or []))
     found = [(i, _image_registry[i]) for i in image_ids if i in _image_registry]
     missing = [i for i in image_ids if i not in _image_registry]
-    if not found and state_image_id in _image_registry:
+    if not found and state_image_id and state_image_id in _image_registry:
         found = [(state_image_id, _image_registry[state_image_id])]
         missing = missing[1:]
+    elif not found and not missing and pattern_image_ids:
+        missing = [state_image_id or "<unnamed>"]
     return found, missing
 
 

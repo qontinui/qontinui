@@ -92,10 +92,9 @@ def config_image_searches(
     label: str, state_image: ConfigStateImage
 ) -> list[ImageSearch]:
     """What to search for on behalf of a config-model StateImage."""
-    state_image_id = state_image.id or state_image.name
     registered, missing = registry.resolve_state_image(
-        state_image_id,
-        [p.image_id or state_image_id for p in state_image.patterns],
+        state_image.id or state_image.name or None,
+        [p.image_id for p in state_image.patterns],
     )
     searches = [unregistered_image_search(f"{label} '{i}'") for i in missing]
     if registered:
