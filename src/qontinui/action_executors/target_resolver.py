@@ -34,18 +34,16 @@ class TargetResolver:
     - Convert CoordinatesTarget to ActionResult with single match
     - Convert RegionTarget to ActionResult with single match at region center
     - Retrieve cached ActionResult for "Last Find Result"
-    - Delegate ImageTarget to template matching engine
+    - Find ImageTarget images through FindAction
     """
 
-    def __init__(self, context: Any, template_matcher: Any):
-        """Initialize resolver with context and template matcher.
+    def __init__(self, context: Any):
+        """Initialize resolver with context.
 
         Args:
             context: Execution context with last_action_result storage
-            template_matcher: TemplateMatchEngine for ImageTarget resolution
         """
         self.context = context
-        self.template_matcher = template_matcher
 
     async def resolve(self, target_config: Any) -> ActionResult | None:
         """Resolve target configuration to ActionResult.

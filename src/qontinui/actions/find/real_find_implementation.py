@@ -41,7 +41,6 @@ class RealFindImplementation:
     Single Responsibility: Execute real image finding with template matching.
 
     Components:
-    - PatternLoader: Loads image + mask
     - ScreenshotProvider: Captures screen
     - TemplateMatcher: Performs OpenCV matching
     - Event emission: Emits IMAGE_RECOGNITION events

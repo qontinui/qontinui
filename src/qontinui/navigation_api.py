@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, cast
 
@@ -198,7 +199,8 @@ def open_states(
     First searches the screen for the target states. A target found there is
     recorded as active; one with images that was not found is no longer
     considered active. If all targets are on screen, returns success without
-    navigation.
+    navigation. If that leaves no state active, every state with images is
+    searched for, and those on screen are where navigation starts from.
 
     Otherwise finds a path that activates ALL specified target states.
     The library handles all pathfinding, state detection, and transition execution.
@@ -220,8 +222,10 @@ def open_states(
         already active), False otherwise
 
     Raises:
-        VisualSearchError: The screen could not be searched for a target, so
-            no transition was run
+        VisualSearchError: It is unknown whether a target is on screen, so no
+            transition was run
+        PositionUnknownError: No state is known to be active and none is on
+            screen, so there is nowhere to navigate from
     """
     targets = _resolve_targets(state_identifiers)
     if targets is None:
@@ -231,14 +235,28 @@ def open_states(
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        visibility = asyncio.run(search)
+        visibility = _run_search(search)
     else:
         # This thread's loop is busy running our caller
         context = contextvars.copy_context()
         with ThreadPoolExecutor(max_workers=1) as pool:
-            visibility = pool.submit(context.run, asyncio.run, search).result()
+            visibility = pool.submit(context.run, _run_search, search).result()
 
     return _navigate(targets, visibility)
+
+
+def _run_search(search: Coroutine[Any, Any, Visibility[int]]) -> Visibility[int]:
+    """Run the search on a loop of its own, and do not wait for hung finds.
+
+    asyncio.run() would, when it shuts the default executor down, so a find
+    that timed out would still hold the caller. Closing a loop does not.
+    """
+    loop = asyncio.new_event_loop()
+    loop.set_default_executor(ThreadPoolExecutor(thread_name_prefix="visual-search"))
+    try:
+        return loop.run_until_complete(search)
+    finally:
+        loop.close()
 
 
 async def open_states_async(
@@ -288,8 +306,42 @@ def _resolve_targets(state_identifiers: list[str | int]) -> list[State] | None:
 async def _search_screen(
     targets: list[State], monitor_index: int | None
 ) -> Visibility[int]:
-    """Search the screen for the target states."""
-    from qontinui.navigation_visibility import ImageSearch, find_visible_states
+    """Search for the targets and, if that loses our position, for the rest."""
+    from qontinui.navigation_visibility import Visibility
+
+    assert _state_memory and _state_service
+    try:
+        seen = await _search_states(targets, monitor_index)
+        target_ids = [cast(int, state.id) for state in targets]
+        seen.require_decided(target_ids)
+    except Exception as e:
+        logger.error(f"Not navigating: {e}")
+        raise
+
+    if seen.found or _state_memory.active_states - seen.not_found:
+        return seen
+
+    others = await _search_states(
+        [s for s in _state_service.get_all_states() if s.id not in target_ids],
+        monitor_index,
+    )
+    return Visibility(
+        found=others.found,
+        not_found=seen.not_found | others.not_found,
+        undecided=others.undecided,
+        patterns_searched=seen.patterns_searched + others.patterns_searched,
+    )
+
+
+async def _search_states(
+    states: list[State], monitor_index: int | None
+) -> Visibility[int]:
+    """Search the screen for these states."""
+    from qontinui.navigation_visibility import (
+        ImageSearch,
+        find_visible_states,
+        unregistered_image_search,
+    )
 
     searches = {
         cast(int, state.id): [
@@ -300,13 +352,13 @@ async def _search_screen(
             )
             for state_image in state.state_images
         ]
-        for state in targets
+        + [
+            unregistered_image_search(f"state '{state.name}' image {image}")
+            for image in state.unregistered_images
+        ]
+        for state in states
     }
-    try:
-        return await find_visible_states(searches, monitor_index=monitor_index)
-    except Exception as e:
-        logger.error(f"Not navigating: {e}")
-        raise
+    return await find_visible_states(searches, monitor_index=monitor_index)
 
 
 def _navigate(targets: list[State], visibility: Visibility[int]) -> bool:
@@ -320,6 +372,21 @@ def _navigate(targets: list[State], visibility: Visibility[int]) -> bool:
         _state_memory.add_active_state(state_id)
     for state_id in visibility.not_found:
         _state_memory.remove_active_state(state_id)
+
+    # Imageless initial states are not assumed: not seeing a target is no
+    # evidence of being back at the start, and a transition performs real input
+    if not _state_memory.active_states:
+        from qontinui.navigation_visibility import PositionUnknownError
+
+        causes = [c for key in visibility.undecided for c in visibility.undecided[key]]
+        error = PositionUnknownError(
+            "No state is known to be active and none with images was found on "
+            f"screen, so there is no path to {names}. Show a known state, or use "
+            "set_active_states() or reset_to_initial_state()."
+            + (f" Searches that failed: {'; '.join(causes)}" if causes else "")
+        )
+        logger.error(str(error))
+        raise error
 
     if visibility.found.issuperset(target_ids):
         logger.info(f"All target states already on screen: {names}")

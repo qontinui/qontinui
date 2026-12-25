@@ -52,7 +52,9 @@ class StateImage:
     name: str | None = None
     owner_state: State | None = None
 
-    # Further visual variations; finding any one of them finds this StateImage
+    # Further visual variations, set by the navigation config loader and searched
+    # by navigation through `patterns`. FIND and click actions resolve images from
+    # the registry instead, and get_pattern() returns the primary image only.
     additional_images: Sequence[Image | Pattern] = field(default_factory=list)
 
     # Image properties

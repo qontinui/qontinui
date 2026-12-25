@@ -37,9 +37,7 @@ class VisionActionExecutor(ActionExecutorBase):
         """
         super().__init__(context)
 
-        # Don't use PatternLoader - use registry like IF actions do
-        # Initialize target resolver without pattern loader
-        self.target_resolver = TargetResolver(context, template_matcher=None)
+        self.target_resolver = TargetResolver(context)
 
     def get_supported_action_types(self) -> list[str]:
         """Get list of vision action types this executor handles.

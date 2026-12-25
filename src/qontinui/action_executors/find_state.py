@@ -5,7 +5,6 @@ are currently active on screen by finding their associated images.
 """
 
 import logging
-from functools import partial
 from typing import Any
 
 from ..config import FindStateActionConfig
@@ -14,7 +13,7 @@ from ..exceptions import ActionExecutionError
 from ..navigation_visibility import (
     ImageSearch,
     VisualSearchError,
-    config_image_patterns,
+    config_image_searches,
     find_visible_states,
 )
 from .base import ActionExecutorBase
@@ -95,11 +94,11 @@ class FindStateExecutor(ActionExecutorBase):
                 continue
 
             searches[state_id] = [
-                ImageSearch(
-                    label=f"state '{state.name}' image '{state_image.name}'",
-                    patterns=partial(config_image_patterns, state_image),
-                )
+                search
                 for state_image in state.identifying_images
+                for search in config_image_searches(
+                    f"state '{state.name}' image '{state_image.name}'", state_image
+                )
             ]
 
         try:
@@ -108,6 +107,7 @@ class FindStateExecutor(ActionExecutorBase):
                 monitor_index=getattr(self.context, "monitor_index", None),
                 search_options=config.search_options,
             )
+            visibility.require_decided(searches)
         except VisualSearchError as e:
             self._emit_action_failure(action, str(e), {"state_ids": state_ids})
             raise ActionExecutionError(

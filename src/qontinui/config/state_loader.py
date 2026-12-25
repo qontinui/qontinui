@@ -135,6 +135,7 @@ def _load_single_state(
 
     # Process images - support both legacy "identifyingImages" and new "stateImages" format
     image_count = 0
+    unregistered: list[str] = []
 
     # Try new stateImages format first (v2.x)
     state_images_list = state_def.get("stateImages", [])
@@ -153,49 +154,26 @@ def _load_single_state(
             si_name = si.get("name", si_id)
             patterns = si.get("patterns", [])
 
-            # The config's pattern images plus those registered for the StateImage
-            pattern_image_ids = list(
-                dict.fromkeys(
-                    [
-                        pattern_id
-                        for pattern in patterns
-                        if (
-                            pattern_id := pattern.get("imageId") or pattern.get("image")
-                        )
-                    ]
-                    + (registry.get_state_image_pattern_ids(str(si_id)) or [])
-                )
+            registered, missing = registry.resolve_state_image(
+                str(si_id),
+                [str(p.get("imageId") or p.get("image") or si_id) for p in patterns],
             )
-            if not pattern_image_ids:
-                logger.warning(
-                    f"State '{state_id}': stateImage '{si_id}' has no patterns"
-                )
-                continue
-
-            images = []
-            for pattern_image_id in pattern_image_ids:
-                image = registry.get_image(pattern_image_id)
-                if image is None:
-                    logger.debug(
-                        f"State '{state_id}': image '{pattern_image_id}' not found in registry"
+            unregistered += [f"'{image_id}' of '{si_name}'" for image_id in missing]
+            if not registered:
+                if not missing:
+                    logger.warning(
+                        f"State '{state_id}': stateImage '{si_id}' has no patterns"
                     )
-                    continue
-                images.append(image)
-
-            if not images and si_id is not None:
-                # Try the state image ID itself (might be registered under that)
-                image = registry.get_image(str(si_id))
-                if image is not None:
-                    images.append(image)
-
-            if not images:
                 continue
 
+            images = [image for _, image in registered]
             state_image = StateImage(
                 image=images[0],
-                name=si_name or pattern_image_ids[0],
+                name=si_name or registered[0][0],
                 additional_images=images[1:],
             )
+            if si.get("threshold") is not None:
+                state_image.set_similarity(si["threshold"])
 
             # Apply matchSettings from config if present
             match_settings_dict = si.get("matchSettings")
@@ -233,18 +211,18 @@ def _load_single_state(
                 continue
 
             # The ID may name a StateImage with registered pattern images
-            pattern_ids = registry.get_state_image_pattern_ids(image_id) or [image_id]
-            images = [
-                image
-                for pattern_id in pattern_ids
-                if (image := registry.get_image(pattern_id)) is not None
-            ]
-            if not images:
+            registered, missing = registry.resolve_state_image(
+                image_id,
+                [] if registry.get_state_image_pattern_ids(image_id) else [image_id],
+            )
+            unregistered += [f"'{missing_id}'" for missing_id in missing]
+            if not registered:
                 logger.error(
                     f"State '{state_id}': image '{image_id}' not found in registry"
                 )
                 # Continue loading other images instead of failing completely
                 continue
+            images = [image for _, image in registered]
 
             # Create StateImage and add to builder
             state_image = StateImage(
@@ -267,6 +245,7 @@ def _load_single_state(
 
     # Set the integer ID
     state.id = int_id
+    state.unregistered_images = unregistered
 
     # Store isInitial flag as state property
     # This boolean flag from the config indicates the starting state

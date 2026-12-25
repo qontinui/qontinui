@@ -1,5 +1,7 @@
 """The visual search navigation runs before it moves, and what it does with the answer."""
 
+import asyncio
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -7,10 +9,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from qontinui import navigation_api, registry
+from qontinui import navigation_api, navigation_visibility, registry
 from qontinui.action_executors.find_state import FindStateExecutor
 from qontinui.action_executors.navigation import NavigationActionExecutor
-from qontinui.action_executors.pattern_loader import PatternLoader
 from qontinui.actions.find import FindAction, FindResult
 from qontinui.config import Action, get_typed_config
 from qontinui.exceptions import ActionExecutionError
@@ -36,10 +37,12 @@ class _Screen:
         self.errors: dict[str, str] = {}
         self.searched: list[str] = []
         self.monitors: set[int | None] = set()
+        self.similarities: list[float] = []
 
     def _look(self, name: str, options: Any) -> FindResult:
         self.searched.append(name)
         self.monitors.add(getattr(options, "monitor_index", None))
+        self.similarities.append(getattr(options, "similarity", 0.0))
         kind = self.errors.get(name)
         if kind == "raise":
             raise RuntimeError("capture broke")
@@ -336,9 +339,126 @@ async def test_find_state_action_does_not_read_an_error_as_absent(screen: _Scree
         await _run(FindStateExecutor, "FIND_STATE", _context())
 
 
-def test_pattern_loader_reads_the_config_models_images():
-    context = _context()
-    context.config.states[0].identifying_images[0].monitors = [1]
-    loader = PatternLoader(context.config, pattern_builder=None)  # type: ignore[arg-type]
+def _a_b_c() -> _Workflows:
+    """A imageless and initial; B and C have images; the default staysVisible."""
+    return _load(
+        [_state("A", initial=True), _state("B", ["b"]), _state("C", ["c"])],
+        [_transition("a-b", "A", "B"), _transition("c-b", "C", "B")],
+    )
 
-    assert loader.get_monitors_for_image("si-B-0") == [1]
+
+def test_left_screen_is_recovered_from_what_is_visible(screen: _Screen):
+    workflows = _a_b_c()
+    assert navigation_api.open_state("B")
+    assert _active() == {"B"}
+
+    # The screen goes from B to C without any transition
+    screen.visible = {"c"}
+    assert navigation_api.open_state("B")
+
+    assert workflows.ran == ["a-b", "c-b"]
+    assert _active() == {"B"}
+
+
+def test_unknown_position_fails_and_says_so(screen: _Screen):
+    workflows = _a_b_c()
+    assert navigation_api.open_state("B")
+
+    # The screen leaves B and shows no state at all
+    with pytest.raises(Exception, match="No state is known to be active"):
+        navigation_api.open_state("B")
+    assert workflows.ran == ["a-b"]
+    assert _active() == set()
+
+    screen.visible = {"c"}
+    assert navigation_api.open_state("B")
+    assert workflows.ran == ["a-b", "c-b"]
+
+
+def _with_unregistered_variation(screen: _Screen) -> list[dict[str, Any]]:
+    states = [_state("A", initial=True), _state("B", ["b"])]
+    states[1]["stateImages"][0]["patterns"].append({"imageId": "b-dark"})
+    return states
+
+
+def test_unregistered_variation_leaves_a_state_undecided(screen: _Screen):
+    workflows = _load(
+        _with_unregistered_variation(screen), [_transition("a-b", "A", "B")]
+    )
+
+    with pytest.raises(Exception, match="b-dark"):
+        navigation_api.open_state("B")
+
+    assert workflows.ran == []
+    assert _active() == {"A"}
+
+    screen.visible = {"b"}
+    assert navigation_api.open_state("B")
+    assert workflows.ran == []
+
+
+def test_state_whose_every_image_is_unregistered_is_undecided(screen: _Screen):
+    states = [_state("A", initial=True), _state("B", ["b"])]
+    states[1]["stateImages"][0]["patterns"] = [{"imageId": "nowhere"}]
+    registry.clear_images()
+    workflows = _load(states, [_transition("a-b", "A", "B")])
+
+    with pytest.raises(Exception, match="nowhere"):
+        navigation_api.open_state("B")
+
+    assert workflows.ran == []
+
+
+async def test_find_state_does_not_read_an_unregistered_variation_as_absent(
+    screen: _Screen,
+):
+    _register("b")
+    context = _context()
+    image = context.config.state_map["id-B"].identifying_images[0]
+    image.patterns.append(image.patterns[0].model_copy(update={"image_id": "b-dark"}))
+
+    with pytest.raises(ActionExecutionError, match="b-dark"):
+        await _run(FindStateExecutor, "FIND_STATE", context)
+
+    screen.visible = {"b"}
+    assert await _run(FindStateExecutor, "FIND_STATE", context)
+
+
+def test_search_timeout_bounds_sync_open_states(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    release = threading.Event()
+
+    async def hang(_self: Any, *_: Any) -> Any:
+        await asyncio.to_thread(release.wait, 60)
+        return FindResult()
+
+    monkeypatch.setattr(FindAction, "find", hang)
+    monkeypatch.setattr(navigation_visibility, "SEARCH_TIMEOUT_SECONDS", 0.2)
+    _a_to_b()
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(Exception, match="TimeoutError"):
+            navigation_api.open_states(["B"])
+        assert time.monotonic() - started < 30
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("threshold", [None, 0.93], ids=["default", "authored"])
+async def test_find_state_and_navigation_search_at_the_same_similarity(
+    screen: _Screen, threshold: float | None
+):
+    state = _state("B", ["b"])
+    if threshold is not None:
+        state["stateImages"][0]["threshold"] = threshold
+    _load([_state("A", initial=True), state], [_transition("a-b", "A", "B")])
+    screen.visible = {"b"}
+    context = _context()
+    context.config.state_map["id-B"] = ConfigState(**state)
+
+    assert navigation_api.open_state("B")
+    assert await _run(FindStateExecutor, "FIND_STATE", context)
+
+    assert screen.similarities == [threshold or 0.7] * 2

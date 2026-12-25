@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 from qontinui import registry
@@ -38,6 +39,10 @@ class VisualSearchError(QontinuiException):
     """The screen could not be searched, so which states it shows is unknown."""
 
 
+class PositionUnknownError(VisualSearchError):
+    """No state is known to be active, so there is nowhere to navigate from."""
+
+
 @dataclass(frozen=True)
 class ImageSearch:
     """One StateImage to look for, on behalf of the state that owns it."""
@@ -55,40 +60,63 @@ class Visibility[StateKey: Hashable]:
 
     found: set[StateKey]
     not_found: set[StateKey]
+    undecided: dict[StateKey, list[str]]
+    """States not found while something went wrong, and what did. Whether they
+    are on screen is unknown."""
+
     patterns_searched: int
 
+    def require_decided(self, keys: Iterable[StateKey]) -> None:
+        """Refuse to go on if it is unknown whether any of these is on screen.
 
-def config_image_patterns(state_image: ConfigStateImage) -> list[Pattern]:
-    """Build every registered pattern of a config-model StateImage.
+        Raises:
+            VisualSearchError: With the causes
+        """
+        causes = [c for key in keys for c in self.undecided.get(key, [])]
+        if causes:
+            raise VisualSearchError(
+                f"Could not tell what is on screen: {'; '.join(causes)}"
+            )
 
-    The images are those the config lists for the StateImage plus those
-    registered for its ID; an image registered under that ID itself is the
-    fallback. Images that are not registered are not searched.
-    """
+
+def unregistered_image_search(label: str) -> ImageSearch:
+    """A search that cannot look, for an image that was never registered."""
+
+    def patterns() -> list[Pattern]:
+        raise LookupError("image is not registered")
+
+    return ImageSearch(label=label, patterns=patterns)
+
+
+def config_image_searches(
+    label: str, state_image: ConfigStateImage
+) -> list[ImageSearch]:
+    """What to search for on behalf of a config-model StateImage."""
     state_image_id = state_image.id or state_image.name
-    image_ids = dict.fromkeys(
-        [p.image_id for p in state_image.patterns if p.image_id]
-        + (registry.get_state_image_pattern_ids(state_image_id) or [])
+    registered, missing = registry.resolve_state_image(
+        state_image_id,
+        [p.image_id or state_image_id for p in state_image.patterns],
     )
-    registered: list[tuple[str, Image]] = []
-    for image_id in image_ids or [state_image_id]:
-        image = registry.get_image(image_id)
-        if image is not None:
-            registered.append((image_id, image))
-    if not registered:
-        image = registry.get_image(state_image_id)
-        if image is not None:
-            registered.append((state_image_id, image))
+    searches = [unregistered_image_search(f"{label} '{i}'") for i in missing]
+    if registered:
+        patterns = partial(_build_patterns, registered, state_image.threshold)
+        searches.append(ImageSearch(label=label, patterns=patterns))
+    return searches
 
+
+def _build_patterns(
+    registered: list[tuple[str, Image]], similarity: float
+) -> list[Pattern]:
     patterns = []
     for image_id, image in registered:
         metadata = registry.get_image_metadata(image_id) or {}
         name = metadata.get("name") or image_id
         file_path = metadata.get("file_path")
         if file_path:
-            patterns.append(Pattern.from_file(img_path=file_path, name=name))
+            pattern = Pattern.from_file(img_path=file_path, name=name)
         else:
-            patterns.append(Pattern.from_image(image, name=name))
+            pattern = Pattern.from_image(image, name=name)
+        patterns.append(pattern.with_similarity(similarity))
     return patterns
 
 
@@ -100,18 +128,20 @@ async def find_visible_states[StateKey: Hashable](
 ) -> Visibility[StateKey]:
     """Search the screen for each state's images.
 
+    Each pattern is a find of its own, on its own capture. One find over the
+    whole list cannot attribute matches: its batch matcher keys results by
+    pattern name, suppresses overlapping matches across templates (of two states
+    with a similar image, one would read as absent) and ignores the monitor.
+
     Args:
         searches: For each state, the StateImages that identify it
         monitor_index: Monitor to capture, or None for the default
         search_options: Options from an action's config, if any
 
     Returns:
-        The states found and not found. A state is found if any pattern of any
-        of its StateImages is.
-
-    Raises:
-        VisualSearchError: A state was not found and one of its searches or
-            pattern builds failed, so whether it is visible is unknown.
+        The states found, not found and undecided. A state is found if any
+        pattern of any of its StateImages is; it is undecided if it was not
+        found and one of its searches or pattern builds failed.
     """
     try:
         from qontinui.config.settings import QontinuiSettings
@@ -176,13 +206,10 @@ async def find_visible_states[StateKey: Hashable](
                 looks.append(look(key, search, pattern))
     await asyncio.gather(*looks)
 
-    undecided = [cause for key in errors if key not in found for cause in errors[key]]
-    if undecided:
-        raise VisualSearchError(
-            f"Could not tell what is on screen: {'; '.join(undecided)}"
-        )
+    undecided = {key: causes for key, causes in errors.items() if key not in found}
     return Visibility(
         found=found,
-        not_found=searched - found,
+        not_found=searched - found - undecided.keys(),
+        undecided=undecided,
         patterns_searched=patterns_searched,
     )

@@ -94,6 +94,10 @@ class State:
     _metrics: StateMetricsManager = field(default_factory=StateMetricsManager)
     """Manages state metrics and statistics."""
 
+    unregistered_images: list[str] = field(default_factory=list)
+    """Images the configuration identifies this state by that were not registered,
+    so navigation cannot search for them."""
+
     # Properties that delegate to managers
     @property
     def state_text(self) -> set[str]:
