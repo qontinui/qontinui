@@ -621,7 +621,8 @@ class OutgoingTransition(Transition):
     2. States in deactivate_states become inactive
     3. The to_state and the states in activate_states become active, so a state
        listed in both activate_states and deactivate_states ends up active
-    4. The from_state is deactivated (unless stays_visible=True)
+    4. The from_state is deactivated, unless stays_visible=True or it is one of
+       the states activated in step 3
 
     This allows fine-grained control over parallel states during state transitions.
 
@@ -657,7 +658,8 @@ class OutgoingTransition(Transition):
         ... )
 
     Note:
-        - By default, from_state is deactivated after transition
+        - By default, from_state is deactivated after transition, unless the same
+          transition activates it
         - Multiple states can be active simultaneously after transition
         - State changes happen after workflow execution completes
 

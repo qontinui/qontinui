@@ -30,11 +30,13 @@ class StateExecutor:
         3. Find applicable outgoing transitions from current state
         4. Execute transition's workflow (sequence of actions)
         5. Verify incoming transitions to target state (if any)
-        6. Activate target state(s) and deactivate origin state
+        6. Activate target state(s) and deactivate origin state, unless it is one
+           of the activated states
         7. Repeat until final state reached or no transitions available
 
     State Visibility Rules:
-        - Origin state deactivated by default after transition
+        - Origin state deactivated by default after transition, unless the same
+          transition activates it
         - Set stays_visible=True to keep origin state active
         - Multiple states can be active simultaneously
         - activate_states and deactivate_states control parallel states
@@ -551,8 +553,14 @@ class StateExecutor:
                         if target_state:
                             logger.info(f"Transitioned to state: {target_state.name}")
 
-            # Handle origin state: deactivate by DEFAULT unless stays_visible=True
-            if transition.from_state and not transition.stays_visible:
+            # Handle origin state: deactivate by DEFAULT unless stays_visible=True.
+            # An origin the transition also activates is not left: activation wins,
+            # as in navigation.
+            if (
+                transition.from_state
+                and not transition.stays_visible
+                and transition.from_state not in states_to_activate
+            ):
                 self.active_states.discard(transition.from_state)
                 from_state = self.config.state_map.get(transition.from_state)
                 if from_state:
