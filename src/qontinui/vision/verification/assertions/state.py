@@ -17,6 +17,8 @@ from numpy.typing import NDArray
 from qontinui_schemas.common import utc_now
 from qontinui_schemas.testing.assertions import AssertionResult, AssertionStatus, BoundingBox
 
+from qontinui.vision.verification.assertions.unsearchable import report_unsearchable
+
 if TYPE_CHECKING:
     from qontinui_schemas.testing.environment import ElementState as SchemaElementState
     from qontinui_schemas.testing.environment import GUIEnvironment, VisualStates
@@ -461,6 +463,7 @@ class StateAssertion:
         self._environment = environment
         self._detector = StateDetector(config, environment)
 
+    @report_unsearchable
     async def to_be_enabled(
         self,
         screenshot: NDArray[np.uint8],
@@ -524,6 +527,7 @@ class StateAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_disabled(
         self,
         screenshot: NDArray[np.uint8],
@@ -587,6 +591,7 @@ class StateAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_focused(
         self,
         screenshot: NDArray[np.uint8],
@@ -650,6 +655,7 @@ class StateAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_checked(
         self,
         screenshot: NDArray[np.uint8],
@@ -713,6 +719,7 @@ class StateAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_unchecked(
         self,
         screenshot: NDArray[np.uint8],
@@ -776,6 +783,7 @@ class StateAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_have_state(
         self,
         expected_state: str | ElementState,

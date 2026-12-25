@@ -173,7 +173,7 @@ class ElementVerifier:
             actual=assertion_result.actual_value,
         )
 
-        if self._negated:
+        if self._negated and assertion_result.status.value != "error":
             result = VerificationResult(
                 passed=not result.passed,
                 message=f"Expected element NOT to be enabled: {result.message}",
@@ -215,7 +215,7 @@ class ElementVerifier:
             actual=assertion_result.actual_value,
         )
 
-        if self._negated:
+        if self._negated and assertion_result.status.value != "error":
             result = VerificationResult(
                 passed=not result.passed,
                 message=f"Expected element NOT to be above: {result.message}",
@@ -250,7 +250,7 @@ class ElementVerifier:
             actual=assertion_result.actual_value,
         )
 
-        if self._negated:
+        if self._negated and assertion_result.status.value != "error":
             result = VerificationResult(
                 passed=not result.passed,
                 message=f"Expected element NOT to be below: {result.message}",
@@ -285,7 +285,7 @@ class ElementVerifier:
             actual=assertion_result.actual_value,
         )
 
-        if self._negated:
+        if self._negated and assertion_result.status.value != "error":
             result = VerificationResult(
                 passed=not result.passed,
                 message=f"Expected element NOT to be left of: {result.message}",
@@ -322,7 +322,7 @@ class ElementVerifier:
             actual=assertion_result.actual_value,
         )
 
-        if self._negated:
+        if self._negated and assertion_result.status.value != "error":
             result = VerificationResult(
                 passed=not result.passed,
                 message=f"Expected element NOT to be right of: {result.message}",
@@ -368,7 +368,7 @@ class ElementVerifier:
             actual=assertion_result.actual_value,
         )
 
-        if self._negated:
+        if self._negated and assertion_result.status.value != "error":
             result = VerificationResult(
                 passed=not result.passed,
                 message=f"Expected element NOT to have text '{expected}': {result.message}",
@@ -415,7 +415,7 @@ class ElementVerifier:
             actual=assertion_result.actual_value,
         )
 
-        if self._negated:
+        if self._negated and assertion_result.status.value != "error":
             result = VerificationResult(
                 passed=not result.passed,
                 message=f"Expected element NOT to have color {color}: {result.message}",
@@ -497,7 +497,7 @@ class TextVerifier:
             actual=assertion_result.actual_value,
         )
 
-        if self._negated:
+        if self._negated and assertion_result.status.value != "error":
             result = VerificationResult(
                 passed=not result.passed,
                 message=f"Expected text '{self._text}' NOT to exist: {result.message}",

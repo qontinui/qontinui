@@ -31,7 +31,7 @@ from qontinui_schemas.testing.environment import GUIEnvironment
 from qontinui.vision.verification.config import VisionConfig, get_default_config
 from qontinui.vision.verification.detection.ocr import OCREngine, get_ocr_engine
 from qontinui.vision.verification.detection.template import TemplateEngine, get_template_engine
-from qontinui.vision.verification.errors import AssertionError
+from qontinui.vision.verification.errors import AssertionError, UnsearchableTemplateError
 from qontinui.vision.verification.errors import TimeoutError as VisionTimeoutError
 from qontinui.vision.verification.locators.base import BaseLocator, LocatorMatch
 from qontinui.vision.verification.locators.environment import EnvironmentLocator
@@ -249,23 +249,34 @@ class VisionExpect:
             self._screenshot = None
             screenshot = await self._get_screenshot(force=True)
 
-            passed, result_builder = await check_fn(screenshot)
+            search_error: UnsearchableTemplateError | None = None
+            try:
+                passed, result_builder = await check_fn(screenshot)
+            except UnsearchableTemplateError as e:
+                search_error = e
+            else:
+                # Apply negation
+                if self._negate:
+                    passed = not passed
 
-            # Apply negation
-            if self._negate:
-                passed = not passed
+                if passed:
+                    return self._handle_result(
+                        result_builder.set_passed().build(),
+                        assertion_method,
+                    )
 
-            if passed:
-                return self._handle_result(
-                    result_builder.set_passed().build(),
-                    assertion_method,
-                )
-
-            last_result_builder = result_builder
+                last_result_builder = result_builder
 
             # Check timeout
             elapsed_ms = (time.time() - start_time) * 1000
             if elapsed_ms >= timeout_ms:
+                # A search that could not run is neither a pass nor a failure
+                if search_error is not None:
+                    if not self._soft:
+                        raise search_error
+                    builder = ResultBuilder(self._assertion_id, assertion_method)
+                    return builder.set_error(str(search_error)).build()
+
                 # Timeout - build failure result
                 if last_result_builder is not None:
                     result = last_result_builder.set_failed().build()

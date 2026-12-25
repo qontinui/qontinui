@@ -15,6 +15,8 @@ from numpy.typing import NDArray
 from qontinui_schemas.common import utc_now
 from qontinui_schemas.testing.assertions import AssertionResult, AssertionStatus, BoundingBox
 
+from qontinui.vision.verification.assertions.unsearchable import report_unsearchable
+
 if TYPE_CHECKING:
     from qontinui.vision.verification.config import VisionConfig
     from qontinui.vision.verification.locators.base import BaseLocator
@@ -203,6 +205,7 @@ class SpatialAssertion:
             aligned_vertically=aligned_vertically,
         )
 
+    @report_unsearchable
     async def to_be_above(
         self,
         reference: "BaseLocator",
@@ -296,6 +299,7 @@ class SpatialAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_below(
         self,
         reference: "BaseLocator",
@@ -370,6 +374,7 @@ class SpatialAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_left_of(
         self,
         reference: "BaseLocator",
@@ -444,6 +449,7 @@ class SpatialAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_right_of(
         self,
         reference: "BaseLocator",
@@ -518,6 +524,7 @@ class SpatialAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_aligned_with(
         self,
         reference: "BaseLocator",
@@ -619,6 +626,7 @@ class SpatialAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_horizontally_aligned(
         self,
         reference: "BaseLocator",
@@ -639,6 +647,7 @@ class SpatialAssertion:
             reference, Alignment.MIDDLE, screenshot, tolerance
         )
 
+    @report_unsearchable
     async def to_be_vertically_aligned(
         self,
         reference: "BaseLocator",
@@ -659,6 +668,7 @@ class SpatialAssertion:
             reference, Alignment.CENTER, screenshot, tolerance
         )
 
+    @report_unsearchable
     async def to_be_near(
         self,
         reference: "BaseLocator",
@@ -729,6 +739,7 @@ class SpatialAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_overlap_with(
         self,
         other: "BaseLocator",
@@ -801,6 +812,7 @@ class SpatialAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_not_overlap_with(
         self,
         other: "BaseLocator",
@@ -871,6 +883,7 @@ class SpatialAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_contain(
         self,
         child: "BaseLocator",

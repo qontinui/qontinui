@@ -7,7 +7,6 @@ of matching elements on screen.
 import asyncio
 import logging
 import time
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -20,8 +19,6 @@ from qontinui_schemas.testing.assertions import (
     LocatorType,
     VisionLocatorMatch,
 )
-
-from qontinui.vision.verification.errors import UnsearchableTemplateError
 
 if TYPE_CHECKING:
     from qontinui.vision.verification.config import VisionConfig
@@ -92,31 +89,6 @@ class CountAssertion:
             return self._config.wait.polling_interval
         return 100
 
-    def _unsearchable_result(
-        self,
-        assertion_id: str,
-        assertion_method: str,
-        error: UnsearchableTemplateError,
-        started_at: datetime,
-        start_time: float,
-        attempts: int,
-    ) -> AssertionResult:
-        """Build the result for a template that cannot be searched for.
-
-        Nothing is known about how many elements there are, so the count is
-        neither right nor wrong.
-        """
-        return AssertionResult(
-            assertion_id=assertion_id,
-            assertion_method=assertion_method,
-            status=AssertionStatus.ERROR,
-            started_at=started_at,
-            completed_at=utc_now(),
-            error_message=str(error),
-            duration_ms=int((time.monotonic() - start_time) * 1000),
-            retry_count=attempts - 1,
-        )
-
     async def to_have_count(
         self,
         expected_count: int,
@@ -145,6 +117,7 @@ class CountAssertion:
         deadline = start_time + (timeout / 1000.0)
         attempts = 0
         last_count = 0
+        search_error: str | None = None
         current_screenshot = screenshot
 
         while True:
@@ -156,6 +129,7 @@ class CountAssertion:
 
                 matches = await self._locator.find_all(current_screenshot)
                 last_count = len(matches)
+                search_error = None
 
                 if last_count == expected_count:
                     elapsed_ms = int((time.monotonic() - start_time) * 1000)
@@ -188,13 +162,9 @@ class CountAssertion:
                         retry_count=attempts - 1,
                     )
 
-            except UnsearchableTemplateError as e:
-                return self._unsearchable_result(
-                    "count_exact", "to_have_count", e, started_at, start_time, attempts
-                )
-
             except Exception as e:
                 logger.debug(f"Count assertion failed: {e}")
+                search_error = str(e)
 
             # Check timeout
             now = time.monotonic()
@@ -205,10 +175,13 @@ class CountAssertion:
                 return AssertionResult(
                     assertion_id="count_exact",
                     assertion_method="to_have_count",
-                    status=AssertionStatus.FAILED,
+                    status=(
+                        AssertionStatus.ERROR if search_error else AssertionStatus.FAILED
+                    ),
                     started_at=started_at,
                     completed_at=completed_at,
-                    error_message=f"Count mismatch: expected {expected_count}, found {last_count}",
+                    error_message=search_error
+                    or f"Count mismatch: expected {expected_count}, found {last_count}",
                     expected_value=expected_count,
                     actual_value=last_count,
                     matches_found=last_count,
@@ -253,6 +226,7 @@ class CountAssertion:
         deadline = start_time + (timeout / 1000.0)
         attempts = 0
         last_count = 0
+        search_error: str | None = None
         current_screenshot = screenshot
 
         while True:
@@ -263,6 +237,7 @@ class CountAssertion:
 
                 matches = await self._locator.find_all(current_screenshot)
                 last_count = len(matches)
+                search_error = None
 
                 if last_count >= min_count:
                     elapsed_ms = int((time.monotonic() - start_time) * 1000)
@@ -295,13 +270,9 @@ class CountAssertion:
                         retry_count=attempts - 1,
                     )
 
-            except UnsearchableTemplateError as e:
-                return self._unsearchable_result(
-                    "count_at_least", "to_have_count_at_least", e, started_at, start_time, attempts
-                )
-
             except Exception as e:
                 logger.debug(f"Count assertion failed: {e}")
+                search_error = str(e)
 
             # Check timeout
             now = time.monotonic()
@@ -312,10 +283,13 @@ class CountAssertion:
                 return AssertionResult(
                     assertion_id="count_at_least",
                     assertion_method="to_have_count_at_least",
-                    status=AssertionStatus.FAILED,
+                    status=(
+                        AssertionStatus.ERROR if search_error else AssertionStatus.FAILED
+                    ),
                     started_at=started_at,
                     completed_at=completed_at,
-                    error_message=f"Found {last_count} element(s), expected at least {min_count}",
+                    error_message=search_error
+                    or f"Found {last_count} element(s), expected at least {min_count}",
                     expected_value=f">={min_count}",
                     actual_value=last_count,
                     matches_found=last_count,
@@ -359,6 +333,7 @@ class CountAssertion:
         deadline = start_time + (timeout / 1000.0)
         attempts = 0
         last_count = 0
+        search_error: str | None = None
         current_screenshot = screenshot
 
         while True:
@@ -369,6 +344,7 @@ class CountAssertion:
 
                 matches = await self._locator.find_all(current_screenshot)
                 last_count = len(matches)
+                search_error = None
 
                 if last_count <= max_count:
                     elapsed_ms = int((time.monotonic() - start_time) * 1000)
@@ -401,13 +377,9 @@ class CountAssertion:
                         retry_count=attempts - 1,
                     )
 
-            except UnsearchableTemplateError as e:
-                return self._unsearchable_result(
-                    "count_at_most", "to_have_count_at_most", e, started_at, start_time, attempts
-                )
-
             except Exception as e:
                 logger.debug(f"Count assertion failed: {e}")
+                search_error = str(e)
 
             # Check timeout
             now = time.monotonic()
@@ -418,10 +390,13 @@ class CountAssertion:
                 return AssertionResult(
                     assertion_id="count_at_most",
                     assertion_method="to_have_count_at_most",
-                    status=AssertionStatus.FAILED,
+                    status=(
+                        AssertionStatus.ERROR if search_error else AssertionStatus.FAILED
+                    ),
                     started_at=started_at,
                     completed_at=completed_at,
-                    error_message=f"Found {last_count} element(s), expected at most {max_count}",
+                    error_message=search_error
+                    or f"Found {last_count} element(s), expected at most {max_count}",
                     expected_value=f"<={max_count}",
                     actual_value=last_count,
                     matches_found=last_count,
@@ -467,6 +442,7 @@ class CountAssertion:
         deadline = start_time + (timeout / 1000.0)
         attempts = 0
         last_count = 0
+        search_error: str | None = None
         current_screenshot = screenshot
 
         while True:
@@ -477,6 +453,7 @@ class CountAssertion:
 
                 matches = await self._locator.find_all(current_screenshot)
                 last_count = len(matches)
+                search_error = None
 
                 if min_count <= last_count <= max_count:
                     elapsed_ms = int((time.monotonic() - start_time) * 1000)
@@ -509,13 +486,9 @@ class CountAssertion:
                         retry_count=attempts - 1,
                     )
 
-            except UnsearchableTemplateError as e:
-                return self._unsearchable_result(
-                    "count_between", "to_have_count_between", e, started_at, start_time, attempts
-                )
-
             except Exception as e:
                 logger.debug(f"Count assertion failed: {e}")
+                search_error = str(e)
 
             # Check timeout
             now = time.monotonic()
@@ -526,10 +499,13 @@ class CountAssertion:
                 return AssertionResult(
                     assertion_id="count_between",
                     assertion_method="to_have_count_between",
-                    status=AssertionStatus.FAILED,
+                    status=(
+                        AssertionStatus.ERROR if search_error else AssertionStatus.FAILED
+                    ),
                     started_at=started_at,
                     completed_at=completed_at,
-                    error_message=f"Found {last_count} element(s), expected {min_count}-{max_count}",
+                    error_message=search_error
+                    or f"Found {last_count} element(s), expected {min_count}-{max_count}",
                     expected_value=f"{min_count}-{max_count}",
                     actual_value=last_count,
                     matches_found=last_count,

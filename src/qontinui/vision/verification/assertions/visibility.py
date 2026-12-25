@@ -218,6 +218,7 @@ class VisibilityAssertion:
         start_time = time.monotonic()
         deadline = start_time + (timeout / 1000.0)
         attempts = 0
+        search_error: str | None = None
         current_screenshot = screenshot
 
         while True:
@@ -228,6 +229,7 @@ class VisibilityAssertion:
                     self._locator.with_region(region)
 
                 matches = await self._locator.find_all(current_screenshot)
+                search_error = None
 
                 if not matches:
                     # Element is hidden
@@ -249,24 +251,27 @@ class VisibilityAssertion:
 
             except Exception as e:
                 # Nothing is known about the element, so it is not "hidden"
-                completed_at = utc_now()
-                return AssertionResult(
-                    assertion_id="visibility_hidden",
-                    assertion_method="to_be_hidden",
-                    status=AssertionStatus.ERROR,
-                    started_at=started_at,
-                    completed_at=completed_at,
-                    error_message=str(e),
-                    expected_value=False,
-                    matches_found=0,
-                    duration_ms=int((time.monotonic() - start_time) * 1000),
-                    retry_count=attempts - 1,
-                )
+                logger.debug(f"Visibility check failed: {e}")
+                search_error = str(e)
 
             # Check timeout
             now = time.monotonic()
             if now >= deadline:
                 elapsed_ms = int((now - start_time) * 1000)
+
+                if search_error is not None:
+                    return AssertionResult(
+                        assertion_id="visibility_hidden",
+                        assertion_method="to_be_hidden",
+                        status=AssertionStatus.ERROR,
+                        started_at=started_at,
+                        completed_at=utc_now(),
+                        error_message=search_error,
+                        expected_value=False,
+                        matches_found=0,
+                        duration_ms=elapsed_ms,
+                        retry_count=attempts - 1,
+                    )
 
                 best_match = max(matches, key=lambda m: m.confidence)
                 center_x = best_match.bounds.x + best_match.bounds.width // 2
