@@ -34,9 +34,9 @@ def _pattern() -> Pattern:
     )
 
 
-def _find() -> FindResult:
+def _find(runner: asyncio.Runner) -> FindResult:
     """One mock-mode find, entered where FindWrapper enters (``execute``)."""
-    return asyncio.run(MockFindImplementation().execute([_pattern()], FindOptions()))[0]
+    return runner.run(MockFindImplementation().execute([_pattern()], FindOptions()))[0]
 
 
 def test_imports_this_trees_source() -> None:
@@ -63,10 +63,14 @@ def test_mock_find_sends_no_http_request_and_opens_no_socket(
         attempts.append(f"socket connect {address!r}")
         raise OSError("network disabled in this test")
 
-    monkeypatch.setattr(httpx.Client, "send", record_send)
-    monkeypatch.setattr(socket.socket, "connect", record_connect)
+    with asyncio.Runner() as runner:
+        # On Windows a new event loop connects a socket to itself, so make the
+        # loop before connections are blocked
+        runner.get_loop()
+        monkeypatch.setattr(httpx.Client, "send", record_send)
+        monkeypatch.setattr(socket.socket, "connect", record_connect)
 
-    result = _find()
+        result = _find(runner)
 
     assert result is not None
     assert attempts == []
