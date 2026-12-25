@@ -249,8 +249,6 @@ class FindImage(Find):
         Returns:
             FindResults with matches
         """
-        from ..model.search_regions import SearchRegions
-
         if not self._target:
             return FindResults.empty()
 
@@ -259,19 +257,9 @@ class FindImage(Find):
         start_time = time.time()
 
         # Build FindOptions with image variant options
-        search_region = None
-        if isinstance(self._search_region, Region):
-            search_region = self._search_region
-        elif (
-            isinstance(self._search_region, SearchRegions)
-            and self._search_region.regions
-        ):
-            search_region = self._search_region.regions[0]
-
         options = NewFindOptions(
             similarity=self._min_similarity,
             find_all=self._find_all_mode,
-            search_region=search_region,
             timeout=self._timeout,
             collect_debug=True,
             # Image variant options
@@ -282,14 +270,9 @@ class FindImage(Find):
             color_tolerance=self._color_tolerance,
         )
 
-        # Delegate to FindAction
-        result = await self._find_action.find(self._target, options)
-
-        # Convert new Match objects to old Match wrapper objects
-        old_matches = self._convert_matches(result.matches.to_list())
-
         # Create Matches collection
-        matches = Matches(old_matches)
+        found, sources = await self._search_regions_for(self._target, options)
+        matches = Matches(found)
 
         # Sort matches if configured
         if self._sort_by == "similarity":
@@ -307,20 +290,10 @@ class FindImage(Find):
 
         duration = time.time() - start_time
 
-        # Convert SearchRegions to Region if needed for results
-        search_region_for_results = (
-            self._search_region.regions[0]
-            if isinstance(self._search_region, SearchRegions)
-            and self._search_region.regions
-            else (
-                self._search_region if isinstance(self._search_region, Region) else None
-            )
-        )
-
         return FindResults(
             matches=matches,
             pattern=self._target,
-            search_region=search_region_for_results,
+            search_region=self._region_of(matches, sources),
             duration=duration,
             screenshot=None,
             method=self._method,

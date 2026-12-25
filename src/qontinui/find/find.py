@@ -9,13 +9,16 @@ This provides backward compatibility while the codebase is migrated.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from typing import Any
 
 from ..actions.find import FindAction
 from ..actions.find import FindOptions as NewFindOptions
+from ..config.framework_settings import FrameworkSettings
 from ..model.element import Image, Pattern, Region
 from ..model.match import Match as ModelMatch
 from ..model.search_regions import SearchRegions
+from .filters.nms_filter import NMSFilter
 from .find_results import FindResults
 from .match import Match
 from .matches import Matches
@@ -243,32 +246,16 @@ class Find:
         start_time = time.time()
 
         # Build FindOptions for the new system
-        search_region = None
-        if isinstance(self._search_region, Region):
-            search_region = self._search_region
-        elif (
-            isinstance(self._search_region, SearchRegions)
-            and self._search_region.regions
-        ):
-            # Use first region from SearchRegions
-            search_region = self._search_region.regions[0]
-
         options = NewFindOptions(
             similarity=self._min_similarity,
             find_all=self._find_all_mode,
-            search_region=search_region,
             timeout=self._timeout,
             collect_debug=True,  # Always collect debug for visual reporting
         )
 
-        # Delegate to FindAction
-        result = await self._find_action.find(self._target, options)
-
-        # Convert new Match objects to old Match wrapper objects
-        old_matches = self._convert_matches(result.matches.to_list())
-
         # Create Matches collection
-        matches = Matches(old_matches)
+        found, sources = await self._search_regions_for(self._target, options)
+        matches = Matches(found)
 
         # Sort matches if configured
         if self._sort_by == "similarity":
@@ -286,24 +273,78 @@ class Find:
 
         duration = time.time() - start_time
 
-        # Convert SearchRegions to Region if needed for results
-        search_region_for_results = (
-            self._search_region.regions[0]
-            if isinstance(self._search_region, SearchRegions)
-            and self._search_region.regions
-            else (
-                self._search_region if isinstance(self._search_region, Region) else None
-            )
-        )
-
         return FindResults(
             matches=matches,
             pattern=self._target,
-            search_region=search_region_for_results,
+            search_region=self._region_of(matches, sources),
             duration=duration,
             screenshot=None,  # Screenshot is handled internally by FindAction
             method=self._method,
         )
+
+    async def _search_regions_for(
+        self, target: Pattern, options: NewFindOptions
+    ) -> tuple[list[Match], dict[int, Region]]:
+        """Run the find once for each search region and merge the matches.
+
+        Args:
+            target: Pattern to search for
+            options: Find options without a search region
+
+        Returns:
+            Tuple of (matches from all regions, search region that each came
+            from, keyed by the match's id()). An element that two overlapping
+            regions both found appears once. A mock find has no screen to
+            search, so it runs once, in the first region.
+        """
+        if isinstance(self._search_region, SearchRegions):
+            regions = self._search_region.regions
+        else:
+            regions = [self._search_region] if self._search_region else []
+
+        if FrameworkSettings.get_instance().core.mock:
+            regions = regions[:1]
+
+        matches: list[Match] = []
+        sources: dict[int, Region] = {}
+        searched: list[Region | None] = [*regions] or [None]
+        for region in searched:
+            result = await self._find_action.find(
+                target, replace(options, search_region=region)
+            )
+            # Convert new Match objects to old Match wrapper objects
+            converted = self._convert_matches(result.matches.to_list())
+            if region is not None:
+                sources.update((id(match), region) for match in converted)
+            matches.extend(converted)
+
+        if len(regions) < 2:
+            return matches, sources
+        merged = NMSFilter().filter(matches)
+        return (merged if options.find_all else merged[:1]), sources
+
+    def _region_of(
+        self, matches: Matches, sources: dict[int, Region]
+    ) -> Region | None:
+        """Get the search region to report with the results.
+
+        Match positions are relative to the captured screen and search regions
+        are not, so the two are not compared here.
+
+        Args:
+            matches: Matches as they will be returned
+            sources: Search region each match came from, keyed by its id()
+
+        Returns:
+            The region the first match came from, else the first search region,
+            or None if there is none
+        """
+        if not isinstance(self._search_region, SearchRegions):
+            return self._search_region
+        regions = self._search_region.regions
+        default = regions[0] if regions else None
+        first = matches.first
+        return default if first is None else sources.get(id(first), default)
 
     def _convert_matches(self, model_matches: list[ModelMatch]) -> list[Match]:
         """Convert new system Match objects to old Match wrapper objects.

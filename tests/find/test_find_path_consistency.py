@@ -1,0 +1,224 @@
+"""The other find paths agree with a single-pattern find.
+
+A colour screen is compared in one channel order, a batch find applies regions
+and monitors like a single find, and Find searches every search region. The
+screen is a drawn frame behind a fake HAL; no test here touches the real one.
+"""
+
+import numpy as np
+import pytest
+
+from qontinui.actions.find import FindAction
+from qontinui.actions.find.find_options import FindOptions
+from qontinui.actions.find.find_result import FindResult
+from qontinui.actions.find.matches import Matches
+from qontinui.config.framework_settings import FrameworkSettings
+from qontinui.find import Find, FindImage
+from qontinui.model.element import Pattern, Region
+from qontinui.model.search_regions import SearchRegions
+
+from .test_search_region_applied_once import FakeScreen, H, W, _boxes, make_find
+
+__all__ = ["make_find"]
+
+
+def _colour_icon(seed):
+    """Colour noise, stored as BGR like every pattern."""
+    return np.random.default_rng(seed).integers(0, 256, (H, W, 3), np.uint8)
+
+
+RED_BLUE = _colour_icon(11)
+OTHER = _colour_icon(12)
+
+
+def _screen(*placed, **kwargs):
+    screen = FakeScreen([], **kwargs)
+    for pixels, x, y in placed:
+        screen.draw(x, y, pixels[..., ::-1])  # the screen is RGB
+    return screen
+
+
+def _pattern(pixels, name):
+    return Pattern.from_image(pixels.copy(), name=name)
+
+
+def test_single_find_matches_a_colour_image_in_the_normal_match(make_find):
+    find = make_find(_screen((RED_BLUE, 600, 550)))
+
+    result = find._execute_single(
+        _pattern(RED_BLUE, "colour"), FindOptions(similarity=0.95)
+    )
+
+    assert _boxes(result) == [(600, 550, W, H)]
+    assert result.matches.to_list()[0].similarity > 0.99
+
+
+def test_single_find_does_not_match_the_channel_swapped_image(make_find):
+    find = make_find(_screen((RED_BLUE, 600, 550)))
+
+    result = find._execute_single(
+        _pattern(RED_BLUE[..., ::-1], "swapped"), FindOptions(similarity=0.95)
+    )
+
+    assert not result.found
+
+
+class TestBatch:
+    @pytest.mark.asyncio
+    async def test_region_is_absolute_on_a_monitor_left_of_the_primary(self, make_find):
+        screen = _screen(
+            (RED_BLUE, -600, 100),
+            (OTHER, -500, 100),
+            monitors=((0, 0, 1000, 900), (-800, 0, 800, 900)),
+        )
+        find = make_find(screen)
+
+        results = await find._try_batch_execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
+            FindOptions(search_region=Region(-650, 50, 300, 200)),
+        )
+
+        assert results is not None
+        # Frame coordinates, the same as a single find
+        assert [_boxes(r) for r in results] == [
+            [(200, 100, W, H)],
+            [(300, 100, W, H)],
+        ]
+
+    @pytest.mark.asyncio
+    async def test_searches_the_requested_monitor(self, make_find):
+        screen = _screen(
+            (RED_BLUE, 100, 100),
+            (RED_BLUE, 1300, 200),
+            (OTHER, 1400, 200),
+            monitors=((0, 0, 1000, 900), (1000, 0, 1000, 900)),
+        )
+        find = make_find(screen)
+
+        results = await find._try_batch_execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
+            FindOptions(monitor_index=1, search_region=Region(250, 150, 300, 200)),
+        )
+
+        assert results is not None
+        assert [_boxes(r) for r in results] == [
+            [(300, 200, W, H)],
+            [(400, 200, W, H)],
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("find_all, count", [(False, 1), (True, 2)])
+    async def test_honours_find_all(self, make_find, find_all, count):
+        find = make_find(
+            _screen((RED_BLUE, 100, 100), (RED_BLUE, 300, 100), (OTHER, 500, 100))
+        )
+
+        results = await find._try_batch_execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
+            FindOptions(find_all=find_all),
+        )
+
+        assert results is not None
+        assert len(results[0].matches.to_list()) == count
+
+
+@pytest.mark.parametrize("find_class", [Find, FindImage])
+class TestSearchRegions:
+    @pytest.fixture(autouse=True)
+    def real_mode(self, monkeypatch):
+        monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", False)
+
+    def _find(self, make_find, find_class, screen):
+        finder = find_class().pattern(_pattern(RED_BLUE, "icon"))
+        finder._find_action = FindAction()
+        finder._find_action._wrapper._real_impl = make_find(screen)
+        return finder
+
+    @pytest.mark.asyncio
+    async def test_finds_an_image_in_the_second_region(self, make_find, find_class):
+        finder = self._find(make_find, find_class, _screen((RED_BLUE, 600, 550)))
+        regions = SearchRegions()
+        regions.add_region(Region(0, 0, 100, 100))
+        regions.add_region(Region(550, 500, 200, 200))
+
+        results = await finder.search_region(regions).find_all(True).execute()
+
+        assert [(m.region.x, m.region.y) for m in results.matches] == [(600, 550)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("find_all, count", [(False, 1), (True, 2)])
+    async def test_merges_overlapping_regions(
+        self, make_find, find_class, find_all, count
+    ):
+        screen = _screen((RED_BLUE, 600, 550), (RED_BLUE, 100, 100))
+        finder = self._find(make_find, find_class, screen)
+        regions = SearchRegions()
+        for region in (
+            Region(550, 500, 200, 200),
+            Region(580, 520, 200, 200),
+            Region(50, 50, 200, 200),
+        ):
+            regions.add_region(region)
+
+        results = await finder.search_region(regions).find_all(find_all).execute()
+
+        assert len(results.matches.to_list()) == count
+
+    @pytest.mark.asyncio
+    async def test_keeps_the_best_match_of_a_later_region(self, make_find, find_class):
+        weaker = RED_BLUE.copy()
+        weaker[:8, :10] = 0
+        screen = _screen((weaker, 100, 100), (RED_BLUE, 600, 550))
+        finder = self._find(make_find, find_class, screen)
+        regions = SearchRegions()
+        regions.add_region(Region(50, 50, 200, 200))
+        regions.add_region(Region(550, 500, 200, 200))
+
+        results = (
+            await finder.search_region(regions)
+            .similarity(0.5)
+            .find_all(False)
+            .execute()
+        )
+
+        assert [(m.region.x, m.region.y) for m in results.matches] == [(600, 550)]
+        assert results.search_region == regions.regions[1]
+
+    @pytest.mark.asyncio
+    async def test_reports_the_matching_region_left_of_the_primary(
+        self, make_find, find_class
+    ):
+        screen = _screen(
+            (RED_BLUE, -600, 100),
+            monitors=((0, 0, 1000, 900), (-800, 0, 800, 900)),
+        )
+        finder = self._find(make_find, find_class, screen)
+        regions = SearchRegions()
+        regions.add_region(Region(100, 50, 300, 200))
+        regions.add_region(Region(-650, 50, 300, 200))
+
+        results = await finder.search_region(regions).find_all(False).execute()
+
+        assert results.matches.size() == 1
+        assert results.search_region == regions.regions[1]
+
+    @pytest.mark.asyncio
+    async def test_mock_find_runs_once(self, monkeypatch, find_class):
+        monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", True)
+        finder = find_class().pattern(_pattern(RED_BLUE, "icon"))
+        searched = []
+
+        async def find(pattern, options):
+            searched.append(options.search_region)
+            return FindResult(
+                matches=Matches(), found=False, pattern_name="icon", duration_ms=0
+            )
+
+        monkeypatch.setattr(finder._find_action, "find", find)
+        regions = SearchRegions()
+        regions.add_region(Region(0, 0, 100, 100))
+        regions.add_region(Region(550, 500, 200, 200))
+
+        await finder.search_region(regions).execute()
+
+        assert searched == [regions.regions[0]]

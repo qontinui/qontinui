@@ -126,6 +126,41 @@ class RealFindImplementation:
         except Exception:
             return None
 
+    def _apply_search_region(
+        self, frame: np.ndarray, options: FindOptions
+    ) -> tuple[np.ndarray, Region | None]:
+        """Crop a captured frame to the search region.
+
+        Args:
+            frame: Whole captured frame
+            options: Find options. The region is relative to the monitor if one
+                is given, and absolute otherwise.
+
+        Returns:
+            Tuple of (image to search, part of the frame it covers). The part is
+            None for the whole frame.
+
+        Raises:
+            ValueError: If the region does not overlap the frame
+        """
+        if options.search_region is None:
+            return frame, None
+
+        origin_x, origin_y = (
+            self.screenshot_provider.frame_origin()
+            if options.monitor_index is None
+            else (0, 0)
+        )
+        cropped = crop_to_region(
+            frame, options.search_region.offset(-origin_x, -origin_y)
+        )
+        if cropped is None:
+            raise ValueError(
+                f"Search region {options.search_region} does not overlap "
+                "the captured screen"
+            )
+        return cropped
+
     def _preprocess_image(self, image: np.ndarray, options: FindOptions) -> np.ndarray:
         """Apply image preprocessing based on FindOptions.
 
@@ -290,18 +325,16 @@ class RealFindImplementation:
 
         try:
             # Capture screenshot once
-            screenshot = self.screenshot_provider.capture()
+            screenshot = self.screenshot_provider.capture(monitor=options.monitor_index)
             capture_ms = (time.time() - start_time) * 1000
 
-            # Prepare search region
+            # The matcher takes the region in the frame's coordinates and
+            # returns its matches in them too
             search_region = None
             if options.search_region is not None:
-                search_region = (
-                    options.search_region.x,
-                    options.search_region.y,
-                    options.search_region.width,
-                    options.search_region.height,
-                )
+                _, area = self._apply_search_region(np.asarray(screenshot), options)
+                assert area is not None
+                search_region = (area.x, area.y, area.width, area.height)
 
             # Run batch matching in a thread to avoid blocking
             batch_matcher = BatchTemplateMatcher(
@@ -350,6 +383,10 @@ class RealFindImplementation:
                             name=pattern.name,
                         )
                     )
+                if not options.find_all:
+                    converted_list = sorted(
+                        converted_list, key=lambda m: m.similarity, reverse=True
+                    )[:1]
                 matches_list = converted_list
                 matches_obj = Matches(matches_list)
                 found = len(matches_list) > 0
@@ -464,35 +501,21 @@ class RealFindImplementation:
                 f"[TIMING] Screenshot capture took {screenshot_duration:.3f}s ({screenshot_duration * 1000:.1f}ms) for pattern {pattern.name}"
             )
 
-            # Convert screenshot to numpy array for cache/healing operations
+            # Arrays are BGR everywhere below, like pattern pixel data. A PIL
+            # image is RGB(A), so convert it here, once.
             screenshot_array: np.ndarray = (
-                np.array(screenshot)
-                if not isinstance(screenshot, np.ndarray)
-                else screenshot
+                screenshot
+                if isinstance(screenshot, np.ndarray)
+                else cv2.cvtColor(
+                    np.array(screenshot.convert("RGB")), cv2.COLOR_RGB2BGR
+                )
             )
 
             # Everything that searches gets search_frame. search_area is the
             # part of the frame it covers, None for the whole frame.
-            search_frame = screenshot_array
-            search_area: Region | None = None
-            if options.search_region is not None:
-                # A region is relative to the monitor if one is given, and
-                # absolute otherwise
-                origin_x, origin_y = (
-                    self.screenshot_provider.frame_origin()
-                    if options.monitor_index is None
-                    else (0, 0)
-                )
-                cropped = crop_to_region(
-                    screenshot_array,
-                    options.search_region.offset(-origin_x, -origin_y),
-                )
-                if cropped is None:
-                    raise ValueError(
-                        f"Search region {options.search_region} does not overlap "
-                        "the captured screen"
-                    )
-                search_frame, search_area = cropped
+            search_frame, search_area = self._apply_search_region(
+                screenshot_array, options
+            )
 
             # ================================================================
             # STEP 1: Try cache lookup first (if enabled)
