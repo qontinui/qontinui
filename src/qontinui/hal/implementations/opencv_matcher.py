@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image
 
 from ...logging import get_logger
+from ...util.common.template_checks import unmatchable_reason
 from ..config import HALConfig
 from ..interfaces.pattern_matcher import Feature, IPatternMatcher, Match
 
@@ -88,6 +89,16 @@ class OpenCVMatcher(IPatternMatcher):
             rgb_image = cv_image
         return Image.fromarray(rgb_image)
 
+    @staticmethod
+    def _can_match(
+        haystack: np.ndarray[Any, Any], needle: np.ndarray[Any, Any]
+    ) -> bool:
+        """Log and refuse a needle that OpenCV would report as found anywhere."""
+        reason = unmatchable_reason(haystack, needle)
+        if reason is not None:
+            logger.warning(f"Pattern cannot be matched: {reason}")
+        return reason is None
+
     def find_pattern(
         self,
         haystack: Image.Image,
@@ -115,6 +126,9 @@ class OpenCVMatcher(IPatternMatcher):
             if grayscale:
                 haystack_cv = cv2.cvtColor(haystack_cv, cv2.COLOR_BGR2GRAY)
                 needle_cv = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
+
+            if not self._can_match(haystack_cv, needle_cv):
+                return None
 
             # Perform template matching
             result = cv2.matchTemplate(haystack_cv, needle_cv, cv2.TM_CCOEFF_NORMED)
@@ -174,6 +188,9 @@ class OpenCVMatcher(IPatternMatcher):
             if grayscale:
                 haystack_cv = cv2.cvtColor(haystack_cv, cv2.COLOR_BGR2GRAY)
                 needle_cv = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
+
+            if not self._can_match(haystack_cv, needle_cv):
+                return []
 
             # Perform template matching
             result = cv2.matchTemplate(haystack_cv, needle_cv, cv2.TM_CCOEFF_NORMED)
@@ -359,6 +376,14 @@ class OpenCVMatcher(IPatternMatcher):
                     continue
 
                 resized_needle = cv2.resize(gray_needle, (new_width, new_height))
+                # An oversized scale is an ordinary skip, not worth a warning
+                if (
+                    new_height > gray_haystack.shape[0]
+                    or new_width > gray_haystack.shape[1]
+                ):
+                    continue
+                if not self._can_match(gray_haystack, resized_needle):
+                    continue
 
                 # Match template
                 result = cv2.matchTemplate(
@@ -513,6 +538,8 @@ class OpenCVMatcher(IPatternMatcher):
                 scaled_needle = cv2.resize(
                     needle_work, (new_w, new_h), interpolation=interp
                 )
+                if not self._can_match(haystack_work, scaled_needle):
+                    continue
 
                 for angle in rotations:
                     if angle != 0.0:
@@ -660,6 +687,8 @@ class OpenCVMatcher(IPatternMatcher):
                 scaled_needle = cv2.resize(
                     needle_work, (new_w, new_h), interpolation=interp
                 )
+                if not self._can_match(haystack_work, scaled_needle):
+                    continue
 
                 for angle in rotations:
                     if angle != 0.0:

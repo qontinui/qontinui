@@ -14,6 +14,7 @@ import numpy as np
 
 from qontinui.discovery.element_detection.omniparser_detector import OmniParserDetector
 from qontinui.find.semantic_matcher import match_element_by_description
+from qontinui.util.common.template_checks import is_unscorable
 
 from .base import DetectionBackend, DetectionResult
 from .omniparser_config import OmniParserSettings
@@ -152,6 +153,8 @@ class OmniParserBackend(DetectionBackend):
             # Resize needle to match crop size for comparison
             try:
                 resized_needle = cv2.resize(needle_gray, (crop.shape[1], crop.shape[0]))
+                if is_unscorable(resized_needle):
+                    continue
                 match_result = cv2.matchTemplate(
                     crop, resized_needle, cv2.TM_CCOEFF_NORMED
                 )

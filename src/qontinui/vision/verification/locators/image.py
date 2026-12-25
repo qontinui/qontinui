@@ -13,6 +13,8 @@ import numpy as np
 from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import BoundingBox, LocatorType
 
+from qontinui.util.common.template_checks import is_unscorable, unmatchable_reason
+from qontinui.vision.verification.errors import UnsearchableTemplateError
 from qontinui.vision.verification.locators.base import BaseLocator, LocatorMatch
 
 if TYPE_CHECKING:
@@ -168,6 +170,13 @@ class ImageLocator(BaseLocator):
             if len(template.shape) == 3:
                 template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY).astype(np.uint8)
 
+        # An empty result would claim the element is not on screen
+        if is_unscorable(template, method):
+            raise UnsearchableTemplateError(
+                "The template is a single colour, so it cannot be located",
+                suggestion="Capture a template that includes some surrounding detail.",
+            )
+
         # Find matches
         if self._multi_scale:
             matches = self._find_multi_scale(search_area, template, threshold, method)
@@ -201,8 +210,9 @@ class ImageLocator(BaseLocator):
         """
         h, w = template.shape[:2]
 
-        # Check if template fits in search area
-        if h > search_area.shape[0] or w > search_area.shape[1]:
+        reason = unmatchable_reason(search_area, template, method)
+        if reason is not None:
+            logger.warning("Template cannot be matched: %s", reason)
             return []
 
         # Perform template matching

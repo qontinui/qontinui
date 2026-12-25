@@ -1,0 +1,195 @@
+"""Other image search paths must not find images that are not there.
+
+Frames are generated. A single-colour image scores 1.0 at every position, and
+OpenCV swaps an image that is larger than the screen in both directions.
+"""
+
+import asyncio
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+from qontinui_schemas.testing.assertions import AssertionStatus
+
+from qontinui.cache.action_cache import ActionCache
+from qontinui.find.backends.cascade import CascadeDetector
+from qontinui.find.backends.omniparser_backend import OmniParserBackend
+from qontinui.hal.implementations.opencv_matcher import OpenCVMatcher
+from qontinui.healing.vision_healer import VisionHealer
+from qontinui.model.element import Pattern
+from qontinui.perception.matching import ElementMatcher
+from qontinui.validation.visual_validator import VisualValidator
+from qontinui.vision.verification.assertions.visibility import VisibilityAssertion
+from qontinui.vision.verification.detection.template import TemplateEngine
+from qontinui.vision.verification.locators.image import ImageLocator
+
+
+def _noise(height: int, width: int) -> np.ndarray:
+    rng = np.random.default_rng(0)
+    return rng.integers(0, 255, (height, width, 3), dtype=np.uint8)
+
+
+SCREEN = _noise(120, 160)
+FLAT = np.full((20, 20, 3), 200, dtype=np.uint8)
+# Contains the whole screen, so a swapped match scores 1.0
+OVERSIZED = np.pad(SCREEN, ((30, 30), (20, 20), (0, 0)))
+UNMATCHABLE = pytest.mark.parametrize(
+    "needle", [FLAT, OVERSIZED], ids=["single_colour", "oversized"]
+)
+
+
+@UNMATCHABLE
+def test_hal_matcher_finds_nothing(needle: np.ndarray) -> None:
+    matcher = OpenCVMatcher()
+    screen, image = Image.fromarray(SCREEN), Image.fromarray(needle)
+
+    assert matcher.find_pattern(screen, image) is None
+    assert matcher.find_all_patterns(screen, image) == []
+    assert matcher.find_template_multiscale(screen, image) is None
+    assert matcher.find_template_invariant(screen, image) is None
+    assert matcher.find_all_template_invariant(screen, image) == []
+
+
+def test_hal_matcher_still_finds_a_textured_image() -> None:
+    crop = Image.fromarray(SCREEN[40:70, 50:90])
+
+    match = OpenCVMatcher().find_pattern(Image.fromarray(SCREEN), crop)
+
+    assert match is not None
+    assert (match.x, match.y) == (50, 40)
+
+
+def test_cascade_fallback_does_not_find_a_single_colour_image() -> None:
+    pattern = Pattern(
+        id="flat",
+        name="flat",
+        pixel_data=FLAT,
+        mask=np.ones(FLAT.shape[:2], dtype=np.float32),
+    )
+
+    assert CascadeDetector().find(pattern, Image.fromarray(SCREEN), {}) == []
+
+
+@UNMATCHABLE
+def test_healer_visual_search_finds_nothing(needle: np.ndarray) -> None:
+    assert VisionHealer()._try_visual_search(SCREEN, needle, None) is None
+
+
+@UNMATCHABLE
+def test_validator_finds_nothing(needle: np.ndarray) -> None:
+    assert VisualValidator()._find_pattern(SCREEN, needle, 0.8) is None
+
+
+@UNMATCHABLE
+def test_verification_engine_finds_nothing(needle: np.ndarray) -> None:
+    assert TemplateEngine()._find_single_scale(SCREEN, needle, 0.8) == []
+
+
+@UNMATCHABLE
+def test_image_locator_finds_nothing(needle: np.ndarray) -> None:
+    locator = ImageLocator("unused.png")
+
+    assert locator._find_single_scale(SCREEN, needle, 0.8, 5) == []
+
+
+@UNMATCHABLE
+def test_element_matcher_finds_nothing(needle: np.ndarray) -> None:
+    assert ElementMatcher().match_template(needle, SCREEN, method="ccoeff") == []
+
+
+def test_hidden_assertion_does_not_pass_for_an_unsearchable_template(
+    tmp_path,
+) -> None:
+    path = tmp_path / "flat.png"
+    Image.fromarray(FLAT).save(path)
+
+    result = asyncio.run(
+        VisibilityAssertion(ImageLocator(path)).to_be_hidden(SCREEN, timeout_ms=0)
+    )
+
+    assert result.status == AssertionStatus.ERROR
+
+
+def _checkerboard(size: int) -> np.ndarray:
+    """One-pixel checkerboard: textured, but one colour once shrunk."""
+    cells = (np.indices((size, size)).sum(axis=0) % 2 * 255).astype(np.uint8)
+    return np.dstack([cells] * 3)
+
+
+def test_coarse_pass_falls_back_when_shrinking_flattens_the_template() -> None:
+    screen = np.full((200, 200, 3), 128, dtype=np.uint8)
+    needle = _checkerboard(32)
+    screen[60:92, 40:72] = needle
+
+    matches = TemplateEngine()._find_coarse_to_fine(screen, needle, 0.9)
+
+    assert [(m.bounds.x, m.bounds.y) for m in matches] == [(40, 60)]
+
+
+def test_healer_skips_scales_that_flatten_the_pattern(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cv2, "resize", lambda _image, size: FLAT)
+
+    # The pattern is not on the screen, and every scaled copy is flat
+    assert VisionHealer()._try_visual_search(SCREEN, _checkerboard(20), None) is None
+
+
+def test_healer_tries_smaller_scales_for_an_oversized_pattern() -> None:
+    # Smooth shapes, so that a rescaled copy still correlates
+    screen = np.asarray(Image.fromarray(_noise(8, 8)).resize((100, 100)))
+    pattern = np.asarray(Image.fromarray(screen).resize((110, 110)))
+
+    found = VisionHealer()._try_visual_search(screen, pattern, None)
+
+    assert found is not None
+
+
+@pytest.mark.parametrize(
+    ("screen", "expected"),
+    [(SCREEN, False), (np.full((120, 160, 3), 200, dtype=np.uint8), True)],
+    ids=["something_else", "same_colour"],
+)
+def test_cache_validates_a_single_colour_template_by_its_pixels(
+    screen: np.ndarray, expected: bool
+) -> None:
+    entry = SimpleNamespace(
+        coordinates=SimpleNamespace(
+            region_x=0, region_y=0, region_width=20, region_height=20
+        )
+    )
+    cache = ActionCache(enabled=False)
+
+    valid, _ = cache._validate_entry(entry, screen, SimpleNamespace(pixel_data=FLAT))
+
+    assert valid is expected
+
+
+def test_cache_pixel_comparison_counts_grayscale_pixels() -> None:
+    entry = SimpleNamespace(
+        coordinates=SimpleNamespace(
+            region_x=0, region_y=0, region_width=20, region_height=20
+        )
+    )
+    screen = np.full((40, 40), 200, dtype=np.uint8)
+    screen[:, 0] = 0  # one column in twenty differs
+
+    valid, _ = ActionCache(enabled=False)._validate_entry(
+        entry, screen, SimpleNamespace(pixel_data=FLAT[:, :, 0])
+    )
+
+    assert valid
+
+
+def test_omniparser_filter_drops_a_single_colour_needle() -> None:
+    element = SimpleNamespace(
+        bounding_box=SimpleNamespace(x=10, y=10, width=30, height=30),
+        confidence=1.0,
+        label="button",
+        element_type="button",
+        metadata={},
+    )
+
+    assert OmniParserBackend()._match_by_template(FLAT, SCREEN, [element], {}) == []

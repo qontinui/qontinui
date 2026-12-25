@@ -18,6 +18,8 @@ from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import BoundingBox
 from qontinui_schemas.testing.environment import ElementPattern, ElementPatterns, GUIEnvironment
 
+from qontinui.util.common.template_checks import is_unscorable, unmatchable_reason
+
 if TYPE_CHECKING:
     from qontinui.vision.verification.config import VisionConfig
 
@@ -261,8 +263,9 @@ class TemplateEngine:
         h, w = template.shape[:2]
         method = self._get_method()
 
-        # Check if template fits
-        if h > search_area.shape[0] or w > search_area.shape[1]:
+        reason = unmatchable_reason(search_area, template, method)
+        if reason is not None:
+            logger.warning("Template cannot be matched: %s", reason)
             return []
 
         # Perform matching
@@ -352,6 +355,9 @@ class TemplateEngine:
 
         # Coarse pass
         method = self._get_method()
+        # Shrinking can average a fine texture into one colour
+        if is_unscorable(small_template, method):
+            return self._find_single_scale(search_area, template, threshold)
         result = cv2.matchTemplate(small_area, small_template, method)
         if method in (cv2.TM_SQDIFF, cv2.TM_SQDIFF_NORMED):
             result = 1 - result

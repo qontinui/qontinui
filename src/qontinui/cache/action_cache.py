@@ -13,8 +13,15 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 
+from ..util.common.template_checks import is_unscorable
 from .cache_storage import CacheStorage
-from .cache_types import CachedCoordinates, CacheEntry, CacheResult, CacheStats, ValidationPattern
+from .cache_types import (
+    CachedCoordinates,
+    CacheEntry,
+    CacheResult,
+    CacheStats,
+    ValidationPattern,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -229,10 +236,18 @@ class ActionCache:
                     f"Size mismatch: cached={region.shape[:2]}, template={template.shape[:2]}",
                 )
 
-            # Calculate similarity using normalized cross-correlation
             try:
-                result = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)
-                similarity = float(result[0, 0]) if result.size > 0 else 0.0
+                if is_unscorable(template):
+                    # Correlation scores a single colour 1.0 against anything,
+                    # so count the pixels that still have that colour
+                    close = cv2.absdiff(region, template) <= 10
+                    if close.ndim == 3:
+                        close = np.all(close, axis=-1)
+                    similarity = float(close.mean())
+                else:
+                    # Calculate similarity using normalized cross-correlation
+                    result = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)
+                    similarity = float(result[0, 0]) if result.size > 0 else 0.0
             except cv2.error:
                 return False, "OpenCV validation error"
 

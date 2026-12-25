@@ -38,9 +38,11 @@ class TestVisionHealer:
 
         # Create a screenshot with a specific pattern
         screenshot = np.zeros((500, 500, 3), dtype=np.uint8)
+        # Two tones: a single-colour pattern cannot be located
         pattern = np.full((50, 50, 3), 128, dtype=np.uint8)
+        pattern[15:35, 15:35] = 255
         # Place pattern at (200, 200)
-        screenshot[200:250, 200:250] = 128
+        screenshot[200:250, 200:250] = pattern
 
         context = HealingContext(
             original_description="Click the test button",
@@ -51,6 +53,7 @@ class TestVisionHealer:
         assert result.success
         assert result.strategy == HealingStrategy.VISUAL_SEARCH
         assert result.location is not None
+        assert (result.location.x, result.location.y) == (225, 225)
 
     def test_heal_without_pattern(self):
         """Test healing without pattern (can't do visual search)."""

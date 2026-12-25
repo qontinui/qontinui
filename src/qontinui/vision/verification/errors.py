@@ -278,6 +278,14 @@ class ConfigurationError(VisionError):
         super().__init__(message, full_details, suggestion)
 
 
+class UnsearchableTemplateError(VisionError):
+    """Raised when a template cannot be searched for at all.
+
+    This is different from "not found": nothing is known about whether the
+    element is on screen.
+    """
+
+
 class EnvironmentNotLoadedError(VisionError):
     """Raised when environment data is required but not loaded."""
 

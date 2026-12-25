@@ -15,8 +15,15 @@ import numpy as np
 
 from ..reporting.events import EventType, emit_event
 from ..reporting.schemas import HealingAttemptData, HealingMetricsData
+from ..util.common.template_checks import is_unscorable, unmatchable_reason
 from .healing_config import HealingConfig
-from .healing_types import ElementLocation, HealingContext, HealingResult, HealingStrategy, LLMMode
+from .healing_types import (
+    ElementLocation,
+    HealingContext,
+    HealingResult,
+    HealingStrategy,
+    LLMMode,
+)
 
 if TYPE_CHECKING:
     from ..cache import ActionCache
@@ -218,27 +225,38 @@ class VisionHealer:
         if len(pattern.shape) == 3 and pattern.shape[2] == 4:
             pattern = pattern[:, :, :3]
 
-        # Single matchTemplate call, check thresholds in descending order
-        result = cv2.matchTemplate(screenshot, pattern, cv2.TM_CCOEFF_NORMED)
-        min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
+        if is_unscorable(pattern):
+            logger.warning("Visual search skipped, pattern is a single colour")
+            return None
 
-        for threshold in [0.7, 0.6, 0.5]:
-            if max_val >= threshold:
-                x = max_loc[0] + pattern.shape[1] // 2
-                y = max_loc[1] + pattern.shape[0] // 2
+        # A pattern larger than the screen may still fit at a smaller scale
+        if unmatchable_reason(screenshot, pattern) is None:
+            # Single matchTemplate call, check thresholds in descending order
+            result = cv2.matchTemplate(screenshot, pattern, cv2.TM_CCOEFF_NORMED)
+            min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
 
-                logger.info(
-                    f"Visual search found element at ({x}, {y}) with "
-                    f"similarity {max_val:.3f} (threshold {threshold})"
-                )
+            for threshold in [0.7, 0.6, 0.5]:
+                if max_val >= threshold:
+                    x = max_loc[0] + pattern.shape[1] // 2
+                    y = max_loc[1] + pattern.shape[0] // 2
 
-                return ElementLocation(
-                    x=x,
-                    y=y,
-                    confidence=max_val,
-                    region=(max_loc[0], max_loc[1], pattern.shape[1], pattern.shape[0]),
-                    description=f"Found at lower threshold {threshold}",
-                )
+                    logger.info(
+                        f"Visual search found element at ({x}, {y}) with "
+                        f"similarity {max_val:.3f} (threshold {threshold})"
+                    )
+
+                    return ElementLocation(
+                        x=x,
+                        y=y,
+                        confidence=max_val,
+                        region=(
+                            max_loc[0],
+                            max_loc[1],
+                            pattern.shape[1],
+                            pattern.shape[0],
+                        ),
+                        description=f"Found at lower threshold {threshold}",
+                    )
 
         # Try scaled versions
         for scale in [0.9, 1.1, 0.8, 1.2]:
@@ -249,6 +267,8 @@ class VisionHealer:
                 continue
 
             scaled_pattern = cv2.resize(pattern, (scaled_w, scaled_h))
+            if unmatchable_reason(screenshot, scaled_pattern) is not None:
+                continue
 
             result = cv2.matchTemplate(screenshot, scaled_pattern, cv2.TM_CCOEFF_NORMED)
             min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)

@@ -22,8 +22,8 @@ import numpy as np
 from ...exceptions import ImageProcessingError
 from ...model.element import Location, Pattern, Region
 from ...model.match import Match as MatchObject
+from ...util.common.template_checks import is_unscorable
 from ..match import Match
-from .template_matcher import is_unscorable
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +119,9 @@ class BatchTemplateMatcher:
         for p in patterns:
             if self._has_active_mask(p):
                 masked_patterns.append(p)
-            elif is_unscorable(self._get_template_bgr(p), self.method):
+            elif is_unscorable(
+                self._get_template_bgr(p), self._METHOD_MAP[self.method]
+            ):
                 self._warn_unmatchable(p, "it is a single colour")
             else:
                 unmasked_patterns.append(p)
@@ -356,7 +358,9 @@ class BatchTemplateMatcher:
         for p in patterns:
             if self._has_active_mask(p):
                 masked_patterns.append(p)
-            elif is_unscorable(self._get_template_bgr(p), self.method):
+            elif is_unscorable(
+                self._get_template_bgr(p), self._METHOD_MAP[self.method]
+            ):
                 self._warn_unmatchable(p, "it is a single colour")
             else:
                 unmasked_patterns.append(p)
@@ -378,7 +382,7 @@ class BatchTemplateMatcher:
                     if sh > img_h or sw > img_w:
                         continue
                     # Shrinking can average a fine texture into one colour
-                    if is_unscorable(scaled, self.method):
+                    if is_unscorable(scaled, self._METHOD_MAP[self.method]):
                         continue
                     label = f"{p.name}@{scale}"
                     list_templates.append((label, scaled))

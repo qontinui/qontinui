@@ -17,7 +17,12 @@ import numpy as np
 import pytest
 
 from qontinui.cache import ActionCache
-from qontinui.healing import HealingConfig, HealingContext, HealingStrategy, VisionHealer
+from qontinui.healing import (
+    HealingConfig,
+    HealingContext,
+    HealingStrategy,
+    VisionHealer,
+)
 from qontinui.model.element.pattern import Pattern
 from qontinui.model.element.region import Region
 from qontinui.navigation import TransitionReliability
@@ -48,6 +53,8 @@ def sample_screenshot() -> np.ndarray:
 
     # Add a white rectangle (simulating a button)
     cv2.rectangle(screenshot, (100, 100), (200, 150), (255, 255, 255), -1)
+    # With a label: a single-colour button cannot be located
+    cv2.rectangle(screenshot, (120, 115), (180, 135), (40, 40, 40), -1)
 
     # Add a red rectangle (simulating another element)
     cv2.rectangle(screenshot, (300, 200), (400, 250), (0, 0, 255), -1)
