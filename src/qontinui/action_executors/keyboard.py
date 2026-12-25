@@ -531,8 +531,10 @@ class KeyboardActionExecutor(ActionExecutorBase):
             typed_config.clear_before and typed_config.text is not None
         )
 
+        # It cannot empty a field either: with no text to set it reports success
+        # and leaves the old value, so empty text goes to the keyboard.
         if (
-            wanted
+            text
             and typed_config.click_target is None
             and not modifiers
             and not type_delay

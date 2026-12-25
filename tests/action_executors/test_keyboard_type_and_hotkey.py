@@ -166,3 +166,19 @@ class TestType:
     def test_empty_text_alone_still_fails(self, rig: Rig):
         assert rig.run("TYPE", text="") is False
         assert rig.log == []
+
+    def test_empty_text_is_not_sent_to_the_accessibility_path(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
+    ):
+        async def never(*_args: Any, **_kwargs: Any) -> None:
+            raise AssertionError("the accessibility path cannot empty a field")
+
+        monkeypatch.setattr(
+            "qontinui.action_executors.accessibility_action.try_accessibility_type",
+            never,
+        )
+        rig.executor.context.hal_container = object()
+        rig.executor.context.last_action_result = object()
+
+        assert rig.run("TYPE", text="", clearBefore=True) is True
+        assert ("press", "delete") in rig.log
