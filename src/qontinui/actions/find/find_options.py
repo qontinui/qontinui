@@ -125,6 +125,7 @@ class FindOptions:
     enable_validation: bool = False
     """Enable visual validation after successful match."""
 
+    # BGR numpy array, like the screenshot the find takes to compare with it
     pre_screenshot: Any = None
     """Pre-action screenshot for validation (captured before action). numpy.ndarray or None."""
 
