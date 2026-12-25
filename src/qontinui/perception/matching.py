@@ -7,6 +7,8 @@ import faiss
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
 
+from ..util.common.template_checks import unmatchable_reason
+
 
 @dataclass
 class MatchResult:
@@ -230,6 +232,9 @@ class ElementMatcher:
             "ccoeff": cv2.TM_CCOEFF_NORMED,
         }
         cv_method = methods.get(method, cv2.TM_CCOEFF_NORMED)
+
+        if unmatchable_reason(screen_gray, template_gray, cv_method) is not None:
+            return []
 
         # Perform template matching
         result = cv2.matchTemplate(screen_gray, template_gray, cv_method)

@@ -14,21 +14,9 @@ import numpy as np
 from ...exceptions import ImageProcessingError
 from ...model.element import Location, Pattern, Region
 from ...model.match import Match as MatchObject
+from ...util.common.template_checks import is_unscorable
 from ..match import Match
 from .image_matcher import ImageMatcher
-
-
-def is_unscorable(template: np.ndarray, method: str) -> bool:
-    """Whether the method scores this unmasked template 1.0 wherever it looks.
-
-    The TM_CCOEFF methods subtract each channel's mean. A template that holds one
-    value per channel is all zeros after that, and OpenCV then reports a perfect
-    normalized score at every position, whatever the screen shows.
-    """
-    if not method.startswith("TM_CCOEFF"):
-        return False
-    pixels = template.reshape(-1, template.shape[2] if template.ndim == 3 else 1)
-    return bool(np.all(pixels.min(axis=0) == pixels.max(axis=0)))
 
 
 class TemplateMatcher(ImageMatcher):
@@ -371,7 +359,7 @@ class TemplateMatcher(ImageMatcher):
             raise ImageProcessingError(
                 f"The mask of pattern '{pattern.name}' hides every pixel"
             )
-        if mask is None and is_unscorable(template, self.method):
+        if mask is None and is_unscorable(template, self.METHODS[self.method]):
             raise ImageProcessingError(
                 f"Pattern '{pattern.name}' is a single colour, so {self.method} "
                 "cannot locate it"

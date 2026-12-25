@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 
+from ..util.common.template_checks import unmatchable_reason
 from .validation_types import (
     ChangedRegion,
     ChangeType,
@@ -433,6 +434,11 @@ class VisualValidator:
         Returns:
             (x, y, similarity) if found, None otherwise.
         """
+        reason = unmatchable_reason(screenshot, pattern)
+        if reason is not None:
+            logger.warning(f"Pattern cannot be matched: {reason}")
+            return None
+
         try:
             result = cv2.matchTemplate(screenshot, pattern, cv2.TM_CCOEFF_NORMED)
             min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)

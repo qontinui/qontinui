@@ -329,7 +329,9 @@ class TestFindTemplateInvariant:
         matcher = self._get_matcher()
         # Place a horizontal bar, search for it with 0 and 90 degree rotation
         haystack = np.full((200, 200, 3), 128, dtype=np.uint8)
+        # Two tones: a single-colour bar cannot be located
         bar = np.full((10, 50, 3), 255, dtype=np.uint8)
+        bar[:, :25] = 0
         _place(haystack, 75, 95, bar)
 
         result = matcher.find_template_invariant(
@@ -340,6 +342,7 @@ class TestFindTemplateInvariant:
             confidence=0.8,
         )
         assert result is not None
+        assert (result.x, result.y) == (75, 95)
 
     def test_default_scales_used_when_none(self):
         from PIL import Image

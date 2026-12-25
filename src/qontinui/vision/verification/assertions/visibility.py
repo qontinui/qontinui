@@ -20,6 +20,8 @@ from qontinui_schemas.testing.assertions import (
     VisionLocatorMatch,
 )
 
+from qontinui.vision.verification.errors import UnsearchableTemplateError
+
 if TYPE_CHECKING:
     from qontinui.vision.verification.config import VisionConfig
     from qontinui.vision.verification.locators.base import BaseLocator
@@ -240,6 +242,22 @@ class VisibilityAssertion:
                         duration_ms=elapsed_ms,
                         retry_count=attempts - 1,
                     )
+
+            except UnsearchableTemplateError as e:
+                # Nothing is known about the element, so it is not "hidden"
+                completed_at = utc_now()
+                return AssertionResult(
+                    assertion_id="visibility_hidden",
+                    assertion_method="to_be_hidden",
+                    status=AssertionStatus.ERROR,
+                    started_at=started_at,
+                    completed_at=completed_at,
+                    error_message=str(e),
+                    expected_value=False,
+                    matches_found=0,
+                    duration_ms=int((time.monotonic() - start_time) * 1000),
+                    retry_count=attempts - 1,
+                )
 
             except Exception:
                 # Exception during search means element not found = hidden

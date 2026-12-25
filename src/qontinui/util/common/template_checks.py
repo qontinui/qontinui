@@ -1,0 +1,41 @@
+"""Checks for template matching inputs that yield matches which are not there.
+
+Shared by the code paths that look for a caller's image on the screen.
+"""
+
+import cv2
+import numpy as np
+
+
+def is_unscorable(template: np.ndarray, method: int = cv2.TM_CCOEFF_NORMED) -> bool:
+    """Whether the method scores this unmasked template 1.0 wherever it looks.
+
+    The TM_CCOEFF methods subtract each channel's mean. A template that holds one
+    value per channel is all zeros after that, and OpenCV then reports a perfect
+    normalized score at every position, whatever the screen shows.
+    """
+    if method not in (cv2.TM_CCOEFF, cv2.TM_CCOEFF_NORMED):
+        return False
+    pixels = template.reshape(-1, template.shape[2] if template.ndim == 3 else 1)
+    return bool(np.all(pixels.min(axis=0) == pixels.max(axis=0)))
+
+
+def unmatchable_reason(
+    search_img: np.ndarray,
+    template: np.ndarray,
+    method: int = cv2.TM_CCOEFF_NORMED,
+) -> str | None:
+    """Why this unmasked template cannot be looked for, or None if it can.
+
+    A template larger than the search area is refused because OpenCV swaps the
+    two when it is larger in both directions, and reports the screen as found
+    inside the template.
+    """
+    if (
+        template.shape[0] > search_img.shape[0]
+        or template.shape[1] > search_img.shape[1]
+    ):
+        return "it is larger than the search area"
+    if is_unscorable(template, method):
+        return "it is a single colour"
+    return None
