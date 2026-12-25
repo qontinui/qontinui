@@ -32,3 +32,17 @@ class ScreenshotProvider(ABC):
             RuntimeError: If screenshot capture fails.
         """
         pass
+
+    def frame_origin(self, monitor: int | None = None) -> tuple[int, int]:
+        """Get the absolute screen position of a full capture's top-left pixel.
+
+        Subtract it from an absolute position to get the place in the frame
+        that capture() returns when it is given no region.
+
+        Args:
+            monitor: Monitor index the frame was captured from, None for all
+
+        Returns:
+            Tuple of (x, y)
+        """
+        return 0, 0

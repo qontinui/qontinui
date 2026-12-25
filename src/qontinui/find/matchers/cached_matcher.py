@@ -17,6 +17,7 @@ from ...model.element import Pattern, Region
 from ...reporting.events import EventType, emit_event
 from ...reporting.schemas import HealingCacheEventData
 from ..match import Match
+from ..search_frame import is_inside
 from .image_matcher import ImageMatcher
 from .template_matcher import TemplateMatcher
 
@@ -100,7 +101,23 @@ class CachedTemplateMatcher(ImageMatcher):
                 pattern=pattern,
             )
 
-            if result.hit and result.entry:
+            # The cache key has no region, so an entry can lie outside this one
+            if (
+                result.hit
+                and result.entry
+                and (
+                    search_region is None
+                    or is_inside(
+                        Region(
+                            result.entry.coordinates.region_x,
+                            result.entry.coordinates.region_y,
+                            result.entry.coordinates.region_width,
+                            result.entry.coordinates.region_height,
+                        ),
+                        Region(*search_region),
+                    )
+                )
+            ):
                 self._cache_hits += 1
                 coords = result.entry.coordinates
                 logger.debug(
