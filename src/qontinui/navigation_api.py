@@ -320,13 +320,17 @@ def open_states(state_identifiers: list[str | int]) -> bool:
 
     This function finds a path that activates ALL specified target states.
     The library handles all pathfinding, state detection, and transition execution.
+    A target counts as reached if a transition on the path activated it or it was
+    already active at the start, so a later transition may leave it again. Unless
+    a transition has ``staysVisible`` set, it deactivates its source state.
 
     Args:
         state_identifiers: List of state names (str) or state IDs (int) to navigate to.
                           All states must be reached for the navigation to succeed.
 
     Returns:
-        True if navigation succeeded and ALL target states were reached, False otherwise
+        True if navigation succeeded and ALL target states were reached (or were
+        already active), False otherwise
     """
     logger.debug(f"open_states() called with: {state_identifiers}")
     logger.debug(

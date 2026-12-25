@@ -8,7 +8,7 @@ Provides advanced navigation capabilities:
 """
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
@@ -144,13 +144,17 @@ class PathfindingNavigator:
         )
         logger.debug(f"Path found: {path is not None}")
 
-        if not path:
+        if path is None:
             logger.info(f"No path found to states: {target_state_ids}")
             return None
 
         # Create navigation context
         logger.debug("Creating navigation context...")
-        context = NavigationContext(path=path)
+        # A target already active counts as reached, even if the path leaves it
+        context = NavigationContext(
+            path=path,
+            targets_reached=path.target_states & self.state_memory.active_states,
+        )
 
         # Execute if requested
         if execute:
@@ -179,11 +183,13 @@ class PathfindingNavigator:
             use_cache: Whether to use cached paths
 
         Returns:
-            NavigationPath or None if no path exists
+            NavigationPath (with no transitions if the targets are already
+            active), or None if no path exists
         """
         # Get current states
         logger.debug("Getting current states for pathfinding...")
-        from_states = from_state_ids or self.state_memory.active_states
+        # A copy: executing the path changes the live set
+        from_states = set(from_state_ids or self.state_memory.active_states)
         logger.debug(f"From states: {from_states}")
         if not from_states:
             logger.warning("No starting states for pathfinding")
@@ -206,7 +212,7 @@ class PathfindingNavigator:
             f"Multistate adapter returned {len(transitions) if transitions else 0} transitions"
         )
 
-        if not transitions:
+        if transitions is None:
             return None
 
         # Build navigation path
@@ -296,12 +302,11 @@ class PathfindingNavigator:
                 context.failed_transition = transition
                 logger.warning(f"Failed at transition {i + 1}: {transition.name}")
 
-                # Attempt recovery
-                if not self._attempt_recovery(context):
-                    return False
+                # Recovery runs its own path to the end; this one is abandoned
+                return self._attempt_recovery(context)
 
         # Check if all targets reached
-        all_reached = context.targets_reached == context.path.target_states
+        all_reached = context.targets_reached >= context.path.target_states
         if all_reached:
             logger.info(
                 f"Successfully reached all {len(context.path.target_states)} target states"
@@ -353,7 +358,7 @@ class PathfindingNavigator:
             use_cache=False,  # Don't use cache for recovery
         )
 
-        if not alternative_path:
+        if alternative_path is None:
             logger.warning("No alternative path found for recovery")
             return False
 
@@ -374,8 +379,10 @@ class PathfindingNavigator:
             f"Found alternative path with {len(alternative_path.transitions)} transitions"
         )
 
-        # Update context with new path
-        context.path = alternative_path
+        # Update context with new path, keeping the original targets
+        context.path = replace(
+            alternative_path, target_states=context.path.target_states
+        )
         context.current_transition_index = 0
 
         # Continue execution

@@ -9,7 +9,7 @@ Extends Qontinui's TransitionExecutor with:
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -18,7 +18,7 @@ from qontinui.model.transition.enhanced_state_transition import (
 )
 from qontinui.state_management.state_memory import StateMemory  # noqa: E402
 
-from .multistate_adapter import MultiStateAdapter  # noqa: E402
+from .multistate_adapter import MultiStateAdapter, states_left_by  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,7 @@ class ExecutionContext:
 
     transition: TaskSequenceStateTransition
     phase: ExecutionPhase
+    previous_states: set[int] = field(default_factory=set)
     activated_states: set[int] | None = None
     successful_incoming: set[int] | None = None
     failed_incoming: set[int] | None = None
@@ -125,7 +126,11 @@ class EnhancedTransitionExecutor:
         Returns:
             True if transition successful, False otherwise
         """
-        context = ExecutionContext(transition=transition, phase=ExecutionPhase.VALIDATE)
+        context = ExecutionContext(
+            transition=transition,
+            phase=ExecutionPhase.VALIDATE,
+            previous_states=set(self.state_memory.active_states),
+        )
 
         try:
             # Phase 1: VALIDATE
@@ -483,8 +488,8 @@ class EnhancedTransitionExecutor:
         """
         transition = context.transition
 
-        # Exit specified states
-        for state_id in transition.exit:
+        left = states_left_by(transition)
+        for state_id in left:
             self.state_memory.active_states.discard(state_id)
 
         # Sync with MultiState
@@ -495,27 +500,24 @@ class EnhancedTransitionExecutor:
         for callback in self.phase_callbacks[ExecutionPhase.EXIT]:
             callback(context)
 
-        logger.debug(f"Exited {len(transition.exit)} states")
+        logger.debug(f"Exited {len(left)} states")
 
     def _execute_rollback(self, context: ExecutionContext) -> None:
-        """Rollback activation if incoming transitions failed.
+        """Restore the active states from before the transition.
 
         Args:
             context: Execution context
         """
-        # Remove activated states from memory
-        if context.activated_states is not None:
-            for state_id in context.activated_states:
-                self.state_memory.active_states.discard(state_id)
+        # Restore rather than discard what was activated: some of those states
+        # may have been active already
+        self.state_memory.active_states.clear()
+        self.state_memory.active_states.update(context.previous_states)
 
         # Sync with MultiState
         if self.multistate_adapter:
             self.multistate_adapter.sync_with_state_memory()
 
-        activated_count = (
-            len(context.activated_states) if context.activated_states else 0
-        )
-        logger.info(f"Rolled back activation of {activated_count} states")
+        logger.info(f"Restored {len(context.previous_states)} previously active states")
 
     def _evaluate_success(self, context: ExecutionContext) -> bool:
         """Evaluate transition success based on policy.

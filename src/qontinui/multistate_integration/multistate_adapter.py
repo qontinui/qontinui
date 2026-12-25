@@ -23,6 +23,7 @@ from multistate.transitions.transition import Transition as MultiTransition  # n
 
 from qontinui.model.state.state import State as QontinuiState  # noqa: E402
 from qontinui.model.transition.enhanced_state_transition import (
+    StaysVisible,
     TaskSequenceStateTransition,
 )
 from qontinui.model.transition.enhanced_state_transition import (
@@ -31,6 +32,19 @@ from qontinui.model.transition.enhanced_state_transition import (
 from qontinui.state_management.state_memory import StateMemory  # noqa: E402
 
 logger = logging.getLogger(__name__)
+
+
+def states_left_by(transition: StateTransition) -> set[int]:
+    """IDs of the states a successful transition deactivates.
+
+    The explicit exit states, plus, when the source does not stay visible, every
+    from-state the transition does not re-activate. Planning and execution both
+    use this, so a planned path and its execution agree.
+    """
+    left = set(transition.exit)
+    if transition.stays_visible == StaysVisible.FALSE:
+        left |= transition.from_states - transition.activate
+    return left
 
 
 @dataclass
@@ -188,7 +202,7 @@ class MultiStateAdapter:
                 )
 
         # Convert exit states
-        for state_id in transition.exit:
+        for state_id in states_left_by(transition):
             if state_id in self.state_mappings:
                 exit_states.add(self.state_mappings[state_id].multistate_id)
 
@@ -502,7 +516,7 @@ class MultiStateAdapter:
         return None
 
     def sync_with_state_memory(self):
-        """Sync MultiState's active states with Qontinui's StateMemory."""
+        """Replace MultiState's active states with those in Qontinui's StateMemory."""
         if not self.state_memory:
             return
 
@@ -513,10 +527,10 @@ class MultiStateAdapter:
         multistate_active = set()
         for state_id in qontinui_active:
             if state_id in self.state_mappings:
-                multistate_active.add(self.state_mappings[state_id].multistate_id)
+                multistate_active.add(self.state_mappings[state_id].multistate_state)
 
-        # Update MultiState
-        self.manager.activate_states(multistate_active)
+        # Assigned directly: activate_states() only adds, and clears by group
+        self.manager.active_states = multistate_active
 
         logger.debug(f"Synced {len(multistate_active)} active states with MultiState")
 

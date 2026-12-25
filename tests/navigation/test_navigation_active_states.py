@@ -1,0 +1,189 @@
+"""The active-state set as navigation runs transitions."""
+
+from typing import Any
+
+import pytest
+
+from qontinui import navigation_api, registry
+
+
+@pytest.fixture(autouse=True)
+def _reset_navigation():
+    navigation_api.reset_for_tests()
+    registry.clear_workflows()
+    yield
+    navigation_api.reset_for_tests()
+    registry.clear_workflows()
+
+
+class _Workflows:
+    """Workflow executor that records each run; the ones in `failing` fail."""
+
+    def __init__(self, failing: set[str] | None = None) -> None:
+        self.failing = failing or set()
+        self.ran: list[str] = []
+
+    def execute_workflow(
+        self, workflow_id: str, context: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        self.ran.append(workflow_id)
+        return {"success": workflow_id not in self.failing}
+
+
+def _transition(
+    name: str, source: str | None, target: str, **extra: Any
+) -> dict[str, Any]:
+    transition = {
+        "id": name,
+        "toState": target,
+        "inlineWorkflows": [{"id": name, "actions": [{"type": "WAIT"}]}],
+        **extra,
+    }
+    if source is None:
+        transition["type"] = "IncomingTransition"
+    else:
+        transition["fromState"] = source
+    return transition
+
+
+def _load(
+    states: list[str],
+    transitions: list[dict[str, Any]],
+    initial: tuple[str, ...],
+    workflows: _Workflows,
+) -> None:
+    navigation_api.load_configuration(
+        {
+            "states": [
+                {"id": name, "name": name, "isInitial": name in initial}
+                for name in states
+            ],
+            "transitions": transitions,
+        }
+    )
+    navigation_api.set_workflow_executor(workflows)
+
+
+def _active() -> set[str]:
+    return set(navigation_api.get_active_states())
+
+
+def _planner_active() -> set[str]:
+    """The same set as MultiState holds it, by state name."""
+    manager = navigation_api._navigator.multistate_adapter.manager
+    return {state.name for state in manager.active_states}
+
+
+def test_transition_that_leaves_its_source_deactivates_it():
+    _load(["A", "B"], [_transition("a-b", "A", "B")], ("A",), _Workflows())
+
+    assert navigation_api.open_state("B")
+
+    assert _active() == {"B"}
+    assert _planner_active() == {"B"}
+
+
+@pytest.mark.parametrize("stays_visible", [True, "true"], ids=["bool", "string"])
+def test_transition_whose_source_stays_visible_keeps_it(stays_visible: Any):
+    _load(
+        ["A", "B"],
+        [_transition("a-b", "A", "B", staysVisible=stays_visible)],
+        ("A",),
+        _Workflows(),
+    )
+
+    assert navigation_api.open_state("B")
+
+    assert _active() == {"A", "B"}
+    assert _planner_active() == {"A", "B"}
+
+
+def test_planned_path_returns_to_a_source_it_left():
+    workflows = _Workflows()
+    _load(
+        ["A", "B", "C"],
+        [
+            _transition("a-b", "A", "B"),
+            _transition("b-a", "B", "A"),
+            _transition("a-c", "A", "C"),
+        ],
+        ("A",),
+        workflows,
+    )
+
+    assert navigation_api.open_states(["B", "C"])
+
+    assert _active() == {"C"}
+    assert "b-a" in workflows.ran
+
+
+def test_navigating_to_an_active_state_succeeds():
+    workflows = _Workflows()
+    _load(["A", "B"], [_transition("a-b", "A", "B")], ("A",), workflows)
+
+    assert navigation_api.open_state("A")
+
+    assert workflows.ran == []
+    assert _active() == {"A"}
+
+
+def test_partly_active_target_set_succeeds():
+    _load(["A", "B"], [_transition("a-b", "A", "B")], ("A",), _Workflows())
+
+    assert navigation_api.open_states(["A", "B"])
+
+    assert _active() == {"B"}
+
+
+def test_failed_transition_keeps_previously_active_states():
+    workflows = _Workflows(failing={"verify-b"})
+    _load(
+        ["A", "Y", "B"],
+        [
+            _transition("a-b", "A", "B", activateStates=["Y"]),
+            _transition("verify-b", None, "B"),
+        ],
+        ("A", "Y"),
+        workflows,
+    )
+
+    assert not navigation_api.open_state("B")
+
+    assert "verify-b" in workflows.ran
+    assert _active() == {"A", "Y"}
+    assert _planner_active() == {"A", "Y"}
+
+
+def test_recovery_that_reaches_every_target_stops_and_succeeds():
+    class _MovesToX(_Workflows):
+        def execute_workflow(
+            self, workflow_id: str, context: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+            if workflow_id == "b-c":
+                # The screen went to X instead, so recovery has a different route
+                memory = navigation_api._state_memory
+                service = navigation_api._state_service
+                memory.remove_active_state(service.get_state_by_name("B").id)
+                memory.add_active_state(service.get_state_by_name("X").id)
+            return super().execute_workflow(workflow_id, context)
+
+    workflows = _MovesToX(failing={"b-c"})
+    _load(
+        ["S", "B", "X", "C", "D"],
+        [
+            _transition(name, source, target, staysVisible=True)
+            for name, source, target in [
+                ("s-b", "S", "B"),
+                ("b-c", "B", "C"),
+                ("s-x", "S", "X"),
+                ("x-c", "X", "C"),
+                ("c-d", "C", "D"),
+            ]
+        ],
+        ("S",),
+        workflows,
+    )
+
+    assert navigation_api.open_states(["B", "C", "D"])
+
+    assert workflows.ran == ["s-b", "b-c", "x-c", "c-d"]
