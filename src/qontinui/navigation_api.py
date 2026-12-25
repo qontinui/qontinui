@@ -17,17 +17,22 @@ The runner should NOT create StateMemory, Navigator, or any other state manageme
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import logging
-from typing import TYPE_CHECKING, Any
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any, cast
 
 from qontinui import registry
 from qontinui.config_exceptions import NavigationConfigurationError
 
 if TYPE_CHECKING:
+    from qontinui.model.state.state import State
     from qontinui.model.state.state_service import StateService
     from qontinui.multistate_integration.pathfinding_navigator import (
         PathfindingNavigator,
     )
+    from qontinui.navigation_visibility import Visibility
     from qontinui.state_management.state_memory import StateMemory
 
 logger = logging.getLogger(__name__)
@@ -167,135 +172,8 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
     _state_service = state_service
     _initialized = True
 
-    logger.info(
-        f"Navigation system initialized successfully with {len(states)} states"
-    )
+    logger.info(f"Navigation system initialized successfully with {len(states)} states")
     return True
-
-
-def _find_active_states_visually(states: list[Any]) -> set[int]:
-    """Find which states are currently visible on screen by searching for their StateImages.
-
-    Collects all StateImages from all target states and performs a parallel
-    find_async operation, then maps found patterns back to their owning states.
-
-    This uses async parallel pattern matching for efficient multi-StateImage search.
-
-    Args:
-        states: List of State objects to check
-
-    Returns:
-        Set of state IDs that are currently active (have visible StateImages)
-    """
-    import asyncio
-
-    from qontinui.actions.find import FindAction
-    from qontinui.actions.find.find_options_builder import (
-        CascadeContext,
-        build_find_options,
-    )
-    from qontinui.model.element import Pattern
-
-    active_state_ids: set[int] = set()
-
-    # Collect all StateImages with their owning state IDs
-    # Structure: list of (state_id, state_name, state_image, pattern)
-    all_state_images: list[tuple[int, str, Any, Pattern]] = []
-
-    for state in states:
-        state_id = state.id
-        if state_id is None:
-            continue
-
-        logger.debug(
-            f"Collecting StateImages for state '{state.name}' (ID: {state_id})"
-        )
-        logger.debug(f"  State has {len(state.state_images)} StateImages")
-
-        for idx, state_image in enumerate(state.state_images):
-            image_name = state_image.name or f"image_{idx}"
-            try:
-                pattern = state_image.get_pattern()
-                all_state_images.append((state_id, state.name, state_image, pattern))
-                logger.debug(f"  Added StateImage '{image_name}'")
-            except Exception as e:
-                logger.debug(f"  Error getting pattern for '{image_name}': {e}")
-
-    if not all_state_images:
-        logger.debug("No StateImages found for any target states")
-        logger.warning("FIND_STATE check: No StateImages found for target states")
-        return active_state_ids
-
-    logger.debug(
-        f"Performing find_async on {len(all_state_images)} StateImages from {len(states)} states..."
-    )
-
-    # Get project config for cascade
-    try:
-        from qontinui.config.settings import QontinuiSettings
-
-        project_config = QontinuiSettings()
-    except Exception:
-        project_config = None
-
-    find_action = FindAction()
-
-    # Extract patterns for parallel find
-    patterns = [item[3] for item in all_state_images]
-
-    # Build find options (using first state image for cascade context)
-    ctx = CascadeContext(
-        search_options=None,
-        pattern=patterns[0] if patterns else None,
-        state_image=all_state_images[0][2] if all_state_images else None,
-        project_config=project_config,
-        monitor_index=None,
-    )
-    options = build_find_options(ctx)
-
-    try:
-        # Run async find in a new event loop (since we're in sync context)
-        async def run_find_async() -> list[Any]:
-            return await find_action.find(patterns, options)
-
-        # Check if we're already in an async context
-        try:
-            loop = asyncio.get_running_loop()
-            # We're in an async context, need to use run_coroutine_threadsafe
-
-            future = asyncio.run_coroutine_threadsafe(run_find_async(), loop)
-            results = future.result(timeout=30.0)
-        except RuntimeError:
-            # No running event loop, create one
-            results = asyncio.run(run_find_async())
-
-        # Map results back to states
-        for i, result in enumerate(results):
-            state_id, state_name, state_image, pattern = all_state_images[i]
-            image_name = state_image.name or f"image_{i}"
-
-            if result.found:
-                logger.debug(
-                    f"  FOUND! State '{state_name}' is active (StateImage '{image_name}')"
-                )
-                logger.info(
-                    f"State '{state_name}' is active (found StateImage '{image_name}')"
-                )
-                active_state_ids.add(state_id)
-            else:
-                logger.debug(f"  StateImage '{image_name}' not found on screen")
-
-    except Exception as e:
-        logger.debug(f"Error in find: {e}")
-        logger.warning(f"Error in parallel find operation: {e}")
-
-    logger.debug(
-        f"FIND_STATE check complete: {len(active_state_ids)}/{len(states)} states active"
-    )
-    logger.info(
-        f"FIND_STATE check: {len(active_state_ids)}/{len(states)} states visible on screen"
-    )
-    return active_state_ids
 
 
 def open_state(state_name: str) -> bool:
@@ -312,135 +190,159 @@ def open_state(state_name: str) -> bool:
     return open_states([state_name])
 
 
-def open_states(state_identifiers: list[str | int]) -> bool:
+def open_states(
+    state_identifiers: list[str | int], monitor_index: int | None = None
+) -> bool:
     """Navigate to multiple specified states.
 
-    First performs a FIND_STATE check to see if all target states are already
-    visible on screen. If so, returns success without navigation.
+    First searches the screen for the target states. A target found there is
+    recorded as active; one with images that was not found is no longer
+    considered active. If all targets are on screen, returns success without
+    navigation.
 
-    This function finds a path that activates ALL specified target states.
+    Otherwise finds a path that activates ALL specified target states.
     The library handles all pathfinding, state detection, and transition execution.
     A target counts as reached if a transition on the path activated it or it was
     already active at the start, so a later transition may leave it again. Unless
     a transition has ``staysVisible`` set, it deactivates its source state.
 
+    Transitions run on the calling thread. The search runs on its own event
+    loop, so calling this from a running loop blocks that loop until it returns;
+    async callers use open_states_async().
+
     Args:
         state_identifiers: List of state names (str) or state IDs (int) to navigate to.
                           All states must be reached for the navigation to succeed.
+        monitor_index: Monitor to search, or None for the default
 
     Returns:
         True if navigation succeeded and ALL target states were reached (or were
         already active), False otherwise
-    """
-    logger.debug(f"open_states() called with: {state_identifiers}")
-    logger.debug(
-        f"_initialized={_initialized}, _navigator={_navigator is not None}, _state_service={_state_service is not None}"
-    )
 
-    if not _initialized:
-        logger.debug("ERROR: Navigation system not initialized!")
+    Raises:
+        VisualSearchError: The screen could not be searched for a target, so
+            no transition was run
+    """
+    targets = _resolve_targets(state_identifiers)
+    if targets is None:
+        return False
+
+    search = _search_screen(targets, monitor_index)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        visibility = asyncio.run(search)
+    else:
+        # This thread's loop is busy running our caller
+        context = contextvars.copy_context()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            visibility = pool.submit(context.run, asyncio.run, search).result()
+
+    return _navigate(targets, visibility)
+
+
+async def open_states_async(
+    state_identifiers: list[str | int], monitor_index: int | None = None
+) -> bool:
+    """open_states() for callers on an event loop: the search is awaited there.
+
+    Transitions still run on the calling thread. See open_states().
+    """
+    targets = _resolve_targets(state_identifiers)
+    if targets is None:
+        return False
+
+    return _navigate(targets, await _search_screen(targets, monitor_index))
+
+
+def _resolve_targets(state_identifiers: list[str | int]) -> list[State] | None:
+    """Look up the target states, or log why navigation cannot start."""
+    if not _initialized or not _navigator or not _state_service:
         logger.error(
             "Navigation system not initialized - call load_configuration() first"
         )
-        return False
-
-    if not _navigator:
-        logger.debug("ERROR: Navigator not available!")
-        logger.error("Navigator not available")
-        return False
-
-    if not _state_service:
-        logger.debug("ERROR: State service not available!")
-        logger.error(
-            "State service not available - state/transition loading from config not yet implemented"
-        )
-        return False
+        return None
 
     if not state_identifiers:
-        logger.debug("ERROR: No state identifiers provided!")
         logger.error("No state identifiers provided")
-        return False
+        return None
 
-    # Convert all identifiers to state IDs and collect State objects
-    target_state_ids = []
-    target_states = []
+    targets = []
     for identifier in state_identifiers:
         if isinstance(identifier, int):
-            state_id = identifier
-            state = _state_service.get_state_by_id(state_id)  # type: ignore[attr-defined]
-            if not state:
-                logger.debug(f"ERROR: State ID {state_id} not found!")
-                logger.error(f"State ID {state_id} not found in state service")
-                return False
+            state = _state_service.get_state(identifier)
         elif isinstance(identifier, str):
             state = _state_service.get_state_by_name(identifier)
-            if not state or not state.id:
-                logger.debug(f"ERROR: State '{identifier}' not found!")
-                logger.error(f"State '{identifier}' not found in state service")
-                return False
-            state_id = state.id
-            logger.debug(f"State '{identifier}' -> ID {state_id}")
         else:
-            logger.debug(f"ERROR: Invalid state identifier type: {type(identifier)}")
             logger.error(f"Invalid state identifier type: {type(identifier)}")
-            return False
+            return None
+        if state is None or state.id is None:
+            logger.error(f"State '{identifier}' not found in state service")
+            return None
+        targets.append(state)
 
-        target_state_ids.append(state_id)
-        target_states.append(state)
+    logger.info(f"Navigating to states: {state_identifiers}")
+    return targets
 
-    logger.debug(f"Target state IDs: {target_state_ids}")
-    logger.info(f"Navigating to states: {state_identifiers} (IDs: {target_state_ids})")
 
-    # FIND_STATE check: Visually verify if all target states are already active
-    logger.debug("Performing FIND_STATE check for target states...")
-    logger.info("Performing FIND_STATE check for target states")
-    active_states_found = _find_active_states_visually(target_states)
+async def _search_screen(
+    targets: list[State], monitor_index: int | None
+) -> Visibility[int]:
+    """Search the screen for the target states."""
+    from qontinui.navigation_visibility import ImageSearch, find_visible_states
 
-    if active_states_found and all(s.id in active_states_found for s in target_states):
-        state_names = [s.name for s in target_states]
-        logger.debug(f"All target states already visible on screen: {state_names}")
-        logger.info(
-            f"All target states already active on screen: {state_names} - skipping navigation"
-        )
+    searches = {
+        cast(int, state.id): [
+            ImageSearch(
+                label=f"state '{state.name}' image '{state_image.name}'",
+                patterns=state_image.get_patterns,
+                state_image=state_image,
+            )
+            for state_image in state.state_images
+        ]
+        for state in targets
+    }
+    try:
+        return await find_visible_states(searches, monitor_index=monitor_index)
+    except Exception as e:
+        logger.error(f"Not navigating: {e}")
+        raise
+
+
+def _navigate(targets: list[State], visibility: Visibility[int]) -> bool:
+    """Record what the screen showed and run transitions to what it did not."""
+    assert _navigator and _state_memory
+    target_ids = [cast(int, state.id) for state in targets]
+    names = [state.name for state in targets]
+
+    # The screen wins over memory; a target with no images keeps its entry
+    for state_id in visibility.found:
+        _state_memory.add_active_state(state_id)
+    for state_id in visibility.not_found:
+        _state_memory.remove_active_state(state_id)
+
+    if visibility.found.issuperset(target_ids):
+        logger.info(f"All target states already on screen: {names}")
         return True
 
-    # Log which states are missing
-    missing_states = [s for s in target_states if s.id not in active_states_found]
-    missing_names = [s.name for s in missing_states]
-    logger.debug(
-        f"States not yet visible: {missing_names}. Proceeding with navigation."
+    logger.info(
+        f"Current active states: {_state_memory.get_active_state_names()}. Initiating navigation."
     )
-    logger.info(f"States not yet active: {missing_names}. Initiating navigation.")
+    context = _navigator.navigate_to_states(target_ids, execute=True)
 
-    # Get current active states for debugging
-    active_states = _state_memory.get_active_state_names() if _state_memory else []
-    active_state_ids = list(_state_memory.active_states) if _state_memory else []
-    logger.debug(
-        f"Current active states (from memory): {active_states} (IDs: {active_state_ids})"
-    )
-    logger.info(f"Current active states (from memory): {active_states}")
-
-    # Navigate using PathfindingNavigator with multiple targets
-    context = _navigator.navigate_to_states(target_state_ids, execute=True)
-
-    if context:
-        logger.info(
-            f"Navigation context: targets_reached={context.targets_reached}, "
-            f"target_states={context.path.target_states if context.path else None}"
-        )
-    else:
+    if not context:
         logger.error("Navigation returned no context - pathfinding failed")
         return False
 
     if context.targets_reached == context.path.target_states:
-        logger.info(f"Successfully navigated to all target states: {state_identifiers}")
+        logger.info(f"Successfully navigated to all target states: {names}")
         return True
-    else:
-        logger.warning(f"Failed to navigate to all target states: {state_identifiers}")
-        logger.warning(
-            f"Targets reached: {context.targets_reached}, Expected: {context.path.target_states}"
-        )
-        return False
+
+    logger.warning(
+        f"Failed to navigate to all target states: reached "
+        f"{context.targets_reached}, expected {context.path.target_states}"
+    )
+    return False
 
 
 def set_workflow_executor(workflow_executor: Any) -> None:
@@ -504,6 +406,33 @@ def is_state_active(state_name: str) -> bool:
         return False
 
     return _state_memory.is_state_active(state_name)
+
+
+def set_active_states(state_ids: list[str | int]) -> None:
+    """Replace the active states, for a run that does not start at the initial ones.
+
+    Args:
+        state_ids: State IDs, as the configuration's strings or the library's ints
+
+    Raises:
+        RuntimeError: No configuration is loaded
+        ValueError: An ID names no state; the active states are unchanged
+    """
+    if not _state_memory or not _state_service:
+        raise RuntimeError("The navigation system is not initialized")
+
+    int_ids = set()
+    for state_id in state_ids:
+        int_id = (
+            state_id
+            if isinstance(state_id, int)
+            else _state_service.get_int_id(state_id)
+        )
+        if int_id is None or _state_service.get_state(int_id) is None:
+            raise ValueError(f"Unknown state id: {state_id!r}")
+        int_ids.add(int_id)
+
+    _state_memory.set_active_states(int_ids)
 
 
 def reset_to_initial_state() -> bool:

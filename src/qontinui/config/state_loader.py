@@ -88,8 +88,7 @@ def load_states_from_config(
             errors.append(error)
 
     logger.info(
-        f"State loading complete: {len(states) - len(errors)} succeeded, "
-        f"{len(errors)} failed"
+        f"State loading complete: {len(states) - len(errors)} succeeded, {len(errors)} failed"
     )
 
     return errors
@@ -154,52 +153,68 @@ def _load_single_state(
             si_name = si.get("name", si_id)
             patterns = si.get("patterns", [])
 
-            if not patterns:
+            # The config's pattern images plus those registered for the StateImage
+            pattern_image_ids = list(
+                dict.fromkeys(
+                    [
+                        pattern_id
+                        for pattern in patterns
+                        if (
+                            pattern_id := pattern.get("imageId") or pattern.get("image")
+                        )
+                    ]
+                    + (registry.get_state_image_pattern_ids(str(si_id)) or [])
+                )
+            )
+            if not pattern_image_ids:
                 logger.warning(
                     f"State '{state_id}': stateImage '{si_id}' has no patterns"
                 )
                 continue
 
-            # Use first pattern's image as the primary image for this StateImage
-            for pattern in patterns:
-                pattern_image_id = pattern.get("imageId") or pattern.get("image")
-                if not pattern_image_id:
-                    continue
-
-                # Look up image in registry
+            images = []
+            for pattern_image_id in pattern_image_ids:
                 image = registry.get_image(pattern_image_id)
-                if image is None and si_id is not None:
-                    # Try the state image ID itself (might be registered under that)
-                    image = registry.get_image(str(si_id))
-
                 if image is None:
                     logger.debug(
                         f"State '{state_id}': image '{pattern_image_id}' not found in registry"
                     )
                     continue
+                images.append(image)
 
-                # Create StateImage and add to builder
-                state_image = StateImage(image=image, name=si_name or pattern_image_id)
+            if not images and si_id is not None:
+                # Try the state image ID itself (might be registered under that)
+                image = registry.get_image(str(si_id))
+                if image is not None:
+                    images.append(image)
 
-                # Apply matchSettings from config if present
-                match_settings_dict = si.get("matchSettings")
-                if match_settings_dict and isinstance(match_settings_dict, dict):
-                    try:
-                        from ..json_executor.config_parser import MatchSettingsConfig
+            if not images:
+                continue
 
-                        ms_config = MatchSettingsConfig(**match_settings_dict)
-                        state_image.set_match_settings(ms_config.to_match_settings())
-                    except Exception as e:
-                        logger.debug(
-                            f"State '{state_id}': failed to parse matchSettings: {e}"
-                        )
+            state_image = StateImage(
+                image=images[0],
+                name=si_name or pattern_image_ids[0],
+                additional_images=images[1:],
+            )
 
-                builder.with_images(state_image)
-                image_count += 1
-                logger.debug(
-                    f"State '{state_id}': added stateImage '{si_name}' from pattern image '{pattern_image_id}'"
-                )
-                break  # Only use first valid pattern image for this StateImage
+            # Apply matchSettings from config if present
+            match_settings_dict = si.get("matchSettings")
+            if match_settings_dict and isinstance(match_settings_dict, dict):
+                try:
+                    from ..json_executor.config_parser import MatchSettingsConfig
+
+                    ms_config = MatchSettingsConfig(**match_settings_dict)
+                    state_image.set_match_settings(ms_config.to_match_settings())
+                except Exception as e:
+                    logger.debug(
+                        f"State '{state_id}': failed to parse matchSettings: {e}"
+                    )
+
+            builder.with_images(state_image)
+            image_count += 1
+            logger.debug(
+                f"State '{state_id}': added stateImage '{si_name}' with {len(images)} pattern(s)"
+            )
 
     # Fall back to legacy identifyingImages format
     else:
@@ -217,9 +232,14 @@ def _load_single_state(
                 )
                 continue
 
-            # Look up image in registry
-            image = registry.get_image(image_id)
-            if image is None:
+            # The ID may name a StateImage with registered pattern images
+            pattern_ids = registry.get_state_image_pattern_ids(image_id) or [image_id]
+            images = [
+                image
+                for pattern_id in pattern_ids
+                if (image := registry.get_image(pattern_id)) is not None
+            ]
+            if not images:
                 logger.error(
                     f"State '{state_id}': image '{image_id}' not found in registry"
                 )
@@ -227,7 +247,9 @@ def _load_single_state(
                 continue
 
             # Create StateImage and add to builder
-            state_image = StateImage(image=image, name=image_id)
+            state_image = StateImage(
+                image=images[0], name=image_id, additional_images=images[1:]
+            )
             builder.with_images(state_image)
             image_count += 1
 

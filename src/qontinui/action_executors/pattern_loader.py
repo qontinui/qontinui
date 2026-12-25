@@ -103,10 +103,10 @@ class PatternLoader:
             return None
 
         for state in self.config.states:
-            if not hasattr(state, "state_images") or not state.state_images:
+            if not state.identifying_images:
                 continue
 
-            for state_image in state.state_images:
+            for state_image in state.identifying_images:
                 if state_image.id == image_id:
                     # Return monitors if set, otherwise None
                     if hasattr(state_image, "monitors") and state_image.monitors:
@@ -138,12 +138,14 @@ class PatternLoader:
                 f"    State {i}: {state.id if hasattr(state, 'id') else 'no-id'}"
             )
 
-            if not hasattr(state, "state_images") or not state.state_images:
-                logger.debug("      No state_images")
+            if not state.identifying_images:
+                logger.debug("      No identifying images")
                 continue
 
-            logger.debug(f"      Has {len(state.state_images)} state_images")
-            for j, state_image in enumerate(state.state_images):
+            logger.debug(
+                f"      Has {len(state.identifying_images)} identifying images"
+            )
+            for j, state_image in enumerate(state.identifying_images):
                 logger.debug(f"        State image {j}: id={state_image.id}")
                 if state_image.id == image_id:
                     logger.debug("        MATCH! Returning True")
@@ -164,10 +166,10 @@ class PatternLoader:
         patterns = []
 
         for state in self.config.states:
-            if not hasattr(state, "state_images") or not state.state_images:
+            if not state.identifying_images:
                 continue
 
-            for state_image in state.state_images:
+            for state_image in state.identifying_images:
                 if state_image.id != image_id:
                     continue
 

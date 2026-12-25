@@ -5,6 +5,7 @@ Images associated with states for identification.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -50,6 +51,9 @@ class StateImage:
     image: Image | Pattern
     name: str | None = None
     owner_state: State | None = None
+
+    # Further visual variations; finding any one of them finds this StateImage
+    additional_images: Sequence[Image | Pattern] = field(default_factory=list)
 
     # Image properties
     _fixed: bool = False  # If true, always appears in same location
@@ -119,10 +123,14 @@ class StateImage:
         Returns:
             Pattern object with appropriate configuration
         """
-        if isinstance(self.image, Pattern):
-            pattern = self.image
+        return self._to_pattern(self.image)
+
+    def _to_pattern(self, image: Image | Pattern) -> Pattern:
+        """Apply this StateImage's search configuration to one of its images."""
+        if isinstance(image, Pattern):
+            pattern = image
         else:
-            pattern = Pattern.from_image(self.image)
+            pattern = Pattern.from_image(image)
 
         # Apply StateImage similarity only if Pattern doesn't have its own
         # This respects the similarity priority hierarchy
@@ -294,13 +302,14 @@ class StateImage:
 
     @property
     def patterns(self) -> list[Pattern]:
-        """Get patterns for this state image.
+        """Get the patterns of every variation of this image, primary first.
 
         Returns:
-            List containing the pattern
+            get_pattern() followed by one pattern per additional image
         """
-        pattern = self.get_pattern()
-        return [pattern]
+        return [self.get_pattern()] + [
+            self._to_pattern(image) for image in self.additional_images
+        ]
 
     @property
     def owner_state_name(self) -> str:

@@ -5,17 +5,18 @@ are currently active on screen by finding their associated images.
 """
 
 import logging
+from functools import partial
 from typing import Any
 
-from qontinui import registry
-
-from ..actions.find import FindAction
-from ..actions.find.find_options_builder import CascadeContext, build_find_options
 from ..config import FindStateActionConfig
 from ..config.schema import Action
-from ..config.settings import QontinuiSettings
 from ..exceptions import ActionExecutionError
-from ..model.element import Pattern
+from ..navigation_visibility import (
+    ImageSearch,
+    VisualSearchError,
+    config_image_patterns,
+    find_visible_states,
+)
 from .base import ActionExecutorBase
 from .registry import register_executor
 
@@ -27,9 +28,8 @@ class FindStateExecutor(ActionExecutorBase):
     """Executor for FIND_STATE action.
 
     Checks which states are currently active on screen by searching for
-    images associated with each state. Performs a single FIND ALL operation
-    on all images from selected states, then maps found images back to
-    their owning states.
+    images associated with each state, with the same search navigation uses. A
+    search that fails for a state not otherwise found fails the action.
 
     This action is useful for:
     - Detecting current application state before navigation
@@ -79,10 +79,6 @@ class FindStateExecutor(ActionExecutorBase):
                 action_id=action.id,
             )
 
-        # Collect all images from all target states, tracking ownership
-        # Structure: {image_id: state_id}
-        image_to_state: dict[str, str] = {}
-
         # Get state_map from context.config
         state_map = getattr(self.context.config, "state_map", None)
         if not state_map:
@@ -91,34 +87,34 @@ class FindStateExecutor(ActionExecutorBase):
             # This allows the action to work even without full state model
             return self._execute_without_state_map(action, config)
 
+        searches: dict[str, list[ImageSearch]] = {}
         for state_id in state_ids:
             state = state_map.get(state_id)
             if not state:
                 logger.warning(f"State '{state_id}' not found in state_map")
                 continue
 
-            # Get all StateImages for this state
-            for state_image in state.state_images:
-                # Try to get the image ID from the StateImage
-                # StateImage may have multiple patterns (via registry)
-                image_id = getattr(state_image, "id", None)
-                if image_id:
-                    # Check if this is a StateImage with multiple patterns
-                    pattern_ids = registry.get_state_image_pattern_ids(image_id)
-                    if pattern_ids:
-                        for pattern_id in pattern_ids:
-                            image_to_state[pattern_id] = state_id
-                    else:
-                        image_to_state[image_id] = state_id
-                elif state_image.image:
-                    # Use image name or generate ID
-                    img_name = state_image.name or getattr(
-                        state_image.image, "name", None
-                    )
-                    if img_name:
-                        image_to_state[img_name] = state_id
+            searches[state_id] = [
+                ImageSearch(
+                    label=f"state '{state.name}' image '{state_image.name}'",
+                    patterns=partial(config_image_patterns, state_image),
+                )
+                for state_image in state.identifying_images
+            ]
 
-        if not image_to_state:
+        try:
+            visibility = await find_visible_states(
+                searches,
+                monitor_index=getattr(self.context, "monitor_index", None),
+                search_options=config.search_options,
+            )
+        except VisualSearchError as e:
+            self._emit_action_failure(action, str(e), {"state_ids": state_ids})
+            raise ActionExecutionError(
+                action_type="FIND_STATE", reason=str(e), action_id=action.id
+            ) from e
+
+        if not visibility.patterns_searched:
             logger.warning("No images found for any of the specified states")
             self._emit_action_failure(
                 action,
@@ -127,26 +123,21 @@ class FindStateExecutor(ActionExecutorBase):
             )
             return False
 
-        logger.debug(
-            f"Collected {len(image_to_state)} image(s) across {len(state_ids)} state(s)"
-        )
-
-        # Perform FIND ALL operation on all images
-        active_states = await self._find_all_images(image_to_state, config, action)
+        active_states = [sid for sid in searches if sid in visibility.found]
 
         # Store result
         if config.output_variable and active_states:
             self.context.variable_context.set_variable(
-                config.output_variable, list(active_states)
+                config.output_variable, active_states
             )
 
         # Emit success event with results
         self._emit_action_success(
             action,
             {
-                "active_states": list(active_states),
+                "active_states": active_states,
                 "checked_states": state_ids,
-                "images_searched": len(image_to_state),
+                "images_searched": visibility.patterns_searched,
             },
         )
 
@@ -180,96 +171,3 @@ class FindStateExecutor(ActionExecutorBase):
             {"state_ids": config.state_ids},
         )
         return False
-
-    async def _find_all_images(
-        self,
-        image_to_state: dict[str, str],
-        config: FindStateActionConfig,
-        action: Action,
-    ) -> set[str]:
-        """Find all images and return which states are active.
-
-        Performs a FIND ALL operation on all images and maps found images
-        back to their owning states.
-
-        Args:
-            image_to_state: Mapping of image_id to state_id
-            config: Action configuration with search options
-            action: The action being executed
-
-        Returns:
-            Set of active state IDs (states with at least one visible image)
-        """
-        active_states: set[str] = set()
-        find_action = FindAction()
-
-        # Get project config for cascade
-        try:
-            project_config = QontinuiSettings()
-        except Exception:
-            project_config = None
-            logger.debug("Could not load project config, using defaults")
-
-        # Get monitor from context if available
-        monitor_index = getattr(self.context, "monitor_index", None)
-
-        # Collect all patterns for parallel search
-        patterns_with_info = []  # List of (pattern, image_id, state_id)
-
-        for image_id, state_id in image_to_state.items():
-            # Skip if state already marked as active (optimization)
-            if state_id in active_states:
-                continue
-
-            # Get image from registry
-            image = registry.get_image(image_id)
-            if image is None:
-                logger.debug(f"Image '{image_id}' not found in registry, skipping")
-                continue
-
-            metadata = registry.get_image_metadata(image_id)
-            if metadata is None:
-                logger.debug(f"Metadata not found for image '{image_id}', skipping")
-                continue
-
-            file_path = metadata.get("file_path")
-            if not file_path:
-                logger.debug(f"No file_path in metadata for image '{image_id}'")
-                continue
-
-            # Create pattern
-            pattern = Pattern.from_file(
-                img_path=file_path,
-                name=metadata.get("name", image_id),
-            )
-            patterns_with_info.append((pattern, image_id, state_id))
-
-        if not patterns_with_info:
-            return active_states
-
-        # Build find options with cascade (use first pattern for context)
-        first_pattern = patterns_with_info[0][0]
-        ctx = CascadeContext(
-            search_options=config.search_options,
-            pattern=first_pattern,
-            state_image=None,
-            project_config=project_config,
-            monitor_index=monitor_index,
-        )
-        options = build_find_options(ctx)
-
-        # Perform parallel find for all patterns
-        patterns = [p[0] for p in patterns_with_info]
-        results = await find_action.find(patterns, options)
-
-        # Map results back to states
-        for result, (_, image_id, state_id) in zip(
-            results, patterns_with_info, strict=False
-        ):
-            if result.found:
-                logger.debug(
-                    f"Image '{image_id}' found -> state '{state_id}' is active"
-                )
-                active_states.add(state_id)
-
-        return active_states
