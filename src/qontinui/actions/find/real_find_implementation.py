@@ -134,7 +134,8 @@ class RealFindImplementation:
         Args:
             frame: Whole captured frame
             options: Find options. The region is relative to the monitor if one
-                is given, and absolute otherwise.
+                is given and search_region_is_absolute is not set, and absolute
+                otherwise.
 
         Returns:
             Tuple of (image to search, part of the frame it covers). The part is
@@ -146,11 +147,12 @@ class RealFindImplementation:
         if options.search_region is None:
             return frame, None
 
-        origin_x, origin_y = (
-            self.screenshot_provider.frame_origin()
-            if options.monitor_index is None
-            else (0, 0)
-        )
+        if options.monitor_index is None or options.search_region_is_absolute:
+            origin_x, origin_y = self.screenshot_provider.frame_origin(
+                options.monitor_index
+            )
+        else:
+            origin_x, origin_y = 0, 0
         cropped = crop_to_region(
             frame, options.search_region.offset(-origin_x, -origin_y)
         )

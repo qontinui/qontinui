@@ -79,6 +79,11 @@ class FindOptions:
     similarity: float = field(default_factory=_get_default_similarity)
     find_all: bool = False
     search_region: Region | None = None
+    """Relative to the monitor if monitor_index is given, else absolute,
+    unless search_region_is_absolute is set."""
+    search_region_is_absolute: bool = False
+    """search_region is in absolute screen coordinates, as the regions of a
+    StateImage or Pattern are, even when monitor_index is given."""
     timeout: float = 0.0
     collect_debug: bool = False
     monitor_index: int | None = (
