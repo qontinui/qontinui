@@ -365,7 +365,7 @@ def test_unknown_position_fails_and_says_so(screen: _Screen):
     assert navigation_api.open_state("B")
 
     # The screen leaves B and shows no state at all
-    with pytest.raises(Exception, match="No state is known to be active"):
+    with pytest.raises(Exception, match="No state is remembered as active"):
         navigation_api.open_state("B")
     assert workflows.ran == ["a-b"]
     assert _active() == set()
@@ -487,7 +487,7 @@ def test_shared_image_alone_does_not_activate_a_state(
     assert navigation_api.open_state("B")
 
     screen.visible = {"bar"}
-    with pytest.raises(Exception, match="No state is known to be active"):
+    with pytest.raises(Exception, match="No state is remembered as active"):
         navigation_api.open_state("B")
 
     assert workflows.ran == ["a-b"]
@@ -621,3 +621,42 @@ async def test_find_state_reads_the_image_key_the_loader_reads(screen: _Screen):
     context.config.state_map["id-B"] = ConfigState(**state)
 
     assert await _run(FindStateExecutor, "FIND_STATE", context)
+
+
+def test_persistent_header_does_not_hide_where_the_screen_went(screen: _Screen):
+    screen.visible = {"h", "d"}
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _state("B", ["b"]),
+            _state("C", ["c"]),
+            _state("D", ["d"]),
+            _state("H", ["h"]),
+        ],
+        [_transition("c-b", "C", "B"), _transition("d-b", "D", "B")],
+    )
+    navigation_api.set_active_states(["id-H", "id-C"])
+
+    assert navigation_api.open_state("B")
+
+    assert workflows.ran == ["d-b"]
+
+
+def test_state_on_screen_outranks_one_remembered_by_a_shared_image(screen: _Screen):
+    screen.visible = {"d", "bar"}
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _state("B", ["b"]),
+            _shared_bar(_state("C", ["bar"])),
+            _state("D", ["d"]),
+        ],
+        # Only C leads to B, so believing C would send input
+        [_transition("c-b", "C", "B")],
+    )
+    navigation_api.set_active_states(["id-C"])
+
+    assert not navigation_api.open_state("B")
+
+    assert workflows.ran == []
+    assert _active() == {"D"}

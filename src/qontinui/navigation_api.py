@@ -196,11 +196,12 @@ def open_states(
 ) -> bool:
     """Navigate to multiple specified states.
 
-    First searches the screen for the target states. A target found there is
-    recorded as active; one with images that was not found is no longer
-    considered active. If all targets are on screen, returns success without
-    navigation. If that leaves no state active, every state with images is
-    searched for, and those on screen are where navigation starts from.
+    First searches the screen for the target states and the states remembered
+    as active. A state found there is recorded as active; one with images that
+    was not found is no longer considered active. Unless a searched state is
+    confirmed by an image of its own and no remembered one is missing, the other
+    states are searched too, and those found are where navigation starts from.
+    If all targets are on screen, returns success without navigation.
 
     Otherwise finds a path that activates ALL specified target states.
     The library handles all pathfinding, state detection, and transition execution.
@@ -222,9 +223,9 @@ def open_states(
         already active), False otherwise
 
     Raises:
-        VisualSearchError: It is unknown whether a target is on screen, so no
-            transition was run
-        PositionUnknownError: No state is known to be active and none is on
+        VisualSearchError: It is unknown whether a target or a remembered state
+            is on screen, so no transition was run
+        PositionUnknownError: No state is remembered as active or found on
             screen, so there is nowhere to navigate from
     """
     targets = _resolve_targets(state_identifiers)
@@ -308,9 +309,10 @@ async def _search_screen(
 ) -> Visibility[int]:
     """Look for the targets and the states believed active.
 
-    Unless that puts one of them on screen by an image of its own, every other
-    state is searched too, to find where we are. What is believed is checked
-    first because memory alone never justifies real input.
+    Unless that puts one of them on screen by an image of its own with none of
+    the believed ones missing, every other state is searched too, to find where
+    we are. What is believed is checked first because memory of a state with
+    images never justifies real input on its own.
     """
     from qontinui.navigation_visibility import Visibility
 
@@ -326,19 +328,27 @@ async def _search_screen(
         logger.error(f"Not navigating: {e}")
         raise
 
-    if any(s.id in seen.found and _has_own_images(s) for s in checked):
+    missing = believed & seen.not_found
+    if not missing and any(s.id in seen.found and _has_own_images(s) for s in checked):
         return seen
 
     others = await _search_states(
         [s for s in states if s.id not in wanted], monitor_index, shared=False
     )
-    not_found = seen.not_found | others.not_found
-    if others.found and believed & seen.not_found:
-        # Memory is proven stale, so what it cannot confirm is dropped too
-        not_found |= believed - seen.found
+    dropped: set[int] = set()
+    if others.found:
+        # A state seen by its own image outranks memory held by a shared one
+        dropped = {
+            cast(int, s.id)
+            for s in checked
+            if s.id in believed and not _has_own_images(s)
+        }
+        if missing:
+            # Memory is proven stale, so what it cannot confirm is dropped too
+            dropped |= believed - seen.found
     return Visibility(
-        found=seen.found | others.found,
-        not_found=not_found,
+        found=(seen.found - dropped) | others.found,
+        not_found=seen.not_found | others.not_found | dropped,
         undecided=others.undecided,
         patterns_searched=seen.patterns_searched + others.patterns_searched,
     )
@@ -408,8 +418,8 @@ def _navigate(targets: list[State], visibility: Visibility[int]) -> bool:
 
         causes = [c for key in visibility.undecided for c in visibility.undecided[key]]
         error = PositionUnknownError(
-            "No state is known to be active and none with images was found on "
-            f"screen, so there is no path to {names}. Show a known state, or use "
+            "No state is remembered as active and none was found on screen by "
+            f"an image of its own, so there is no path to {names}. Show a known state, or use "
             "set_active_states() or reset_to_initial_state()."
             + (f" Searches that failed: {'; '.join(causes)}" if causes else "")
         )

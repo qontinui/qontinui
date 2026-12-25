@@ -53,9 +53,8 @@ class StateImage:
     owner_state: State | None = None
 
     # Further visual variations, set by the navigation config loader. They are
-    # seen through `patterns` / get_patterns() (the navigation search); code that
-    # calls get_pattern(), such as the actions under actions/, gets the primary
-    # image only.
+    # seen through `patterns` / get_patterns() (the navigation search); actions
+    # that call get_pattern() get the primary image only.
     additional_images: Sequence[Image | Pattern] = field(default_factory=list)
 
     # Image properties
