@@ -13,8 +13,13 @@ import pytest
 from PIL import Image
 
 from qontinui.actions.find.find_options import FindOptions
+from qontinui.actions.find.find_options_builder import (
+    CascadeContext,
+    build_find_options,
+)
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
 from qontinui.cache import ActionCache, get_action_cache, set_action_cache
+from qontinui.config.models.search import SearchOptions
 from qontinui.find.backends.base import DetectionBackend, DetectionResult
 from qontinui.find.backends.cascade import CascadeDetector
 from qontinui.find.find_executor import FindExecutor
@@ -32,8 +37,10 @@ from qontinui.healing import (
     HealingStrategy,
     VisionHealer,
 )
+from qontinui.model.element import Image as ModelImage
 from qontinui.model.element import Pattern, Region
 from qontinui.model.search_regions import SearchRegions
+from qontinui.model.state.state_image import StateImage
 from qontinui.reporting.events import EventCollector, EventType
 
 W, H = 30, 20
@@ -240,6 +247,40 @@ class TestMonitors:
         find = make_find(FakeScreen([(-200, 550)], self.MONITORS))
 
         options = FindOptions(search_region=Region(500, 400, 200, 200), monitor_index=1)
+
+        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+
+    @pytest.mark.parametrize("source", ["state_image", "pattern"])
+    def test_configured_region_is_absolute_on_a_monitor_search(
+        self, make_find, pattern, source
+    ):
+        # StateImage and Pattern regions are absolute screen coordinates
+        find = make_find(FakeScreen([(-200, 550)], self.MONITORS))
+        regions = SearchRegions([Region(-300, 500, 200, 200)])
+        state_image = None
+        if source == "state_image":
+            state_image = StateImage(image=ModelImage(ICON), name="icon")
+            state_image.set_search_regions(regions)
+        else:
+            pattern.search_regions = regions
+
+        options = build_find_options(
+            CascadeContext(None, pattern, state_image, None, monitor_index=1)
+        )
+
+        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+
+    def test_region_from_action_config_is_relative_to_the_monitor(
+        self, make_find, pattern
+    ):
+        find = make_find(FakeScreen([(-200, 550)], self.MONITORS))
+        search_options = SearchOptions.model_validate(
+            {"searchRegions": [{"x": 500, "y": 400, "width": 200, "height": 200}]}
+        )
+
+        options = build_find_options(
+            CascadeContext(search_options, pattern, None, None, monitor_index=1)
+        )
 
         assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
 
