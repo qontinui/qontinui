@@ -346,3 +346,15 @@ def test_previous_configurations_inline_workflows_do_not_satisfy_a_reference():
 
     with pytest.raises(NavigationConfigurationError, match="'x' is not registered"):
         navigation_api.load_configuration(_inline_config(["x"], []))
+
+
+def test_a_workflow_the_host_registered_again_survives_the_next_load():
+    action = {"id": "a1", "type": "WAIT", "config": {}}
+    navigation_api.load_configuration(
+        _inline_config(["x"], [{"id": "x", "actions": [action]}])
+    )
+    registry.register_workflow("x", ["host"])
+
+    navigation_api.load_configuration(_inline_config(["x"], []))
+
+    assert registry.get_workflow("x") == ["host"]
