@@ -1,14 +1,17 @@
 """Keyboard action executor for the command pattern refactoring.
 
-This module handles all keyboard-related actions: KEY_DOWN, KEY_UP, KEY_PRESS, and TYPE.
+This module handles all keyboard-related actions: KEY_DOWN, KEY_UP, KEY_PRESS,
+HOTKEY and TYPE.
 """
 
 import logging
+import sys
 import time
 from typing import Any, TypeVar, cast
 
 from ..config.schema import (
     Action,
+    HotkeyActionConfig,
     KeyDownActionConfig,
     KeyPressActionConfig,
     KeyUpActionConfig,
@@ -16,6 +19,7 @@ from ..config.schema import (
 )
 from ..exceptions import ActionExecutionError
 from .base import ActionExecutorBase
+from .mouse import MouseActionExecutor
 from .registry import register_executor
 
 logger = logging.getLogger(__name__)
@@ -41,6 +45,7 @@ class KeyboardActionExecutor(ActionExecutorBase):
         - KEY_DOWN: Press and hold key(s), with optional modifiers
         - KEY_UP: Release key(s)
         - KEY_PRESS: Press and release key(s), with optional modifiers and timing
+        - HOTKEY: Press a key combination written as one string, such as "ctrl+c"
         - TYPE: Type text string with optional variable resolution
 
     Example:
@@ -60,9 +65,9 @@ class KeyboardActionExecutor(ActionExecutorBase):
         """Get list of keyboard action types this executor handles.
 
         Returns:
-            List containing: KEY_DOWN, KEY_UP, KEY_PRESS, TYPE
+            List containing: KEY_DOWN, KEY_UP, KEY_PRESS, HOTKEY, TYPE
         """
-        return ["KEY_DOWN", "KEY_UP", "KEY_PRESS", "TYPE"]
+        return ["KEY_DOWN", "KEY_UP", "KEY_PRESS", "HOTKEY", "TYPE"]
 
     async def execute(self, action: Action, typed_config: Any) -> bool:
         """Execute a keyboard action with validated configuration.
@@ -86,6 +91,8 @@ class KeyboardActionExecutor(ActionExecutorBase):
                 return self._execute_key_up(action, typed_config)
             elif action_type == "KEY_PRESS":
                 return self._execute_key_press(action, typed_config)
+            elif action_type == "HOTKEY":
+                return self._execute_hotkey(action, typed_config)
             elif action_type == "TYPE":
                 return await self._execute_type(action, typed_config)
             else:
@@ -220,28 +227,11 @@ class KeyboardActionExecutor(ActionExecutorBase):
         if modifiers:
             # With a modifier a letter names its key: Ctrl with "S" is ctrl+s.
             # On Windows pynput sends a capital as a character, not as a key.
-            keys = [k.lower() if len(k) == 1 and k.isascii() else k for k in keys]
+            keys = [self._as_key_name(k) for k in keys]
         details = {"keys": keys, "modifiers": modifiers}
 
-        held: list[str] = []
         try:
-            try:
-                for modifier in modifiers:
-                    self._hold(modifier, held)
-                for index, key in enumerate(keys):
-                    if index > 0 and pause_ms:
-                        self.context.time.wait(pause_ms / 1000.0)
-                    if hold_ms:
-                        self._hold(key, held)
-                        self.context.time.wait(hold_ms / 1000.0)
-                        self._require(self.context.keyboard.up(key), "release", key)
-                        held.pop()
-                    else:
-                        self._require(self.context.keyboard.press(key), "press", key)
-            finally:
-                release_error = self._release_in_reverse(held)
-            if release_error is not None:
-                raise release_error
+            self._press_keys(keys, modifiers, hold_ms, pause_ms)
         except Exception as e:
             logger.error(f"Failed to press {details}: {e}")
             self._emit_action_failure(action, str(e), details)
@@ -250,6 +240,99 @@ class KeyboardActionExecutor(ActionExecutorBase):
         logger.info(f"Pressed and released {details}")
         self._emit_action_success(action, details)
         return True
+
+    def _execute_hotkey(
+        self, action: Action, typed_config: HotkeyActionConfig | None
+    ) -> bool:
+        """Execute HOTKEY action - press a key combination.
+
+        The hotkey string names keys joined by "+", such as "CTRL+SHIFT+S"; a
+        trailing "+" names the plus key itself. Every key but the last is held
+        while the last is pressed for holdDuration milliseconds, or for the
+        configured hotkey hold time without one. With parseString false the
+        whole string names a single key.
+
+        Args:
+            action: Action model
+            typed_config: Validated HotkeyActionConfig
+
+        Returns:
+            True if the combination was pressed and released, False otherwise
+
+        Raises:
+            ActionExecutionError: If no hotkey is given, a key name is empty, or
+                holdDuration is negative
+        """
+        config = typed_config or HotkeyActionConfig.model_validate(action.config)
+        text = config.hotkey
+        if config.parse_string is False:
+            names = [text]
+        elif text == "+" or text.endswith("++"):
+            names = [*text[:-2].split("+"), "+"] if len(text) > 1 else ["+"]
+        else:
+            names = text.split("+")
+        names = [self._as_key_name(name.strip().lower()) for name in names]
+
+        if not all(names):
+            raise ActionExecutionError(
+                action_type=action.type, reason=f"Invalid hotkey '{text}'"
+            )
+        hold_ms: float | None = config.hold_duration
+        if hold_ms is None:
+            hold_ms = 1000.0 * self._get_default_timing(
+                "keyboard", "hotkey_hold_duration", 0.05
+            )
+        if hold_ms < 0:
+            raise ActionExecutionError(
+                action_type=action.type, reason="holdDuration must not be negative"
+            )
+
+        *modifiers, key = names
+        details = {"hotkey": text, "keys": [key], "modifiers": modifiers}
+        try:
+            self._press_keys([key], modifiers, hold_ms, 0)
+        except Exception as e:
+            logger.error(f"Failed to press {details}: {e}")
+            self._emit_action_failure(action, str(e), details)
+            return False
+
+        logger.info(f"Pressed hotkey {details}")
+        self._emit_action_success(action, details)
+        return True
+
+    def _press_keys(
+        self, keys: list[str], modifiers: list[str], hold_ms: float, pause_ms: float
+    ) -> None:
+        """Tap or hold each of ``keys`` in turn while ``modifiers`` are down.
+
+        Whatever fails, no key is left down.
+
+        Raises:
+            Exception: The first error from a press or a release
+        """
+        held: list[str] = []
+        try:
+            for modifier in modifiers:
+                self._hold(modifier, held)
+            for index, key in enumerate(keys):
+                if index > 0 and pause_ms:
+                    self.context.time.wait(pause_ms / 1000.0)
+                if hold_ms:
+                    self._hold(key, held)
+                    self.context.time.wait(hold_ms / 1000.0)
+                    self._require(self.context.keyboard.up(key), "release", key)
+                    held.pop()
+                else:
+                    self._require(self.context.keyboard.press(key), "press", key)
+        finally:
+            release_error = self._release_in_reverse(held)
+        if release_error is not None:
+            raise release_error
+
+    @staticmethod
+    def _as_key_name(key: str) -> str:
+        """The name of the key a single ASCII character is on: "S" is "s"."""
+        return key.lower() if len(key) == 1 and key.isascii() else key
 
     def _key_config(
         self, action: Action, typed_config: KeyConfigT | None, model: type[KeyConfigT]
@@ -329,6 +412,11 @@ class KeyboardActionExecutor(ActionExecutorBase):
         - Variable resolution: Variables from context are automatically resolved
         - State strings: {"textSource": {"stateId": "...", "stringIds": [...]}}
 
+        The text is typed in this order: clickTarget is clicked to focus it,
+        clearBefore empties the field (select all, then delete), the text is
+        typed with typeDelay milliseconds between characters while modifiers
+        are held, and pressEnter presses Enter once they are released.
+
         Args:
             action: Action model
             typed_config: Validated TypeActionConfig
@@ -337,7 +425,8 @@ class KeyboardActionExecutor(ActionExecutorBase):
             True if text was typed successfully
 
         Raises:
-            ActionExecutionError: If no text source provided
+            ActionExecutionError: If no configuration is given, or typeDelay is
+                negative
         """
         logger.debug("Executing TYPE action")
 
@@ -347,6 +436,17 @@ class KeyboardActionExecutor(ActionExecutorBase):
             raise ActionExecutionError(
                 action_type="TYPE",
                 reason="Missing or invalid configuration",
+            )
+
+        type_delay = typed_config.type_delay or 0
+        if type_delay < 0:
+            raise ActionExecutionError(
+                action_type="TYPE", reason="typeDelay must not be negative"
+            )
+        modifiers = typed_config.modifiers or []
+        if not all(modifiers):
+            raise ActionExecutionError(
+                action_type="TYPE", reason="An empty modifier name was given"
             )
 
         text = ""
@@ -423,8 +523,19 @@ class KeyboardActionExecutor(ActionExecutorBase):
 
         # Try accessibility-pattern type first when the last FIND came from an
         # accessibility backend (metadata contains a 'ref').
+        # It types into the element the last FIND returned, and can neither
+        # hold modifiers nor pace characters, so it is skipped when the action
+        # asks for another target or for either of those.
+        # Empty text given with clearBefore asks for the field to be emptied.
+        wanted = bool(text) or bool(
+            typed_config.clear_before and typed_config.text is not None
+        )
+
         if (
-            text
+            wanted
+            and typed_config.click_target is None
+            and not modifiers
+            and not type_delay
             and self.context.hal_container is not None
             and self.context.last_action_result is not None
         ):
@@ -434,6 +545,7 @@ class KeyboardActionExecutor(ActionExecutorBase):
                 self.context.last_action_result,
                 self.context.hal_container,
                 text,
+                clear_first=bool(typed_config.clear_before),
             )
             if a11y_result.handled:
                 if a11y_result.wait_after_s > 0:
@@ -443,7 +555,11 @@ class KeyboardActionExecutor(ActionExecutorBase):
                 if a11y_result.success:
                     if typed_config.press_enter:
                         logger.info("Pressing Enter key after accessibility type...")
-                        self.context.keyboard.press("enter")
+                        if not self.context.keyboard.press("enter"):
+                            self._emit_action_failure(
+                                action, "Enter was not pressed", {"text": text}
+                            )
+                            return False
 
                     from ..reporting.events import EventType, emit_event
 
@@ -468,15 +584,25 @@ class KeyboardActionExecutor(ActionExecutorBase):
                 return a11y_result.success
 
         # Type the text if we have it
-        if text:
+        if wanted:
             try:
-                self.context.keyboard.type(text)
+                if typed_config.click_target is not None:
+                    mouse = MouseActionExecutor(self.context)
+                    if not await mouse.click_target(typed_config.click_target):
+                        raise RuntimeError("Could not click the target to type into")
+
+                if typed_config.clear_before:
+                    self._clear_field()
+
+                self._type_holding(text, modifiers, type_delay / 1000.0)
                 logger.info(f"Successfully typed: '{text}'")
 
                 # Press Enter after typing if configured
                 if typed_config.press_enter:
                     logger.info("Pressing Enter key after typing...")
-                    self.context.keyboard.press("enter")
+                    self._require(
+                        self.context.keyboard.press("enter"), "press", "enter"
+                    )
                     logger.info("Pressed Enter key")
 
                 # Emit TEXT_TYPED event for runner/frontend
@@ -506,3 +632,26 @@ class KeyboardActionExecutor(ActionExecutorBase):
         logger.error(error_msg)
         self._emit_action_failure(action, error_msg)
         return False
+
+    def _clear_field(self) -> None:
+        """Empty the focused text field: select all, then delete."""
+        select_all = "cmd" if sys.platform == "darwin" else "ctrl"
+        self._press_keys(["a"], [select_all], 0, 0)
+        self._press_keys(["delete"], [], 0, 0)
+
+    def _type_holding(self, text: str, modifiers: list[str], interval: float) -> None:
+        """Type ``text`` with ``modifiers`` held, ``interval`` seconds apart.
+
+        Raises:
+            Exception: The first error from a press, the typing or a release
+        """
+        held: list[str] = []
+        try:
+            for modifier in modifiers:
+                self._hold(modifier, held)
+            if not self.context.keyboard.type(text, interval):
+                raise RuntimeError("The keyboard did not type the text")
+        finally:
+            release_error = self._release_in_reverse(held)
+        if release_error is not None:
+            raise release_error
