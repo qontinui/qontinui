@@ -131,7 +131,8 @@ class ElementVerifier:
             actual=assertion_result.actual_value,
         )
 
-        if self._negated:
+        # An error is not evidence of absence, so it is never negated
+        if self._negated and assertion_result.status.value != "error":
             result = VerificationResult(
                 passed=not result.passed,
                 message=f"Expected element NOT to be visible: {result.message}",

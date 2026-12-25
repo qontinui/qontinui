@@ -21,8 +21,11 @@ from qontinui.healing.vision_healer import VisionHealer
 from qontinui.model.element import Pattern
 from qontinui.perception.matching import ElementMatcher
 from qontinui.validation.visual_validator import VisualValidator
+from qontinui.vision.verification.assertions.count import CountAssertion
 from qontinui.vision.verification.assertions.visibility import VisibilityAssertion
 from qontinui.vision.verification.detection.template import TemplateEngine
+from qontinui.vision.verification.dsl import ElementVerifier
+from qontinui.vision.verification.errors import UnsearchableTemplateError
 from qontinui.vision.verification.locators.image import ImageLocator
 
 
@@ -91,7 +94,8 @@ def test_verification_engine_finds_nothing(needle: np.ndarray) -> None:
 def test_image_locator_finds_nothing(needle: np.ndarray) -> None:
     locator = ImageLocator("unused.png")
 
-    assert locator._find_single_scale(SCREEN, needle, 0.8, 5) == []
+    with pytest.raises(UnsearchableTemplateError):
+        locator._find_single_scale(SCREEN, needle, 0.8, 5)
 
 
 @UNMATCHABLE
@@ -110,6 +114,97 @@ def test_hidden_assertion_does_not_pass_for_an_unsearchable_template(
     )
 
     assert result.status == AssertionStatus.ERROR
+
+
+@pytest.mark.parametrize(
+    "method, args",
+    [
+        ("to_have_count", (0,)),
+        ("to_have_count_at_least", (0,)),
+        ("to_have_count_at_most", (1,)),
+        ("to_have_count_between", (0, 1)),
+    ],
+)
+def test_count_assertions_say_why_an_unsearchable_template_has_no_count(
+    tmp_path, method: str, args: tuple[int, ...]
+) -> None:
+    path = tmp_path / "flat.png"
+    Image.fromarray(FLAT).save(path)
+    assertion = CountAssertion(ImageLocator(path))
+
+    result = asyncio.run(getattr(assertion, method)(*args, SCREEN, timeout_ms=0))
+
+    assert result.status == AssertionStatus.ERROR
+    assert "single colour" in result.error_message
+
+
+@pytest.mark.parametrize("needle", [FLAT, OVERSIZED], ids=["flat", "oversized"])
+def test_dsl_does_not_call_an_unsearchable_element_hidden(
+    tmp_path, needle: np.ndarray
+) -> None:
+    path = tmp_path / "needle.png"
+    Image.fromarray(needle).save(path)
+
+    class _Verifier:
+        _config = None
+
+        async def _get_screenshot(self):
+            return SCREEN
+
+        def _resolve_target(self, target):
+            return ImageLocator(target)
+
+    element = ElementVerifier(_Verifier(), path).with_timeout(0).soft()
+
+    assert not asyncio.run(element.is_hidden()).passed
+
+
+@pytest.mark.parametrize(
+    "locator_args",
+    [{}, {"multi_scale": True, "scale_range": (0.5, 0.5), "scale_steps": 1}],
+    ids=["oversized", "every-scale-flat"],
+)
+def test_hidden_assertion_errors_when_nothing_could_be_searched(
+    tmp_path, locator_args: dict
+) -> None:
+    needle = OVERSIZED if not locator_args else _checkerboard(20)
+    path = tmp_path / "needle.png"
+    Image.fromarray(needle).save(path)
+
+    result = asyncio.run(
+        VisibilityAssertion(ImageLocator(path, **locator_args)).to_be_hidden(
+            SCREEN, timeout_ms=0
+        )
+    )
+
+    assert result.status == AssertionStatus.ERROR
+
+
+def _cache_accepts(cached: np.ndarray, screen: np.ndarray) -> bool:
+    height, width = cached.shape[:2]
+    entry = SimpleNamespace(
+        coordinates=SimpleNamespace(
+            region_x=0, region_y=0, region_width=width, region_height=height
+        )
+    )
+    valid, _ = ActionCache(enabled=False)._validate_entry(
+        entry, screen, SimpleNamespace(pixel_data=cached)
+    )
+    return valid
+
+
+def test_cache_rejects_a_single_colour_template_that_differs_in_one_channel() -> None:
+    cached = np.full((10, 10, 3), 200, dtype=np.uint8)
+    screen = cached.copy()
+    screen[:2, :, 0] = 0  # a fifth of the pixels, one channel only
+
+    assert not _cache_accepts(cached, screen)
+
+
+def test_cache_rejects_a_single_colour_grayscale_template_of_another_shade() -> None:
+    assert not _cache_accepts(
+        np.full((10, 10), 200, dtype=np.uint8), np.full((10, 10), 90, dtype=np.uint8)
+    )
 
 
 def _checkerboard(size: int) -> np.ndarray:

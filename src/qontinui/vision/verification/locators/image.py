@@ -212,8 +212,8 @@ class ImageLocator(BaseLocator):
 
         reason = unmatchable_reason(search_area, template, method)
         if reason is not None:
-            logger.warning("Template cannot be matched: %s", reason)
-            return []
+            # An empty result would claim the element is not on screen
+            raise UnsearchableTemplateError(f"The template cannot be located: {reason}")
 
         # Perform template matching
         result = cv2.matchTemplate(search_area, template, method)
@@ -260,6 +260,7 @@ class ImageLocator(BaseLocator):
             List of matches.
         """
         best_matches: list[LocatorMatch] = []
+        searched = False
         scale_min, scale_max = self._scale_range
 
         scales = np.linspace(scale_min, scale_max, self._scale_steps)
@@ -279,15 +280,25 @@ class ImageLocator(BaseLocator):
             ).astype(np.uint8)
 
             # Find matches at this scale
-            matches = self._find_single_scale(
-                search_area, scaled_template, threshold, method
-            )
+            try:
+                matches = self._find_single_scale(
+                    search_area, scaled_template, threshold, method
+                )
+            except UnsearchableTemplateError as e:
+                logger.debug("Skipping scale %s: %s", scale, e)
+                continue
+            searched = True
 
             # Add scale info to metadata
             for match in matches:
                 match.metadata["scale"] = scale
 
             best_matches.extend(matches)
+
+        if not searched:
+            raise UnsearchableTemplateError(
+                "The template cannot be located at any of the configured scales"
+            )
 
         # Remove duplicates from different scales
         return self._deduplicate_matches(best_matches)

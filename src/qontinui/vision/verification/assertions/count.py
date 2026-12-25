@@ -7,6 +7,7 @@ of matching elements on screen.
 import asyncio
 import logging
 import time
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -19,6 +20,8 @@ from qontinui_schemas.testing.assertions import (
     LocatorType,
     VisionLocatorMatch,
 )
+
+from qontinui.vision.verification.errors import UnsearchableTemplateError
 
 if TYPE_CHECKING:
     from qontinui.vision.verification.config import VisionConfig
@@ -88,6 +91,31 @@ class CountAssertion:
         if self._config is not None:
             return self._config.wait.polling_interval
         return 100
+
+    def _unsearchable_result(
+        self,
+        assertion_id: str,
+        assertion_method: str,
+        error: UnsearchableTemplateError,
+        started_at: datetime,
+        start_time: float,
+        attempts: int,
+    ) -> AssertionResult:
+        """Build the result for a template that cannot be searched for.
+
+        Nothing is known about how many elements there are, so the count is
+        neither right nor wrong.
+        """
+        return AssertionResult(
+            assertion_id=assertion_id,
+            assertion_method=assertion_method,
+            status=AssertionStatus.ERROR,
+            started_at=started_at,
+            completed_at=utc_now(),
+            error_message=str(error),
+            duration_ms=int((time.monotonic() - start_time) * 1000),
+            retry_count=attempts - 1,
+        )
 
     async def to_have_count(
         self,
@@ -159,6 +187,11 @@ class CountAssertion:
                         duration_ms=elapsed_ms,
                         retry_count=attempts - 1,
                     )
+
+            except UnsearchableTemplateError as e:
+                return self._unsearchable_result(
+                    "count_exact", "to_have_count", e, started_at, start_time, attempts
+                )
 
             except Exception as e:
                 logger.debug(f"Count assertion failed: {e}")
@@ -262,6 +295,11 @@ class CountAssertion:
                         retry_count=attempts - 1,
                     )
 
+            except UnsearchableTemplateError as e:
+                return self._unsearchable_result(
+                    "count_at_least", "to_have_count_at_least", e, started_at, start_time, attempts
+                )
+
             except Exception as e:
                 logger.debug(f"Count assertion failed: {e}")
 
@@ -362,6 +400,11 @@ class CountAssertion:
                         duration_ms=elapsed_ms,
                         retry_count=attempts - 1,
                     )
+
+            except UnsearchableTemplateError as e:
+                return self._unsearchable_result(
+                    "count_at_most", "to_have_count_at_most", e, started_at, start_time, attempts
+                )
 
             except Exception as e:
                 logger.debug(f"Count assertion failed: {e}")
@@ -465,6 +508,11 @@ class CountAssertion:
                         duration_ms=elapsed_ms,
                         retry_count=attempts - 1,
                     )
+
+            except UnsearchableTemplateError as e:
+                return self._unsearchable_result(
+                    "count_between", "to_have_count_between", e, started_at, start_time, attempts
+                )
 
             except Exception as e:
                 logger.debug(f"Count assertion failed: {e}")
