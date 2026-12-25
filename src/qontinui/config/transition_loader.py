@@ -13,6 +13,7 @@ The loader handles:
 - Error handling for missing states or workflows
 """
 
+import itertools
 import logging
 from typing import Any  # noqa: E402
 
@@ -28,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 def load_transitions_from_config(
     config: dict[str, Any], state_service: StateService
-) -> bool:
+) -> list[str]:
     """Load all transitions from configuration and link them to states.
 
     This function is the main entry point for Phase 3 of the state loading process.
@@ -40,7 +41,7 @@ def load_transitions_from_config(
         state_service: StateService with already-loaded states
 
     Returns:
-        True if all transitions loaded successfully, False if any errors occurred
+        One message per transition that could not be loaded; empty if all loaded
 
     Example:
         >>> config = {
@@ -59,65 +60,78 @@ def load_transitions_from_config(
         ...         }
         ...     ]
         ... }
-        >>> success = load_transitions_from_config(config, state_service)
+        >>> errors = load_transitions_from_config(config, state_service)
     """
     if "transitions" not in config:
         logger.warning("No 'transitions' key found in configuration")
-        return True  # Not an error - config may have no transitions
+        return []  # Not an error - config may have no transitions
 
     transitions = config["transitions"]
     if not isinstance(transitions, list):
         logger.error("Configuration 'transitions' must be a list")
-        return False
+        return ["Configuration 'transitions' must be a list"]
 
     logger.info(f"Loading {len(transitions)} transitions from configuration")
 
-    success_count = 0
-    error_count = 0
+    errors: list[str] = []
+    seen_ids: set[str] = set()
+    # Each load allocates its own integer ids, one per transition
+    numeric_ids = itertools.count(1)
 
-    for transition_def in transitions:
+    for index, transition_def in enumerate(transitions):
         try:
-            if _load_single_transition(transition_def, state_service):
-                success_count += 1
+            transition_id = transition_def.get("id")
+            if transition_id is None:
+                transition_id = f"<unnamed #{index}>"
+            if transition_id in seen_ids:
+                error: str | None = (
+                    f"Transition #{index}: duplicate transition id '{transition_id}'"
+                )
             else:
-                error_count += 1
+                seen_ids.add(transition_id)
+                error = _load_single_transition(
+                    transition_def, transition_id, next(numeric_ids), state_service
+                )
         except Exception as e:
             logger.error(f"Unexpected error loading transition: {e}", exc_info=True)
-            error_count += 1
+            error = f"Transition #{index}: {type(e).__name__}: {e}"
+        if error is not None:
+            logger.error(error)
+            errors.append(error)
 
-    logger.debug(
-        f"Transition loading complete: {success_count} succeeded, {error_count} failed"
-    )
     logger.info(
-        f"Transition loading complete: {success_count} succeeded, {error_count} failed"
+        f"Transition loading complete: {len(transitions) - len(errors)} succeeded, "
+        f"{len(errors)} failed"
     )
 
-    # Return True only if all transitions loaded successfully
-    result = error_count == 0
-    logger.debug(f"load_transitions_from_config returning: {result}")
-    return result
+    return errors
 
 
 def _load_single_transition(
-    transition_def: dict[str, Any], state_service: StateService
-) -> bool:
+    transition_def: dict[str, Any],
+    transition_id: str,
+    numeric_id: int,
+    state_service: StateService,
+) -> str | None:
     """Load a single transition from its definition.
 
     Args:
         transition_def: Transition definition from config
+        transition_id: The transition's string ID
+        numeric_id: Integer ID allocated to this transition
         state_service: StateService for looking up states
 
     Returns:
-        True if transition loaded successfully, False otherwise
+        None if the transition loaded, otherwise why it could not be loaded
     """
-    transition_id = transition_def.get("id", "<unknown>")
     transition_type = transition_def.get("type", "OutgoingTransition")
 
     # Validate required fields
-    if not _validate_transition_definition(
+    error = _validate_transition_definition(
         transition_def, transition_id, transition_type
-    ):
-        return False
+    )
+    if error is not None:
+        return error
 
     # IncomingTransition types don't require a fromState - they represent
     # verification workflows that execute when entering a state
@@ -126,17 +140,17 @@ def _load_single_transition(
         to_state_id = transition_def["toState"]
         to_state = state_service.get_state_by_identifier(to_state_id)
         if to_state is None:
-            logger.error(
-                f"Transition '{transition_id}': toState '{to_state_id}' not found"
-            )
-            return False
+            return f"Transition '{transition_id}': toState '{to_state_id}' not found"
 
         # Create the transition object (no fromState for incoming)
         transition = _create_transition_object(
-            transition_def, None, to_state.id, state_service
+            transition_def,
+            transition_id,
+            numeric_id,
+            None,
+            to_state.id,
+            state_service,
         )
-        if transition is None:
-            return False
 
         # Link workflows to the transition
         if not _link_workflows_to_transition(transition_def, transition, transition_id):
@@ -150,31 +164,30 @@ def _load_single_transition(
             f"Loaded IncomingTransition '{transition_id}' to state '{to_state.name}' "
             f"with {len(transition.workflow_ids)} workflows"
         )
-        return True
+        return None
 
     # OutgoingTransition - requires both fromState and toState
     # Look up states by identifier (tries name first, then string ID)
     from_state_id = transition_def["fromState"]
     from_state = state_service.get_state_by_identifier(from_state_id)
     if from_state is None:
-        logger.error(
-            f"Transition '{transition_id}': fromState '{from_state_id}' not found"
-        )
-        return False
+        return f"Transition '{transition_id}': fromState '{from_state_id}' not found"
 
     # Look up toState - try by name first, then by string ID
     to_state_id = transition_def["toState"]
     to_state = state_service.get_state_by_identifier(to_state_id)
     if to_state is None:
-        logger.error(f"Transition '{transition_id}': toState '{to_state_id}' not found")
-        return False
+        return f"Transition '{transition_id}': toState '{to_state_id}' not found"
 
     # Create the transition object
     transition = _create_transition_object(
-        transition_def, from_state.id, to_state.id, state_service
+        transition_def,
+        transition_id,
+        numeric_id,
+        from_state.id,
+        to_state.id,
+        state_service,
     )
-    if transition is None:
-        return False
 
     # Link workflows to the transition
     if not _link_workflows_to_transition(transition_def, transition, transition_id):
@@ -190,12 +203,12 @@ def _load_single_transition(
         f"ADDED transition '{transition_id}' to state '{from_state.name}' - state now has {len(from_state.transitions)} transitions"
     )
 
-    return True
+    return None
 
 
 def _validate_transition_definition(
     transition_def: dict[str, Any], transition_id: str, transition_type: str
-) -> bool:
+) -> str | None:
     """Validate that a transition definition has all required fields.
 
     Args:
@@ -204,143 +217,111 @@ def _validate_transition_definition(
         transition_type: Type of transition (OutgoingTransition or IncomingTransition)
 
     Returns:
-        True if valid, False otherwise
+        None if valid, otherwise what is wrong with the definition
     """
     # All transitions require a toState
     if "toState" not in transition_def:
-        logger.error(f"Transition '{transition_id}': missing required field 'toState'")
-        return False
+        return f"Transition '{transition_id}': missing required field 'toState'"
 
     # OutgoingTransitions require a fromState
     # IncomingTransitions do not (they represent arrival from any source)
     if transition_type == "OutgoingTransition" and "fromState" not in transition_def:
-        logger.error(
-            f"Transition '{transition_id}': OutgoingTransition missing required field 'fromState'"
+        return (
+            f"Transition '{transition_id}': OutgoingTransition missing required "
+            "field 'fromState'"
         )
-        return False
 
-    return True
-
-
-def _extract_numeric_id(transition_id: str) -> int:
-    """Extract or generate a numeric ID from a string transition ID.
-
-    Args:
-        transition_id: String ID from config (e.g., "transition-1759519237735")
-
-    Returns:
-        Integer ID suitable for use in TaskSequenceStateTransition
-    """
-    # Try to extract the last numeric part from the ID
-    # Format is typically "transition-<timestamp>" or similar
-    parts = transition_id.split("-")
-    for part in reversed(parts):
-        if part.isdigit():
-            return int(part)
-
-    # If no numeric part found, use hash of the string
-    # Use abs() to ensure positive integer
-    return abs(hash(transition_id))
+    return None
 
 
 def _create_transition_object(
     transition_def: dict[str, Any],
+    transition_id: str,
+    numeric_id: int,
     from_state_int_id: int | None,
     to_state_int_id: int | None,
     state_service: StateService,
-) -> TaskSequenceStateTransition | None:
+) -> TaskSequenceStateTransition:
     """Create a TaskSequenceStateTransition object from config.
 
     Args:
         transition_def: Transition definition from config
+        transition_id: The transition's string ID
+        numeric_id: Integer ID allocated to this transition
         from_state_int_id: Integer ID of source state
         to_state_int_id: Integer ID of target state
         state_service: StateService for looking up additional states
 
     Returns:
-        TaskSequenceStateTransition object, or None if creation failed
+        TaskSequenceStateTransition object
     """
-    transition_id = transition_def.get("id", "<unknown>")
+    # Create the transition with basic properties including the ID
+    transition = TaskSequenceStateTransition(
+        id=numeric_id,
+        name=transition_def.get("type", "Transition"),
+        description=f"Transition {transition_id}",
+        path_cost=1,  # Default cost
+    )
 
-    try:
-        # Extract numeric ID from string ID (e.g., "transition-1759519237735" -> 1759519237735)
-        # If extraction fails, use hash of the string ID
-        numeric_id = _extract_numeric_id(transition_id)
+    # Set source states
+    if from_state_int_id is not None:
+        transition.from_states.add(from_state_int_id)
 
-        # Create the transition with basic properties including the ID
-        transition = TaskSequenceStateTransition(
-            id=numeric_id,
-            name=transition_def.get("type", "Transition"),
-            description=f"Transition {transition_id}",
-            path_cost=1,  # Default cost
+    # Set target states (activate)
+    if to_state_int_id is not None:
+        transition.activate.add(to_state_int_id)
+
+    # Parse stays_visible
+    stays_visible_value = transition_def.get("staysVisible", False)
+    if isinstance(stays_visible_value, bool):
+        transition.stays_visible = (
+            StaysVisible.TRUE if stays_visible_value else StaysVisible.FALSE
         )
-
-        # Set source states
-        if from_state_int_id is not None:
-            transition.from_states.add(from_state_int_id)
-
-        # Set target states (activate)
-        if to_state_int_id is not None:
-            transition.activate.add(to_state_int_id)
-
-        # Parse stays_visible
-        stays_visible_value = transition_def.get("staysVisible", False)
-        if isinstance(stays_visible_value, bool):
-            transition.stays_visible = (
-                StaysVisible.TRUE if stays_visible_value else StaysVisible.FALSE
+    elif isinstance(stays_visible_value, str):
+        try:
+            transition.stays_visible = StaysVisible[stays_visible_value.upper()]
+        except KeyError:
+            logger.warning(
+                f"Transition '{transition_id}': invalid staysVisible value "
+                f"'{stays_visible_value}', using FALSE"
             )
-        elif isinstance(stays_visible_value, str):
-            try:
-                transition.stays_visible = StaysVisible[stays_visible_value.upper()]
-            except KeyError:
+            transition.stays_visible = StaysVisible.FALSE
+
+    # Parse activateStates (additional states to activate)
+    activate_states = transition_def.get("activateStates", [])
+    if isinstance(activate_states, list):
+        for state_identifier in activate_states:
+            state = state_service.get_state_by_identifier(state_identifier)
+            if state and state.id is not None:
+                transition.activate.add(state.id)
+            else:
                 logger.warning(
-                    f"Transition '{transition_id}': invalid staysVisible value "
-                    f"'{stays_visible_value}', using FALSE"
+                    f"Transition '{transition_id}': activateState '{state_identifier}' not found"
                 )
-                transition.stays_visible = StaysVisible.FALSE
 
-        # Parse activateStates (additional states to activate)
-        activate_states = transition_def.get("activateStates", [])
-        if isinstance(activate_states, list):
-            for state_identifier in activate_states:
-                state = state_service.get_state_by_identifier(state_identifier)
-                if state and state.id is not None:
-                    transition.activate.add(state.id)
-                else:
-                    logger.warning(
-                        f"Transition '{transition_id}': activateState '{state_identifier}' not found"
-                    )
+    # Parse deactivateStates (states to exit)
+    deactivate_states = transition_def.get("deactivateStates", [])
+    if isinstance(deactivate_states, list):
+        for state_identifier in deactivate_states:
+            state = state_service.get_state_by_identifier(state_identifier)
+            if state and state.id is not None:
+                transition.exit.add(state.id)
+            else:
+                logger.warning(
+                    f"Transition '{transition_id}': deactivateState '{state_identifier}' not found"
+                )
 
-        # Parse deactivateStates (states to exit)
-        deactivate_states = transition_def.get("deactivateStates", [])
-        if isinstance(deactivate_states, list):
-            for state_identifier in deactivate_states:
-                state = state_service.get_state_by_identifier(state_identifier)
-                if state and state.id is not None:
-                    transition.exit.add(state.id)
-                else:
-                    logger.warning(
-                        f"Transition '{transition_id}': deactivateState '{state_identifier}' not found"
-                    )
-
-        # Optional: parse timeout and retryCount (not currently used by TaskSequenceStateTransition)
-        # These could be stored in metadata or used by execution layer
-        timeout = transition_def.get("timeout")
-        retry_count = transition_def.get("retryCount")
-        if timeout is not None or retry_count is not None:
-            logger.debug(
-                f"Transition '{transition_id}': timeout={timeout}, retryCount={retry_count} "
-                "(not currently stored in transition object)"
-            )
-
-        return transition
-
-    except Exception as e:
-        logger.error(
-            f"Transition '{transition_id}': failed to create transition object: {e}",
-            exc_info=True,
+    # Optional: parse timeout and retryCount (not currently used by TaskSequenceStateTransition)
+    # These could be stored in metadata or used by execution layer
+    timeout = transition_def.get("timeout")
+    retry_count = transition_def.get("retryCount")
+    if timeout is not None or retry_count is not None:
+        logger.debug(
+            f"Transition '{transition_id}': timeout={timeout}, retryCount={retry_count} "
+            "(not currently stored in transition object)"
         )
-        return None
+
+    return transition
 
 
 def _link_workflows_to_transition(

@@ -47,3 +47,16 @@ class ConfigurationError(QontinuiException):
             error_code="CONFIGURATION_ERROR",
             context={"config_key": config_key, "reason": reason, **kwargs},
         )
+
+
+class NavigationConfigurationError(ConfigurationException):
+    """Raised when a navigation configuration cannot be loaded as written."""
+
+    def __init__(self, errors: list[str]) -> None:
+        """Initialize with one message per bad entry."""
+        self.errors = list(errors)
+        super().__init__(
+            "Navigation configuration could not be loaded: " + "; ".join(self.errors),
+            error_code="NAVIGATION_CONFIGURATION",
+            context={"errors": self.errors},
+        )

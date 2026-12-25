@@ -89,8 +89,8 @@ class MultiStateAdapter:
         Returns:
             Corresponding MultiState object
         """
-        # Generate MultiState ID from Qontinui state
-        multistate_id = f"state_{qontinui_state.name.replace(' ', '_').lower()}"
+        # Keyed on the integer id: names may differ only in case or spacing
+        multistate_id = f"state_{qontinui_state.id}"
 
         logger.debug(
             f"register_qontinui_state: name='{qontinui_state.name}', qontinui_id={qontinui_state.id}, multistate_id='{multistate_id}'"
@@ -545,7 +545,7 @@ class MultiStateAdapter:
     ) -> set[Any] | None:
         """Resolve caller-provided state IDs to MultiState ``State`` objects.
 
-        Accepts either MultiState IDs (e.g. ``"state_login"``) or the string
+        Accepts either MultiState IDs (e.g. ``"state_1"``) or the string
         form of Qontinui integer IDs. Unknown IDs are logged and skipped.
 
         Returns:
@@ -616,7 +616,7 @@ class MultiStateAdapter:
         Args:
             active_state_ids: Optional list of state IDs describing the
                 hypothetical active set for the query. Each entry may be a
-                MultiState ID (e.g. ``"state_login"``) or a Qontinui integer
+                MultiState ID (e.g. ``"state_1"``) or a Qontinui integer
                 state ID (stringified). When ``None`` / empty, the manager's
                 current active state set is used.
 

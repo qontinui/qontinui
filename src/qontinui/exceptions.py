@@ -19,6 +19,7 @@ from .config_exceptions import (
                                 ConfigurationException,
                                 InvalidConfigurationException,
                                 MissingConfigurationException,
+                                NavigationConfigurationError,
 )
 from .hardware_exceptions import (
                                 HALError,
@@ -85,6 +86,7 @@ __all__ = [
     "InvalidConfigurationException",
     "MissingConfigurationException",
     "ConfigurationError",
+    "NavigationConfigurationError",
     "HardwareException",
     "ScreenCaptureException",
     "MouseOperationException",

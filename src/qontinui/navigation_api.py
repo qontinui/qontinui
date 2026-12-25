@@ -20,6 +20,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from qontinui.config_exceptions import NavigationConfigurationError
+
 if TYPE_CHECKING:
     from qontinui.model.state.state_service import StateService
     from qontinui.multistate_integration.pathfinding_navigator import (
@@ -58,7 +60,11 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
         config_dict: Complete configuration dictionary including states, transitions, etc.
 
     Returns:
-        True if configuration loaded successfully, False otherwise
+        True (a configuration that cannot be loaded raises instead)
+
+    Raises:
+        NavigationConfigurationError: Lists every bad state and transition. No
+            configuration is loaded afterwards, not even a previous one.
 
     Example:
         >>> from qontinui import navigation_api, registry
@@ -66,18 +72,20 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
         >>> registry.register_image("img-1", my_image)
         >>> registry.register_workflow("wf-1", my_workflow)
         >>> # Then load configuration
-        >>> success = navigation_api.load_configuration(config)
-        >>> if success:
-        ...     navigation_api.open_state("Target State")
+        >>> navigation_api.load_configuration(config)
+        >>> navigation_api.open_state("Target State")
     """
     global _navigator, _state_memory, _state_service, _initialized
 
-    logger.debug("load_configuration() called")
     logger.info("Loading qontinui configuration...")
 
+    # Drop any previous configuration first, so a failed load leaves nothing
+    _navigator = None
+    _state_memory = None
+    _state_service = None
+    _initialized = False
+
     try:
-        # Import required modules
-        logger.debug("Importing required modules...")
         from qontinui.config.state_loader import load_states_from_config
         from qontinui.config.transition_loader import load_transitions_from_config
         from qontinui.model.state.state_service import StateService
@@ -86,51 +94,25 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
         )
         from qontinui.state_management.state_memory import StateMemory
 
-        # Step 1: Create StateService
-        _state_service = StateService()
-        logger.debug("StateService created")
-        logger.debug("StateService created")
+        state_service = StateService()
 
-        # Step 2: Load states from config
-        logger.debug("Loading states from config...")
-        if not load_states_from_config(config_dict, _state_service):
-            logger.debug("ERROR: Failed to load states from configuration")
-            logger.error("Failed to load states from configuration")
-            return False
+        # Load both, so one failed load reports every bad entry
+        errors = load_states_from_config(config_dict, state_service)
+        errors += load_transitions_from_config(config_dict, state_service)
+        if errors:
+            raise NavigationConfigurationError(errors)
 
-        state_count = len(_state_service.get_all_states())
-        logger.debug(f"Loaded {state_count} states")
-        logger.info(f"Loaded {state_count} states from configuration")
+        states = state_service.get_all_states()
+        logger.info(f"Loaded {len(states)} states from configuration")
 
-        # Step 3: Load transitions from config
-        logger.debug("Step 3: Loading transitions from config...")
-        transitions_loaded = load_transitions_from_config(config_dict, _state_service)
-        logger.debug(f"load_transitions_from_config returned: {transitions_loaded}")
-        if not transitions_loaded:
-            logger.debug("ERROR: Failed to load transitions from configuration!")
-            logger.error("Failed to load transitions from configuration")
-            return False
+        state_memory = StateMemory(state_service=state_service)  # type: ignore[arg-type]
 
-        logger.info("Loaded transitions from configuration")
-
-        # Debug: Check if transitions were actually added to states
-        logger.debug("Checking states after transition loading:")
-        for state in _state_service.get_all_states():
-            logger.debug(
-                f"State '{state.name}' has {len(state.transitions)} transitions"
-            )
-
-        # Step 4: Initialize StateMemory with populated StateService
-        _state_memory = StateMemory(state_service=_state_service)  # type: ignore[arg-type]
-        logger.debug("StateMemory initialized")
-
-        # Step 5: Activate initial states
+        # States marked with is_initial = True are activated as starting states
         initial_states = []
-        for state in _state_service.get_all_states():
-            # States marked with is_initial = True are activated as starting states
+        for state in states:
             if state.is_initial and state.id is not None:
                 initial_states.append(state.id)
-                _state_memory.add_active_state(state.id)
+                state_memory.add_active_state(state.id)
                 logger.debug(f"Activated initial state: {state.name} (ID: {state.id})")
 
         if initial_states:
@@ -140,74 +122,37 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
                 "No initial states found - navigation may require explicit state activation"
             )
 
-        # Step 5.5: Initialize PathfindingNavigator WITHOUT a workflow_executor
-        # The runner will call set_workflow_executor() later to inject the proper executor
-        # that has access to all workflows and can execute them
-        _workflow_executor = None
-        logger.debug(
-            "PathfindingNavigator will be created without workflow_executor - runner must call set_workflow_executor()"
-        )
+        # The runner calls set_workflow_executor() later to inject an executor
+        # that has access to all workflows
+        navigator = PathfindingNavigator(state_memory, workflow_executor=None)
 
-        # Step 6: Initialize PathfindingNavigator
-        _navigator = PathfindingNavigator(_state_memory, workflow_executor=None)
-        logger.info(
-            "PathfindingNavigator initialized - workflow_executor will be set by runner after configuration loads"
-        )
-        logger.debug(
-            "  (Note: workflow_executor is None until runner calls set_workflow_executor())"
-        )
-
-        # Step 7: Register all states with the multistate adapter
-        registered_count = 0
-        for state in _state_service.get_all_states():
+        for state in states:
             if state.id is not None:
-                _navigator.multistate_adapter.register_qontinui_state(state)
-                registered_count += 1
+                navigator.multistate_adapter.register_qontinui_state(state)
 
-        logger.debug(f"Registered {registered_count} states with multistate adapter")
-
-        # Step 8: Register all transitions with the multistate adapter
-        transition_count = 0
-        states_with_transitions = 0
-        logger.debug(
-            f"Checking transitions on {len(_state_service.get_all_states())} states"
-        )
-        for state in _state_service.get_all_states():
-            logger.debug(
-                f"  State '{state.name}' (id={state.id}): {len(state.transitions)} transitions"
-            )
-            if state.transitions:
-                states_with_transitions += 1
-                logger.debug(
-                    f"    State '{state.name}' has {len(state.transitions)} transitions"
-                )
+        for state in states:
             for transition in state.transitions:
                 logger.debug(
-                    f"    Registering transition: {transition.id} from state '{state.name}'"  # type: ignore[attr-defined]
+                    f"Registering transition: {transition.id} from state '{state.name}'"  # type: ignore[attr-defined]
                 )
-                _navigator.multistate_adapter.register_qontinui_transition(transition)  # type: ignore[arg-type]
-                transition_count += 1
+                navigator.multistate_adapter.register_qontinui_transition(transition)  # type: ignore[arg-type]
 
-        logger.debug(f"Found {states_with_transitions} states with transitions")
-        logger.debug(
-            f"Registered {transition_count} total transitions with multistate adapter"
-        )
-
-        _initialized = True
-        logger.debug(
-            f"Navigation system initialized successfully! _initialized={_initialized}"
-        )
-
-        logger.info(
-            f"Navigation system initialized successfully with {state_count} states"
-        )
-        return True
-
+    except NavigationConfigurationError as e:
+        logger.error(f"Failed to load configuration: {e}")
+        raise
     except Exception as e:
-        logger.debug(f"EXCEPTION in load_configuration: {e}")
         logger.error(f"Failed to load configuration: {e}", exc_info=True)
-        _initialized = False
-        return False
+        raise NavigationConfigurationError([f"{type(e).__name__}: {e}"]) from e
+
+    _navigator = navigator
+    _state_memory = state_memory
+    _state_service = state_service
+    _initialized = True
+
+    logger.info(
+        f"Navigation system initialized successfully with {len(states)} states"
+    )
+    return True
 
 
 def _find_active_states_visually(states: list[Any]) -> set[int]:

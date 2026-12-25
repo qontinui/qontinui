@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 def load_states_from_config(
     config: dict[str, Any], state_service: StateService
-) -> bool:
+) -> list[str]:
     """Load all states from configuration and populate StateService.
 
     This function is the main entry point for Phase 2 of the state loading process.
@@ -46,7 +46,7 @@ def load_states_from_config(
         state_service: StateService to populate with loaded states
 
     Returns:
-        True if all states loaded successfully, False if any errors occurred
+        One message per state that could not be loaded; empty if all loaded
 
     Example:
         >>> config = {
@@ -62,41 +62,42 @@ def load_states_from_config(
         ...     ]
         ... }
         >>> state_service = StateService()
-        >>> success = load_states_from_config(config, state_service)
+        >>> errors = load_states_from_config(config, state_service)
     """
     if "states" not in config:
         logger.warning("No 'states' key found in configuration")
-        return True  # Not an error - config may have no states
+        return []  # Not an error - config may have no states
 
     states = config["states"]
     if not isinstance(states, list):
         logger.error("Configuration 'states' must be a list")
-        return False
+        return ["Configuration 'states' must be a list"]
 
     logger.info(f"Loading {len(states)} states from configuration")
 
-    success_count = 0
-    error_count = 0
+    errors: list[str] = []
 
-    for state_def in states:
+    for index, state_def in enumerate(states):
         try:
-            if _load_single_state(state_def, state_service):
-                success_count += 1
-            else:
-                error_count += 1
+            error = _load_single_state(state_def, index, state_service)
         except Exception as e:
             logger.error(f"Unexpected error loading state: {e}", exc_info=True)
-            error_count += 1
+            error = f"State #{index}: {type(e).__name__}: {e}"
+        if error is not None:
+            logger.error(error)
+            errors.append(error)
 
     logger.info(
-        f"State loading complete: {success_count} succeeded, {error_count} failed"
+        f"State loading complete: {len(states) - len(errors)} succeeded, "
+        f"{len(errors)} failed"
     )
 
-    # Return True only if all states loaded successfully
-    return error_count == 0
+    return errors
 
 
-def _load_single_state(state_def: dict[str, Any], state_service: StateService) -> bool:
+def _load_single_state(
+    state_def: dict[str, Any], index: int, state_service: StateService
+) -> str | None:
     """Load a single state from its definition.
 
     This helper function handles the loading of one state from the config.
@@ -105,22 +106,29 @@ def _load_single_state(state_def: dict[str, Any], state_service: StateService) -
 
     Args:
         state_def: State definition from config
+        index: Position of the definition in the config's "states" list
         state_service: StateService for ID generation and storage
 
     Returns:
-        True if state loaded successfully, False otherwise
+        None if the state loaded, otherwise why it could not be loaded
     """
     state_id = state_def.get("id", "<unknown>")
 
     # Validate required fields
-    if not _validate_state_definition(state_def, state_id):
-        return False
+    error = _validate_state_definition(state_def, index)
+    if error is not None:
+        return error
+
+    # Ids and names are both public handles, so neither may repeat
+    if state_service.get_int_id(state_id) is not None:
+        return f"State #{index}: duplicate state id '{state_id}'"
+    name = state_def.get("name", state_id)
+    if state_service.get_state_by_name(name) is not None:
+        return f"State '{state_id}': duplicate state name '{name}'"
 
     # Generate integer ID for this state
     int_id = state_service.generate_id_for_string_id(state_id)
 
-    # Extract name and description
-    name = state_def.get("name", state_id)
     description = state_def.get("description", "")
 
     # Create State using StateBuilder
@@ -197,10 +205,10 @@ def _load_single_state(state_def: dict[str, Any], state_service: StateService) -
     else:
         identifying_images = state_def.get("identifyingImages", [])
         if not isinstance(identifying_images, list):
-            logger.error(
-                f"State '{state_id}': identifyingImages must be a list, got {type(identifying_images)}"
+            return (
+                f"State '{state_id}': identifyingImages must be a list, "
+                f"got {type(identifying_images)}"
             )
-            return False
 
         for image_id in identifying_images:
             if not isinstance(image_id, str):
@@ -261,26 +269,27 @@ def _load_single_state(state_def: dict[str, Any], state_service: StateService) -
         f"Loaded state '{name}': id={int_id}, images={image_count}, initial={is_initial}"
     )
 
-    return True
+    return None
 
 
-def _validate_state_definition(state_def: dict[str, Any], state_id: str) -> bool:
+def _validate_state_definition(state_def: dict[str, Any], index: int) -> str | None:
     """Validate that a state definition has all required fields.
 
     Checks for the presence of required fields and validates their types.
-    Logs detailed error messages for any validation failures.
 
     Args:
         state_def: State definition to validate
-        state_id: ID of state (for error messages)
+        index: Position of the definition in the config's "states" list
 
     Returns:
-        True if valid, False otherwise
+        None if valid, otherwise what is wrong with the definition
     """
     # 'id' is required for mapping
     if "id" not in state_def:
-        logger.error("State definition missing required field 'id'")
-        return False
+        name = state_def.get("name", "<unnamed>")
+        return f"State #{index} ('{name}'): missing required field 'id'"
+
+    state_id = state_def["id"]
 
     # 'name' is optional but recommended (defaults to id if not present)
     if "name" not in state_def:
@@ -289,13 +298,12 @@ def _validate_state_definition(state_def: dict[str, Any], state_id: str) -> bool
     # Validate identifyingImages if present
     if "identifyingImages" in state_def:
         if not isinstance(state_def["identifyingImages"], list):
-            logger.error(
+            return (
                 f"State '{state_id}': identifyingImages must be a list, "
                 f"got {type(state_def['identifyingImages'])}"
             )
-            return False
 
-    return True
+    return None
 
 
 # Additional helper functions for diagnostics and debugging

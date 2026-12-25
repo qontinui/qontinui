@@ -89,23 +89,6 @@ def test_load_bdo_config():
     print(f"✓ Registered {len(adapter.state_mappings)} states with multistate adapter")
 
 
-def test_transition_id_extraction():
-    """Test that transition IDs are properly extracted from config and used in mappings."""
-    from qontinui.config.transition_loader import _extract_numeric_id
-
-    # Test extracting numeric ID from typical transition ID format
-    assert _extract_numeric_id("transition-1759519237735") == 1759519237735
-    assert _extract_numeric_id("trans-123456") == 123456
-    assert _extract_numeric_id("process-999") == 999
-
-    # Test fallback to hash for non-numeric IDs
-    result = _extract_numeric_id("some-non-numeric-id")
-    assert isinstance(result, int)
-    assert result > 0  # Hash should be positive (abs applied)
-
-    print("✓ Transition ID extraction working correctly")
-
-
 def test_transition_mapping():
     """Test that transitions are properly registered in the multistate adapter mappings."""
     import json
@@ -159,6 +142,5 @@ def test_transition_mapping():
 
 if __name__ == "__main__":
     test_load_bdo_config()
-    test_transition_id_extraction()
     test_transition_mapping()
     print("\n✓ All tests passed!")

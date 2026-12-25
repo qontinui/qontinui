@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "name": "navigation_api loading test fixture",
-  "description": "Minimal in-tree config exercising the navigation_api state/transition loaders. Contains Main (initial), Processing and Inventory states plus outgoing transitions from Main, with numeric-suffixed transition IDs so _extract_numeric_id produces stable integer IDs.",
+  "description": "Minimal in-tree config exercising the navigation_api state/transition loaders. Contains Main (initial), Processing and Inventory states plus outgoing transitions from Main.",
   "images": [
     {
       "id": "image-main-marker",
