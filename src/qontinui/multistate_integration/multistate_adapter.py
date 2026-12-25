@@ -42,9 +42,8 @@ def states_left_by(transition: StateTransition) -> set[int]:
 
     The explicit exit states, plus, when the source does not stay visible, every
     from-state. A state the transition also activates is never left, as in
-    MultiState's planner, which applies activation after deactivation. (The JSON
-    state executor differs for a self-transition: it discards from_state after
-    activating.) Planning and execution both use this, so they agree.
+    MultiState's planner, which applies activation after deactivation. Planning
+    and execution both use this, so they agree.
     """
     left = set(transition.exit)
     if transition.stays_visible == StaysVisible.FALSE:

@@ -1,19 +1,24 @@
 """In mock mode the screen is the navigation system's active states."""
 
+import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 
 from qontinui import navigation_api, registry
 from qontinui.action_executors.find_state import FindStateExecutor
+from qontinui.action_executors.target_resolver import TargetResolver
 from qontinui.actions.find import FindAction
 from qontinui.config import Action, get_typed_config
 from qontinui.config.framework_settings import FrameworkSettings
+from qontinui.config.models.targets import StateImageTarget
 from qontinui.json_executor.config_parser import State as ConfigState
 from qontinui.mock.mock_state_management import get_mock_state_management
-from qontinui.model.element import Image, Pattern
+from qontinui.model.element import Image, Pattern, Region
 from qontinui.model.state.state import StateBuilder
 from qontinui.model.state.state_image import StateImage
 
@@ -185,3 +190,81 @@ async def test_mock_find_state_misses_a_state_not_shown():
     navigation_api.set_active_states(["id-B"])
 
     assert await executor.execute(action, get_typed_config(action))
+
+
+async def test_owned_patterns_are_unrestricted_until_the_active_states_are_said():
+    image = StateImage(image=_image("x"))
+    StateBuilder("Owner").with_images(image).build()
+    state_management = get_mock_state_management()
+
+    assert await _found(image.get_pattern())
+
+    state_management.activate_state("Other")
+    assert not await _found(image.get_pattern())
+
+    state_management.reset()
+    assert await _found(image.get_pattern())
+
+
+class _FindingWorkflows:
+    """A transition workflow that looks for its destination, as a click would."""
+
+    def __init__(self, outcome: str) -> None:
+        self.outcome = outcome
+        self.saw_destination: bool | None = None
+
+    def execute_workflow(
+        self, workflow_id: str, context: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        self.saw_destination = asyncio.run(_found(_pattern_of("B")))
+        if self.outcome == "raise":
+            raise RuntimeError("workflow broke")
+        return {"success": self.outcome == "succeed"}
+
+
+@pytest.mark.parametrize("outcome", ["succeed", "fail", "raise"])
+def test_a_transitions_workflow_sees_its_destination(outcome: str):
+    _load_a_to_b()
+    workflows = _FindingWorkflows(outcome)
+    navigation_api.set_workflow_executor(workflows)
+
+    assert navigation_api.open_state("B") is (outcome == "succeed")
+
+    assert workflows.saw_destination is True
+    shown = ["B"] if outcome == "succeed" else ["A"]
+    assert get_mock_state_management().get_active_states() == shown
+
+
+async def test_state_image_target_misses_a_state_not_shown(tmp_path: Path):
+    _load_a_to_b()
+    file_path = tmp_path / "b.png"
+    pixels = np.zeros((4, 4, 3), dtype=np.uint8)
+    assert cv2.imwrite(str(file_path), pixels)
+    registry.register_image("si-target", _image("si-target"), str(file_path))
+    resolver = TargetResolver(
+        SimpleNamespace(monitor_index=None, update_last_action_result=lambda _: None)
+    )
+    target = StateImageTarget(
+        type="stateImage", stateId="id-B", imageIds=["si-target"], stateName="B"
+    )
+
+    missed = await resolver.resolve(target)
+    assert missed is None or not missed.matches
+
+    navigation_api.set_active_states(["id-B"])
+    shown = await resolver.resolve(target)
+    assert shown is not None and shown.matches
+
+
+def test_search_regions_of_a_shared_pattern_are_not_shared_between_states():
+    shared = Pattern.from_image(_image("shared"), name="shared")
+    first, second = StateImage(image=shared), StateImage(image=shared)
+    first.set_search_region(Region(0, 0, 10, 10))
+    StateBuilder("First").with_images(first).build()
+    StateBuilder("Second").with_images(second).build()
+
+    first_pattern, second_pattern = first.get_pattern(), second.get_pattern()
+
+    assert first_pattern.search_regions.regions
+    assert not second_pattern.search_regions.regions
+    assert not shared.search_regions.regions

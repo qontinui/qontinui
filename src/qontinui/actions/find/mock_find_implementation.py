@@ -5,7 +5,8 @@ It returns matches from ActionHistory without any actual image finding.
 
 A pattern owned by a state is found only while that state is active, subject to
 the state's mock probability. Which states are active comes from the shared
-MockStateManagement. A pattern with no owner state is not restricted.
+MockStateManagement. A pattern with no owner state is not restricted, and no
+pattern is restricted by activity while nothing has said which states are active.
 
 For a pattern that is shown, the lookup order is:
 1. Pattern's local ActionHistory
@@ -186,14 +187,15 @@ class MockFindImplementation:
             active_states: Currently active states
 
         Returns:
-            True for a pattern with no owner state. Otherwise the owner must be
-            active and pass its mock probability.
+            True for a pattern with no owner state. Otherwise the owner must
+            pass its mock probability and, once the active states are known, be
+            one of them.
         """
         owner = pattern.owner_state_name
         if not owner or owner == "NULL":
             return True
 
-        if owner not in active_states:
+        if self.state_management.restricts_by_owner and owner not in active_states:
             logger.debug(f"Pattern's state '{owner}' not active")
             return False
 

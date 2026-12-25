@@ -4,7 +4,8 @@ Based on Brobot's MockStateManagement, controls which states are "found" during 
 """
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,10 @@ class MockStateManagement:
     source is registered. The navigation system registers one when it loads a
     configuration, so the mock screen shows what navigation says is active and
     activate_state()/deactivate_state() no longer decide it.
+
+    Until a source is registered or the own set has been set, nothing is known
+    about which states are shown, and the mock find does not restrict patterns
+    by their owner state.
     """
 
     def __init__(self) -> None:
@@ -38,6 +43,8 @@ class MockStateManagement:
         self._active_states: set[str] = set()
         self._default_probability: int = 100
         self._active_state_source: Callable[[], Iterable[str]] | None = None
+        self._active_states_set = False
+        self._also_shown: frozenset[str] = frozenset()
 
         logger.debug("MockStateManagement initialized")
 
@@ -49,8 +56,32 @@ class MockStateManagement:
         Args:
             source: Returns the names of the active states, or None to use the
                 set this object keeps. reset() does not change it.
+
+        The source is the only record of what the mock screen shows. When a
+        probability miss makes navigation's search drop an active state from its
+        memory, that memory is the source, so the state stays gone until a
+        transition or a caller activates it again.
         """
         self._active_state_source = source
+
+    @property
+    def restricts_by_owner(self) -> bool:
+        """Whether the active states have been said, by a source or a call."""
+        return self._active_state_source is not None or self._active_states_set
+
+    @contextmanager
+    def showing(self, state_names: Iterable[str]) -> Iterator[None]:
+        """Also show these states, whatever is active, until the block exits.
+
+        Args:
+            state_names: Names of the states to show as well
+        """
+        previous = self._also_shown
+        self._also_shown = previous | frozenset(state_names)
+        try:
+            yield
+        finally:
+            self._also_shown = previous
 
     def set_state_probabilities(self, probability: int, *state_names: str) -> None:
         """Set the probability for one or more states to be found.
@@ -60,6 +91,7 @@ class MockStateManagement:
             *state_names: Names of states to configure
         """
         probability = max(0, min(100, probability))  # Clamp to 0-100
+        self._active_states_set = True
 
         for state_name in state_names:
             if state_name not in self._state_configs:
@@ -133,6 +165,7 @@ class MockStateManagement:
         Args:
             state_name: Name of the state to activate
         """
+        self._active_states_set = True
         self._active_states.add(state_name)
 
         if state_name not in self._state_configs:
@@ -148,6 +181,7 @@ class MockStateManagement:
         Args:
             state_name: Name of the state to deactivate
         """
+        self._active_states_set = True
         self._active_states.discard(state_name)
 
         if state_name in self._state_configs:
@@ -172,9 +206,10 @@ class MockStateManagement:
         Returns:
             List of active state names
         """
+        active: Iterable[str] = self._active_states
         if self._active_state_source is not None:
-            return list(self._active_state_source())
-        return list(self._active_states)
+            active = self._active_state_source()
+        return list(self._also_shown.union(active))
 
     def simulate_transition(self, from_state: str, to_state: str) -> None:
         """Simulate a state transition.
@@ -197,6 +232,7 @@ class MockStateManagement:
         """Reset all state configurations."""
         self._state_configs.clear()
         self._active_states.clear()
+        self._active_states_set = False
         logger.debug("MockStateManagement reset")
 
     def set_default_probability(self, probability: int) -> None:

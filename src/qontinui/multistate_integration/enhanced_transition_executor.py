@@ -9,6 +9,7 @@ Extends Qontinui's TransitionExecutor with:
 
 import logging
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -144,7 +145,9 @@ class EnhancedTransitionExecutor:
 
             # Phase 2: OUTGOING
             context.phase = ExecutionPhase.OUTGOING
-            if not self._execute_outgoing(context):
+            with self._mock_screen_shows(transition.activate):
+                outgoing_succeeded = self._execute_outgoing(context)
+            if not outgoing_succeeded:
                 logger.warning(f"Outgoing transitions failed for {transition.name}")
                 return False
 
@@ -186,6 +189,22 @@ class EnhancedTransitionExecutor:
 
             self.execution_history.append(context)
             return False
+
+    def _mock_screen_shows(
+        self, state_ids: set[int] | None
+    ) -> AbstractContextManager[None]:
+        """Show the destination on the mock screen while its workflows run.
+
+        A real click makes the destination appear before the states are marked
+        active, so the transition's own workflow must be able to find it.
+        """
+        from qontinui.mock.mock_state_management import get_mock_state_management
+
+        service = self.state_memory.state_service
+        states = [service.get_state(i) for i in state_ids or ()] if service else []
+        return get_mock_state_management().showing(
+            state.name for state in states if state
+        )
 
     def _execute_validate(self, context: ExecutionContext) -> bool:
         """Validate transition can be executed.

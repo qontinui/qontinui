@@ -83,7 +83,9 @@ class TargetResolver:
             logger.error(f"Unsupported target type: {type(target_config)}")
             return None
 
-    async def _resolve_image_target(self, target: ImageTarget) -> ActionResult | None:
+    async def _resolve_image_target(
+        self, target: ImageTarget, owner_state_name: str | None = None
+    ) -> ActionResult | None:
         """Resolve ImageTarget using registry with full options cascade.
 
         Uses the builder pattern to properly cascade all options from:
@@ -94,6 +96,7 @@ class TargetResolver:
 
         Args:
             target: ImageTarget with image_ids and search options
+            owner_state_name: Name of the state the images identify, if any
 
         Returns:
             ActionResult with found matches or None
@@ -209,6 +212,7 @@ class TargetResolver:
                 img_path=file_path,
                 name=metadata.get("name", image_id),
             )
+            pattern.owner_state_name = owner_state_name
             patterns.append(pattern)
             logger.debug("    Pattern created successfully")
 
@@ -622,4 +626,6 @@ class TargetResolver:
         logger.debug(f"  Converted to ImageTarget: {image_target}")
 
         # Use the existing image target resolution which handles StateImage expansion
-        return await self._resolve_image_target(image_target)
+        return await self._resolve_image_target(
+            image_target, owner_state_name=target.state_name
+        )

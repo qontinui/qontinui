@@ -132,13 +132,15 @@ class StateImage:
         """Apply this StateImage's search configuration to one of its images.
 
         The pattern carries the owner state's name. A Pattern given as the image
-        may belong to other StateImages too, so the name goes on a copy of it.
+        may belong to other StateImages too, so the name goes on a copy of it,
+        with search regions of its own.
         """
         owner = self.owner_state_name or None
         if isinstance(image, Pattern):
             pattern = image
             if owner and pattern.owner_state_name != owner:
                 pattern = copy.copy(pattern)
+                pattern.search_regions = SearchRegions(pattern.search_regions)
                 pattern.owner_state_name = owner
         else:
             pattern = Pattern.from_image(image)

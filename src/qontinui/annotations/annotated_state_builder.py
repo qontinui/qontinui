@@ -101,22 +101,12 @@ class AnnotatedStateBuilder:
 
         This ensures that all StateObjects know which state they belong to,
         which is essential for features like cross-state search region resolution.
+        StateImages get their owner when StateBuilder adds them to the state.
 
         Args:
             components: Extracted state components
             state: The owning State object
         """
-        # Set owner state for all StateImages
-        for state_image in components.state_images:
-            previous_owner = (
-                state_image.owner_state_name if state_image.owner_state else None
-            )
-            state_image.owner_state_name = state.name  # type: ignore[misc]
-            logger.info(
-                f"Set owner state '{state.name}' for StateImage '{state_image.name}' "
-                f"(was: '{previous_owner}')"
-            )
-
         # Set owner state for all StateStrings
         for state_string in components.state_strings:
             state_string.owner_state = state
