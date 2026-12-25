@@ -4,6 +4,8 @@ Each primitive keyboard action does exactly one thing and extends Action
 to get lifecycle management capabilities.
 """
 
+import sys
+
 from ..actions import Action, ActionConfig, TypeOptions
 from ..actions.action_options import KeyDownOptions as KeyDownOptionsLegacy
 from ..actions.basic.type.key_up_options import KeyUpOptions, KeyUpOptionsBuilder
@@ -69,27 +71,38 @@ class KeyDown(Action):
         modifiers = getattr(self._config, "_modifiers", [])
 
         def key_down_action():
-            # Press modifiers first
-            for modifier in modifiers:
-                mod_result = self._pure.key_down(modifier.value)
-                if not mod_result.success:
-                    return mod_result
+            pressed = []
+            keep_held = False
+            try:
+                # Modifiers first, then the main key
+                for name in [*(m.value for m in modifiers), key]:
+                    # Noted before the press: one that fails may have
+                    # reached the system first.
+                    pressed.append(name)
+                    result = self._pure.key_down(name)
+                    if not result.success:
+                        return result
 
-            # Press the main key
-            result = self._pure.key_down(key)
+                if hold_duration <= 0:
+                    keep_held = True
+                    return result
 
-            # Hold if duration specified
-            if hold_duration > 0 and result.success:
                 self._pure.wait(hold_duration)
-                # Auto-release after hold
-                self._pure.key_up(key)
-                # Release modifiers
-                for modifier in reversed(modifiers):
-                    self._pure.key_up(modifier.value)
-
-            return result
+                failures = self._release_all(pressed)
+                # Set only now: an interrupted release is retried below
+                keep_held = True
+                return failures[0] if failures else result
+            finally:
+                # Only a completed press without a hold duration stays down
+                if not keep_held:
+                    self._release_all(pressed)
 
         return self.execute(key_down_action, target=key)  # type: ignore[return-value]
+
+    def _release_all(self, pressed: list[str]) -> list[ActionResult]:
+        """Release ``pressed`` in reverse order; return the failed releases."""
+        results = [self._pure.key_up(name) for name in reversed(pressed)]
+        return [r for r in results if not r.success]
 
 
 class KeyUp(Action):
@@ -180,41 +193,68 @@ class TypeText(Action):
         modifiers = getattr(self._config, "_modifiers", [])
 
         def type_action():
-            # Clear field if configured
-            if clear_before:
-                # Select all (Ctrl+A) and delete
-                self._pure.key_down("ctrl")
-                self._pure.key_press("a")
-                self._pure.key_up("ctrl")
-                self._pure.key_press("delete")
+            held: list[str] = []
 
-            # Press modifiers if any
-            for modifier in modifiers:
-                mod_result = self._pure.key_down(modifier.value)
-                if not mod_result.success:
-                    return mod_result
+            def hold(name):
+                # Noted before the press: one that fails may have landed
+                held.append(name)
+                return self._pure.key_down(name)
 
-            # Type each character
-            for char in text:
-                result = self._pure.type_character(char)
-                if not result.success:
-                    # Release modifiers on failure
-                    for modifier in reversed(modifiers):
-                        self._pure.key_up(modifier.value)
-                    return result
+            def release():
+                failed = None
+                while held:
+                    released = self._pure.key_up(held[-1])
+                    # Popped only now: an interrupted release is retried
+                    held.pop()
+                    if not released.success:
+                        failed = failed or released
+                return failed
 
-                # Delay between characters
-                if typing_delay > 0 and char != text[-1]:  # No delay after last char
-                    self._pure.wait(typing_delay)
+            try:
+                # Clear field if configured
+                if clear_before:
+                    # Select all (Ctrl+A, Cmd+A on macOS) and delete
+                    result = hold("cmd" if sys.platform == "darwin" else "ctrl")
+                    if result.success:
+                        result = self._pure.key_press("a")
+                    failed = release()
+                    if not result.success or failed:
+                        return failed or result
+                    result = self._pure.key_press("delete")
+                    if not result.success:
+                        return result
 
-            # Release modifiers
-            for modifier in reversed(modifiers):
-                self._pure.key_up(modifier.value)
+                # Press modifiers if any
+                for modifier in modifiers:
+                    result = hold(modifier.value)
+                    if not result.success:
+                        return result
 
-            # Press enter if configured
-            if press_enter:
-                self._pure.key_press("enter")
+                # Type each character
+                for index, char in enumerate(text):
+                    result = self._pure.type_character(char)
+                    if not result.success:
+                        return result
 
-            return ActionResult(success=True, data={"text": text, "length": len(text)})
+                    # Delay between characters
+                    if typing_delay > 0 and index < len(text) - 1:
+                        self._pure.wait(typing_delay)
+
+                failed = release()
+                if failed:
+                    return failed
+
+                # Press enter if configured
+                if press_enter:
+                    result = self._pure.key_press("enter")
+                    if not result.success:
+                        return result
+
+                return ActionResult(
+                    success=True, data={"text": text, "length": len(text)}
+                )
+            finally:
+                # A failure or interrupt leaves nothing held
+                release()
 
         return self.execute(type_action, target=text)  # type: ignore[return-value]
