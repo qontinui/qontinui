@@ -113,8 +113,12 @@ class TransitionExecutor:
             overall_result.activated_states = activated_states
             logger.info(f"Activated states: {activated_states}")
 
-            # Phase 3: Deactivate exit states
-            deactivated_states = self._deactivate_states(transition.exit)
+            # Phase 3: Deactivate exit states. A state also activated stays
+            # active: activation applies after deactivation, as in navigation
+            # and the JSON state executor.
+            deactivated_states = self._deactivate_states(
+                transition.exit - transition.activate
+            )
             overall_result.deactivated_states = deactivated_states
             logger.info(f"Deactivated states: {deactivated_states}")
 

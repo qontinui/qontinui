@@ -618,10 +618,10 @@ class OutgoingTransition(Transition):
 
     When an OutgoingTransition executes:
     1. The transition's workflows (if any) are executed
-    2. The to_state becomes active
-    3. The from_state is deactivated (unless stays_visible=True)
-    4. Additional states in activate_states become active
-    5. States in deactivate_states become inactive
+    2. States in deactivate_states become inactive
+    3. The to_state and the states in activate_states become active, so a state
+       listed in both activate_states and deactivate_states ends up active
+    4. The from_state is deactivated (unless stays_visible=True)
 
     This allows fine-grained control over parallel states during state transitions.
 
