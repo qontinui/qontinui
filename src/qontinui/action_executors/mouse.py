@@ -157,6 +157,24 @@ class MouseActionExecutor(ActionExecutorBase):
                 action_type=action_type, reason=f"Failed to execute {action_type}: {e}"
             ) from e
 
+    async def click_target(self, target: TargetConfig) -> bool:
+        """Left-click ``target`` once, for an action that needs it focused.
+
+        Args:
+            target: Target configuration; currentPosition clicks where the
+                mouse already is
+
+        Returns:
+            True if clicked, False if the target was not found or the click
+            failed
+        """
+        if target.type == "currentPosition":
+            return bool(self.context.mouse.click())
+        location = await self._get_target_location(target)
+        if location is None:
+            return False
+        return bool(self.context.mouse.click(*location))
+
     # Helper methods
 
     async def _get_target_location(
