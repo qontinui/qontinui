@@ -10,6 +10,7 @@ from qontinui.actions.pure import ActionResult
 from qontinui.exceptions import InputControlError
 from qontinui.hal.implementations import keyboard_operations as module
 from qontinui.primitives import KeyDown, TypeText
+from qontinui.primitives import keyboard as primitives
 
 #: VkKeyScanW answers on a US layout: (shift state << 8) | virtual key
 US_LAYOUT = {"a": 0x41, "=": 0xBB, "+": 0x1BB}
@@ -83,6 +84,12 @@ def test_other_keys_are_sent_as_given(monkeypatch, platform, keys):
     operations, fake = rig(monkeypatch, platform=platform)
     operations.hotkey(*keys)
     assert ("press", keys[-1]) in fake.events
+
+
+@pytest.fixture(autouse=True)
+def no_real_input(monkeypatch):
+    """The primitives build the real HAL on construction; CI has no display."""
+    monkeypatch.setattr(primitives, "PureActions", lambda: None)
 
 
 class FailingPure:
