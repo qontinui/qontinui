@@ -359,6 +359,18 @@ def restore_workflows(
     _workflow_definitions.update(definitions)
 
 
+def unregister_workflows(workflows: dict[str, Any]) -> None:
+    """Remove the given workflows, where the registry still holds that object.
+
+    An ID that has since been registered again with something else is kept.
+    """
+    for workflow_id, workflow in workflows.items():
+        if _workflow_registry.get(workflow_id) is workflow:
+            del _workflow_registry[workflow_id]
+            _workflow_names.pop(workflow_id, None)
+            _workflow_definitions.pop(workflow_id, None)
+
+
 def clear_all() -> None:
     """Clear all registries (images, workflows, regions, locations, state image patterns).
 

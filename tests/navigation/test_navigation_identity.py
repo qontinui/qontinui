@@ -317,3 +317,32 @@ def test_a_reference_is_an_id_before_it_is_a_name():
 
     assert len(_linked("Main")) == 1
     assert _linked("a") == []
+
+
+def _inline_config(workflows: list[str], inline: list[dict[str, Any]]) -> dict[str, Any]:
+    transition = _transition("t-1", "a", "b")
+    transition["workflows"] = workflows
+    transition["inlineWorkflows"] = inline
+    return {
+        "states": [_state("a", "Main", True), _state("b", "Other")],
+        "transitions": [transition],
+    }
+
+
+def test_null_id_and_name_of_an_inline_workflow_read_as_absent():
+    action = {"id": "a1", "type": "WAIT", "config": {}}
+    navigation_api.load_configuration(
+        _inline_config([], [{"id": None, "name": None, "actions": [action]}])
+    )
+
+    assert registry.get_workflow("t-1_inline_0") is not None
+
+
+def test_previous_configurations_inline_workflows_do_not_satisfy_a_reference():
+    action = {"id": "a1", "type": "WAIT", "config": {}}
+    navigation_api.load_configuration(
+        _inline_config(["x"], [{"id": "x", "actions": [action]}])
+    )
+
+    with pytest.raises(NavigationConfigurationError, match="'x' is not registered"):
+        navigation_api.load_configuration(_inline_config(["x"], []))

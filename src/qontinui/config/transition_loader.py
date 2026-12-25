@@ -158,7 +158,9 @@ def _register_inline_workflows(
             errors.append(f"{label} is not an object")
             continue
 
-        workflow_id = definition.get("id", f"{transition_id}_inline_{number}")
+        workflow_id = definition.get("id")
+        if workflow_id is None:  # null reads as absent, as elsewhere
+            workflow_id = f"{transition_id}_inline_{number}"
         if not isinstance(workflow_id, str) or not workflow_id:
             errors.append(f"{label}: 'id' must be a non-empty string")
             continue
@@ -169,7 +171,7 @@ def _register_inline_workflows(
             continue
 
         try:
-            name = definition.get("name", workflow_id)
+            name = definition.get("name") or workflow_id
             # Transform sequential IF actions checking multiple images into a
             # single FIND action
             actions = _optimize_helper_workflow(actions, name)

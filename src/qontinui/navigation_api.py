@@ -39,6 +39,8 @@ _state_memory: StateMemory | None = None
 _state_service: StateService | None = None
 _workflow_executor: Any | None = None
 _initialized = False
+# Workflows the current configuration's load added to the registry
+_loaded_workflows: dict[str, Any] = {}
 
 
 def load_configuration(config_dict: dict[str, Any]) -> bool:
@@ -77,6 +79,7 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
         >>> navigation_api.open_state("Target State")
     """
     global _navigator, _state_memory, _state_service, _initialized
+    global _loaded_workflows
 
     logger.info("Loading qontinui configuration...")
 
@@ -85,6 +88,10 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
     _state_memory = None
     _state_service = None
     _initialized = False
+
+    # So that a configuration cannot reference the previous one's workflows
+    registry.unregister_workflows(_loaded_workflows)
+    _loaded_workflows = {}
 
     # Loading registers inline workflows; a failed load takes them out again
     workflows_before = registry.snapshot_workflows()
@@ -150,6 +157,11 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
         logger.error(f"Failed to load configuration: {e}", exc_info=True)
         raise NavigationConfigurationError([f"{type(e).__name__}: {e}"]) from e
 
+    _loaded_workflows = {
+        workflow_id: workflow
+        for workflow_id, workflow in registry.snapshot_workflows()[0].items()
+        if workflow_id not in workflows_before[0]
+    }
     _navigator = navigator
     _state_memory = state_memory
     _state_service = state_service
@@ -460,6 +472,7 @@ def reset_for_tests() -> None:
     _state_service = None
     _workflow_executor = None
     _initialized = False
+    _loaded_workflows.clear()
 
 
 def get_active_states() -> list[str]:
