@@ -91,7 +91,9 @@ class MockStateManagement:
             *state_names: Names of states to configure
         """
         probability = max(0, min(100, probability))  # Clamp to 0-100
-        self._active_states_set = True
+        # Forcing a miss says nothing about which states are on screen
+        if probability > 0 and state_names:
+            self._active_states_set = True
 
         for state_name in state_names:
             if state_name not in self._state_configs:

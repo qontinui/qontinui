@@ -268,3 +268,12 @@ def test_search_regions_of_a_shared_pattern_are_not_shared_between_states():
     assert first_pattern.search_regions.regions
     assert not second_pattern.search_regions.regions
     assert not shared.search_regions.regions
+
+
+def test_forcing_a_miss_does_not_turn_on_the_owner_restriction():
+    mock = get_mock_state_management()
+    mock.reset()
+
+    mock.set_state_probabilities(0, "A")
+
+    assert not mock.restricts_by_owner
