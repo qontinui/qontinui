@@ -63,3 +63,22 @@ class PureActionsScreenshotProvider(ScreenshotProvider):
 
         except Exception as e:
             raise RuntimeError(f"Screenshot capture failed: {e}") from e
+
+    def frame_origin(self, monitor: int | None = None) -> tuple[int, int]:
+        """Get the absolute screen position of a full capture's top-left pixel.
+
+        Without a monitor this is the top-left of all monitors, which is
+        negative when a monitor lies left of or above the primary.
+        """
+        config = getattr(self.screen, "config", None)
+        if monitor is not None:
+            monitors = [self.screen.get_monitors()[monitor]]
+        elif getattr(config, "enable_multi_monitor", True):
+            monitors = self.screen.get_monitors()
+        else:
+            # The HAL then captures the primary monitor only
+            monitors = [self.screen.get_primary_monitor()]
+        return (
+            min((m.x for m in monitors), default=0),
+            min((m.y for m in monitors), default=0),
+        )

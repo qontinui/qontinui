@@ -14,9 +14,11 @@ from ..model.element import Location, Pattern, Region
 from ..model.match import Match as MatchObject
 from ..model.search_regions import SearchRegions
 from .filters.match_filter import MatchFilter
+from .filters.nms_filter import NMSFilter
 from .match import Match
 from .matchers.image_matcher import ImageMatcher
 from .screenshot.screenshot_provider import ScreenshotProvider
+from .search_frame import crop_to_region, is_inside
 
 if TYPE_CHECKING:
     from .backends.cascade import CascadeDetector, MatchSettings
@@ -173,7 +175,7 @@ class FindExecutor:
         """Execute find operation using configured components.
 
         Orchestrates the complete find workflow:
-        1. Capture screenshot from the specified region (or entire screen)
+        1. Capture the entire screen and work out which areas of it to search
         2. If a CascadeDetector is configured, try it first
         3. Otherwise (or on cascade miss), use the raw ImageMatcher
         4. Apply all filters in sequence to refine results
@@ -182,7 +184,8 @@ class FindExecutor:
         Args:
             pattern: Pattern to search for. Must have valid pixel data.
             search_region: Optional region to search within.
-                          Can be a single Region or SearchRegions with multiple areas.
+                          Can be a single Region or SearchRegions with multiple
+                          areas, each of which is searched on its own.
                           If None, searches the entire screen.
             similarity: Minimum similarity threshold (0.0 to 1.0).
                        Higher values require closer matches.
@@ -203,32 +206,51 @@ class FindExecutor:
         if pattern.pixel_data is None:
             raise ValueError("pattern must have pixel data")
 
-        # Step 1: Capture screenshot
-        screenshot = self._capture_screenshot(search_region)
-        search_region_tuple = self._convert_search_region(search_region)
+        # Step 1: Capture the entire screen. Each area is applied to it once,
+        # so matches use screen coordinates with or without a region.
+        screenshot = self.screenshot_provider.capture()
+        areas = self._search_areas(screenshot, search_region)
 
         # Step 2: Try CascadeDetector if available
         # Use explicit match_settings, falling back to pattern-level settings
         effective_settings = match_settings or getattr(pattern, "match_settings", None)
         if self.cascade_detector is not None:
-            cascade_matches = self._try_cascade(
-                pattern,
-                screenshot,
-                search_region_tuple,
-                similarity,
+            cascade_matches = self._merge_areas(
+                [
+                    self._try_cascade(
+                        pattern,
+                        screenshot,
+                        area,
+                        similarity,
+                        find_all,
+                        effective_settings,
+                    )
+                    for area in areas
+                ],
                 find_all,
-                effective_settings,
             )
             if cascade_matches:
                 return self._apply_filters(cascade_matches)
 
-        # Step 3: Fall back to raw ImageMatcher
-        matches = self.matcher.find_matches(
-            screenshot=screenshot,
-            pattern=pattern,
-            find_all=find_all,
-            similarity=similarity,
-            search_region=search_region_tuple,
+        # Step 3: Fall back to raw ImageMatcher. The matcher fails on an area
+        # that cannot hold the pattern; that must not end the search of others.
+        if len(areas) > 1:
+            height, width = pattern.pixel_data.shape[:2]
+            areas = [a for a in areas if a and a.width >= width and a.height >= height]
+        matches = self._merge_areas(
+            [
+                self.matcher.find_matches(
+                    screenshot=screenshot,
+                    pattern=pattern,
+                    find_all=find_all,
+                    similarity=similarity,
+                    search_region=(
+                        (area.x, area.y, area.width, area.height) if area else None
+                    ),
+                )
+                for area in areas
+            ],
+            find_all,
         )
 
         # Step 4: Apply filters in sequence
@@ -238,23 +260,38 @@ class FindExecutor:
         self,
         pattern: Pattern,
         screenshot: Any,
-        search_region: tuple[int, int, int, int] | None,
+        area: Region | None,
         similarity: float,
         find_all: bool,
         match_settings: MatchSettings | None,
     ) -> list[Match]:
         """Try the CascadeDetector and convert results to Match objects.
 
+        Args:
+            pattern: Pattern to search for
+            screenshot: Entire captured screen
+            area: Part of the screenshot to search, None for all of it
+            similarity: Minimum similarity threshold
+            find_all: Whether to find all matches
+            match_settings: Optional per-target settings
+
         Returns:
             List of Match objects, or empty list if cascade found nothing.
         """
         assert self.cascade_detector is not None
 
+        # Most backends ignore config["search_region"], so crop for them
+        if area is not None:
+            cropped = crop_to_region(screenshot, area)
+            if cropped is None:
+                return []
+            screenshot = cropped[0]
+
         config: dict[str, Any] = {
             "needle_type": "template",
             "min_confidence": similarity,
             "find_all": find_all,
-            "search_region": search_region,
+            "search_region": None,
         }
         if match_settings is not None:
             config["match_settings"] = match_settings
@@ -272,6 +309,12 @@ class FindExecutor:
         for dr in detection_results:
             region = Region(x=dr.x, y=dr.y, width=dr.width, height=dr.height)
             cx, cy = dr.center
+            if area is not None:
+                region = region.offset(area.x, area.y)
+                cx, cy = cx + area.x, cy + area.y
+                # Backends that estimate a box can overshoot the image
+                if not is_inside(region, area):
+                    continue
             from ..model.match import MatchMetadata
 
             meta = MatchMetadata(
@@ -288,100 +331,54 @@ class FindExecutor:
         matches.sort(key=lambda m: m.similarity, reverse=True)
         return matches
 
-    def _capture_screenshot(self, search_region: Region | SearchRegions | None) -> Any:
-        """Capture screenshot using the configured provider.
+    def _search_areas(
+        self, screenshot: Any, search_region: Region | SearchRegions | None
+    ) -> list[Region | None]:
+        """Get the parts of the screenshot to search.
 
         Args:
-            search_region: Optional region to capture.
-                          For SearchRegions, captures the bounding box.
-                          For Region, captures that specific region.
-                          If None, captures entire screen.
+            screenshot: Entire captured screen
+            search_region: Region or SearchRegions to search within
 
         Returns:
-            Screenshot image (format depends on provider)
-
-        Raises:
-            RuntimeError: If screenshot capture fails
+            One area per region, clipped to the screenshot and in its
+            coordinates. Regions that do not overlap it are left out.
+            [None], meaning all of it, if there is no region.
         """
-        # Determine which region to capture
-        capture_region: Region | None = None
+        if isinstance(search_region, SearchRegions):
+            regions = search_region.regions
+        else:
+            regions = [search_region] if search_region is not None else []
+        if not regions:
+            return [None]
 
-        if isinstance(search_region, Region):
-            # Single region - capture it directly
-            capture_region = search_region
-        elif isinstance(search_region, SearchRegions) and search_region.regions:
-            # Multiple regions - capture bounding box containing all regions
-            capture_region = self._calculate_bounding_box(search_region)
+        origin_x, origin_y = self.screenshot_provider.frame_origin()
+        areas: list[Region | None] = []
+        for region in regions:
+            cropped = crop_to_region(screenshot, region.offset(-origin_x, -origin_y))
+            if cropped is None:
+                logger.warning("%s does not overlap the captured screen", region)
+            else:
+                areas.append(cropped[1])
+        return areas
 
-        # Capture screenshot
-        return self.screenshot_provider.capture(capture_region)
-
-    def _calculate_bounding_box(self, search_regions: SearchRegions) -> Region:
-        """Calculate bounding box that contains all search regions.
+    @staticmethod
+    def _merge_areas(per_area: list[list[Match]], find_all: bool) -> list[Match]:
+        """Combine the matches of all searched areas, best first.
 
         Args:
-            search_regions: Collection of regions
+            per_area: Matches found in each area
+            find_all: If False, keep only the best match of several areas
 
         Returns:
-            Region representing the bounding box
-
-        Raises:
-            ValueError: If search_regions has no regions
+            Merged matches. An element that two overlapping areas both found,
+            perhaps cut off in one of them, appears once.
         """
-        if not search_regions.regions:
-            raise ValueError("SearchRegions must contain at least one region")
+        if len(per_area) == 1:
+            return per_area[0]
 
-        # Find min/max coordinates across all regions
-        min_x = min(r.x for r in search_regions.regions)
-        min_y = min(r.y for r in search_regions.regions)
-        max_x = max(r.x + r.width for r in search_regions.regions)
-        max_y = max(r.y + r.height for r in search_regions.regions)
-
-        return Region(
-            x=min_x,
-            y=min_y,
-            width=max_x - min_x,
-            height=max_y - min_y,
-        )
-
-    def _convert_search_region(
-        self, search_region: Region | SearchRegions | None
-    ) -> tuple[int, int, int, int] | None:
-        """Convert search region to tuple format for matcher.
-
-        Note: For SearchRegions with multiple regions, this only passes
-        the first region to the matcher. Region filtering should be
-        handled by RegionFilter in the filters list.
-
-        Args:
-            search_region: Region or SearchRegions to convert
-
-        Returns:
-            Tuple of (x, y, width, height) or None
-        """
-        if search_region is None:
-            return None
-
-        if isinstance(search_region, Region):
-            return (
-                search_region.x,
-                search_region.y,
-                search_region.width,
-                search_region.height,
-            )
-
-        if isinstance(search_region, SearchRegions) and search_region.regions:
-            # For multiple regions, pass the first one to matcher
-            # RegionFilter should be used to filter by all regions
-            first_region = search_region.regions[0]
-            return (
-                first_region.x,
-                first_region.y,
-                first_region.width,
-                first_region.height,
-            )
-
-        return None
+        merged = NMSFilter().filter([m for matches in per_area for m in matches])
+        return merged if find_all else merged[:1]
 
     def _apply_filters(self, matches: list[Match]) -> list[Match]:
         """Apply all filters in sequence to the matches.

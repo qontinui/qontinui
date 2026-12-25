@@ -13,6 +13,7 @@ When template matching fails and healing is enabled, this implementation:
 
 import logging
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import cv2
@@ -21,6 +22,7 @@ import numpy as np
 from ...config.framework_settings import FrameworkSettings
 from ...find.matchers.template_matcher import TemplateMatcher
 from ...find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
+from ...find.search_frame import crop_to_region, is_inside
 from ...model.element import Pattern, Region
 from ...model.match import Match as ModelMatch
 from ...reporting.events import EventType, emit_event
@@ -442,14 +444,14 @@ class RealFindImplementation:
         )
 
         try:
-            # Capture screenshot and record timestamp
+            # Capture the whole frame and record timestamp. The search region is
+            # applied below, once, so that cached locations, matches and events
+            # all use the coordinates of this frame.
             logger.debug(
                 f"[FIND_DEBUG] Calling screenshot_provider.capture(monitor={options.monitor_index})"
             )
             screenshot_start_time = time.time()
-            screenshot = self.screenshot_provider.capture(
-                options.search_region, monitor=options.monitor_index
-            )
+            screenshot = self.screenshot_provider.capture(monitor=options.monitor_index)
             screenshot_timestamp = screenshot_start_time  # Save for event emission
             screenshot_end_time = time.time()
             screenshot_duration = screenshot_end_time - screenshot_start_time
@@ -469,6 +471,29 @@ class RealFindImplementation:
                 else screenshot
             )
 
+            # Everything that searches gets search_frame. search_area is the
+            # part of the frame it covers, None for the whole frame.
+            search_frame = screenshot_array
+            search_area: Region | None = None
+            if options.search_region is not None:
+                # A region is relative to the monitor if one is given, and
+                # absolute otherwise
+                origin_x, origin_y = (
+                    self.screenshot_provider.frame_origin()
+                    if options.monitor_index is None
+                    else (0, 0)
+                )
+                cropped = crop_to_region(
+                    screenshot_array,
+                    options.search_region.offset(-origin_x, -origin_y),
+                )
+                if cropped is None:
+                    raise ValueError(
+                        f"Search region {options.search_region} does not overlap "
+                        "the captured screen"
+                    )
+                search_frame, search_area = cropped
+
             # ================================================================
             # STEP 1: Try cache lookup first (if enabled)
             # ================================================================
@@ -479,7 +504,7 @@ class RealFindImplementation:
 
             if options.use_cache:
                 matches, cache_hit = self._try_cache_lookup(
-                    pattern, screenshot_array, options
+                    pattern, screenshot_array, options, search_area
                 )
                 if cache_hit:
                     logger.info(f"[FIND] Cache hit for pattern {pattern.name}")
@@ -490,7 +515,7 @@ class RealFindImplementation:
             # ================================================================
             if not cache_hit:
                 # Apply image preprocessing if any variant options are enabled
-                preprocessed_screenshot: Any = screenshot_array
+                preprocessed_screenshot: Any = search_frame
                 preprocessed_pattern = pattern
 
                 if (
@@ -503,14 +528,11 @@ class RealFindImplementation:
                         f"edge_detection={options.edge_detection}, color_tolerance={options.color_tolerance}"
                     )
                     # Ensure BGR format
-                    if (
-                        len(screenshot_array.shape) == 3
-                        and screenshot_array.shape[2] == 4
-                    ):
-                        screenshot_array = screenshot_array[:, :, :3]
+                    if len(search_frame.shape) == 3 and search_frame.shape[2] == 4:
+                        search_frame = search_frame[:, :, :3]
 
                     preprocessed_screenshot = self._preprocess_image(
-                        screenshot_array, options
+                        search_frame, options
                     )
                     preprocessed_pattern = self._preprocess_pattern(pattern, options)
 
@@ -519,24 +541,17 @@ class RealFindImplementation:
                     "[FIND_DEBUG] Calling template_matcher.find_matches_with_debug()"
                 )
                 matching_start_time = time.time()
-                region_tuple = (
-                    (
-                        options.search_region.x,
-                        options.search_region.y,
-                        options.search_region.width,
-                        options.search_region.height,
-                    )
-                    if options.search_region is not None
-                    else None
-                )
                 raw_matches, debug_data = self.template_matcher.find_matches_with_debug(
                     screenshot=preprocessed_screenshot,
                     pattern=preprocessed_pattern,
                     find_all=options.find_all,
                     similarity=options.similarity,
-                    search_region=region_tuple,
                     collect_debug=collect_debug,
                 )
+                if search_area is not None and debug_data:
+                    for top_match in debug_data.get("top_matches", []):
+                        top_match["location"]["x"] += search_area.x
+                        top_match["location"]["y"] += search_area.y
                 # Convert find.match.Match to model.match.Match
                 for fm in raw_matches:
                     target = (
@@ -549,6 +564,14 @@ class RealFindImplementation:
                         if hasattr(fm, "match_object")
                         else fm.similarity
                     )
+                    if search_area is not None and target is not None:
+                        dx, dy = search_area.x, search_area.y
+                        target = replace(
+                            target,
+                            x=target.x + dx,
+                            y=target.y + dy,
+                            region=target.region and target.region.offset(dx, dy),
+                        )
                     matches.append(
                         ModelMatch(
                             score=score,
@@ -575,6 +598,7 @@ class RealFindImplementation:
                         pattern,
                         preprocessed_screenshot,
                         options,
+                        search_area,
                     )
                     if cascade_matches:
                         matches = cascade_matches
@@ -593,7 +617,7 @@ class RealFindImplementation:
                         f"[FIND] Template matching failed for {pattern.name}, attempting healing"
                     )
                     healed_matches = self._try_healing(
-                        pattern, screenshot_array, options
+                        pattern, search_frame, options, search_area
                     )
                     if healed_matches:
                         matches = healed_matches
@@ -1116,6 +1140,7 @@ class RealFindImplementation:
         pattern: Pattern,
         screenshot: np.ndarray,
         options: FindOptions,
+        search_area: Region | None = None,
     ) -> tuple[list[ModelMatch], bool]:
         """Try to get cached location before template matching.
 
@@ -1123,6 +1148,8 @@ class RealFindImplementation:
             pattern: Pattern to look up
             screenshot: Current screenshot for cache validation
             options: Find options with cache settings
+            search_area: Searched part of the screenshot, None for all of it.
+                A cached location outside it is a miss.
 
         Returns:
             Tuple of (matches_list, cache_hit). If cache_hit is True,
@@ -1147,11 +1174,6 @@ class RealFindImplementation:
             result = cache.try_get(key, screenshot, pattern)
 
             if result.hit and result.entry:
-                logger.info(
-                    f"[CACHE_HIT] Found cached location for pattern {pattern.name} "
-                    f"at ({result.entry.coordinates.x}, {result.entry.coordinates.y})"
-                )
-
                 # Convert cached coordinates to Match object
                 from ...model.element.location import Location
 
@@ -1163,12 +1185,24 @@ class RealFindImplementation:
                     height=coords.region_height,
                 )
 
+                # The cache key has no region, so check it here
+                if search_area is not None and not is_inside(region, search_area):
+                    logger.debug(
+                        f"[CACHE_MISS] Cached location for pattern {pattern.name} "
+                        "is outside the search region"
+                    )
+                    return [], False
+
                 # Create match using cached data - Match uses score and target (Location)
                 match = ModelMatch(
                     score=result.entry.confidence,
-                    target=Location(region=region),
+                    target=Location(x=coords.x, y=coords.y, region=region),
                 )
 
+                logger.info(
+                    f"[CACHE_HIT] Found cached location for pattern {pattern.name} "
+                    f"at ({coords.x}, {coords.y})"
+                )
                 return [match], True
 
             logger.debug(
@@ -1185,6 +1219,7 @@ class RealFindImplementation:
         pattern: Pattern,
         screenshot: Any,
         options: FindOptions,
+        search_area: Region | None = None,
     ) -> list[ModelMatch]:
         """Try cascade detection backends when template matching fails.
 
@@ -1195,8 +1230,11 @@ class RealFindImplementation:
 
         Args:
             pattern: Pattern that failed template matching.
-            screenshot: Current screenshot (any format accepted by backends).
+            screenshot: Image to search (any format accepted by backends),
+                already cropped to the search region.
             options: Find options.
+            search_area: Part of the full frame that the image covers, None
+                for all of it. Returned matches use full frame coordinates.
 
         Returns:
             List of ModelMatch from cascade (empty if all backends failed).
@@ -1211,7 +1249,8 @@ class RealFindImplementation:
                 "needle_type": "template",
                 "min_confidence": options.similarity,
                 "find_all": options.find_all,
-                "search_region": options.search_region,
+                # The image is already cropped: most backends ignore this key
+                "search_region": None,
             }
 
             # Use pattern-level match_settings if available
@@ -1247,6 +1286,12 @@ class RealFindImplementation:
             for dr in results:
                 region = Region(x=dr.x, y=dr.y, width=dr.width, height=dr.height)
                 cx, cy = dr.center
+                if search_area is not None:
+                    region = region.offset(search_area.x, search_area.y)
+                    cx, cy = cx + search_area.x, cy + search_area.y
+                    # Backends that estimate a box can overshoot the image
+                    if not is_inside(region, search_area):
+                        continue
                 match = ModelMatch(
                     score=dr.confidence,
                     target=Location(x=cx, y=cy, region=region),
@@ -1266,13 +1311,16 @@ class RealFindImplementation:
         pattern: Pattern,
         screenshot: np.ndarray,
         options: FindOptions,
+        search_area: Region | None = None,
     ) -> list[ModelMatch]:
         """Try self-healing when template matching fails.
 
         Args:
             pattern: Pattern that failed to match
-            screenshot: Current screenshot
+            screenshot: Image to search, already cropped to the search region
             options: Find options with healing settings
+            search_area: Part of the full frame that the image covers, None
+                for all of it. Returned matches use full frame coordinates.
 
         Returns:
             List of matches from healing (empty if healing failed)
@@ -1281,7 +1329,7 @@ class RealFindImplementation:
             return []
 
         try:
-            from ...healing import HealingContext, get_vision_healer
+            from ...healing import HealingContext, HealingStrategy, get_vision_healer
 
             healer = get_vision_healer()
 
@@ -1322,11 +1370,30 @@ class RealFindImplementation:
                     width=loc.region[2] if loc.region else 1,
                     height=loc.region[3] if loc.region else 1,
                 )
+                if result.strategy == HealingStrategy.UIA_SELECTOR:
+                    # The accessibility tree uses absolute screen coordinates
+                    origin_x, origin_y = self.screenshot_provider.frame_origin(
+                        options.monitor_index
+                    )
+                    region = region.offset(-origin_x, -origin_y)
+                elif search_area is not None:
+                    region = region.offset(search_area.x, search_area.y)
+                height, width = screenshot.shape[:2]
+                if not is_inside(region, search_area or Region(0, 0, width, height)):
+                    logger.warning(
+                        f"[HEALING_FAILED] Healed location for '{description}' "
+                        "is outside the searched area"
+                    )
+                    return []
 
                 # Create match - Match uses score and target (Location)
                 match = ModelMatch(
                     score=loc.confidence,
-                    target=Location(region=region),
+                    target=Location(
+                        x=region.x + region.width // 2,
+                        y=region.y + region.height // 2,
+                        region=region,
+                    ),
                 )
 
                 # Store in cache if enabled
