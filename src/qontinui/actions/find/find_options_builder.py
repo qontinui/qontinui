@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ...config.framework_settings import get_settings
 from ...config.models.search import (
     MatchAdjustment,
     PatternOptions,
@@ -29,7 +30,9 @@ from ...config.models.search import (
     SearchOptions,
     SearchStrategy,
 )
+from ...coordinates import CoordinateService
 from ...model.element import Pattern, Region
+from ...model.search_regions import SearchRegions
 
 if TYPE_CHECKING:
     from ...config.settings import QontinuiSettings
@@ -209,6 +212,10 @@ def _cascade_search_region(
     override pattern-level defaults. Pattern searchRegions are from the original
     capture location and may point to a different monitor than configured.
 
+    Regions from priorities 1 and 2 are used as given: relative to the monitor
+    if ctx.monitor_index is set. Regions stored on the StateImage or Pattern are
+    absolute, and are converted to that monitor.
+
     Args:
         ctx: Cascade context
         explicit: Explicit override
@@ -236,18 +243,50 @@ def _cascade_search_region(
         and ctx.state_image._search_regions is not None
         and not ctx.state_image._search_regions.is_empty()
     ):
-        return ctx.state_image._search_regions.get_one_region()
+        return _stored_region(ctx.state_image._search_regions, ctx.monitor_index)
 
     # Priority 4: Pattern search region (from original capture)
     if ctx.pattern and not ctx.pattern.search_regions.is_empty():
-        return ctx.pattern.search_regions.get_one_region()
+        return _stored_region(ctx.pattern.search_regions, ctx.monitor_index)
 
     # Priority 5: StateImage search region (singular)
     if ctx.state_image and ctx.state_image._search_region is not None:
-        return ctx.state_image._search_region
+        return _stored_region(
+            SearchRegions([ctx.state_image._search_region]), ctx.monitor_index
+        )
 
     # Priority 6: None (search full screen)
     return None
+
+
+def _stored_region(regions: SearchRegions, monitor_index: int | None) -> Region:
+    """Pick one of the regions stored on a StateImage or Pattern.
+
+    Stored regions are absolute screen positions, but a find on a given monitor
+    takes a region relative to that monitor. With a monitor, the first region
+    that touches it is picked and converted. If none does, the first region is
+    converted anyway, so the find reports that it lies off the monitor.
+
+    A mock find captures no screen, so it does not need the monitor to exist.
+    """
+    if monitor_index is None or get_settings().core.mock:
+        return regions.get_one_region()
+
+    service = CoordinateService.get_instance()
+    monitor = service.get_virtual_desktop().get_monitor(monitor_index)
+    if monitor is None:
+        raise ValueError(f"Invalid monitor index: {monitor_index}")
+
+    relative = [r.offset(-monitor.x, -monitor.y) for r in regions.get_regions(True)]
+    for region in relative:
+        if (
+            region.x < monitor.width
+            and region.y < monitor.height
+            and region.x + region.width > 0
+            and region.y + region.height > 0
+        ):
+            return region
+    return relative[0]
 
 
 def _cascade_find_all(ctx: CascadeContext, explicit: bool | None) -> bool:
