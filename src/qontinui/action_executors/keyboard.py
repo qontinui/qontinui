@@ -34,7 +34,7 @@ MODIFIER_KEY_NAMES = frozenset(
     f"{name}{side}"
     for name in ("alt", "option", "shift", "ctrl", "win")
     for side in ("", "left", "right")
-) | {"control", "cmd", "command"}
+) | {"control", "cmd", "command", "meta"}
 
 
 @register_executor
