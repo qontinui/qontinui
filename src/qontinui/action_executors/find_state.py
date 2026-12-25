@@ -101,7 +101,9 @@ class FindStateExecutor(ActionExecutorBase):
                 search
                 for state_image in images
                 for search in config_image_searches(
-                    f"state '{state.name}' image '{state_image.name}'", state_image
+                    f"state '{state.name}' image '{state_image.name}'",
+                    state_image,
+                    owner_state_name=state.name,
                 )
             ]
 

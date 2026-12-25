@@ -5,6 +5,7 @@ Images associated with states for identification.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -128,11 +129,20 @@ class StateImage:
         return self._to_pattern(self.image)
 
     def _to_pattern(self, image: Image | Pattern) -> Pattern:
-        """Apply this StateImage's search configuration to one of its images."""
+        """Apply this StateImage's search configuration to one of its images.
+
+        The pattern carries the owner state's name. A Pattern given as the image
+        may belong to other StateImages too, so the name goes on a copy of it.
+        """
+        owner = self.owner_state_name or None
         if isinstance(image, Pattern):
             pattern = image
+            if owner and pattern.owner_state_name != owner:
+                pattern = copy.copy(pattern)
+                pattern.owner_state_name = owner
         else:
             pattern = Pattern.from_image(image)
+            pattern.owner_state_name = owner
 
         # Apply StateImage similarity only if Pattern doesn't have its own
         # This respects the similarity priority hierarchy

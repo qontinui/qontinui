@@ -3,9 +3,13 @@
 This is the mock execution implementation in model-based GUI automation.
 It returns matches from ActionHistory without any actual image finding.
 
-The lookup order is:
+A pattern owned by a state is found only while that state is active, subject to
+the state's mock probability. Which states are active comes from the shared
+MockStateManagement. A pattern with no owner state is not restricted.
+
+For a pattern that is shown, the lookup order is:
 1. Pattern's local ActionHistory
-2. Generated mock based on state probability (fallback)
+2. Generated mock (fallback)
 
 Mock mode makes no network call: matches come from the pattern's own history
 or are generated.
@@ -13,12 +17,16 @@ or are generated.
 
 import logging
 import random
+from typing import TYPE_CHECKING
 
 from ...model.element import Location, Pattern, Region
 from ...model.match import Match
 from .find_options import FindOptions
 from .find_result import FindResult
 from .matches import Matches
+
+if TYPE_CHECKING:
+    from ...mock.mock_state_management import MockStateManagement
 
 logger = logging.getLogger(__name__)
 
@@ -30,27 +38,18 @@ class MockFindImplementation:
     This implementation returns FindResult in the SAME format as
     RealFindImplementation, so the action layer is completely agnostic.
 
-    The lookup order is:
+    A pattern whose owner state is not shown is not found. Otherwise the
+    lookup order is:
     1. Pattern's local ActionHistory
-    2. Generated mock based on state probability (fallback)
+    2. Generated mock (fallback)
     """
 
-    def __init__(self) -> None:
-        """Initialize MockFindImplementation."""
-        self._state_management = None
-
     @property
-    def state_management(self):
-        """Get MockStateManagement (lazy init)."""
-        if self._state_management is None:
-            try:
-                from ...mock.mock_state_management import MockStateManagement
+    def state_management(self) -> "MockStateManagement":
+        """The process-wide MockStateManagement."""
+        from ...mock.mock_state_management import get_mock_state_management
 
-                self._state_management = MockStateManagement()
-            except ImportError:
-                logger.debug("MockStateManagement not available")
-                self._state_management = None
-        return self._state_management
+        return get_mock_state_management()
 
     async def execute(
         self,
@@ -96,14 +95,18 @@ class MockFindImplementation:
         Returns:
             FindResult with historical or generated matches
         """
+        # Before the history, which would otherwise match an unshown state
+        if not self._is_shown(pattern, active_states):
+            return self._create_result(pattern, [], options)
+
         # 1. Try to get matches from local ActionHistory
         if hasattr(pattern, "match_history") and not pattern.match_history.is_empty():
             matches = self._get_matches_from_history(pattern, active_states)
             if matches:
                 return self._create_result(pattern, matches, options)
 
-        # 2. No history - generate mock based on state probability
-        matches = self._generate_mock_matches(pattern, options, active_states)
+        # 2. No history - generate a mock match
+        matches = self._generate_mock_matches(options)
         return self._create_result(pattern, matches, options)
 
     def _create_result(
@@ -139,9 +142,7 @@ class MockFindImplementation:
 
     def _get_active_states(self) -> set[str]:
         """Get currently active states."""
-        if self.state_management:
-            return set(self.state_management.get_active_states())
-        return set()
+        return set(self.state_management.get_active_states())
 
     def _get_matches_from_history(
         self,
@@ -177,52 +178,40 @@ class MockFindImplementation:
 
         return []
 
-    def _generate_mock_matches(
-        self,
-        pattern: Pattern,
-        options: FindOptions,
-        active_states: set[str],
-    ) -> list[Match]:
-        """Generate mock matches when no history available.
-
-        Uses state probability to determine if pattern should be found.
+    def _is_shown(self, pattern: Pattern, active_states: set[str]) -> bool:
+        """Whether the mock screen shows the pattern this time.
 
         Args:
-            pattern: Pattern to mock
-            options: Find configuration
+            pattern: Pattern searched for
             active_states: Currently active states
 
         Returns:
-            List of mock matches (may be empty based on probability)
+            True for a pattern with no owner state. Otherwise the owner must be
+            active and pass its mock probability.
         """
-        # Check if pattern's owner state is active
-        if hasattr(pattern, "owner_state_name") and pattern.owner_state_name:
-            if (
-                pattern.owner_state_name not in active_states
-                and pattern.owner_state_name != "NULL"
-            ):
-                logger.debug(f"Pattern's state '{pattern.owner_state_name}' not active")
-                return []
+        owner = pattern.owner_state_name
+        if not owner or owner == "NULL":
+            return True
 
-        # Use state probability to determine if found
-        probability = 1.0
-        if (
-            self.state_management
-            and hasattr(pattern, "owner_state_name")
-            and pattern.owner_state_name
-        ):
-            if pattern.owner_state_name != "NULL":
-                probability = (
-                    self.state_management.get_state_probability(
-                        pattern.owner_state_name
-                    )
-                    / 100.0
-                )
+        if owner not in active_states:
+            logger.debug(f"Pattern's state '{owner}' not active")
+            return False
 
+        probability = self.state_management.get_state_probability(owner) / 100.0
         if random.random() >= probability:
             logger.debug(f"Mock find failed (probability was {probability})")
-            return []
+            return False
+        return True
 
+    def _generate_mock_matches(self, options: FindOptions) -> list[Match]:
+        """Generate a mock match when the pattern has no history.
+
+        Args:
+            options: Find configuration
+
+        Returns:
+            One match at a random place in the search region
+        """
         # Generate random match within search region
         region = options.search_region or Region(0, 0, 1920, 1080)
 

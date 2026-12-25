@@ -89,22 +89,32 @@ def unregistered_image_search(label: str) -> ImageSearch:
 
 
 def config_image_searches(
-    label: str, state_image: ConfigStateImage
+    label: str,
+    state_image: ConfigStateImage,
+    owner_state_name: str | None = None,
 ) -> list[ImageSearch]:
-    """What to search for on behalf of a config-model StateImage."""
+    """What to search for on behalf of a config-model StateImage.
+
+    The patterns carry owner_state_name, the name of the state that lists the
+    StateImage.
+    """
     registered, missing = registry.resolve_state_image(
         state_image.id or state_image.name or None,
         [p.image_id for p in state_image.patterns],
     )
     searches = [unregistered_image_search(f"{label} '{i}'") for i in missing]
     if registered:
-        patterns = partial(_build_patterns, registered, state_image.threshold)
+        patterns = partial(
+            _build_patterns, registered, state_image.threshold, owner_state_name
+        )
         searches.append(ImageSearch(label=label, patterns=patterns))
     return searches
 
 
 def _build_patterns(
-    registered: list[tuple[str, Image]], similarity: float
+    registered: list[tuple[str, Image]],
+    similarity: float,
+    owner_state_name: str | None,
 ) -> list[Pattern]:
     patterns = []
     for image_id, image in registered:
@@ -115,6 +125,7 @@ def _build_patterns(
             pattern = Pattern.from_file(img_path=file_path, name=name)
         else:
             pattern = Pattern.from_image(image, name=name)
+        pattern.owner_state_name = owner_state_name
         patterns.append(pattern.with_similarity(similarity))
     return patterns
 

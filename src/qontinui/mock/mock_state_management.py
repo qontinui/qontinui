@@ -4,6 +4,7 @@ Based on Brobot's MockStateManagement, controls which states are "found" during 
 """
 
 import logging
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,11 @@ class MockStateManagement:
 
     This class controls which states and their elements are "found" during
     mock execution by managing probability settings.
+
+    Which states are active is this object's own set, unless an active-state
+    source is registered. The navigation system registers one when it loads a
+    configuration, so the mock screen shows what navigation says is active and
+    activate_state()/deactivate_state() no longer decide it.
     """
 
     def __init__(self) -> None:
@@ -31,8 +37,20 @@ class MockStateManagement:
         self._state_configs: dict[str, StateConfig] = {}
         self._active_states: set[str] = set()
         self._default_probability: int = 100
+        self._active_state_source: Callable[[], Iterable[str]] | None = None
 
         logger.debug("MockStateManagement initialized")
+
+    def set_active_state_source(
+        self, source: Callable[[], Iterable[str]] | None
+    ) -> None:
+        """Take the active states from elsewhere, or from this object again.
+
+        Args:
+            source: Returns the names of the active states, or None to use the
+                set this object keeps. reset() does not change it.
+        """
+        self._active_state_source = source
 
     def set_state_probabilities(self, probability: int, *state_names: str) -> None:
         """Set the probability for one or more states to be found.
@@ -146,7 +164,7 @@ class MockStateManagement:
         Returns:
             True if the state is active
         """
-        return state_name in self._active_states
+        return state_name in self.get_active_states()
 
     def get_active_states(self) -> list[str]:
         """Get list of currently active states.
@@ -154,6 +172,8 @@ class MockStateManagement:
         Returns:
             List of active state names
         """
+        if self._active_state_source is not None:
+            return list(self._active_state_source())
         return list(self._active_states)
 
     def simulate_transition(self, from_state: str, to_state: str) -> None:

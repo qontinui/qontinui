@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, cast
 
@@ -94,6 +94,7 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
     _state_memory = None
     _state_service = None
     _initialized = False
+    _set_mock_screen_source(None)
 
     # So that a configuration cannot reference the previous one's workflows
     registry.unregister_workflows(_loaded_workflows)
@@ -172,9 +173,17 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
     _state_memory = state_memory
     _state_service = state_service
     _initialized = True
+    _set_mock_screen_source(get_active_states)
 
     logger.info(f"Navigation system initialized successfully with {len(states)} states")
     return True
+
+
+def _set_mock_screen_source(source: Callable[[], list[str]] | None) -> None:
+    """In mock mode the screen shows the states this module says are active."""
+    from qontinui.mock.mock_state_management import get_mock_state_management
+
+    get_mock_state_management().set_active_state_source(source)
 
 
 def open_state(state_name: str) -> bool:
@@ -483,6 +492,7 @@ def reset_for_tests() -> None:
     _state_service = None
     _workflow_executor = None
     _initialized = False
+    _set_mock_screen_source(None)
     _loaded_workflows.clear()
 
 
