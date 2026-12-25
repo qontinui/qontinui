@@ -65,7 +65,11 @@ class MatchSerializer:
         state_image = StateImage(image=pattern, name=match.name)
 
         if match.metadata.state_object_data:
-            state_image.owner_state_name = match.metadata.state_object_data.owner_state_name  # type: ignore[misc]
+            # StateImage reads its owner from a State, which a match does not
+            # carry; the Pattern keeps the name
+            pattern.owner_state_name = (
+                match.metadata.state_object_data.owner_state_name or None
+            )
             if match.metadata.state_object_data.state_object_name:
                 state_image.name = match.metadata.state_object_data.state_object_name
 
