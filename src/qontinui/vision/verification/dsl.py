@@ -36,6 +36,8 @@ import numpy as np
 from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import BoundingBox
 
+from qontinui.vision.verification.errors import UnsearchableTemplateError
+
 if TYPE_CHECKING:
     from qontinui_schemas.testing.environment import GUIEnvironment
 
@@ -892,13 +894,10 @@ class ElementsVerifier:
 
         screenshot = await self._verifier._get_screenshot()
 
-        # Find all element bounds
-        bounds_list = []
-        for target in self._targets:
-            locator = self._verifier._resolve_target(target)
-            match = await locator.find(screenshot)
-            if match:
-                bounds_list.append(match.bounds)
+        try:
+            bounds_list = await self._find_bounds(screenshot)
+        except UnsearchableTemplateError as e:
+            return self._unsearchable(e)
 
         if len(bounds_list) < 2:
             result = VerificationResult(
@@ -952,13 +951,10 @@ class ElementsVerifier:
         """Assert elements have consistent spacing between them."""
         screenshot = await self._verifier._get_screenshot()
 
-        # Find all element bounds
-        bounds_list = []
-        for target in self._targets:
-            locator = self._verifier._resolve_target(target)
-            match = await locator.find(screenshot)
-            if match:
-                bounds_list.append(match.bounds)
+        try:
+            bounds_list = await self._find_bounds(screenshot)
+        except UnsearchableTemplateError as e:
+            return self._unsearchable(e)
 
         if len(bounds_list) < 3:
             result = VerificationResult(
@@ -1007,13 +1003,10 @@ class ElementsVerifier:
         """Assert expected number of elements are found."""
         screenshot = await self._verifier._get_screenshot()
 
-        # Count found elements
-        found_count = 0
-        for target in self._targets:
-            locator = self._verifier._resolve_target(target)
-            match = await locator.find(screenshot)
-            if match:
-                found_count += 1
+        try:
+            found_count = len(await self._find_bounds(screenshot))
+        except UnsearchableTemplateError as e:
+            return self._unsearchable(e)
 
         passed = found_count == expected
 
@@ -1031,6 +1024,24 @@ class ElementsVerifier:
             )
 
         return self._handle_result(result)
+
+    async def _find_bounds(
+        self, screenshot: NDArray[np.uint8]
+    ) -> list[BoundingBox]:
+        """Bounds of the first match of each target that is on screen."""
+        bounds_list = []
+        for target in self._targets:
+            locator = self._verifier._resolve_target(target)
+            match = await locator.find(screenshot)
+            if match:
+                bounds_list.append(match.bounds)
+        return bounds_list
+
+    def _unsearchable(self, error: Exception) -> VerificationResult:
+        """Fail without negating: a search that did not run proves nothing."""
+        return self._handle_result(
+            VerificationResult(passed=False, message=str(error))
+        )
 
     def _handle_result(self, result: VerificationResult) -> VerificationResult:
         """Handle verification result."""

@@ -220,6 +220,7 @@ class TextAssertion:
         deadline = start_time + (timeout / 1000.0)
         attempts = 0
         last_actual_text = ""
+        search_error: str | None = None
         current_screenshot = screenshot
 
         while True:
@@ -233,6 +234,7 @@ class TextAssertion:
                     )
 
                 # Extract text
+                search_error = None
                 actual_text, ocr_results = await self._extract_text(
                     current_screenshot, search_region
                 )
@@ -286,6 +288,7 @@ class TextAssertion:
 
             except Exception as e:
                 logger.debug(f"Text assertion failed: {e}")
+                search_error = str(e)
 
             # Check timeout
             now = time.monotonic()
@@ -296,10 +299,13 @@ class TextAssertion:
                 return AssertionResult(
                     assertion_id="text_have_text",
                     assertion_method="to_have_text",
-                    status=AssertionStatus.FAILED,
+                    status=(
+                        AssertionStatus.ERROR if search_error else AssertionStatus.FAILED
+                    ),
                     started_at=started_at,
                     completed_at=completed_at,
-                    error_message=f"Text mismatch: expected '{expected_text}', got '{last_actual_text}'",
+                    error_message=search_error
+                    or f"Text mismatch: expected '{expected_text}', got '{last_actual_text}'",
                     expected_value=expected_text,
                     actual_value=last_actual_text,
                     matches_found=0,

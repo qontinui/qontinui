@@ -26,7 +26,7 @@ from qontinui.vision.verification.assertions.state import StateAssertion
 from qontinui.vision.verification.assertions.visibility import VisibilityAssertion
 from qontinui.vision.verification.config import get_default_config
 from qontinui.vision.verification.detection.template import TemplateEngine
-from qontinui.vision.verification.dsl import ElementVerifier
+from qontinui.vision.verification.dsl import ElementsVerifier, ElementVerifier
 from qontinui.vision.verification.errors import UnsearchableTemplateError
 from qontinui.vision.verification.expect import VisionExpect
 from qontinui.vision.verification.locators.image import ImageLocator
@@ -141,6 +141,19 @@ def test_count_assertions_say_why_an_unsearchable_template_has_no_count(
     assert "single colour" in result.error_message
 
 
+class _DslVerifier:
+    """The parts of Verifier that the element verifiers use."""
+
+    _config = None
+    _environment = None
+
+    async def _get_screenshot(self):
+        return SCREEN
+
+    def _resolve_target(self, target):
+        return ImageLocator(target)
+
+
 @pytest.mark.parametrize("needle", [FLAT, OVERSIZED], ids=["flat", "oversized"])
 def test_dsl_does_not_call_an_unsearchable_element_hidden(
     tmp_path, needle: np.ndarray
@@ -148,16 +161,7 @@ def test_dsl_does_not_call_an_unsearchable_element_hidden(
     path = tmp_path / "needle.png"
     Image.fromarray(needle).save(path)
 
-    class _Verifier:
-        _config = None
-
-        async def _get_screenshot(self):
-            return SCREEN
-
-        def _resolve_target(self, target):
-            return ImageLocator(target)
-
-    element = ElementVerifier(_Verifier(), path).with_timeout(0).soft()
+    element = ElementVerifier(_DslVerifier(), path).with_timeout(0).soft()
 
     assert not asyncio.run(element.is_hidden()).passed
 
@@ -274,6 +278,36 @@ def test_one_flat_scale_does_not_stop_the_search(tmp_path) -> None:
     matches = asyncio.run(locator.find_all(screen))
 
     assert [(m.bounds.x, m.bounds.y) for m in matches] == [(40, 30)]
+
+
+def test_negated_has_text_does_not_pass_for_an_unsearchable_template(
+    tmp_path,
+) -> None:
+    path = tmp_path / "flat.png"
+    Image.fromarray(FLAT).save(path)
+    element = ElementVerifier(_DslVerifier(), path).with_timeout(0).soft()
+
+    result = asyncio.run(element.not_().has_text("Error"))
+
+    assert not result.passed
+    assert "single colour" in result.message
+
+
+@pytest.mark.parametrize(
+    "method, args",
+    [("have_count", (0,)), ("are_aligned", ()), ("have_consistent_spacing", ())],
+)
+def test_soft_elements_verifier_fails_without_raising(
+    tmp_path, method: str, args: tuple[int, ...]
+) -> None:
+    path = tmp_path / "flat.png"
+    Image.fromarray(FLAT).save(path)
+    elements = ElementsVerifier(_DslVerifier(), [path]).soft()
+
+    result = asyncio.run(getattr(elements, method)(*args))
+
+    assert not result.passed
+    assert "single colour" in result.message
 
 
 def _cache_accepts(cached: np.ndarray, screen: np.ndarray) -> bool:
