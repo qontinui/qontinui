@@ -337,6 +337,28 @@ def clear_workflows() -> None:
     logger.debug("Cleared all registered workflows and definitions")
 
 
+def snapshot_workflows() -> (
+    tuple[dict[str, Any], dict[str, str], dict[str, dict[str, Any]]]
+):
+    """Copy the workflow registries, for restore_workflows()."""
+    return (
+        dict(_workflow_registry),
+        dict(_workflow_names),
+        dict(_workflow_definitions),
+    )
+
+
+def restore_workflows(
+    snapshot: tuple[dict[str, Any], dict[str, str], dict[str, dict[str, Any]]]
+) -> None:
+    """Put the workflow registries back as snapshot_workflows() found them."""
+    workflows, names, definitions = snapshot
+    clear_workflows()
+    _workflow_registry.update(workflows)
+    _workflow_names.update(names)
+    _workflow_definitions.update(definitions)
+
+
 def clear_all() -> None:
     """Clear all registries (images, workflows, regions, locations, state image patterns).
 

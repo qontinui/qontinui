@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from qontinui import registry
 from qontinui.config_exceptions import NavigationConfigurationError
 
 if TYPE_CHECKING:
@@ -85,6 +86,9 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
     _state_service = None
     _initialized = False
 
+    # Loading registers inline workflows; a failed load takes them out again
+    workflows_before = registry.snapshot_workflows()
+
     try:
         from qontinui.config.state_loader import load_states_from_config
         from qontinui.config.transition_loader import load_transitions_from_config
@@ -138,9 +142,11 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
                 navigator.multistate_adapter.register_qontinui_transition(transition)  # type: ignore[arg-type]
 
     except NavigationConfigurationError as e:
+        registry.restore_workflows(workflows_before)
         logger.error(f"Failed to load configuration: {e}")
         raise
     except Exception as e:
+        registry.restore_workflows(workflows_before)
         logger.error(f"Failed to load configuration: {e}", exc_info=True)
         raise NavigationConfigurationError([f"{type(e).__name__}: {e}"]) from e
 

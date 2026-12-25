@@ -80,12 +80,18 @@ def load_transitions_from_config(
     # Each load allocates its own integer ids, one per transition
     numeric_ids = itertools.count(1)
 
+    # Inline workflows are all registered before any reference is checked, so a
+    # transition may name one that a later transition defines
+    inline = [
+        _register_inline_workflows(transition_def, index)
+        for index, transition_def in enumerate(transitions)
+    ]
+
     for index, transition_def in enumerate(transitions):
+        inline_ids, inline_problems = inline[index]
         problems: list[str]
         try:
-            transition_id = transition_def.get("id")
-            if transition_id is None:
-                transition_id = f"<unnamed #{index}>"
+            transition_id = _transition_id(transition_def, index)
             if transition_id in seen_ids:
                 problems = [
                     f"Transition #{index}: duplicate transition id '{transition_id}'"
@@ -93,11 +99,16 @@ def load_transitions_from_config(
             else:
                 seen_ids.add(transition_id)
                 problems = _load_single_transition(
-                    transition_def, transition_id, next(numeric_ids), state_service
+                    transition_def,
+                    transition_id,
+                    next(numeric_ids),
+                    inline_ids,
+                    state_service,
                 )
         except Exception as e:
             logger.error(f"Unexpected error loading transition: {e}", exc_info=True)
             problems = [f"Transition #{index}: {type(e).__name__}: {e}"]
+        problems = inline_problems + problems
         if problems:
             failed_count += 1
             for problem in problems:
@@ -112,10 +123,75 @@ def load_transitions_from_config(
     return errors
 
 
+def _transition_id(transition_def: dict[str, Any], index: int) -> str:
+    """The transition's string ID, or a unique label if it has none."""
+    transition_id = transition_def.get("id")
+    return f"<unnamed #{index}>" if transition_id is None else transition_id
+
+
+def _register_inline_workflows(
+    transition_def: Any, index: int
+) -> tuple[list[str], list[str]]:
+    """Register the workflows a transition defines inline.
+
+    Args:
+        transition_def: Transition definition from config
+        index: Position of the definition in the config's "transitions" list
+
+    Returns:
+        The IDs that were registered, and a message for each definition that
+        could not be
+    """
+    if not isinstance(transition_def, dict):
+        return [], []  # Reported when the transition itself is loaded
+
+    transition_id = _transition_id(transition_def, index)
+    registered: list[str] = []
+    errors: list[str] = []
+    definitions = _reference_list(
+        transition_def, "inlineWorkflows", transition_id, errors
+    )
+
+    for number, definition in enumerate(definitions):
+        label = f"Transition '{transition_id}': inline workflow #{number}"
+        if not isinstance(definition, dict):
+            errors.append(f"{label} is not an object")
+            continue
+
+        workflow_id = definition.get("id", f"{transition_id}_inline_{number}")
+        if not isinstance(workflow_id, str) or not workflow_id:
+            errors.append(f"{label}: 'id' must be a non-empty string")
+            continue
+
+        actions = definition.get("actions")
+        if not isinstance(actions, list) or not actions:
+            errors.append(f"{label} ('{workflow_id}') has no actions")
+            continue
+
+        try:
+            name = definition.get("name", workflow_id)
+            # Transform sequential IF actions checking multiple images into a
+            # single FIND action
+            actions = _optimize_helper_workflow(actions, name)
+            registry.register_workflow(workflow_id, actions, name)
+            # Graph execution needs the full definition as well
+            if definition.get("format") == "graph":
+                registry.register_workflow_definition(workflow_id, definition)
+        except Exception as e:
+            errors.append(f"{label} ('{workflow_id}'): {type(e).__name__}: {e}")
+            continue
+
+        registered.append(workflow_id)
+        logger.debug(f"{label}: registered '{workflow_id}'")
+
+    return registered, errors
+
+
 def _load_single_transition(
     transition_def: dict[str, Any],
     transition_id: str,
     numeric_id: int,
+    inline_ids: list[str],
     state_service: StateService,
 ) -> list[str]:
     """Load a single transition from its definition.
@@ -124,6 +200,7 @@ def _load_single_transition(
         transition_def: Transition definition from config
         transition_id: The transition's string ID
         numeric_id: Integer ID allocated to this transition
+        inline_ids: Workflows this transition defines inline, already registered
         state_service: StateService for looking up states
 
     Returns:
@@ -143,7 +220,7 @@ def _load_single_transition(
     # IncomingTransition types don't require a fromState - they represent
     # verification workflows that execute when entering a state
     if transition_type == "IncomingTransition":
-        # Look up toState - try by name first, then by string ID
+        # Look up toState - by string ID, then by name
         to_state_id = transition_def["toState"]
         to_state = state_service.get_state_by_identifier(to_state_id)
         if to_state is None:
@@ -162,7 +239,7 @@ def _load_single_transition(
 
         # Link workflows to the transition
         if not _link_workflows_to_transition(
-            transition_def, transition, transition_id, errors
+            transition_def, transition, transition_id, inline_ids, errors
         ):
             logger.warning(
                 f"Transition '{transition_id}': No workflows linked (this may be intentional)"
@@ -179,7 +256,7 @@ def _load_single_transition(
         return []
 
     # OutgoingTransition - requires both fromState and toState
-    # Look up states by identifier (tries name first, then string ID)
+    # Look up states by identifier (string ID first, then name)
     from_state_id = transition_def["fromState"]
     from_state = state_service.get_state_by_identifier(from_state_id)
     if from_state is None:
@@ -187,7 +264,7 @@ def _load_single_transition(
             f"Transition '{transition_id}': fromState '{from_state_id}' not found"
         ]
 
-    # Look up toState - try by name first, then by string ID
+    # Look up toState - by string ID, then by name
     to_state_id = transition_def["toState"]
     to_state = state_service.get_state_by_identifier(to_state_id)
     if to_state is None:
@@ -206,7 +283,7 @@ def _load_single_transition(
 
     # Link workflows to the transition
     if not _link_workflows_to_transition(
-        transition_def, transition, transition_id, errors
+        transition_def, transition, transition_id, inline_ids, errors
     ):
         # Log warning but don't fail - transition may not need workflows
         logger.warning(
@@ -356,6 +433,7 @@ def _link_workflows_to_transition(
     transition_def: dict[str, Any],
     transition: TaskSequenceStateTransition,
     transition_id: str,
+    inline_ids: list[str],
     errors: list[str],
 ) -> bool:
     """Link workflows/processes to a transition.
@@ -364,108 +442,32 @@ def _link_workflows_to_transition(
         transition_def: Transition definition from config
         transition: Transition object to link workflows to
         transition_id: ID of transition (for error messages)
+        inline_ids: Workflows this transition defines inline, already registered
         errors: Receives a message for each workflow reference that cannot be
             honoured
 
     Returns:
         True if at least one workflow was linked, False otherwise
     """
-    # Check for regular workflow references
-    workflows = _reference_list(transition_def, "workflows", transition_id, errors)
-
-    # Check for inline workflows (workflows defined inline in the transition)
-    inline_workflows = transition_def.get("inlineWorkflows", [])
-    if not isinstance(inline_workflows, list):
-        logger.warning(
-            f"Transition '{transition_id}': 'inlineWorkflows' field is not a list"
-        )
-        inline_workflows = []
-
-    if len(workflows) == 0 and len(inline_workflows) == 0:
-        # No workflows specified - this may be intentional (e.g., state just appears)
-        return False
-
-    linked_count = 0
-
-    # An id this transition also defines inline is registered and linked below
-    inline_ids = [w.get("id") for w in inline_workflows if isinstance(w, dict)]
-
-    # Link regular workflows by ID
-    for workflow_id in workflows:
+    for workflow_id in _reference_list(
+        transition_def, "workflows", transition_id, errors
+    ):
         if registry.get_workflow(workflow_id) is None:
-            if workflow_id not in inline_ids:
-                errors.append(
-                    f"Transition '{transition_id}': workflow '{workflow_id}' "
-                    "is not registered"
-                )
+            errors.append(
+                f"Transition '{transition_id}': workflow '{workflow_id}' "
+                "is not registered"
+            )
             continue
 
         # Store workflow ID in transition for later execution
         transition.workflow_ids.append(workflow_id)
-        logger.debug(
-            f"Transition '{transition_id}': linked to workflow '{workflow_id}'"
-        )
-        linked_count += 1
 
-    # Register and link inline workflows
-    for idx, inline_workflow_def in enumerate(inline_workflows):
-        if not isinstance(inline_workflow_def, dict):
-            logger.warning(
-                f"Transition '{transition_id}': inlineWorkflow at index {idx} is not a dict"
-            )
-            continue
+    # An inline workflow also listed in "workflows" is already linked
+    for workflow_id in inline_ids:
+        if workflow_id not in transition.workflow_ids:
+            transition.workflow_ids.append(workflow_id)
 
-        # Get or generate an ID for the inline workflow
-        inline_workflow_id = inline_workflow_def.get(
-            "id", f"{transition_id}_inline_{idx}"
-        )
-        inline_workflow_name = inline_workflow_def.get("name", inline_workflow_id)
-
-        # Register the inline workflow directly in the registry
-        try:
-            # Extract actions from the inline workflow definition
-            actions = inline_workflow_def.get("actions", [])
-            if not actions:
-                logger.warning(
-                    f"Transition '{transition_id}': inline workflow at index {idx} has no actions"
-                )
-                continue
-
-            # Optimize helper workflows before registration
-            # Transform sequential IF actions checking multiple images into a single FIND action
-            actions = _optimize_helper_workflow(actions, inline_workflow_name)  # type: ignore[arg-type]
-
-            # Register the workflow in the registry with name
-            # The registry signature is: register_workflow(id, actions, name)
-            registry.register_workflow(
-                inline_workflow_id, actions, inline_workflow_name
-            )
-
-            # Also store the full workflow definition in the registry for graph execution
-            # Check if this is a graph workflow
-            if inline_workflow_def.get("format") == "graph":
-                # Store the full workflow definition for graph-based execution
-                registry.register_workflow_definition(
-                    inline_workflow_id, inline_workflow_def
-                )
-                logger.debug(
-                    f"Transition '{transition_id}': registered graph workflow '{inline_workflow_name}' with {len(actions)} actions and connections"
-                )
-            else:
-                logger.debug(
-                    f"Transition '{transition_id}': registered sequential workflow '{inline_workflow_name}' with {len(actions)} actions"
-                )
-
-            # Store workflow ID in transition for later execution
-            transition.workflow_ids.append(inline_workflow_id)
-            linked_count += 1
-        except Exception as e:
-            logger.error(
-                f"Transition '{transition_id}': failed to register inline workflow at index {idx}: {e}",
-                exc_info=True,
-            )
-
-    return linked_count > 0
+    return bool(transition.workflow_ids)
 
 
 # Additional helper functions for future expansion

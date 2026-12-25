@@ -116,25 +116,23 @@ class StateService:
         return self.states_by_id.get(int_id)
 
     def get_state_by_identifier(self, identifier: str) -> State | None:
-        """Get a state by either its name or string ID.
+        """Get a state by either its string ID or name.
 
-        This method first tries to look up by name, then by string ID.
-        This is useful when processing transitions that might reference
-        states by either their human-readable name or their config ID.
+        This method first tries to look up by string ID, then by name. The
+        config format refers to states by ID, so an ID wins over another state
+        that happens to be named the same; names are accepted as well.
 
         Args:
-            identifier: Either state name or string ID from configuration
+            identifier: Either string ID from configuration or state name
 
         Returns:
             State object if found, None otherwise
         """
-        # First try by name
-        state = self.states_by_name.get(identifier)
+        state = self.get_state_by_string_id(identifier)
         if state is not None:
             return state
 
-        # Then try by string ID
-        return self.get_state_by_string_id(identifier)
+        return self.states_by_name.get(identifier)
 
     def get_all_states(self) -> list[State]:
         """Get all states managed by this service.

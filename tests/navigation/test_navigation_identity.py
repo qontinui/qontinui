@@ -4,15 +4,17 @@ from typing import Any
 
 import pytest
 
-from qontinui import navigation_api
+from qontinui import navigation_api, registry
 from qontinui.config_exceptions import NavigationConfigurationError
 
 
 @pytest.fixture(autouse=True)
 def _reset_navigation():
     navigation_api.reset_for_tests()
+    registry.clear_workflows()
     yield
     navigation_api.reset_for_tests()
+    registry.clear_workflows()
 
 
 def _state(state_id: str, name: str, initial: bool = False) -> dict[str, Any]:
@@ -208,3 +210,110 @@ def test_workflow_defined_inline_by_the_same_transition_is_not_dangling():
 
     [transition] = navigation_api._state_service.get_state_by_name("Main").transitions
     assert transition.workflow_ids == ["inline-own"]
+
+
+WAIT = [{"type": "WAIT"}]
+
+
+def _linked(state_name: str = "Main") -> list[list[str]]:
+    state = navigation_api._state_service.get_state_by_name(state_name)
+    return [transition.workflow_ids for transition in state.transitions]
+
+
+def _referencing_before_definition(**extra: Any) -> dict[str, Any]:
+    return {
+        "states": [_state("a", "Main", True), _state("b", "Other")],
+        "transitions": [
+            {**_transition("uses", "a", "b"), "workflows": ["x"]},
+            {
+                **_transition("defines", "b", "a"),
+                "inlineWorkflows": [{"id": "x", "actions": WAIT}],
+                **extra,
+            },
+        ],
+    }
+
+
+def test_inline_workflow_may_be_referenced_before_it_is_defined():
+    navigation_api.load_configuration(_referencing_before_definition())
+
+    assert _linked("Main") == [["x"]]
+    assert _linked("Other") == [["x"]]
+
+
+@pytest.mark.parametrize("failure", ["transition", "state"])
+def test_failed_load_registers_no_inline_workflow(failure: str):
+    config = _referencing_before_definition()
+    if failure == "transition":
+        config["transitions"].append(_transition("bad", "a", "ghost"))
+    else:
+        config["states"].append({"name": "No id"})
+
+    errors = _load_errors(config)
+
+    assert len(errors) == 1
+    assert registry.get_workflow("x") is None
+    assert _load_errors(config) == errors
+
+
+@pytest.mark.parametrize(
+    "inline, problem",
+    [
+        ({"id": "x"}, "has no actions"),
+        ({"id": "x", "actions": []}, "has no actions"),
+        ("x", "is not an object"),
+        ({"id": 5, "actions": WAIT}, "'id' must be a non-empty string"),
+        (
+            {"id": "x", "name": "Find Any Image: x", "actions": ["not an action"]},
+            "AttributeError",
+        ),
+    ],
+    ids=["no-actions", "empty-actions", "not-a-dict", "bad-id", "raises"],
+)
+def test_unusable_inline_workflow_is_refused(inline: Any, problem: str):
+    errors = _load_errors(_two_states(inlineWorkflows=[inline]))
+
+    assert len(errors) == 1
+    assert "Transition 't-1': inline workflow #0" in errors[0]
+    assert problem in errors[0]
+
+
+def test_reference_to_an_unusable_inline_workflow_is_also_refused():
+    errors = _load_errors(
+        _two_states(workflows=["x"], inlineWorkflows=[{"id": "x", "actions": []}])
+    )
+
+    assert "Transition 't-1': workflow 'x' is not registered" in errors
+
+
+def test_inline_workflows_of_the_wrong_type_is_refused():
+    assert _load_errors(_two_states(inlineWorkflows={"id": "x"})) == [
+        "Transition 't-1': 'inlineWorkflows' must be a list, got dict"
+    ]
+
+
+def test_reloading_links_each_workflow_once():
+    config = _two_states(
+        workflows=["x"], inlineWorkflows=[{"id": "x", "actions": WAIT}]
+    )
+
+    navigation_api.load_configuration(config)
+    assert _linked() == [["x"]]
+    navigation_api.load_configuration(config)
+    assert _linked() == [["x"]]
+
+
+def test_a_reference_is_an_id_before_it_is_a_name():
+    navigation_api.load_configuration(
+        {
+            "states": [
+                _state("a", "Main", True),
+                _state("b", "a"),
+                _state("c", "Other"),
+            ],
+            "transitions": [_transition("t-1", "a", "c")],
+        }
+    )
+
+    assert len(_linked("Main")) == 1
+    assert _linked("a") == []
