@@ -197,6 +197,8 @@ class FindExecutor:
         Raises:
             ValueError: If pattern is None or has no pixel data
             RuntimeError: If screenshot capture or matching fails
+            ImageProcessingError: If the pattern cannot be matched at all, for
+                example a single colour or larger than the search region
         """
         if pattern is None:
             raise ValueError("pattern cannot be None")

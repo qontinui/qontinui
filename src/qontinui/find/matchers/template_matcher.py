@@ -18,6 +18,19 @@ from ..match import Match
 from .image_matcher import ImageMatcher
 
 
+def is_unscorable(template: np.ndarray, method: str) -> bool:
+    """Whether the method scores this unmasked template 1.0 wherever it looks.
+
+    The TM_CCOEFF methods subtract each channel's mean. A template that holds one
+    value per channel is all zeros after that, and OpenCV then reports a perfect
+    normalized score at every position, whatever the screen shows.
+    """
+    if not method.startswith("TM_CCOEFF"):
+        return False
+    pixels = template.reshape(-1, template.shape[2] if template.ndim == 3 else 1)
+    return bool(np.all(pixels.min(axis=0) == pixels.max(axis=0)))
+
+
 class TemplateMatcher(ImageMatcher):
     """OpenCV template matching implementation.
 
@@ -146,6 +159,8 @@ class TemplateMatcher(ImageMatcher):
                 screenshot_bgr, search_region
             )
 
+            self._check_matchable(search_img, template_bgr, mask, pattern)
+
             # Perform template matching
             result = self._match_template(search_img, template_bgr, mask)
 
@@ -162,6 +177,7 @@ class TemplateMatcher(ImageMatcher):
                     method=method_used,
                     template_shape=template_bgr.shape,
                     has_mask=has_mask,
+                    offset=(offset_x, offset_y),
                     top_n=5,
                 )
 
@@ -328,6 +344,38 @@ class TemplateMatcher(ImageMatcher):
         cropped = screenshot[y : y + height, x : x + width]
 
         return cropped, x, y
+
+    def _check_matchable(
+        self,
+        search_img: np.ndarray,
+        template: np.ndarray,
+        mask: np.ndarray | None,
+        pattern: Pattern,
+    ) -> None:
+        """Refuse inputs for which OpenCV reports a match that is not there.
+
+        Raises:
+            ImageProcessingError: If the template does not fit inside the search
+                area (OpenCV swaps the two when the template is larger in both
+                directions), if the mask hides every pixel, or if an unmasked
+                template is a single colour the configured method cannot score.
+        """
+        template_height, template_width = template.shape[:2]
+        search_height, search_width = search_img.shape[:2]
+        if template_height > search_height or template_width > search_width:
+            raise ImageProcessingError(
+                f"Pattern '{pattern.name}' ({template_width}x{template_height}) is "
+                f"larger than the search area ({search_width}x{search_height})"
+            )
+        if mask is not None and not mask.any():
+            raise ImageProcessingError(
+                f"The mask of pattern '{pattern.name}' hides every pixel"
+            )
+        if mask is None and is_unscorable(template, self.method):
+            raise ImageProcessingError(
+                f"Pattern '{pattern.name}' is a single colour, so {self.method} "
+                "cannot locate it"
+            )
 
     def _match_template(
         self,
@@ -577,6 +625,7 @@ class TemplateMatcher(ImageMatcher):
         method: int,
         template_shape: tuple,
         has_mask: bool,
+        offset: tuple[int, int] = (0, 0),
         top_n: int = 5,
     ) -> dict[str, Any]:
         """Collect debug data including top N matches.
@@ -587,6 +636,7 @@ class TemplateMatcher(ImageMatcher):
             method: OpenCV matching method (e.g., cv2.TM_CCOEFF_NORMED)
             template_shape: Shape of template (height, width, channels)
             has_mask: Whether a mask was used for matching
+            offset: (x, y) of the search region, added to every location
             top_n: Number of top matches to collect (default 5)
 
         Returns:
@@ -633,7 +683,10 @@ class TemplateMatcher(ImageMatcher):
                 top_matches.append(
                     {
                         "confidence": confidence,
-                        "location": {"x": x_coord, "y": y_coord},
+                        "location": {
+                            "x": x_coord + offset[0],
+                            "y": y_coord + offset[1],
+                        },
                         "rank": rank,
                     }
                 )

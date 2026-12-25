@@ -23,6 +23,7 @@ from ...exceptions import ImageProcessingError
 from ...model.element import Location, Pattern, Region
 from ...model.match import Match as MatchObject
 from ..match import Match
+from .template_matcher import is_unscorable
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,8 @@ class BatchTemplateMatcher:
         for p in patterns:
             if self._has_active_mask(p):
                 masked_patterns.append(p)
+            elif is_unscorable(self._get_template_bgr(p), self.method):
+                self._warn_unmatchable(p, "it is a single colour")
             else:
                 unmasked_patterns.append(p)
 
@@ -136,14 +139,17 @@ class BatchTemplateMatcher:
 
             seq_matcher = TemplateMatcher()
             for p in masked_patterns:
-                matches = seq_matcher.find_matches(
-                    screenshot=screenshot_bgr,
-                    pattern=p,
-                    find_all=True,
-                    similarity=similarity,
-                    search_region=search_region,
-                )
-                results[p.name] = matches
+                try:
+                    results[p.name] = seq_matcher.find_matches(
+                        screenshot=screenshot_bgr,
+                        pattern=p,
+                        find_all=True,
+                        similarity=similarity,
+                        search_region=search_region,
+                    )
+                except ImageProcessingError as e:
+                    # One bad pattern must not cost the others their matches
+                    self._warn_unmatchable(p, str(e))
 
         return results
 
@@ -171,7 +177,16 @@ class BatchTemplateMatcher:
             list_templates = []
             for p in chunk:
                 template_bgr = self._get_template_bgr(p)
+                if (
+                    template_bgr.shape[0] > search_img.shape[0]
+                    or template_bgr.shape[1] > search_img.shape[1]
+                ):
+                    self._warn_unmatchable(p, "it is larger than the search area")
+                    continue
                 list_templates.append((p.name, template_bgr))
+
+            if not list_templates:
+                continue
 
             method_id = self._METHOD_MAP[self.method]
 
@@ -212,6 +227,11 @@ class BatchTemplateMatcher:
             all_results[name].sort(key=lambda m: m.similarity, reverse=True)
 
         return all_results
+
+    @staticmethod
+    def _warn_unmatchable(pattern: Pattern, reason: str) -> None:
+        """Log why a pattern is left out of the batch and gets no matches."""
+        logger.warning("Pattern '%s' cannot be matched: %s", pattern.name, reason)
 
     def _has_active_mask(self, pattern: Pattern) -> bool:
         """Check if pattern has an active mask (not all-opaque)."""
@@ -336,6 +356,8 @@ class BatchTemplateMatcher:
         for p in patterns:
             if self._has_active_mask(p):
                 masked_patterns.append(p)
+            elif is_unscorable(self._get_template_bgr(p), self.method):
+                self._warn_unmatchable(p, "it is a single colour")
             else:
                 unmasked_patterns.append(p)
 
@@ -354,6 +376,9 @@ class BatchTemplateMatcher:
                     # Skip if scaled template is bigger than the search image
                     sh, sw = scaled.shape[:2]
                     if sh > img_h or sw > img_w:
+                        continue
+                    # Shrinking can average a fine texture into one colour
+                    if is_unscorable(scaled, self.method):
                         continue
                     label = f"{p.name}@{scale}"
                     list_templates.append((label, scaled))
@@ -407,14 +432,17 @@ class BatchTemplateMatcher:
 
             seq_matcher = TemplateMatcher()
             for p in masked_patterns:
-                matches = seq_matcher.find_matches(
-                    screenshot=screenshot_bgr,
-                    pattern=p,
-                    find_all=True,
-                    similarity=similarity,
-                    search_region=search_region,
-                )
-                results[p.name] = matches
+                try:
+                    results[p.name] = seq_matcher.find_matches(
+                        screenshot=screenshot_bgr,
+                        pattern=p,
+                        find_all=True,
+                        similarity=similarity,
+                        search_region=search_region,
+                    )
+                except ImageProcessingError as e:
+                    # One bad pattern must not cost the others their matches
+                    self._warn_unmatchable(p, str(e))
 
         # Sort each pattern's matches by score descending
         for name in results:
