@@ -33,7 +33,6 @@ from .basic.mouse import (
                             ScrollOptionsBuilder,
 )
 from .basic.type import TypeOptions, TypeOptionsBuilder
-from .basic.type.key_down_options import KeyDownOptions, KeyDownOptionsBuilder
 from .basic.type.key_up_options import KeyUpOptions, KeyUpOptionsBuilder
 
 # Import wait options
@@ -90,8 +89,6 @@ __all__ = [
     # Type options
     "TypeOptions",
     "TypeOptionsBuilder",
-    "KeyDownOptions",
-    "KeyDownOptionsBuilder",
     "KeyUpOptions",
     "KeyUpOptionsBuilder",
     "KeyModifier",
