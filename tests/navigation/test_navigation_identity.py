@@ -147,3 +147,64 @@ def test_transitions_without_an_id_do_not_collide():
     )
 
     assert _path("Main", "Other") != _path("Other", "Main")
+
+
+def _two_states(**transition: Any) -> dict[str, Any]:
+    return {
+        "states": [_state("a", "Main", True), _state("b", "Other")],
+        "transitions": [{**_transition("t-1", "a", "b"), **transition}],
+    }
+
+
+def _load_errors(config: dict[str, Any]) -> list[str]:
+    with pytest.raises(NavigationConfigurationError) as raised:
+        navigation_api.load_configuration(config)
+    assert navigation_api._initialized is False
+    return raised.value.errors
+
+
+@pytest.mark.parametrize("key", ["activateStates", "deactivateStates"])
+def test_dangling_state_reference_is_refused(key: str):
+    errors = _load_errors(_two_states(**{key: ["b", "ghost", "phantom"]}))
+
+    assert errors == [
+        f"Transition 't-1': {key} entry 'ghost' names no state",
+        f"Transition 't-1': {key} entry 'phantom' names no state",
+    ]
+
+
+@pytest.mark.parametrize("key", ["activateStates", "deactivateStates", "workflows"])
+def test_reference_list_of_the_wrong_type_is_refused(key: str):
+    assert _load_errors(_two_states(**{key: "b"})) == [
+        f"Transition 't-1': '{key}' must be a list, got str"
+    ]
+
+
+@pytest.mark.parametrize("transition_type", ["OutgoingTransition", "IncomingTransition"])
+def test_workflow_missing_from_the_registry_is_refused(transition_type: str):
+    errors = _load_errors(
+        _two_states(type=transition_type, workflows=["no-such-workflow"])
+    )
+
+    assert errors == ["Transition 't-1': workflow 'no-such-workflow' is not registered"]
+
+
+@pytest.mark.parametrize("value", [[], None], ids=["empty", "null"])
+def test_empty_reference_lists_load(value: list[str] | None):
+    navigation_api.load_configuration(
+        _two_states(workflows=value, activateStates=value, deactivateStates=value)
+    )
+
+    assert _path("Main", "Other") == ["Transition t-1"]
+
+
+def test_workflow_defined_inline_by_the_same_transition_is_not_dangling():
+    navigation_api.load_configuration(
+        _two_states(
+            workflows=["inline-own"],
+            inlineWorkflows=[{"id": "inline-own", "actions": [{"type": "WAIT"}]}],
+        )
+    )
+
+    [transition] = navigation_api._state_service.get_state_by_name("Main").transitions
+    assert transition.workflow_ids == ["inline-own"]

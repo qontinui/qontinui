@@ -57,7 +57,7 @@ def sample_bdo_config(mock_image):
     - Navigation actions (GO_TO_STATE)
     - Control flow (IF with image_exists condition)
     """
-    return {
+    config = {
         "version": "2.0",
         "metadata": {
             "name": "E2E Test Configuration",
@@ -275,6 +275,10 @@ def sample_bdo_config(mock_image):
         "schedules": [],
         "execution_settings": {"failure_strategy": "stop", "max_retries": 3},
     }
+    # load_configuration requires the workflows to be registered first
+    for process in config["processes"]:
+        registry.register_workflow(process["id"], process["actions"])
+    return config
 
 
 class TestWorkflowExecutionE2E:

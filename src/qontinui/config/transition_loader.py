@@ -41,7 +41,8 @@ def load_transitions_from_config(
         state_service: StateService with already-loaded states
 
     Returns:
-        One message per transition that could not be loaded; empty if all loaded
+        One message per problem (a bad transition, or a reference to a state or
+        workflow that does not exist); empty if everything loaded
 
     Example:
         >>> config = {
@@ -74,34 +75,38 @@ def load_transitions_from_config(
     logger.info(f"Loading {len(transitions)} transitions from configuration")
 
     errors: list[str] = []
+    failed_count = 0
     seen_ids: set[str] = set()
     # Each load allocates its own integer ids, one per transition
     numeric_ids = itertools.count(1)
 
     for index, transition_def in enumerate(transitions):
+        problems: list[str]
         try:
             transition_id = transition_def.get("id")
             if transition_id is None:
                 transition_id = f"<unnamed #{index}>"
             if transition_id in seen_ids:
-                error: str | None = (
+                problems = [
                     f"Transition #{index}: duplicate transition id '{transition_id}'"
-                )
+                ]
             else:
                 seen_ids.add(transition_id)
-                error = _load_single_transition(
+                problems = _load_single_transition(
                     transition_def, transition_id, next(numeric_ids), state_service
                 )
         except Exception as e:
             logger.error(f"Unexpected error loading transition: {e}", exc_info=True)
-            error = f"Transition #{index}: {type(e).__name__}: {e}"
-        if error is not None:
-            logger.error(error)
-            errors.append(error)
+            problems = [f"Transition #{index}: {type(e).__name__}: {e}"]
+        if problems:
+            failed_count += 1
+            for problem in problems:
+                logger.error(problem)
+            errors += problems
 
     logger.info(
-        f"Transition loading complete: {len(transitions) - len(errors)} succeeded, "
-        f"{len(errors)} failed"
+        f"Transition loading complete: {len(transitions) - failed_count} succeeded, "
+        f"{failed_count} failed"
     )
 
     return errors
@@ -112,7 +117,7 @@ def _load_single_transition(
     transition_id: str,
     numeric_id: int,
     state_service: StateService,
-) -> str | None:
+) -> list[str]:
     """Load a single transition from its definition.
 
     Args:
@@ -122,7 +127,7 @@ def _load_single_transition(
         state_service: StateService for looking up states
 
     Returns:
-        None if the transition loaded, otherwise why it could not be loaded
+        Why the transition could not be loaded; empty if it loaded
     """
     transition_type = transition_def.get("type", "OutgoingTransition")
 
@@ -131,7 +136,9 @@ def _load_single_transition(
         transition_def, transition_id, transition_type
     )
     if error is not None:
-        return error
+        return [error]
+
+    errors: list[str] = []
 
     # IncomingTransition types don't require a fromState - they represent
     # verification workflows that execute when entering a state
@@ -140,7 +147,7 @@ def _load_single_transition(
         to_state_id = transition_def["toState"]
         to_state = state_service.get_state_by_identifier(to_state_id)
         if to_state is None:
-            return f"Transition '{transition_id}': toState '{to_state_id}' not found"
+            return [f"Transition '{transition_id}': toState '{to_state_id}' not found"]
 
         # Create the transition object (no fromState for incoming)
         transition = _create_transition_object(
@@ -150,13 +157,18 @@ def _load_single_transition(
             None,
             to_state.id,
             state_service,
+            errors,
         )
 
         # Link workflows to the transition
-        if not _link_workflows_to_transition(transition_def, transition, transition_id):
+        if not _link_workflows_to_transition(
+            transition_def, transition, transition_id, errors
+        ):
             logger.warning(
                 f"Transition '{transition_id}': No workflows linked (this may be intentional)"
             )
+        if errors:
+            return errors
 
         # Add to target state's incoming_transitions
         to_state.incoming_transitions.append(transition)  # type: ignore[arg-type]
@@ -164,20 +176,22 @@ def _load_single_transition(
             f"Loaded IncomingTransition '{transition_id}' to state '{to_state.name}' "
             f"with {len(transition.workflow_ids)} workflows"
         )
-        return None
+        return []
 
     # OutgoingTransition - requires both fromState and toState
     # Look up states by identifier (tries name first, then string ID)
     from_state_id = transition_def["fromState"]
     from_state = state_service.get_state_by_identifier(from_state_id)
     if from_state is None:
-        return f"Transition '{transition_id}': fromState '{from_state_id}' not found"
+        return [
+            f"Transition '{transition_id}': fromState '{from_state_id}' not found"
+        ]
 
     # Look up toState - try by name first, then by string ID
     to_state_id = transition_def["toState"]
     to_state = state_service.get_state_by_identifier(to_state_id)
     if to_state is None:
-        return f"Transition '{transition_id}': toState '{to_state_id}' not found"
+        return [f"Transition '{transition_id}': toState '{to_state_id}' not found"]
 
     # Create the transition object
     transition = _create_transition_object(
@@ -187,14 +201,19 @@ def _load_single_transition(
         from_state.id,
         to_state.id,
         state_service,
+        errors,
     )
 
     # Link workflows to the transition
-    if not _link_workflows_to_transition(transition_def, transition, transition_id):
+    if not _link_workflows_to_transition(
+        transition_def, transition, transition_id, errors
+    ):
         # Log warning but don't fail - transition may not need workflows
         logger.warning(
             f"Transition '{transition_id}': No workflows linked (this may be intentional)"
         )
+    if errors:
+        return errors
 
     # Add transition to the source state
     from_state.add_transition(transition)  # type: ignore[arg-type]
@@ -203,7 +222,7 @@ def _load_single_transition(
         f"ADDED transition '{transition_id}' to state '{from_state.name}' - state now has {len(from_state.transitions)} transitions"
     )
 
-    return None
+    return []
 
 
 def _validate_transition_definition(
@@ -241,6 +260,7 @@ def _create_transition_object(
     from_state_int_id: int | None,
     to_state_int_id: int | None,
     state_service: StateService,
+    errors: list[str],
 ) -> TaskSequenceStateTransition:
     """Create a TaskSequenceStateTransition object from config.
 
@@ -251,6 +271,7 @@ def _create_transition_object(
         from_state_int_id: Integer ID of source state
         to_state_int_id: Integer ID of target state
         state_service: StateService for looking up additional states
+        errors: Receives a message for each state reference that cannot be honoured
 
     Returns:
         TaskSequenceStateTransition object
@@ -287,28 +308,19 @@ def _create_transition_object(
             )
             transition.stays_visible = StaysVisible.FALSE
 
-    # Parse activateStates (additional states to activate)
-    activate_states = transition_def.get("activateStates", [])
-    if isinstance(activate_states, list):
-        for state_identifier in activate_states:
-            state = state_service.get_state_by_identifier(state_identifier)
+    # activateStates adds states to activate, deactivateStates states to exit
+    for key, target in (
+        ("activateStates", transition.activate),
+        ("deactivateStates", transition.exit),
+    ):
+        for identifier in _reference_list(transition_def, key, transition_id, errors):
+            state = state_service.get_state_by_identifier(identifier)
             if state and state.id is not None:
-                transition.activate.add(state.id)
+                target.add(state.id)
             else:
-                logger.warning(
-                    f"Transition '{transition_id}': activateState '{state_identifier}' not found"
-                )
-
-    # Parse deactivateStates (states to exit)
-    deactivate_states = transition_def.get("deactivateStates", [])
-    if isinstance(deactivate_states, list):
-        for state_identifier in deactivate_states:
-            state = state_service.get_state_by_identifier(state_identifier)
-            if state and state.id is not None:
-                transition.exit.add(state.id)
-            else:
-                logger.warning(
-                    f"Transition '{transition_id}': deactivateState '{state_identifier}' not found"
+                errors.append(
+                    f"Transition '{transition_id}': {key} entry '{identifier}' "
+                    "names no state"
                 )
 
     # Optional: parse timeout and retryCount (not currently used by TaskSequenceStateTransition)
@@ -324,10 +336,27 @@ def _create_transition_object(
     return transition
 
 
+def _reference_list(
+    transition_def: dict[str, Any], key: str, transition_id: str, errors: list[str]
+) -> list[Any]:
+    """Read an optional list of references; absent and null both mean none."""
+    value = transition_def.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        errors.append(
+            f"Transition '{transition_id}': '{key}' must be a list, "
+            f"got {type(value).__name__}"
+        )
+        return []
+    return value
+
+
 def _link_workflows_to_transition(
     transition_def: dict[str, Any],
     transition: TaskSequenceStateTransition,
     transition_id: str,
+    errors: list[str],
 ) -> bool:
     """Link workflows/processes to a transition.
 
@@ -335,15 +364,14 @@ def _link_workflows_to_transition(
         transition_def: Transition definition from config
         transition: Transition object to link workflows to
         transition_id: ID of transition (for error messages)
+        errors: Receives a message for each workflow reference that cannot be
+            honoured
 
     Returns:
         True if at least one workflow was linked, False otherwise
     """
     # Check for regular workflow references
-    workflows = transition_def.get("workflows", [])
-    if not isinstance(workflows, list):
-        logger.warning(f"Transition '{transition_id}': 'workflows' field is not a list")
-        workflows = []
+    workflows = _reference_list(transition_def, "workflows", transition_id, errors)
 
     # Check for inline workflows (workflows defined inline in the transition)
     inline_workflows = transition_def.get("inlineWorkflows", [])
@@ -359,25 +387,21 @@ def _link_workflows_to_transition(
 
     linked_count = 0
 
+    # An id this transition also defines inline is registered and linked below
+    inline_ids = [w.get("id") for w in inline_workflows if isinstance(w, dict)]
+
     # Link regular workflows by ID
-    logger.debug(
-        f"_link_workflows: transition '{transition_id}' has {len(workflows)} workflows to link"
-    )
     for workflow_id in workflows:
-        workflow = registry.get_workflow(workflow_id)
-        if workflow is None:
-            logger.debug(f"  ERROR: workflow '{workflow_id}' NOT FOUND in registry!")
-            logger.debug(
-                f"    Available workflows: {list(registry._workflow_names.keys())[:10]}..."
-            )
-            logger.error(
-                f"Transition '{transition_id}': workflow '{workflow_id}' not found in registry"
-            )
+        if registry.get_workflow(workflow_id) is None:
+            if workflow_id not in inline_ids:
+                errors.append(
+                    f"Transition '{transition_id}': workflow '{workflow_id}' "
+                    "is not registered"
+                )
             continue
 
         # Store workflow ID in transition for later execution
         transition.workflow_ids.append(workflow_id)
-        logger.debug(f"  Linked workflow '{workflow_id}'")
         logger.debug(
             f"Transition '{transition_id}': linked to workflow '{workflow_id}'"
         )
