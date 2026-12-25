@@ -15,6 +15,8 @@ from numpy.typing import NDArray
 from qontinui_schemas.common import utc_now
 from qontinui_schemas.testing.assertions import AssertionResult, AssertionStatus, BoundingBox
 
+from qontinui.vision.verification.assertions.unsearchable import report_unsearchable
+
 if TYPE_CHECKING:
     from qontinui_schemas.testing.environment import GUIEnvironment
 
@@ -264,6 +266,7 @@ class AttributeAssertion:
         avg = border_pixels.mean(axis=0).astype(int)
         return Color.from_bgr((int(avg[0]), int(avg[1]), int(avg[2])))
 
+    @report_unsearchable
     async def to_have_color(
         self,
         expected_color: str | Color,
@@ -343,6 +346,7 @@ class AttributeAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_have_background_color(
         self,
         expected_color: str | Color,
@@ -431,6 +435,7 @@ class AttributeAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_have_border_color(
         self,
         expected_color: str | Color,
@@ -506,6 +511,7 @@ class AttributeAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_have_size(
         self,
         expected_width: int,
@@ -580,6 +586,7 @@ class AttributeAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_have_width(
         self,
         expected_width: int,
@@ -648,6 +655,7 @@ class AttributeAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_have_height(
         self,
         expected_height: int,
@@ -716,6 +724,7 @@ class AttributeAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_have_position(
         self,
         expected_x: int,
@@ -790,6 +799,7 @@ class AttributeAssertion:
                 duration_ms=elapsed_ms,
             )
 
+    @report_unsearchable
     async def to_be_within_bounds(
         self,
         container: BoundingBox,

@@ -22,10 +22,13 @@ from qontinui.model.element import Pattern
 from qontinui.perception.matching import ElementMatcher
 from qontinui.validation.visual_validator import VisualValidator
 from qontinui.vision.verification.assertions.count import CountAssertion
+from qontinui.vision.verification.assertions.state import StateAssertion
 from qontinui.vision.verification.assertions.visibility import VisibilityAssertion
+from qontinui.vision.verification.config import get_default_config
 from qontinui.vision.verification.detection.template import TemplateEngine
 from qontinui.vision.verification.dsl import ElementVerifier
 from qontinui.vision.verification.errors import UnsearchableTemplateError
+from qontinui.vision.verification.expect import VisionExpect
 from qontinui.vision.verification.locators.image import ImageLocator
 
 
@@ -178,6 +181,99 @@ def test_hidden_assertion_errors_when_nothing_could_be_searched(
     )
 
     assert result.status == AssertionStatus.ERROR
+
+
+@pytest.mark.parametrize("negated", [False, True], ids=["plain", "negated"])
+def test_soft_expect_reports_an_error_instead_of_raising(
+    tmp_path, negated: bool
+) -> None:
+    path = tmp_path / "big.png"
+    Image.fromarray(OVERSIZED).save(path)
+    expectation = _expect(path).soft()
+    if negated:
+        expectation = expectation.not_()
+
+    assert asyncio.run(expectation.to_be_visible()).status == AssertionStatus.ERROR
+
+
+def test_hard_expect_raises_for_an_unsearchable_template(tmp_path) -> None:
+    path = tmp_path / "big.png"
+    Image.fromarray(OVERSIZED).save(path)
+
+    with pytest.raises(UnsearchableTemplateError):
+        asyncio.run(_expect(path).to_be_visible())
+
+
+def _expect(path) -> VisionExpect:
+    async def screenshot(force: bool = False) -> np.ndarray:
+        return SCREEN
+
+    config = get_default_config().model_copy(deep=True)
+    config.wait.default_timeout = 0
+    expectation = VisionExpect(ImageLocator(path), config)
+    expectation._get_screenshot = screenshot
+    return expectation
+
+
+def test_state_assertion_reports_an_unsearchable_template(tmp_path) -> None:
+    path = tmp_path / "big.png"
+    Image.fromarray(OVERSIZED).save(path)
+
+    result = asyncio.run(StateAssertion(ImageLocator(path)).to_be_enabled(SCREEN))
+
+    assert result.status == AssertionStatus.ERROR
+
+
+@pytest.mark.parametrize("method", ["to_be_hidden", "to_have_count_at_least"])
+def test_assertions_keep_polling_until_the_frame_can_be_searched(
+    tmp_path, method: str
+) -> None:
+    crop = SCREEN[40:70, 50:90]
+    path = tmp_path / "needle.png"
+    Image.fromarray(crop[..., ::-1]).save(path)  # frames are BGR
+
+    async def full_frame() -> np.ndarray:
+        return SCREEN
+
+    small = SCREEN[:10, :10]
+    if method == "to_be_hidden":
+        assertion = VisibilityAssertion(ImageLocator(path))
+        call = assertion.to_be_hidden(small, full_frame, timeout_ms=200)
+        expected = AssertionStatus.FAILED  # it is on the full frame
+    else:
+        call = CountAssertion(ImageLocator(path)).to_have_count_at_least(
+            1, small, full_frame, timeout_ms=5000
+        )
+        expected = AssertionStatus.PASSED
+
+    assert asyncio.run(call).status == expected
+
+
+def test_hidden_assertion_errors_when_the_template_cannot_be_loaded(
+    tmp_path,
+) -> None:
+    locator = ImageLocator(tmp_path / "missing.png")
+
+    result = asyncio.run(
+        VisibilityAssertion(locator).to_be_hidden(SCREEN, timeout_ms=0)
+    )
+
+    assert result.status == AssertionStatus.ERROR
+
+
+def test_one_flat_scale_does_not_stop_the_search(tmp_path) -> None:
+    needle = _checkerboard(20)
+    screen = np.full((100, 100, 3), 128, dtype=np.uint8)
+    screen[30:50, 40:60] = needle
+    path = tmp_path / "needle.png"
+    Image.fromarray(needle).save(path)
+    locator = ImageLocator(
+        path, multi_scale=True, scale_range=(0.5, 1.0), scale_steps=2
+    )
+
+    matches = asyncio.run(locator.find_all(screen))
+
+    assert [(m.bounds.x, m.bounds.y) for m in matches] == [(40, 30)]
 
 
 def _cache_accepts(cached: np.ndarray, screen: np.ndarray) -> bool:
