@@ -57,6 +57,7 @@ class NavigationContext:
         default_factory=list
     )
     failed_transition: TaskSequenceStateTransition | None = None
+    failed_transition_ids: set[int] = field(default_factory=set)
     rollback_performed: bool = False
     targets_reached: set[int] = field(default_factory=set)
     recovery_attempts: int = 0  # Track recovery attempts to prevent infinite recursion
@@ -173,6 +174,7 @@ class PathfindingNavigator:
         from_state_ids: set[int] | None = None,
         strategy: NavigationStrategy = NavigationStrategy.DIJKSTRA,
         use_cache: bool = True,
+        excluded_transition_ids: set[int] | None = None,
     ) -> NavigationPath | None:
         """Find optimal path to reach ALL target states.
 
@@ -181,6 +183,8 @@ class PathfindingNavigator:
             from_state_ids: Starting states (uses current if None)
             strategy: Search strategy
             use_cache: Whether to use cached paths
+            excluded_transition_ids: Transitions the path must not use; the
+                cache is bypassed when given
 
         Returns:
             NavigationPath (with no transitions if the targets are already
@@ -197,6 +201,7 @@ class PathfindingNavigator:
 
         # Check cache
         cache_key = (frozenset(from_states), frozenset(target_state_ids))
+        use_cache = use_cache and not excluded_transition_ids
         if use_cache and cache_key in self.path_cache:
             cached_path = self.path_cache[cache_key]
             if cached_path.is_valid():
@@ -206,7 +211,9 @@ class PathfindingNavigator:
         # Compute path using MultiState
         logger.debug("Computing path using multistate_adapter...")
         transitions = self.multistate_adapter.find_path_to_states(
-            target_state_ids=target_state_ids, current_state_ids=from_states
+            target_state_ids=target_state_ids,
+            current_state_ids=from_states,
+            excluded_transition_ids=excluded_transition_ids,
         )
         logger.debug(
             f"Multistate adapter returned {len(transitions) if transitions else 0} transitions"
@@ -300,6 +307,7 @@ class PathfindingNavigator:
                 )
             else:
                 context.failed_transition = transition
+                context.failed_transition_ids.add(transition.id)
                 logger.warning(f"Failed at transition {i + 1}: {transition.name}")
 
                 # Recovery runs its own path to the end; this one is abandoned
@@ -356,22 +364,12 @@ class PathfindingNavigator:
             target_state_ids=list(remaining_targets),
             from_state_ids=current_states,
             use_cache=False,  # Don't use cache for recovery
+            # A transition performs real input, so never repeat a failed one
+            excluded_transition_ids=context.failed_transition_ids,
         )
 
         if alternative_path is None:
             logger.warning("No alternative path found for recovery")
-            return False
-
-        # Check if we're about to try the same transition again
-        if (
-            context.failed_transition
-            and alternative_path.transitions
-            and alternative_path.transitions[0].id == context.failed_transition.id
-        ):
-            logger.error(
-                f"Recovery would retry the same failed transition '{context.failed_transition.name}'. "
-                "This indicates a configuration problem - the transition likely has no workflows linked."
-            )
             return False
 
         # Execute alternative path

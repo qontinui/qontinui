@@ -187,3 +187,66 @@ def test_recovery_that_reaches_every_target_stops_and_succeeds():
     assert navigation_api.open_states(["B", "C", "D"])
 
     assert workflows.ran == ["s-b", "b-c", "x-c", "c-d"]
+
+
+class _LosesB(_Workflows):
+    """The screen leaves B when the transition out of it fails."""
+
+    def execute_workflow(
+        self, workflow_id: str, context: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        if workflow_id == "b-c":
+            memory = navigation_api._state_memory
+            service = navigation_api._state_service
+            memory.remove_active_state(service.get_state_by_name("B").id)
+        return super().execute_workflow(workflow_id, context)
+
+
+@pytest.mark.parametrize(
+    "other_route, reached, ran",
+    [
+        ([("s-x", "S", "X"), ("x-c", "X", "C")], True, ["s-b", "b-c", "s-x", "x-c"]),
+        ([], False, ["s-b", "b-c"]),
+    ],
+    ids=["takes-the-other-route", "no-other-route"],
+)
+def test_recovery_never_reruns_a_failed_transition(
+    other_route: list[tuple[str, str, str]], reached: bool, ran: list[str]
+):
+    # The cheapest route from S is still s-b then b-c, with b-c not first
+    workflows = _LosesB(failing={"b-c"})
+    _load(
+        ["S", "B", "X", "C"],
+        [
+            _transition(name, source, target, staysVisible=True)
+            for name, source, target in [
+                ("s-b", "S", "B"),
+                ("b-c", "B", "C"),
+                *other_route,
+            ]
+        ],
+        ("S",),
+        workflows,
+    )
+
+    assert navigation_api.open_state("C") is reached
+
+    assert workflows.ran == ran
+
+
+def test_state_both_activated_and_deactivated_stays_active_as_planned():
+    workflows = _Workflows()
+    _load(
+        ["A", "B", "C"],
+        [
+            _transition("a-b", "A", "B", deactivateStates=["B"]),
+            _transition("b-c", "B", "C"),
+        ],
+        ("A",),
+        workflows,
+    )
+
+    assert navigation_api.open_state("C")
+
+    assert workflows.ran == ["a-b", "b-c"]
+    assert _active() == {"C"}

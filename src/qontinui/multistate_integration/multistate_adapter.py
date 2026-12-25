@@ -18,7 +18,10 @@ sys.path.insert(
 from multistate.core.state import State as MultiState  # noqa: E402
 from multistate.dynamics.hidden_states import HiddenStateManager  # noqa: E402
 from multistate.manager import StateManager, StateManagerConfig  # noqa: E402
-from multistate.pathfinding.multi_target import SearchStrategy  # noqa: E402
+from multistate.pathfinding.multi_target import (  # noqa: E402
+    MultiTargetPathFinder,
+    SearchStrategy,
+)
 from multistate.transitions.transition import Transition as MultiTransition  # noqa: E402
 
 from qontinui.model.state.state import State as QontinuiState  # noqa: E402
@@ -38,13 +41,14 @@ def states_left_by(transition: StateTransition) -> set[int]:
     """IDs of the states a successful transition deactivates.
 
     The explicit exit states, plus, when the source does not stay visible, every
-    from-state the transition does not re-activate. Planning and execution both
-    use this, so a planned path and its execution agree.
+    from-state. A state the transition also activates is never left: MultiState's
+    planner and the JSON state executor both apply activation after
+    deactivation. Planning and execution both use this, so they agree.
     """
     left = set(transition.exit)
     if transition.stays_visible == StaysVisible.FALSE:
-        left |= transition.from_states - transition.activate
-    return left
+        left |= transition.from_states
+    return left - transition.activate
 
 
 @dataclass
@@ -261,7 +265,10 @@ class MultiStateAdapter:
         return qontinui_occlusions
 
     def find_path_to_states(
-        self, target_state_ids: list[int], current_state_ids: set[int] | None = None
+        self,
+        target_state_ids: list[int],
+        current_state_ids: set[int] | None = None,
+        excluded_transition_ids: set[int] | None = None,
     ) -> list[StateTransition] | None:
         """Find optimal path to reach ALL target states.
 
@@ -271,6 +278,7 @@ class MultiStateAdapter:
         Args:
             target_state_ids: ALL states that must be reached
             current_state_ids: Starting states (uses state_memory if not provided)
+            excluded_transition_ids: Transitions the path must not use
 
         Returns:
             Sequence of Qontinui transitions to execute, or None if impossible
@@ -364,7 +372,17 @@ class MultiStateAdapter:
                 f"activate={trans.activate}"
             )
 
-        path = self.manager.find_path_to(target_ids, from_states=from_ids)
+        if excluded_transition_ids:
+            usable = [
+                multi
+                for multi_id, multi in self.manager.transitions.items()
+                if self.transition_mappings[multi_id].id not in excluded_transition_ids
+            ]
+            path = MultiTargetPathFinder(
+                usable, self.manager.config.default_search_strategy
+            ).find_path_to_all(current_multi, target_multi)
+        else:
+            path = self.manager.find_path_to(target_ids, from_states=from_ids)
 
         logger.debug(f"manager.find_path_to returned: {path}")
 
