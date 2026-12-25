@@ -334,6 +334,19 @@ class PathfindingNavigator:
         Returns:
             True if recovery successful
         """
+        # Get current states after failure
+        current_states = self.state_memory.active_states
+
+        # A target active despite the failure needs no further input
+        context.targets_reached |= context.path.target_states & current_states
+
+        # Find remaining targets
+        remaining_targets = context.path.target_states - context.targets_reached
+
+        if not remaining_targets:
+            logger.info("All targets already reached despite failure")
+            return True
+
         # Check if we've exceeded maximum recovery attempts
         MAX_RECOVERY_ATTEMPTS = 3
         context.recovery_attempts += 1
@@ -348,19 +361,6 @@ class PathfindingNavigator:
         logger.info(
             f"Attempting navigation recovery (attempt {context.recovery_attempts}/{MAX_RECOVERY_ATTEMPTS})..."
         )
-
-        # Get current states after failure
-        current_states = self.state_memory.active_states
-
-        # A target active despite the failure needs no further input
-        context.targets_reached |= context.path.target_states & current_states
-
-        # Find remaining targets
-        remaining_targets = context.path.target_states - context.targets_reached
-
-        if not remaining_targets:
-            logger.info("All targets already reached despite failure")
-            return True
 
         # Try to find alternative path
         alternative_path = self.find_path_to_states(
