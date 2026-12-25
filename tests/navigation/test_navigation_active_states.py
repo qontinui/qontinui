@@ -283,6 +283,34 @@ def test_recovery_credits_a_target_that_is_active_after_the_failure():
     assert workflows.ran == ["s-b", "s-c"]
 
 
+def test_recovery_credits_an_active_target_after_the_last_attempt():
+    routes = ["s-t-1", "s-t-2", "s-t-3", "s-t-4"]
+
+    class _ShowsTOnLastRoute(_Workflows):
+        """The last route reports failure although the screen shows T."""
+
+        def execute_workflow(
+            self, workflow_id: str, context: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+            # self.ran does not yet include this run
+            if len(self.ran) == len(routes) - 1:
+                navigation_api._state_memory.add_active_state(_id("T"))
+            return super().execute_workflow(workflow_id, context)
+
+    workflows = _ShowsTOnLastRoute(failing=set(routes))
+    _load(
+        ["S", "T"],
+        [_transition(name, "S", "T", staysVisible=True) for name in routes],
+        ("S",),
+        workflows,
+    )
+
+    # The fourth failure is past the recovery attempt cap, but needs no recovery
+    assert navigation_api.open_state("T")
+
+    assert sorted(workflows.ran) == routes
+
+
 def test_unknown_target_beside_an_active_one_is_not_reachable():
     _load(["A", "B"], [_transition("a-b", "A", "B")], ("A",), _Workflows())
     navigator = navigation_api._navigator
