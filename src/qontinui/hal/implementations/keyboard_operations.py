@@ -176,8 +176,7 @@ class KeyboardOperations(IKeyboardController):
             pynput_key = self._get_pynput_key(key)
 
             for i in range(presses):
-                self._keyboard.press(pynput_key)
-                self._keyboard.release(pynput_key)
+                self._tap(pynput_key)
                 if i < presses - 1 and interval > 0:
                     TimeWrapper().wait(seconds=interval)
 
@@ -274,8 +273,7 @@ class KeyboardOperations(IKeyboardController):
                         buffer = ""
                     # Then press the special key
                     pynput_key = self._get_pynput_key(special_chars[char])
-                    self._keyboard.press(pynput_key)
-                    self._keyboard.release(pynput_key)
+                    self._tap(pynput_key)
                     if interval > 0:
                         TimeWrapper().wait(seconds=interval)
                 else:
@@ -314,12 +312,14 @@ class KeyboardOperations(IKeyboardController):
             try:
                 pynput_keys = [self._get_pynput_key(k) for k in keys]
                 for key in pynput_keys:
-                    self._keyboard.press(key)
+                    # Noted before the press: one that raises may have
+                    # reached the system first.
                     pressed.append(key)
+                    self._keyboard.press(key)
                 TimeWrapper().wait(seconds=0.05)
             finally:
-                # Whatever happened above, release exactly the keys that went
-                # down, in reverse order, so no modifier is left held.
+                # Whatever happened above, release every key that may have
+                # gone down, in reverse order, so none is left held.
                 release_error = self._release_in_reverse(pressed)
             if release_error is not None:
                 raise release_error
@@ -333,20 +333,39 @@ class KeyboardOperations(IKeyboardController):
             logger.error(f"Hotkey failed: {e}")
             raise InputControlError("hotkey", str(e)) from e
 
+    def _tap(self, key: PynputKey | str) -> None:
+        """Press and release ``key``, releasing it (again) if either raises."""
+        try:
+            self._keyboard.press(key)
+            self._keyboard.release(key)
+        except BaseException:
+            # The press may have reached the system before it raised, and a
+            # release that raised may not have. An error from this release
+            # must not hide the first one.
+            self._release_in_reverse([key])
+            raise
+
     def _release_in_reverse(self, pressed: list[PynputKey | str]) -> Exception | None:
         """Release ``pressed`` in reverse order, attempting every key.
+
+        An interrupt during one release is raised once every key was attempted.
 
         Returns:
             The first release error, or None if every release succeeded
         """
         first_error: Exception | None = None
+        interrupt: BaseException | None = None
         for key in reversed(pressed):
             try:
                 self._keyboard.release(key)
             except Exception as e:
-                logger.warning(f"Releasing {key} after hotkey failed: {e}")
+                logger.warning(f"Releasing {key} failed: {e}")
                 if first_error is None:
                     first_error = e
+            except BaseException as e:
+                interrupt = e
+        if interrupt is not None:
+            raise interrupt
         return first_error
 
     def is_key_pressed(self, key: str | Key) -> bool:

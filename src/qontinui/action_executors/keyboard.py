@@ -5,7 +5,7 @@ This module handles all keyboard-related actions: KEY_DOWN, KEY_UP, KEY_PRESS, a
 
 import logging
 import time
-from typing import Any
+from typing import Any, TypeVar, cast
 
 from ..config.schema import (
     Action,
@@ -20,15 +20,27 @@ from .registry import register_executor
 
 logger = logging.getLogger(__name__)
 
+KeyConfigT = TypeVar(
+    "KeyConfigT",
+    bound=KeyDownActionConfig | KeyUpActionConfig | KeyPressActionConfig,
+)
+
+#: The modifier key names the HAL keyboard knows, for releaseModifiersFirst.
+MODIFIER_KEY_NAMES = frozenset(
+    f"{name}{side}"
+    for name in ("alt", "option", "shift", "ctrl", "win")
+    for side in ("", "left", "right")
+) | {"control", "cmd", "command"}
+
 
 @register_executor
 class KeyboardActionExecutor(ActionExecutorBase):
     """Executor for keyboard actions.
 
     Handles:
-        - KEY_DOWN: Press and hold a key
-        - KEY_UP: Release a key
-        - KEY_PRESS: Press and release key(s)
+        - KEY_DOWN: Press and hold key(s), with optional modifiers
+        - KEY_UP: Release key(s)
+        - KEY_PRESS: Press and release key(s), with optional modifiers and timing
         - TYPE: Type text string with optional variable resolution
 
     Example:
@@ -97,130 +109,215 @@ class KeyboardActionExecutor(ActionExecutorBase):
     def _execute_key_down(
         self, action: Action, typed_config: KeyDownActionConfig | None
     ) -> bool:
-        """Execute KEY_DOWN action - press and hold key.
+        """Execute KEY_DOWN action - press and hold key(s).
 
-        This is a pure action that only presses the key down.
-        The key remains pressed until KEY_UP is called.
+        Presses the modifiers, then the keys, in the order given. They remain
+        pressed until KEY_UP is called; KEY_UP has no modifiers of its own, so
+        a modifier held here is released by naming it in KEY_UP's keys. Names
+        are used as given, unlike KEY_PRESS's letters, so that KEY_UP releases
+        the same key: name a letter in lower case to hold it with a modifier.
+
+        If a press fails, everything this action put down is released.
 
         Args:
             action: Action model
             typed_config: Validated KeyDownActionConfig
 
         Returns:
-            True if successful
+            True if every key was pressed, False if a press failed
 
         Raises:
-            ActionExecutionError: If required parameters missing
+            ActionExecutionError: If no key is given
         """
-        # Get key from typed config or fall back to action.config
-        key = None
-        if typed_config and typed_config.keys:
-            key = typed_config.keys[0]  # Take first key
-        elif "key" in action.config:
-            key = action.config["key"]
+        config = self._key_config(action, typed_config, KeyDownActionConfig)
+        modifiers = config.modifiers or []
+        details = {"keys": config.keys, "modifiers": modifiers}
 
-        if not key:
-            error_msg = "KEY_DOWN requires 'key' parameter"
-            logger.error(error_msg)
-            raise ActionExecutionError(
-                action_type="KEY_DOWN",
-                reason="Missing required parameter 'key'",
-            )
-
+        held: list[str] = []
+        pressed = False
         try:
-            self.context.keyboard.down(key)
-            logger.info(f"Key '{key}' pressed down")
-            self._emit_action_success(action, {"key": key})
-            return True
-
+            try:
+                for key in [*modifiers, *config.keys]:
+                    self._hold(key, held)
+                pressed = True
+            finally:
+                if not pressed:
+                    self._release_in_reverse(held)
         except Exception as e:
-            logger.error(f"Failed to press key '{key}': {e}")
-            self._emit_action_failure(action, str(e), {"key": key})
+            logger.error(f"Failed to press down {details}: {e}")
+            self._emit_action_failure(action, str(e), details)
             return False
+
+        logger.info(f"Pressed down {details}")
+        self._emit_action_success(action, details)
+        return True
 
     def _execute_key_up(
         self, action: Action, typed_config: KeyUpActionConfig | None
     ) -> bool:
-        """Execute KEY_UP action - release key.
+        """Execute KEY_UP action - release key(s).
 
-        This is a pure action that only releases the key.
+        Releases the keys in the order given, or with releaseModifiersFirst the
+        modifiers among them before the rest. A key that fails to release does
+        not stop the others from being released.
 
         Args:
             action: Action model
             typed_config: Validated KeyUpActionConfig
 
         Returns:
-            True if successful
+            True if every key was released, False if a release failed
 
         Raises:
-            ActionExecutionError: If required parameters missing
+            ActionExecutionError: If no key is given
         """
-        # Get key from typed config or fall back to action.config
-        key = None
-        if typed_config and typed_config.keys:
-            key = typed_config.keys[0]  # Take first key
-        elif "key" in action.config:
-            key = action.config["key"]
+        config = self._key_config(action, typed_config, KeyUpActionConfig)
+        keys = config.keys
+        if config.release_modifiers_first:
+            keys = sorted(keys, key=lambda k: k.lower() not in MODIFIER_KEY_NAMES)
+        details = {"keys": keys}
 
-        if not key:
-            error_msg = "KEY_UP requires 'key' parameter"
-            logger.error(error_msg)
-            raise ActionExecutionError(
-                action_type="KEY_UP",
-                reason="Missing required parameter 'key'",
-            )
-
-        try:
-            self.context.keyboard.up(key)
-            logger.info(f"Key '{key}' released")
-            self._emit_action_success(action, {"key": key})
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to release key '{key}': {e}")
-            self._emit_action_failure(action, str(e), {"key": key})
+        error = self._release_all(keys)
+        if error is not None:
+            logger.error(f"Failed to release {details}: {error}")
+            self._emit_action_failure(action, str(error), details)
             return False
+
+        logger.info(f"Released {details}")
+        self._emit_action_success(action, details)
+        return True
 
     def _execute_key_press(
         self, action: Action, typed_config: KeyPressActionConfig | None
     ) -> bool:
         """Execute KEY_PRESS action - press and release key(s).
 
-        This is a pure action that presses and immediately releases key(s).
-        Equivalent to KEY_DOWN + KEY_UP for each key.
+        Holds the modifiers down while each key in turn is pressed, held for
+        holdDuration and released, with pauseBetweenKeys between one key and
+        the next (both in milliseconds). Whatever fails, no key is left down.
 
         Args:
             action: Action model
             typed_config: Validated KeyPressActionConfig
 
         Returns:
-            True if successful
+            True if every key was pressed and released, False otherwise
+
+        Raises:
+            ActionExecutionError: If no key is given, or a duration is negative
         """
-        # Get keys from typed config or fall back to action.config
-        keys = []
-        if typed_config and typed_config.keys:
-            keys = typed_config.keys
-        elif "keys" in action.config:
-            keys = action.config["keys"]
-        elif "key" in action.config:
-            keys = [action.config["key"]]
+        config = self._key_config(action, typed_config, KeyPressActionConfig)
+        modifiers = config.modifiers or []
+        hold_ms = config.hold_duration or 0
+        pause_ms = config.pause_between_keys or 0
+        if hold_ms < 0 or pause_ms < 0:
+            raise ActionExecutionError(
+                action_type=action.type,
+                reason="holdDuration and pauseBetweenKeys must not be negative",
+            )
 
-        if not keys:
-            logger.warning("KEY_PRESS action has no keys specified, skipping")
-            return True
+        keys = config.keys
+        if modifiers:
+            # With a modifier a letter names its key: Ctrl with "S" is ctrl+s.
+            # On Windows pynput sends a capital as a character, not as a key.
+            keys = [k.lower() if len(k) == 1 and k.isascii() else k for k in keys]
+        details = {"keys": keys, "modifiers": modifiers}
 
+        held: list[str] = []
         try:
-            for key in keys:
-                self.context.keyboard.press(key)
-                logger.info(f"Key '{key}' pressed and released")
-
-            self._emit_action_success(action, {"keys": keys})
-            return True
-
+            try:
+                for modifier in modifiers:
+                    self._hold(modifier, held)
+                for index, key in enumerate(keys):
+                    if index > 0 and pause_ms:
+                        self.context.time.wait(pause_ms / 1000.0)
+                    if hold_ms:
+                        self._hold(key, held)
+                        self.context.time.wait(hold_ms / 1000.0)
+                        self._require(self.context.keyboard.up(key), "release", key)
+                        held.pop()
+                    else:
+                        self._require(self.context.keyboard.press(key), "press", key)
+            finally:
+                release_error = self._release_in_reverse(held)
+            if release_error is not None:
+                raise release_error
         except Exception as e:
-            logger.error(f"Failed to press keys {keys}: {e}")
-            self._emit_action_failure(action, str(e), {"keys": keys})
+            logger.error(f"Failed to press {details}: {e}")
+            self._emit_action_failure(action, str(e), details)
             return False
+
+        logger.info(f"Pressed and released {details}")
+        self._emit_action_success(action, details)
+        return True
+
+    def _key_config(
+        self, action: Action, typed_config: KeyConfigT | None, model: type[KeyConfigT]
+    ) -> KeyConfigT:
+        """Get the action's key configuration, refusing one that names no key.
+
+        Falls back to action.config, where a single 'key' may stand for 'keys',
+        when there is no typed configuration or it has no keys.
+
+        Raises:
+            ActionExecutionError: If there are no keys, or a key name is empty
+        """
+        if typed_config is not None and typed_config.keys:
+            config = typed_config
+        else:
+            raw = dict(action.config)
+            if not raw.get("keys"):
+                raw["keys"] = [raw["key"]] if raw.get("key") else []
+            config = cast(KeyConfigT, model.model_validate(raw))
+
+        names = [*config.keys, *(getattr(config, "modifiers", None) or [])]
+        if not config.keys or not all(names):
+            reason = (
+                "An empty key name was given"
+                if config.keys
+                else "Missing required parameter 'keys'"
+            )
+            logger.error(f"{action.type}: {reason}")
+            raise ActionExecutionError(action_type=action.type, reason=reason)
+        return config
+
+    def _hold(self, key: str, held: list[str]) -> None:
+        """Press ``key`` down, noting it in ``held`` before the press.
+
+        A press that raises may have reached the system first, so the caller
+        has to release that key too.
+        """
+        held.append(key)
+        self._require(self.context.keyboard.down(key), "press", key)
+
+    def _release_in_reverse(self, held: list[str]) -> Exception | None:
+        """Release ``held``, last pressed first. Returns the first error."""
+        return self._release_all(held[::-1])
+
+    def _release_all(self, keys: list[str]) -> Exception | None:
+        """Release every key, whichever of them fail. Returns the first error.
+
+        An interrupt during one release is raised once every key was attempted.
+        """
+        first_error: Exception | None = None
+        interrupt: BaseException | None = None
+        for key in keys:
+            try:
+                self._require(self.context.keyboard.up(key), "release", key)
+            except Exception as e:
+                logger.warning(f"Releasing key '{key}' failed: {e}")
+                first_error = first_error or e
+            except BaseException as e:
+                interrupt = e
+        if interrupt is not None:
+            raise interrupt
+        return first_error
+
+    @staticmethod
+    def _require(ok: bool, operation: str, key: str) -> None:
+        """Raise if the keyboard reported that ``operation`` did not succeed."""
+        if not ok:
+            raise RuntimeError(f"The keyboard did not {operation} '{key}'")
 
     async def _execute_type(
         self, action: Action, typed_config: TypeActionConfig | None

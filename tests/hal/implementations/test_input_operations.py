@@ -77,6 +77,8 @@ class TestHotkeyReleases:
         assert controller.events == [
             ("press", PynputKey.ctrl),
             ("press", PynputKey.shift),
+            # "a" is released too: its press may have landed before it raised.
+            ("release", "a"),
             ("release", PynputKey.shift),
             ("release", PynputKey.ctrl),
         ]
@@ -123,6 +125,7 @@ class TestHotkeyReleases:
 
         assert controller.events == [
             ("press", PynputKey.ctrl),
+            ("release", "a"),
             ("release", PynputKey.ctrl),
         ]
 
@@ -134,6 +137,69 @@ class TestHotkeyReleases:
             KeyboardOperations(controller).hotkey("ctrl", "a")
 
         assert excinfo.value.__cause__ is injected
+
+
+class _LandsThenRaisesController:
+    """Fake whose press of one key goes down and only then raises."""
+
+    def __init__(self, failing: object, release_fails: bool = False):
+        self.held: set[object] = set()
+        self._failing = failing
+        self._release_fails = release_fails
+
+    def press(self, key: object) -> None:
+        self.held.add(key)
+        if key == self._failing:
+            raise OSError("the answer was lost")
+
+    def release(self, key: object) -> None:
+        self.held.discard(key)
+        if self._release_fails:
+            raise OSError("release failed")
+
+    def type(self, text: str) -> None:
+        pass
+
+
+class TestPressThatLandsThenRaises:
+    """A key whose press raised after it went down is released."""
+
+    @pytest.mark.parametrize("release_fails", [False, True])
+    @pytest.mark.parametrize(
+        ("failing", "operate"),
+        [
+            ("a", lambda ops: ops.hotkey("ctrl", "a")),
+            (PynputKey.ctrl, lambda ops: ops.hotkey("ctrl", "a")),
+            ("a", lambda ops: ops.key_press("a")),
+            (PynputKey.enter, lambda ops: ops.type_text("x\n")),
+        ],
+    )
+    def test_no_key_is_left_down(self, failing, operate, release_fails):
+        controller = _LandsThenRaisesController(failing, release_fails)
+
+        with pytest.raises(InputControlError, match="the answer was lost"):
+            operate(KeyboardOperations(controller))
+
+        assert controller.held == set()
+
+    def test_a_tap_whose_release_fails_once_is_released_again(self):
+        controller = MagicMock()
+        controller.release.side_effect = [OSError("not now"), None]
+
+        with pytest.raises(InputControlError, match="not now"):
+            KeyboardOperations(controller).key_press("a")
+
+        assert controller.release.call_count == 2
+
+    def test_an_interrupted_release_still_releases_the_rest(self):
+        controller = MagicMock()
+        controller.release.side_effect = [KeyboardInterrupt(), None]
+
+        with pytest.raises(KeyboardInterrupt):
+            KeyboardOperations(controller).hotkey("ctrl", "a")
+
+        released = [c.args[0] for c in controller.release.call_args_list]
+        assert released == ["a", PynputKey.ctrl]
 
 
 class TestMouseScroll:
