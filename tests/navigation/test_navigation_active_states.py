@@ -250,3 +250,60 @@ def test_state_both_activated_and_deactivated_stays_active_as_planned():
 
     assert workflows.ran == ["a-b", "b-c"]
     assert _active() == {"C"}
+
+
+def _id(state_name: str) -> int:
+    return navigation_api._state_service.get_state_by_name(state_name).id
+
+
+def test_recovery_credits_a_target_that_is_active_after_the_failure():
+    class _ShowsB(_Workflows):
+        """The transition to B reports failure although the screen shows B."""
+
+        def execute_workflow(
+            self, workflow_id: str, context: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+            if workflow_id == "s-b":
+                navigation_api._state_memory.add_active_state(_id("B"))
+            return super().execute_workflow(workflow_id, context)
+
+    workflows = _ShowsB(failing={"s-b"})
+    _load(
+        ["S", "B", "C"],
+        [
+            _transition("s-b", "S", "B", staysVisible=True),
+            _transition("s-c", "S", "C", staysVisible=True),
+        ],
+        ("S",),
+        workflows,
+    )
+
+    assert navigation_api.open_states(["B", "C"])
+
+    assert workflows.ran == ["s-b", "s-c"]
+
+
+def test_unknown_target_beside_an_active_one_is_not_reachable():
+    _load(["A", "B"], [_transition("a-b", "A", "B")], ("A",), _Workflows())
+    navigator = navigation_api._navigator
+
+    assert not navigator.can_reach_states([_id("A"), 999])
+
+
+def test_active_state_is_reachable_without_any_transition():
+    _load(["A", "B"], [], ("A",), _Workflows())
+
+    assert navigation_api.open_state("A")
+    assert not navigation_api.open_state("B")
+
+
+def test_plan_without_execution_reports_nothing_reached():
+    workflows = _Workflows()
+    _load(["A", "B"], [_transition("a-b", "A", "B")], ("A",), workflows)
+    navigator = navigation_api._navigator
+
+    context = navigator.navigate_to_states([_id("A"), _id("B")], execute=False)
+
+    assert context.targets_reached == set()
+    assert navigator.get_navigation_statistics()["successful"] == 0
+    assert workflows.ran == []

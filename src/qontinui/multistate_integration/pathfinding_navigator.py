@@ -151,14 +151,14 @@ class PathfindingNavigator:
 
         # Create navigation context
         logger.debug("Creating navigation context...")
-        # A target already active counts as reached, even if the path leaves it
-        context = NavigationContext(
-            path=path,
-            targets_reached=path.target_states & self.state_memory.active_states,
-        )
+        context = NavigationContext(path=path)
 
-        # Execute if requested
+        # Execute if requested; a plan alone reaches nothing
         if execute:
+            # A target already active counts as reached, even if the path leaves it
+            context.targets_reached |= (
+                path.target_states & self.state_memory.active_states
+            )
             logger.debug("Executing navigation path...")
             self._execute_navigation(context)
             logger.debug("Navigation execution completed")
@@ -351,6 +351,9 @@ class PathfindingNavigator:
 
         # Get current states after failure
         current_states = self.state_memory.active_states
+
+        # A target active despite the failure needs no further input
+        context.targets_reached |= context.path.target_states & current_states
 
         # Find remaining targets
         remaining_targets = context.path.target_states - context.targets_reached

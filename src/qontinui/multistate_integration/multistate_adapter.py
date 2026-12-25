@@ -41,9 +41,10 @@ def states_left_by(transition: StateTransition) -> set[int]:
     """IDs of the states a successful transition deactivates.
 
     The explicit exit states, plus, when the source does not stay visible, every
-    from-state. A state the transition also activates is never left: MultiState's
-    planner and the JSON state executor both apply activation after
-    deactivation. Planning and execution both use this, so they agree.
+    from-state. A state the transition also activates is never left, as in
+    MultiState's planner, which applies activation after deactivation. (The JSON
+    state executor differs for a self-transition: it discards from_state after
+    activating.) Planning and execution both use this, so they agree.
     """
     left = set(transition.exit)
     if transition.stays_visible == StaysVisible.FALSE:
@@ -326,27 +327,31 @@ class MultiStateAdapter:
             )
             return None
 
+        # A path that reaches only the known targets would not answer the request
+        if any(state_id not in self.state_mappings for state_id in target_state_ids):
+            logger.error(
+                f"Unknown target state in {target_state_ids}. "
+                f"Available mappings: {list(self.state_mappings.keys())}"
+            )
+            return None
+
         target_multi = set()
         for state_id in target_state_ids:
-            if state_id in self.state_mappings:
-                mapping = self.state_mappings[state_id]
-                target_multi.add(mapping.multistate_state)
-                logger.debug(
-                    f"Target state {state_id} -> multistate '{mapping.multistate_id}'"
-                )
-            else:
-                logger.debug(
-                    f"ERROR: Target state ID {state_id} NOT in state_mappings!"
-                )
-                logger.error(
-                    f"Target state ID {state_id} not found in state_mappings! "
-                    f"Available mappings: {list(self.state_mappings.keys())}"
-                )
+            mapping = self.state_mappings[state_id]
+            target_multi.add(mapping.multistate_state)
+            logger.debug(
+                f"Target state {state_id} -> multistate '{mapping.multistate_id}'"
+            )
 
         if not target_multi:
             logger.debug("ERROR: No valid target states for pathfinding")
             logger.warning("No valid target states for pathfinding")
             return None
+
+        # MultiState finds no path at all when it has no transitions
+        if target_multi <= current_multi:
+            logger.info(f"Target states {target_state_ids} already active")
+            return []
 
         # Find path using MultiState
         target_ids = [ms.id for ms in target_multi]
@@ -397,17 +402,6 @@ class MultiStateAdapter:
         # Convert path to Qontinui transitions
         # MultiState returns transition objects - we need to extract IDs and look up Qontinui transitions
         logger.debug(f"Found path with {len(path.transitions_sequence)} transitions")
-
-        # Check if target is already reached (path with 0 transitions)
-        if len(path.transitions_sequence) == 0:
-            logger.info(
-                f"GO_TO_STATE: Target states {target_state_ids} already active - "
-                f"transition skipped (no actions needed)"
-            )
-            logger.debug(
-                "Target states already reached - returning empty transition list"
-            )
-            return []
 
         logger.info(f"Found path with {len(path.transitions_sequence)} transitions")
 
