@@ -129,12 +129,12 @@ def is_mock_mode_requested() -> bool:
     on is neither simulated nor real.
     """
     with redirect_stdout(sys.stderr):
-        from ..config.execution_mode import get_execution_mode
+        from ..config.execution_mode import MockMode, get_execution_mode
         from ..config.framework_settings import get_settings
         from ..mock import MockModeManager
 
         return (
-            get_execution_mode().is_mock()
+            get_execution_mode().mode is MockMode.MOCK
             or get_settings().core.mock
             or MockModeManager.is_mock_mode()
         )
