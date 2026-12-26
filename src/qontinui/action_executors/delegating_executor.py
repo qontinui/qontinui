@@ -6,17 +6,37 @@ command pattern executors via the registry pattern.
 
 import logging
 import time
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
 from pydantic import ValidationError
 
 from ..config import Action, get_typed_config
+from ..exceptions import ActionExecutionError
 from ..wrappers import Keyboard, Mouse, Screen, TimeWrapper
 from .base import ExecutionContext
 from .registry import create_executor, get_registered_action_types
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ActionOutcome:
+    """How one action ended."""
+
+    success: bool
+    error: Exception | None = None
+    """What the last attempt raised, or None if it raised nothing."""
+
+
+def _cause(error: Exception) -> Exception:
+    """The exception an executor wrapped in its ActionExecutionError, if any."""
+    if isinstance(error, ActionExecutionError) and isinstance(
+        error.__cause__, Exception
+    ):
+        return error.__cause__
+    return error
 
 
 class DelegatingActionExecutor:
@@ -171,6 +191,18 @@ class DelegatingActionExecutor:
         )
 
     async def execute_action(self, action: Action) -> bool:
+        """Execute a single automation action, and answer only whether it succeeded.
+
+        Args:
+            action: Action object containing type, configuration, and execution parameters
+
+        Returns:
+            bool: True if action executed successfully within retry attempts,
+                False if all attempts failed. run_action() also tells why.
+        """
+        return (await self.run_action(action)).success
+
+    async def run_action(self, action: Action) -> ActionOutcome:
         """Execute a single automation action with retry logic.
 
         Handles the complete lifecycle of action execution including:
@@ -185,8 +217,8 @@ class DelegatingActionExecutor:
             action: Action object containing type, configuration, and execution parameters
 
         Returns:
-            bool: True if action executed successfully within retry attempts,
-                False if all attempts failed
+            Whether the action succeeded within its retry attempts, and if not,
+            the last attempt's exception
 
         Example:
             >>> action = Action(
@@ -195,7 +227,7 @@ class DelegatingActionExecutor:
             ...     config={"target": {"type": "coordinates", "coordinates": {"x": 100, "y": 200}}},
             ...     execution={"retryCount": 3, "continueOnError": False}
             ... )
-            >>> success = executor.execute_action(action)
+            >>> outcome = await executor.run_action(action)
         """
         import time
 
@@ -218,7 +250,7 @@ class DelegatingActionExecutor:
                 False,
                 {"error": f"Validation failed: {str(e)}"},
             )
-            return False
+            return ActionOutcome(success=False, error=e)
         except ValueError as e:
             logger.warning(
                 f"Unknown action type {action.type}, continuing without validation: {e}"
@@ -324,7 +356,7 @@ class DelegatingActionExecutor:
                         f"[TIMING] Action {action.type} (ID: {action.id}) took {action_duration:.3f} seconds ({action_duration * 1000:.1f}ms)"
                     )
 
-                    return True
+                    return ActionOutcome(success=True)
 
                 # Action failed, retry if attempts remain
                 if attempt < total_attempts - 1:
@@ -351,7 +383,7 @@ class DelegatingActionExecutor:
                     logger.error(
                         f"All {total_attempts} attempts failed for action {action.id}"
                     )
-                    return False
+                    return ActionOutcome(success=False, error=_cause(e))
 
                 # Otherwise, retry
                 logger.info(
@@ -367,7 +399,7 @@ class DelegatingActionExecutor:
             False,
             {"error": "All retry attempts exhausted", "attempts": total_attempts},
         )
-        return False
+        return ActionOutcome(success=False)
 
     async def _delegate_to_executor(self, action: Action, typed_config: Any) -> bool:
         """Delegate action execution to the appropriate specialized executor.

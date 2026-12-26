@@ -14,10 +14,12 @@ from qontinui.action_executors.find_state import FindStateExecutor
 from qontinui.action_executors.navigation import NavigationActionExecutor
 from qontinui.actions.find import FindAction, FindResult
 from qontinui.config import Action, get_typed_config
+from qontinui.config.state_loader import load_states_from_config
 from qontinui.exceptions import ActionExecutionError
 from qontinui.json_executor.config_parser import State as ConfigState
 from qontinui.model.element import Image
 from qontinui.model.state.state_image import StateImage
+from qontinui.model.state.state_service import StateService
 
 
 @pytest.fixture(autouse=True)
@@ -112,9 +114,7 @@ def _transition(name: str, source: str, target: str, **extra: Any) -> dict[str, 
     }
 
 
-def _load(
-    states: list[dict[str, Any]], transitions: list[dict[str, Any]]
-) -> _Workflows:
+def _load(states: list[dict[str, Any]], transitions: list[dict[str, Any]]) -> _Workflows:
     navigation_api.load_configuration({"states": states, "transitions": transitions})
     workflows = _Workflows()
     navigation_api.set_workflow_executor(workflows)
@@ -156,9 +156,7 @@ async def test_open_states_async_searches_on_the_running_loop(screen: _Screen):
 
 
 @pytest.mark.parametrize("error", ["raise", "timeout", "debug_data"])
-def test_search_error_fails_navigation_and_runs_no_transition(
-    screen: _Screen, error: str
-):
+def test_search_error_fails_navigation_and_runs_no_transition(screen: _Screen, error: str):
     screen.errors = {"b": error}
     workflows = _a_to_b()
 
@@ -273,9 +271,7 @@ def _context(monitor_index: int | None = None) -> Any:
     state_b = ConfigState(
         id="id-B",
         name="B",
-        stateImages=[
-            {"id": "si-B-0", "name": "si-B-0", "patterns": [{"imageId": "b"}]}
-        ],
+        stateImages=[{"id": "si-B-0", "name": "si-B-0", "patterns": [{"imageId": "b"}]}],
     )
     events: list[tuple[bool, dict]] = []
     return SimpleNamespace(
@@ -382,9 +378,7 @@ def _with_unregistered_variation(screen: _Screen) -> list[dict[str, Any]]:
 
 
 def test_unregistered_variation_leaves_a_state_undecided(screen: _Screen):
-    workflows = _load(
-        _with_unregistered_variation(screen), [_transition("a-b", "A", "B")]
-    )
+    workflows = _load(_with_unregistered_variation(screen), [_transition("a-b", "A", "B")])
 
     with pytest.raises(Exception, match="b-dark"):
         navigation_api.open_state("B")
@@ -446,13 +440,22 @@ def test_search_timeout_bounds_sync_open_states(
         release.set()
 
 
-@pytest.mark.parametrize("threshold", [None, 0.93], ids=["default", "authored"])
+@pytest.mark.parametrize(
+    "threshold, similarity, expected",
+    [(None, None, 0.7), (0.93, None, 0.93), (0.93, 0.6, 0.6), (None, 1.5, 1.0)],
+    ids=["default", "state-image", "pattern", "pattern-above-one"],
+)
 async def test_find_state_and_navigation_search_at_the_same_similarity(
-    screen: _Screen, threshold: float | None
+    screen: _Screen,
+    threshold: float | None,
+    similarity: float | None,
+    expected: float,
 ):
     state = _state("B", ["b"])
     if threshold is not None:
         state["stateImages"][0]["threshold"] = threshold
+    if similarity is not None:
+        state["stateImages"][0]["patterns"][0]["similarity"] = similarity
     _load([_state("A", initial=True), state], [_transition("a-b", "A", "B")])
     screen.visible = {"b"}
     context = _context()
@@ -461,7 +464,70 @@ async def test_find_state_and_navigation_search_at_the_same_similarity(
     assert navigation_api.open_state("B")
     assert await _run(FindStateExecutor, "FIND_STATE", context)
 
-    assert screen.similarities == [threshold or 0.7] * 2
+    assert screen.similarities == [expected] * 2
+
+
+def _similarity_by_image(screen: _Screen) -> dict[str, float]:
+    return dict(zip(screen.searched, screen.similarities, strict=True))
+
+
+async def test_a_patterns_own_similarity_is_used_by_navigation(screen: _Screen):
+    state = _state("B", ["b-light", "b-dark", "b-hover"])
+    state["stateImages"][0]["threshold"] = 0.8
+    patterns = state["stateImages"][0]["patterns"]
+    patterns[0]["similarity"] = 0.95
+    patterns[1]["similarity"] = 0.6
+    patterns.append({"imageId": "b-light", "similarity": 0.1})
+    _load([_state("A", initial=True), state], [_transition("a-b", "A", "B")])
+
+    assert await navigation_api.open_states_async(["B"])
+
+    assert _similarity_by_image(screen) == {
+        "b-light": 0.95,
+        "b-dark": 0.6,
+        "b-hover": 0.8,
+    }
+
+
+async def test_a_stand_in_image_takes_the_first_patterns_similarity(screen: _Screen):
+    state = _state("B", ["b"])
+    state["stateImages"][0]["patterns"] = [{"imageId": "nowhere", "similarity": 0.95}]
+    _register("si-B-0")
+    _load([_state("A", initial=True), state], [_transition("a-b", "A", "B")])
+    context = _context()
+    context.config.state_map["id-B"] = ConfigState(**state)
+    screen.visible = {"si-B-0"}
+
+    assert navigation_api.open_state("B")
+    assert await _run(FindStateExecutor, "FIND_STATE", context)
+
+    assert screen.similarities == [0.95] * 2
+
+
+def test_similarity_that_is_no_number_is_refused(screen: _Screen):
+    state = _state("B", ["b"])
+    state["stateImages"][0]["patterns"][0]["similarity"] = "high"
+
+    with pytest.raises(Exception, match="similarity of image 'b' is not a number"):
+        _load([state], [])
+
+
+def test_unknown_image_key_is_refused(screen: _Screen):
+    state = {"id": "id-B", "name": "B", "identifying_images": ["b"]}
+
+    (error,) = load_states_from_config({"states": [state]}, StateService())
+
+    assert "'identifying_images'" in error and "'stateImages'" in error
+    with pytest.raises(Exception, match="identifying_images"):
+        _load([state], [])
+
+
+@pytest.mark.parametrize("images", [{"id": "si"}, "b", None])
+def test_non_list_state_images_is_refused(screen: _Screen, images: Any):
+    state = {"id": "id-B", "name": "B", "stateImages": images}
+
+    with pytest.raises(Exception, match="stateImages must be a list"):
+        _load([state], [])
 
 
 def _shared_bar(state: dict[str, Any], index: int = -1) -> dict[str, Any]:
@@ -470,9 +536,7 @@ def _shared_bar(state: dict[str, Any], index: int = -1) -> dict[str, Any]:
     return state
 
 
-@pytest.mark.parametrize(
-    "c_images", [(["bar"],), (["c"], ["bar"])], ids=["only", "beside-its-own"]
-)
+@pytest.mark.parametrize("c_images", [(["bar"],), (["c"], ["bar"])], ids=["only", "beside-its-own"])
 def test_shared_image_alone_does_not_activate_a_state(
     screen: _Screen, c_images: tuple[list[str], ...]
 ):
@@ -518,9 +582,7 @@ async def test_find_state_does_not_accept_a_shared_image_for_a_distinct_one(
             update={
                 "id": "si-bar",
                 "shared": True,
-                "patterns": [
-                    images[0].patterns[0].model_copy(update={"image_id": "bar"})
-                ],
+                "patterns": [images[0].patterns[0].model_copy(update={"image_id": "bar"})],
             }
         )
     )
@@ -660,3 +722,78 @@ def test_state_on_screen_outranks_one_remembered_by_a_shared_image(screen: _Scre
 
     assert workflows.ran == []
     assert _active() == {"D"}
+
+
+@pytest.mark.parametrize("kind", ["imageless", "shared"])
+def test_header_does_not_hide_the_state_shown_behind_an_unconfirmed_memory(
+    screen: _Screen, kind: str
+):
+    """The header confirms itself only, not that C is still the screen shown."""
+    screen.visible = {"h", "d", "bar"}
+    c = _state("C") if kind == "imageless" else _shared_bar(_state("C", ["bar"]))
+    workflows = _load(
+        [_state("B", ["b"]), c, _state("D", ["d"]), _state("H", ["h"])],
+        [_transition("c-b", "C", "B"), _transition("d-b", "D", "B")],
+    )
+    navigation_api.set_active_states(["id-H", "id-C"])
+
+    assert navigation_api.open_state("B")
+
+    assert workflows.ran == ["d-b"]
+
+
+def _a_to_b_with_c_failing(screen: _Screen) -> _Workflows:
+    screen.errors = {"c": "raise"}
+    return _load(
+        [
+            _state("A", initial=True),
+            _state("B", ["b"]),
+            _state("C", ["c"]),
+            _state("H", ["h"]),
+        ],
+        [_transition("a-b", "A", "B")],
+    )
+
+
+async def test_unconfirmed_memory_with_a_failed_search_runs_no_transition(
+    screen: _Screen,
+):
+    workflows = _a_to_b_with_c_failing(screen)
+
+    with pytest.raises(navigation_visibility.VisualSearchError, match="'C'"):
+        await navigation_api.open_states_async(["B"])
+
+    assert workflows.ran == []
+
+
+def test_header_does_not_vouch_for_an_unconfirmed_memory_when_a_search_failed(
+    screen: _Screen,
+):
+    screen.visible = {"h"}
+    workflows = _a_to_b_with_c_failing(screen)
+    navigation_api.set_active_states(["id-A", "id-H"])
+
+    with pytest.raises(navigation_visibility.VisualSearchError, match="'C'"):
+        navigation_api.open_state("B")
+
+    assert workflows.ran == []
+
+
+def test_imageless_start_with_nothing_else_on_screen_still_navigates(screen: _Screen):
+    workflows = _a_b_c()
+
+    assert navigation_api.open_state("B")
+
+    assert set(screen.searched) == {"b", "c"}
+    assert workflows.ran == ["a-b"]
+
+
+def test_confirmed_target_needs_no_further_search(screen: _Screen):
+    screen.visible = {"b"}
+    screen.errors = {"c": "raise"}
+    workflows = _a_b_c()
+
+    assert navigation_api.open_state("B")
+
+    assert screen.searched == ["b"]
+    assert workflows.ran == []

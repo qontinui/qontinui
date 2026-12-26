@@ -207,10 +207,11 @@ def open_states(
 
     First searches the screen for the target states and the states remembered
     as active. A state found there is recorded as active; one with images that
-    was not found is no longer considered active. Unless a searched state is
-    confirmed by an image of its own and no remembered one is missing, the other
-    states are searched too, and those found are where navigation starts from.
-    If all targets are on screen, returns success without navigation.
+    was not found is no longer considered active. The other states are searched
+    too, and those found are where navigation starts from, unless every target
+    or every remembered state is confirmed by an image of its own and no
+    remembered one is missing. If all targets are on screen, returns success
+    without navigation.
 
     Otherwise finds a path that activates ALL specified target states.
     The library handles all pathfinding, state detection, and transition execution.
@@ -233,7 +234,7 @@ def open_states(
 
     Raises:
         VisualSearchError: It is unknown whether a target or a remembered state
-            is on screen, so no transition was run
+            is on screen, or which state is, so no transition was run
         PositionUnknownError: No state is remembered as active or found on
             screen, so there is nowhere to navigate from
     """
@@ -318,10 +319,12 @@ async def _search_screen(
 ) -> Visibility[int]:
     """Look for the targets and the states believed active.
 
-    Unless that puts one of them on screen by an image of its own with none of
-    the believed ones missing, every other state is searched too, to find where
-    we are. What is believed is checked first because memory of a state with
-    images never justifies real input on its own.
+    Every other state is searched too, to find where we are, unless all targets
+    or all believed states are confirmed by an image of their own and none of
+    the believed ones is missing. What is believed is checked first because
+    memory of a state with images never justifies real input on its own. A
+    believed state the screen neither confirms nor refutes is kept only if
+    every other state could be searched and none is on screen.
     """
     from qontinui.navigation_visibility import Visibility
 
@@ -338,12 +341,26 @@ async def _search_screen(
         raise
 
     missing = believed & seen.not_found
-    if not missing and any(s.id in seen.found and _has_own_images(s) for s in checked):
+    confirmed = {
+        cast(int, s.id) for s in checked if s.id in seen.found and _has_own_images(s)
+    }
+    target_ids = {cast(int, state.id) for state in targets}
+    if (
+        confirmed
+        and not missing
+        and (target_ids <= confirmed or believed <= confirmed)
+    ):
         return seen
 
     others = await _search_states(
         [s for s in states if s.id not in wanted], monitor_index, shared=False
     )
+    if not others.found and believed - missing - confirmed:
+        try:
+            others.require_decided(others.undecided)
+        except Exception as e:
+            logger.error(f"Not navigating: {e}")
+            raise
     dropped: set[int] = set()
     if others.found:
         # A state seen by its own image outranks memory held by a shared one

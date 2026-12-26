@@ -52,7 +52,7 @@ from . import (
                        vision,  # noqa: F401
 )
 from .base import ActionExecutorBase, ExecutionContext
-from .delegating_executor import DelegatingActionExecutor
+from .delegating_executor import ActionOutcome, DelegatingActionExecutor
 from .registry import (
                        clear_registry,
                        create_executor,
@@ -63,6 +63,7 @@ from .registry import (
 
 __all__ = [
     # Main executor
+    "ActionOutcome",
     "DelegatingActionExecutor",
     # Base classes
     "ActionExecutorBase",

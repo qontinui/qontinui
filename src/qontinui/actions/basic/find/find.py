@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 from ....actions.find import FindAction
 from ....actions.find import FindOptions as NewFindOptions
+from ....actions.find.state_image_find import find_state_images
 from ...action_interface import ActionInterface
 from ...action_result import ActionResultBuilder
 from ...action_type import ActionType
@@ -110,21 +111,18 @@ class Find(ActionInterface):
 
         find_options_config = action_config
 
-        # Collect all patterns from all object collections
-        patterns = []
-        for obj_coll in object_collections:
-            for state_image in obj_coll.state_images:
-                pattern = state_image.get_pattern()
-                if pattern:
-                    patterns.append(pattern)
+        state_images = [
+            state_image
+            for obj_coll in object_collections
+            for state_image in obj_coll.state_images
+        ]
 
-        if patterns:
+        if state_images:
             options = NewFindOptions(
                 similarity=find_options_config.similarity,
                 find_all=True,
             )
-            # Use async find for all patterns in parallel
-            results = await self.find_action.find(patterns, options)
+            results = await find_state_images(self.find_action, state_images, options)
 
             for result in results:
                 if result.found:
