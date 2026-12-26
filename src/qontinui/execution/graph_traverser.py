@@ -136,13 +136,12 @@ class GraphTraverser:
         logger.info(f"Found {len(entry_points)} entry points: {entry_points}")
         return entry_points
 
-    def _connection_targets(self, connection_type: str | None = None) -> set[str]:
-        """IDs of the actions that a connection (of the given type) leads to."""
+    def _connection_targets(self) -> set[str]:
+        """IDs of the actions that a connection leads to."""
         return {
             connection.action
             for conn_types in self.connections.root.values()
-            for conn_type, conn_lists in conn_types.items()
-            if connection_type in (None, conn_type)
+            for conn_lists in conn_types.values()
             for conn_list in conn_lists
             for connection in conn_list
         }
@@ -155,11 +154,20 @@ class GraphTraverser:
         """
         return {
             child_id
-            for action in self.workflow.actions
-            if action.type in _CONTROL_FLOW_TYPES
-            for child_id in _child_ids(action.config)
-            if child_id != action.id and child_id in self.action_map
+            for action_id in self.action_map
+            for child_id in self._children_of(action_id)
         }
+
+    def _children_of(self, action_id: str) -> list[str]:
+        """The actions that this one runs itself, if it is a control-flow action."""
+        action = self.action_map[action_id]
+        if action.type not in _CONTROL_FLOW_TYPES:
+            return []
+        return [
+            child_id
+            for child_id in _child_ids(action.config)
+            if child_id != action_id and child_id in self.action_map
+        ]
 
     async def walk(self, run_action: Callable[[Any], Awaitable[bool]]) -> None:
         """Run the workflow's actions in connection order.
@@ -192,11 +200,6 @@ class GraphTraverser:
         Args:
             left_out: Actions that are no start and lead to none
         """
-        child_handlers = {
-            handler
-            for i in left_out
-            for handler, _ in self.get_next_actions(i, "error")
-        } - self._connection_targets("main")
         reachable = {
             i: self._reachable_from([i]) for i in self.action_map if i not in left_out
         }
@@ -204,15 +207,14 @@ class GraphTraverser:
         for action_id, onward in reachable.items():
             leading_here = [i for i, found in reachable.items() if action_id in found]
             if (
-                action_id not in child_handlers
-                and onward.issuperset(leading_here)
+                onward.issuperset(leading_here)
                 and not any(i in leading_here for i in starts)
             ):
                 starts.append(action_id)
         return starts
 
     def _reachable_from(self, action_ids: list[str]) -> set[str]:
-        """The actions and all that connections of any type lead to from them."""
+        """The actions and all that they lead to, by any connection or as children."""
         found: set[str] = set()
         stack = list(action_ids)
         while stack:
@@ -221,6 +223,7 @@ class GraphTraverser:
                 found.add(action_id)
                 for next_actions in self.get_all_next_actions(action_id).values():
                     stack.extend(next_id for next_id, _ in next_actions)
+                stack.extend(self._children_of(action_id))
         return found
 
     async def _walk_from(
@@ -247,6 +250,7 @@ class GraphTraverser:
             if not next_actions:
                 next_actions = self.get_next_actions(action_id, "main")
             queue.extend(next_id for next_id, _ in next_actions)
+            queue.extend(self._children_of(action_id))  # For what they lead to
 
     def find_exit_points(self) -> list[str]:
         """Find all exit point actions (no outgoing connections).
