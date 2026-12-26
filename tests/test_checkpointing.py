@@ -14,6 +14,7 @@ from qontinui.checkpointing import (
     CheckpointTrigger,
     TextRegionData,
 )
+from qontinui.exceptions import OCRError
 from qontinui.hal.interfaces.ocr_engine import TextRegion
 
 
@@ -351,6 +352,54 @@ class TestCheckpointService:
         assert checkpoint.ocr_text == ""
         assert len(checkpoint.text_regions) == 0
         mock_ocr_engine.extract_text.assert_not_called()
+
+    @pytest.mark.parametrize("method", ["extract_text", "get_text_regions"])
+    @patch("PIL.Image.open")
+    def test_a_failed_read_is_kept_apart_from_a_screen_without_text(
+        self,
+        mock_image_open,
+        mock_screen_capture,
+        mock_ocr_engine,
+        temp_output_dir,
+        method,
+    ):
+        """The checkpoint is taken, and says why its text is missing."""
+        getattr(mock_ocr_engine, method).side_effect = OCRError("model is broken")
+        service = CheckpointService(
+            screen_capture=mock_screen_capture,
+            ocr_engine=mock_ocr_engine,
+            output_dir=temp_output_dir,
+        )
+
+        checkpoint = service.capture_checkpoint(
+            name="unreadable", trigger=CheckpointTrigger.MANUAL
+        )
+
+        assert checkpoint.screenshot_path == "/tmp/test.png"
+        assert checkpoint.ocr_error is not None
+        assert "model is broken" in checkpoint.ocr_error
+        with pytest.raises(OCRError, match="model is broken"):
+            checkpoint.get_regions_containing("Save")
+
+    @patch("PIL.Image.open")
+    def test_a_screen_without_text_has_no_ocr_error(
+        self, mock_image_open, mock_screen_capture, mock_ocr_engine, temp_output_dir
+    ):
+        """An image that was read and holds no text is not a failure."""
+        mock_ocr_engine.extract_text.return_value = ""
+        mock_ocr_engine.get_text_regions.return_value = []
+        service = CheckpointService(
+            screen_capture=mock_screen_capture,
+            ocr_engine=mock_ocr_engine,
+            output_dir=temp_output_dir,
+        )
+
+        checkpoint = service.capture_checkpoint(
+            name="blank", trigger=CheckpointTrigger.MANUAL
+        )
+
+        assert checkpoint.ocr_error is None
+        assert checkpoint.get_regions_containing("Save") == []
 
     def test_clear_checkpoints(self, mock_screen_capture, temp_output_dir):
         """Test clearing checkpoint files."""

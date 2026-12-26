@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from PIL import Image
 
+from ...exceptions import OCRError
 from ...logging import get_logger
 from ..config import HALConfig
 from ..interfaces.ocr_engine import IOCREngine, TextMatch, TextRegion
@@ -64,9 +65,10 @@ class EasyOCREngine(IOCREngine):
 
         Returns:
             EasyOCR Reader instance
-        """
-        import easyocr as _easyocr
 
+        Raises:
+            OCRError: If EasyOCR or the languages cannot be loaded
+        """
         # Use default if no languages specified
         if not languages:
             languages = self._default_languages
@@ -78,23 +80,51 @@ class EasyOCREngine(IOCREngine):
         if cache_key in self._readers:
             return self._readers[cache_key]
 
-        # Create new reader
+        try:
+            import easyocr as _easyocr
+        except ImportError as e:
+            raise OCRError(
+                f"EasyOCR cannot be imported: {e}. "
+                'Install it with: pip install "qontinui[ml]"'
+            ) from e
+
+        # Another language must not stand in: it would misread the text
         try:
             reader = _easyocr.Reader(languages, gpu=self.use_gpu, verbose=False)
-            self._readers[cache_key] = reader
-
-            logger.debug(
-                "easyocr_reader_created", languages=languages, gpu=self.use_gpu
-            )
-
-            return reader
-
         except Exception as e:
-            logger.error(f"Failed to create EasyOCR reader: {e}")
-            # Fallback to English
-            if languages != ["en"]:
-                return self._get_reader(["en"])
-            raise
+            raise OCRError(
+                f"EasyOCR could not load the languages {languages}: {e}",
+                languages=languages,
+            ) from e
+
+        self._readers[cache_key] = reader
+        logger.debug("easyocr_reader_created", languages=languages, gpu=self.use_gpu)
+        return reader
+
+    def _read(
+        self, image: Image.Image, languages: list[str] | None, detail: int
+    ) -> list[Any]:
+        """Run OCR on an image.
+
+        Args:
+            image: Image to read
+            languages: List of language codes
+            detail: 0 for the texts only, 1 for (bbox, text, confidence)
+
+        Returns:
+            What EasyOCR read
+
+        Raises:
+            OCRError: If the image could not be read
+        """
+        reader = self._get_reader(languages or self._default_languages)
+        try:
+            results: list[Any] = reader.readtext(
+                self._pil_to_numpy(image), detail=detail
+            )
+        except Exception as e:
+            raise OCRError(f"EasyOCR could not read the image: {e}") from e
+        return results
 
     def _pil_to_numpy(self, image: Image.Image) -> np.ndarray[Any, Any]:
         """Convert PIL Image to numpy array.
@@ -120,24 +150,20 @@ class EasyOCREngine(IOCREngine):
 
         Returns:
             Extracted text as string
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
-        try:
-            reader = self._get_reader(languages or self._default_languages)
-            np_image = self._pil_to_numpy(image)
+        # Perform OCR
+        results = self._read(image, languages, detail=0)
 
-            # Perform OCR
-            results = reader.readtext(np_image, detail=0)
+        # Join all text
+        text = " ".join(results) if results else ""
 
-            # Join all text
-            text = " ".join(results) if results else ""
+        logger.debug("text_extracted", char_count=len(text), languages=languages)
 
-            logger.debug("text_extracted", char_count=len(text), languages=languages)
-
-            return text
-
-        except Exception as e:
-            logger.error(f"Text extraction failed: {e}")
-            return ""
+        return text
 
     def get_text_regions(
         self,
@@ -154,46 +180,42 @@ class EasyOCREngine(IOCREngine):
 
         Returns:
             List of TextRegion objects
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
-        try:
-            reader = self._get_reader(languages or self._default_languages)
-            np_image = self._pil_to_numpy(image)
+        # Perform OCR with details
+        results = self._read(image, languages, detail=1)
 
-            # Perform OCR with details
-            results = reader.readtext(np_image, detail=1)
+        regions = []
+        for bbox, text, confidence in results:
+            if confidence >= min_confidence:
+                # Convert bbox to x, y, width, height
+                # EasyOCR returns [[x1,y1], [x2,y1], [x2,y2], [x1,y2]]
+                x_coords = [point[0] for point in bbox]
+                y_coords = [point[1] for point in bbox]
+                x = int(min(x_coords))
+                y = int(min(y_coords))
+                width = int(max(x_coords) - x)
+                height = int(max(y_coords) - y)
 
-            regions = []
-            for bbox, text, confidence in results:
-                if confidence >= min_confidence:
-                    # Convert bbox to x, y, width, height
-                    # EasyOCR returns [[x1,y1], [x2,y1], [x2,y2], [x1,y2]]
-                    x_coords = [point[0] for point in bbox]
-                    y_coords = [point[1] for point in bbox]
-                    x = int(min(x_coords))
-                    y = int(min(y_coords))
-                    width = int(max(x_coords) - x)
-                    height = int(max(y_coords) - y)
+                region = TextRegion(
+                    text=text,
+                    x=x,
+                    y=y,
+                    width=width,
+                    height=height,
+                    confidence=float(confidence),
+                    language=languages[0] if languages else "en",
+                )
+                regions.append(region)
 
-                    region = TextRegion(
-                        text=text,
-                        x=x,
-                        y=y,
-                        width=width,
-                        height=height,
-                        confidence=float(confidence),
-                        language=languages[0] if languages else "en",
-                    )
-                    regions.append(region)
+        logger.debug(
+            "text_regions_found", count=len(regions), min_confidence=min_confidence
+        )
 
-            logger.debug(
-                "text_regions_found", count=len(regions), min_confidence=min_confidence
-            )
-
-            return regions
-
-        except Exception as e:
-            logger.error(f"Text region detection failed: {e}")
-            return []
+        return regions
 
     def find_text(
         self,
@@ -212,33 +234,30 @@ class EasyOCREngine(IOCREngine):
 
         Returns:
             TextMatch if found, None otherwise
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
-        try:
-            regions = self.get_text_regions(image, min_confidence=confidence)
+        regions = self.get_text_regions(image, min_confidence=confidence)
 
-            target = text if case_sensitive else text.lower()
+        target = text if case_sensitive else text.lower()
 
-            for region in regions:
-                region_text = region.text if case_sensitive else region.text.lower()
+        for region in regions:
+            region_text = region.text if case_sensitive else region.text.lower()
 
-                # Check for exact match
-                if target == region_text:
-                    return TextMatch(text=region.text, region=region, similarity=1.0)
+            # Check for exact match
+            if target == region_text:
+                return TextMatch(text=region.text, region=region, similarity=1.0)
 
-                # Check for partial match with similarity
-                similarity = difflib.SequenceMatcher(None, target, region_text).ratio()
-                if similarity >= confidence:
-                    return TextMatch(
-                        text=region.text, region=region, similarity=similarity
-                    )
+            # Check for partial match with similarity
+            similarity = difflib.SequenceMatcher(None, target, region_text).ratio()
+            if similarity >= confidence:
+                return TextMatch(text=region.text, region=region, similarity=similarity)
 
-            logger.debug("text_not_found", target=text, regions_checked=len(regions))
+        logger.debug("text_not_found", target=text, regions_checked=len(regions))
 
-            return None
-
-        except Exception as e:
-            logger.error(f"Text search failed: {e}")
-            return None
+        return None
 
     def find_all_text(
         self,
@@ -257,43 +276,40 @@ class EasyOCREngine(IOCREngine):
 
         Returns:
             List of TextMatch objects
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
-        try:
-            regions = self.get_text_regions(image, min_confidence=confidence)
+        regions = self.get_text_regions(image, min_confidence=confidence)
 
-            target = text if case_sensitive else text.lower()
-            matches = []
+        target = text if case_sensitive else text.lower()
+        matches = []
 
-            for region in regions:
-                region_text = region.text if case_sensitive else region.text.lower()
+        for region in regions:
+            region_text = region.text if case_sensitive else region.text.lower()
 
-                # Check for exact match
-                if target == region_text:
+            # Check for exact match
+            if target == region_text:
+                matches.append(
+                    TextMatch(text=region.text, region=region, similarity=1.0)
+                )
+            else:
+                # Check for partial match with similarity
+                similarity = difflib.SequenceMatcher(None, target, region_text).ratio()
+                if similarity >= confidence:
                     matches.append(
-                        TextMatch(text=region.text, region=region, similarity=1.0)
-                    )
-                else:
-                    # Check for partial match with similarity
-                    similarity = difflib.SequenceMatcher(
-                        None, target, region_text
-                    ).ratio()
-                    if similarity >= confidence:
-                        matches.append(
-                            TextMatch(
-                                text=region.text, region=region, similarity=similarity
-                            )
+                        TextMatch(
+                            text=region.text, region=region, similarity=similarity
                         )
+                    )
 
-            # Sort by similarity
-            matches.sort(key=lambda m: m.similarity, reverse=True)
+        # Sort by similarity
+        matches.sort(key=lambda m: m.similarity, reverse=True)
 
-            logger.debug("text_matches_found", target=text, count=len(matches))
+        logger.debug("text_matches_found", target=text, count=len(matches))
 
-            return matches
-
-        except Exception as e:
-            logger.error(f"Text search failed: {e}")
-            return []
+        return matches
 
     def extract_text_from_region(
         self,
@@ -310,19 +326,18 @@ class EasyOCREngine(IOCREngine):
 
         Returns:
             Extracted text from region
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
-        try:
-            x, y, width, height = region
+        x, y, width, height = region
 
-            # Crop image to region
-            cropped = image.crop((x, y, x + width, y + height))
+        # Crop image to region
+        cropped = image.crop((x, y, x + width, y + height))
 
-            # Extract text from cropped image
-            return self.extract_text(cropped, languages)
-
-        except Exception as e:
-            logger.error(f"Region text extraction failed: {e}")
-            return ""
+        # Extract text from cropped image
+        return self.extract_text(cropped, languages)
 
     def get_supported_languages(self) -> list[str]:
         """Get list of supported language codes.
@@ -342,7 +357,7 @@ class EasyOCREngine(IOCREngine):
             "ru",  # Russian
             "ja",  # Japanese
             "ko",  # Korean
-            "zh",  # Chinese (Simplified)
+            "ch_sim",  # Chinese (Simplified)
             "ar",  # Arabic
             "hi",  # Hindi
             "tr",  # Turkish
@@ -351,13 +366,11 @@ class EasyOCREngine(IOCREngine):
             "sv",  # Swedish
             "da",  # Danish
             "no",  # Norwegian
-            "fi",  # Finnish
             "cs",  # Czech
             "hu",  # Hungarian
             "ro",  # Romanian
             "bg",  # Bulgarian
             "uk",  # Ukrainian
-            "he",  # Hebrew
             "th",  # Thai
             "vi",  # Vietnamese
             "id",  # Indonesian

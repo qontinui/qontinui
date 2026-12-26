@@ -112,6 +112,7 @@ class CheckpointService:
             # Extract OCR data if enabled and available
             ocr_text = ""
             text_regions: tuple[TextRegionData, ...] = ()
+            ocr_error: str | None = None
 
             if run_ocr and self._ocr_engine is not None:
                 try:
@@ -123,7 +124,8 @@ class CheckpointService:
                         region_count=len(text_regions),
                     )
                 except Exception as e:
-                    # Log OCR failure but don't fail the checkpoint
+                    # Record the OCR failure but don't fail the checkpoint
+                    ocr_error = str(e)
                     logger.warning(
                         "ocr_extraction_failed",
                         name=name,
@@ -141,6 +143,7 @@ class CheckpointService:
                 trigger=trigger,
                 action_context=action_context,
                 metadata=metadata,
+                ocr_error=ocr_error,
             )
 
             logger.info(

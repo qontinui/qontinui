@@ -4,12 +4,9 @@ Wraps the HAL-level IOCREngine as a DetectionBackend for text-based
 element detection. Moderate cost (~300ms).
 """
 
-import logging
 from typing import Any
 
 from .base import DetectionBackend, DetectionResult
-
-logger = logging.getLogger(__name__)
 
 
 class OCRBackend(DetectionBackend):
@@ -40,6 +37,10 @@ class OCRBackend(DetectionBackend):
 
         Returns:
             List of DetectionResult for each text match found.
+
+        Raises:
+            OCRError: If the screenshot could not be read. The cascade logs
+                it and goes on with the next backend.
         """
         if not isinstance(needle, str):
             return []
@@ -53,45 +54,40 @@ class OCRBackend(DetectionBackend):
         find_all = config.get("find_all", False)
         case_sensitive = config.get("case_sensitive", False)
 
-        try:
-            if find_all:
-                text_matches = self._engine.find_all_text(
-                    haystack_image,
-                    needle,
-                    case_sensitive=case_sensitive,
-                    confidence=min_confidence,
-                )
-            else:
-                single = self._engine.find_text(
-                    haystack_image,
-                    needle,
-                    case_sensitive=case_sensitive,
-                    confidence=min_confidence,
-                )
-                text_matches = [single] if single else []
+        if find_all:
+            text_matches = self._engine.find_all_text(
+                haystack_image,
+                needle,
+                case_sensitive=case_sensitive,
+                confidence=min_confidence,
+            )
+        else:
+            single = self._engine.find_text(
+                haystack_image,
+                needle,
+                case_sensitive=case_sensitive,
+                confidence=min_confidence,
+            )
+            text_matches = [single] if single else []
 
-            results: list[DetectionResult] = []
-            for tm in text_matches:
-                region = tm.region
-                results.append(
-                    DetectionResult(
-                        x=region.x,
-                        y=region.y,
-                        width=region.width,
-                        height=region.height,
-                        confidence=tm.similarity,
-                        backend_name=self.name,
-                        label=tm.text,
-                        metadata={"ocr_text": tm.text},
-                    )
+        results: list[DetectionResult] = []
+        for tm in text_matches:
+            region = tm.region
+            results.append(
+                DetectionResult(
+                    x=region.x,
+                    y=region.y,
+                    width=region.width,
+                    height=region.height,
+                    confidence=tm.similarity,
+                    backend_name=self.name,
+                    label=tm.text,
+                    metadata={"ocr_text": tm.text},
                 )
+            )
 
-            results.sort(key=lambda r: r.confidence, reverse=True)
-            return results
-
-        except Exception:
-            logger.exception("OCRBackend: OCR detection failed")
-            return []
+        results.sort(key=lambda r: r.confidence, reverse=True)
+        return results
 
     def _to_pil(self, image: Any) -> Any:
         from PIL import Image as PILImage

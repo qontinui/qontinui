@@ -119,7 +119,11 @@ class DetectionBackend(ABC):
 
         Returns:
             List of DetectionResult sorted by confidence (highest first).
-            Empty list on failure.
+            Empty list if nothing matched.
+
+        A backend that could not search should raise, so that the failure is
+        not taken for a target that is absent. The cascade logs the error and
+        tries the next backend.
         """
         ...
 

@@ -54,6 +54,10 @@ class IOCREngine(ABC):
 
         Returns:
             Extracted text as string
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
         pass
 
@@ -73,6 +77,10 @@ class IOCREngine(ABC):
 
         Returns:
             List of TextRegion objects
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
         pass
 
@@ -94,6 +102,10 @@ class IOCREngine(ABC):
 
         Returns:
             TextMatch if found, None otherwise
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
         pass
 
@@ -115,6 +127,10 @@ class IOCREngine(ABC):
 
         Returns:
             List of TextMatch objects
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
         pass
 
@@ -134,6 +150,10 @@ class IOCREngine(ABC):
 
         Returns:
             Extracted text from region
+
+        Raises:
+            OCRError: If the text could not be read. An empty result always
+                means that the image was read and holds no such text.
         """
         pass
 
