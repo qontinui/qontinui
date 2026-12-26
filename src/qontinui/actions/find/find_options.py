@@ -77,6 +77,9 @@ class FindOptions:
     # Core options
     similarity: float = field(default_factory=_get_default_similarity)
     find_all: bool = False
+    any_match: bool = False
+    """The patterns are variations of one target, so one match is enough: unless
+    find_all is set, the others get no second search once a batch found one."""
     search_regions: list[Region] = field(default_factory=list)
     """Regions to search, empty for the whole frame. Every region that overlaps the
     captured frame is searched and the matches are merged. Relative to the monitor if

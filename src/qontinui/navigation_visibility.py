@@ -58,13 +58,19 @@ class ImageSearch:
 class Visibility[StateKey: Hashable]:
     """What the screen showed. A state with nothing to look for is in neither set."""
 
-    found: set[StateKey]
+    found_by: dict[StateKey, str]
+    """The states found, each with the label of the search that found it."""
+
     not_found: set[StateKey]
     undecided: dict[StateKey, list[str]]
     """States not found while something went wrong, and what did. Whether they
     are on screen is unknown."""
 
     patterns_searched: int
+
+    @property
+    def found(self) -> set[StateKey]:
+        return set(self.found_by)
 
     def require_decided(self, keys: Iterable[StateKey]) -> None:
         """Refuse to go on if it is unknown whether any of these is on screen.
@@ -110,7 +116,7 @@ def config_image_searches(
     )
     # One search per image, so that an unusable one does not hide the others
     for (image_id, image), similarity in zip(registered, similarities, strict=True):
-        if similarity is None:
+        if similarity is None and state_image.threshold is not None:
             similarity = max(0.0, min(1.0, state_image.threshold))
         patterns = partial(
             _build_patterns, image_id, image, similarity, owner_state_name
@@ -120,7 +126,7 @@ def config_image_searches(
 
 
 def _build_patterns(
-    image_id: str, image: Image, similarity: float, owner_state_name: str | None
+    image_id: str, image: Image, similarity: float | None, owner_state_name: str | None
 ) -> list[Pattern]:
     metadata = registry.get_image_metadata(image_id) or {}
     name = metadata.get("name") or image_id
@@ -130,7 +136,9 @@ def _build_patterns(
     else:
         pattern = Pattern.from_image(image, name=name)
     pattern.owner_state_name = owner_state_name
-    return [pattern.with_similarity(similarity)]
+    if similarity is not None:
+        pattern = pattern.with_similarity(similarity)
+    return [pattern]
 
 
 async def find_visible_states[StateKey: Hashable](
@@ -164,7 +172,7 @@ async def find_visible_states[StateKey: Hashable](
 
     find_action = FindAction()
     limit = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
-    found: set[StateKey] = set()
+    found_by: dict[StateKey, str] = {}
     searched: set[StateKey] = set()
     errors: dict[StateKey, list[str]] = {}
     patterns_searched = 0
@@ -175,7 +183,7 @@ async def find_visible_states[StateKey: Hashable](
     async def look(key: StateKey, search: ImageSearch, pattern: Pattern) -> None:
         nonlocal patterns_searched
         async with limit:
-            if key in found:
+            if key in found_by:
                 return
             patterns_searched += 1
             try:
@@ -196,7 +204,7 @@ async def find_visible_states[StateKey: Hashable](
                 return
         if result.found:
             logger.info(f"Found '{search.label}' on screen")
-            found.add(key)
+            found_by.setdefault(key, search.label)
         elif result.debug_data and result.debug_data.get("error"):
             failed(key, search.label, str(result.debug_data["error"]))
 
@@ -217,10 +225,10 @@ async def find_visible_states[StateKey: Hashable](
                 looks.append(look(key, search, pattern))
     await asyncio.gather(*looks)
 
-    undecided = {key: causes for key, causes in errors.items() if key not in found}
+    undecided = {key: causes for key, causes in errors.items() if key not in found_by}
     return Visibility(
-        found=found,
-        not_found=searched - found - undecided.keys(),
+        found_by=found_by,
+        not_found=searched - found_by.keys() - undecided.keys(),
         undecided=undecided,
         patterns_searched=patterns_searched,
     )

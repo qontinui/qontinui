@@ -9,6 +9,9 @@ lerna-debug.log*
 # Qontinui local state / extraction output (machine-specific)
 .qontinui/
 
+# Default output of screenshot assertions
+.dev-logs/
+
 # Claude Code local settings
 .claude/
 .claude

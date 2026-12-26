@@ -25,6 +25,12 @@ from qontinui.state_management.builders.state_machine_builder import (
 from qontinui.vision.verification.assertions.text import TextAssertion
 
 
+@pytest.fixture(autouse=True)
+def _write_diffs_to_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failed screenshot assertions save a diff under the current directory."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _noise(height: int, width: int) -> np.ndarray:
     rng = np.random.default_rng(0)
     return rng.integers(0, 255, (height, width, 3), dtype=np.uint8)

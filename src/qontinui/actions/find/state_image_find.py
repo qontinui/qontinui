@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 
 from ...model.state.state_image import StateImage
 from .find_action import FindAction
@@ -43,6 +44,7 @@ async def _find_state_image(
     find_action: FindAction, state_image: StateImage, options: FindOptions
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
+    options = replace(options, any_match=True)
     results = await find_action.find(patterns, options) if patterns else []
     if len(results) == 1 and not errors:
         return results[0]

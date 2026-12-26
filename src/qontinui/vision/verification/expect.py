@@ -80,7 +80,9 @@ class VisionExpect:
         self._locator = locator
         self._config = config or get_default_config()
         self._environment = environment
-        self._screenshot_manager = screenshot_manager or get_screenshot_manager()
+        self._screenshot_manager = screenshot_manager or get_screenshot_manager(
+            self._config
+        )
         self._assertion_id = assertion_id or str(uuid.uuid4())[:8]
 
         # Options

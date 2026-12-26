@@ -8,11 +8,21 @@ serialization of the new fields.
 import numpy as np
 import pytest
 
+from qontinui.vision.verification import screenshot as screenshot_module
 from qontinui.vision.verification.assertions.screenshot import (
     ScreenshotAssertion,
     ScreenshotComparator,
 )
 from qontinui.vision.verification.config import VisionConfig
+from qontinui.vision.verification.expect import VisionExpect
+from qontinui.vision.verification.screenshot import ScreenshotManager
+
+
+@pytest.fixture(autouse=True)
+def _write_diffs_to_tmp(tmp_path, monkeypatch):
+    """Failed screenshot assertions save a diff under the current directory."""
+    monkeypatch.chdir(tmp_path)
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -455,3 +465,31 @@ class TestConfigRoundTrip:
         # Strict should see many diff pixels, lenient should see none
         assert result_strict.metadata["diff_pixels"] > 0
         assert result_lenient.metadata["diff_pixels"] == 0
+
+
+class TestScreenshotDirectory:
+    """Where ScreenshotManager saves."""
+
+    def _saved(self, manager: ScreenshotManager) -> str:
+        path = manager.save(_solid_image((1, 2, 3)), "shot")
+        return str(path.resolve())
+
+    def test_is_the_configured_one(self, tmp_path):
+        config = VisionConfig.from_dict({"screenshot": {"save_directory": str(tmp_path / "shots")}})
+        assert self._saved(ScreenshotManager(config)) == str(tmp_path / "shots" / "shot.png")
+
+    def test_the_argument_wins(self, tmp_path):
+        config = VisionConfig.from_dict({"screenshot": {"save_directory": str(tmp_path / "shots")}})
+        manager = ScreenshotManager(config, tmp_path / "mine")
+        assert self._saved(manager) == str(tmp_path / "mine" / "shot.png")
+
+    @pytest.mark.parametrize("config", [None, VisionConfig()])
+    def test_defaults_to_the_dev_logs(self, tmp_path, config):
+        expected = tmp_path / ".dev-logs" / "screenshots" / "shot.png"
+        assert self._saved(ScreenshotManager(config)) == str(expected)
+
+    def test_expect_uses_its_configuration(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(screenshot_module, "_screenshot_manager", None)
+        config = VisionConfig.from_dict({"screenshot": {"save_directory": str(tmp_path / "shots")}})
+        manager = VisionExpect(None, config=config)._screenshot_manager
+        assert self._saved(manager) == str(tmp_path / "shots" / "shot.png")

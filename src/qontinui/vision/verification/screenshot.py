@@ -41,9 +41,12 @@ class ScreenshotManager:
 
         Args:
             config: Vision configuration.
-            save_directory: Directory for saving screenshots.
+            save_directory: Directory for saving screenshots. Defaults to the
+                configuration's.
         """
         self._config = config
+        if not save_directory and config is not None:
+            save_directory = config.screenshot.save_directory
         self._save_directory = Path(save_directory or ".dev-logs/screenshots")
 
         # Screenshot cache
