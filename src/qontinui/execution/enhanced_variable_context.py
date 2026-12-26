@@ -152,11 +152,7 @@ class EnhancedVariableContext:
                 except Exception as e:
                     logger.warning(f"Auto-save failed for {scope} scope: {e}")
 
-            # Log (truncate value for large objects)
-            value_str = str(value)
-            if len(value_str) > 100:
-                value_str = value_str[:97] + "..."
-            logger.debug(f"Set {scope} variable '{name}' = {value_str}")
+            logger.debug(f"Set {scope} variable '{name}'")
 
     def get(
         self,

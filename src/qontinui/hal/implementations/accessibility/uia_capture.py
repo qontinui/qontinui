@@ -15,6 +15,7 @@ access to UI element hierarchies, properties, and patterns for automation.
 import asyncio
 import logging
 import platform
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,9 @@ from qontinui.hal.interfaces.accessibility_capture import IAccessibilityCapture
 
 logger = logging.getLogger(__name__)
 
+# A window that does not answer holds up the whole desktop
+_READ_LIMIT_S = 45.0
+
 # UIA control type to AccessibilityRole mapping
 UIA_ROLE_MAP: dict[int, AccessibilityRole] = {
     50000: AccessibilityRole.BUTTON,  # Button
@@ -56,8 +60,8 @@ UIA_ROLE_MAP: dict[int, AccessibilityRole] = {
     50015: AccessibilityRole.SLIDER,  # Slider
     50016: AccessibilityRole.SPINBUTTON,  # Spinner
     50017: AccessibilityRole.STATUS,  # StatusBar
-    50018: AccessibilityRole.TAB,  # Tab
-    50019: AccessibilityRole.TABPANEL,  # TabItem
+    50018: AccessibilityRole.TABLIST,  # Tab
+    50019: AccessibilityRole.TAB,  # TabItem
     50020: AccessibilityRole.STATIC_TEXT,  # Text
     50021: AccessibilityRole.TOOLBAR,  # ToolBar
     50022: AccessibilityRole.TOOLTIP,  # ToolTip
@@ -66,17 +70,33 @@ UIA_ROLE_MAP: dict[int, AccessibilityRole] = {
     50025: AccessibilityRole.CUSTOM,  # Custom
     50026: AccessibilityRole.GROUP,  # Group
     50027: AccessibilityRole.SCROLLBAR,  # Thumb
-    50028: AccessibilityRole.DATAITEM,  # DataItem
-    50029: AccessibilityRole.DOCUMENT,  # Document
-    50030: AccessibilityRole.SPLITBUTTON,  # SplitButton
-    50031: AccessibilityRole.WINDOW,  # Window
-    50032: AccessibilityRole.PANE,  # Pane
-    50033: AccessibilityRole.HEADING,  # Header
-    50034: AccessibilityRole.HEADING,  # HeaderItem
-    50035: AccessibilityRole.TABLE,  # Table
-    50036: AccessibilityRole.TITLEBAR,  # TitleBar
-    50037: AccessibilityRole.SEPARATOR,  # Separator
+    50028: AccessibilityRole.GRID,  # DataGrid
+    50029: AccessibilityRole.DATAITEM,  # DataItem
+    50030: AccessibilityRole.DOCUMENT,  # Document
+    50031: AccessibilityRole.SPLITBUTTON,  # SplitButton
+    50032: AccessibilityRole.WINDOW,  # Window
+    50033: AccessibilityRole.PANE,  # Pane
+    50034: AccessibilityRole.ROWGROUP,  # Header
+    50035: AccessibilityRole.COLUMNHEADER,  # HeaderItem
+    50036: AccessibilityRole.TABLE,  # Table
+    50037: AccessibilityRole.TITLEBAR,  # TitleBar
+    50038: AccessibilityRole.SEPARATOR,  # Separator
+    50040: AccessibilityRole.TOOLBAR,  # AppBar
 }
+
+
+def _bounds_of(element: Any) -> AccessibilityBounds | None:
+    """Read where a UI Automation element is, or None when it takes no space."""
+    rect = getattr(element, "BoundingRectangle", None)
+    if not rect or not hasattr(rect, "left"):
+        return None
+    width = int(rect.right - rect.left)
+    height = int(rect.bottom - rect.top)
+    if width <= 0 or height <= 0:
+        return None
+    return AccessibilityBounds(
+        x=int(rect.left), y=int(rect.top), width=width, height=height
+    )
 
 
 def _is_windows() -> bool:
@@ -113,6 +133,9 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
         self._current_snapshot: AccessibilitySnapshot | None = None
         self._target_element: Any = None  # uiautomation.Control
         self._uia: Any = None  # uiautomation module
+        # id() of a node of the snapshot -> its UI Automation element
+        self._elements: dict[int, Any] = {}
+        self._read_until = float("inf")
         self._is_connected = False
         self._persistence_dir = Path.home() / ".qontinui" / "uia_refs"
 
@@ -239,7 +262,7 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
 
     def _ref_persistence_path(self) -> Path | None:
         """Get the persistence file path for the current target's refs."""
-        if self._target_element is None:
+        if not self.saves_refs or self._target_element is None:
             return None
         title = getattr(self._target_element, "Name", None)
         if not title:
@@ -268,6 +291,7 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
         self._target_element = None
         self._is_connected = False
         self._current_snapshot = None
+        self._elements.clear()  # COM must still be running
         self._ref_manager.clear()
         logger.info("Disconnected from UIA")
 
@@ -293,6 +317,9 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
         """
         if config.max_depth is not None and depth > config.max_depth:
             return None
+        if time.monotonic() > self._read_until:
+            self.is_partial = True
+            return None
 
         try:
             # Get control type and map to role
@@ -306,18 +333,7 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
             class_name = getattr(element, "ClassName", None) or None
 
             # Get bounding rectangle
-            bounds = None
-            rect = getattr(element, "BoundingRectangle", None)
-            if rect and hasattr(rect, "left"):
-                width = rect.right - rect.left
-                height = rect.bottom - rect.top
-                if width > 0 and height > 0:
-                    bounds = AccessibilityBounds(
-                        x=int(rect.left),
-                        y=int(rect.top),
-                        width=int(width),
-                        height=int(height),
-                    )
+            bounds = _bounds_of(element)
 
             # Skip hidden elements if not configured to include
             if not config.include_hidden:
@@ -366,6 +382,7 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
                 AccessibilityRole.MENUITEM,
                 AccessibilityRole.TREEITEM,
                 AccessibilityRole.LISTITEM,
+                AccessibilityRole.SPLITBUTTON,
             }
 
             # Skip non-interactive if configured
@@ -377,8 +394,9 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
                         child_node = self._element_to_node(child, config, depth + 1)
                         if child_node:
                             children.append(child_node)
-                except Exception:
-                    pass
+                except Exception as e:
+                    self.is_partial = True
+                    logger.debug(f"Error getting children: {e}")
 
                 # If we have interactive children, create a container node
                 if children:
@@ -396,6 +414,7 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
                         children=children,
                     )
                     self._ref_manager.register_node(container_ref, container_node)
+                    self._elements[id(container_node)] = element
                     return container_node
                 return None
 
@@ -410,6 +429,7 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
                     if child_node:
                         children.append(child_node)
             except Exception as e:
+                self.is_partial = True
                 logger.debug(f"Error getting children: {e}")
 
             node = AccessibilityNode(
@@ -425,9 +445,11 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
                 children=children,
             )
             self._ref_manager.register_node(ref, node)
+            self._elements[id(node)] = element
             return node
 
         except Exception as e:
+            self.is_partial = True
             logger.debug(f"Error converting element: {e}")
             return None
 
@@ -454,6 +476,9 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
 
         # Reset ref manager for new capture
         self._ref_manager.clear()
+        self._elements.clear()
+        self.is_partial = False
+        self._read_until = time.monotonic() + _READ_LIMIT_S
 
         # Capture in executor to avoid blocking
         loop = asyncio.get_event_loop()
@@ -462,6 +487,8 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
             return self._element_to_node(self._target_element, config, depth=0)
 
         root = await loop.run_in_executor(None, do_capture)
+        if time.monotonic() > self._read_until:
+            logger.warning(f"Not all windows were read in {_READ_LIMIT_S:.0f} seconds")
 
         if root is None:
             # Create empty root if capture failed
@@ -525,60 +552,28 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
         if not fingerprints:
             return
 
-        # Flatten interactive nodes for matching
-        def flatten(node: AccessibilityNode) -> list[AccessibilityNode]:
-            result: list[AccessibilityNode] = []
-            if node.is_interactive:
-                result.append(node)
-            for child in node.children:
-                result.extend(flatten(child))
-            return result
-
-        nodes = flatten(snapshot.root)
-        restored = 0
-
-        for ref, fp in fingerprints.items():
-            auto_id = fp.get("automation_id")
-            role = fp.get("role")
-            name = fp.get("name")
-
-            # Strategy 1: automation_id (most stable)
-            matched = False
-            if auto_id:
-                for node in nodes:
-                    if node.automation_id == auto_id:
-                        self._ref_manager.register_node(ref, node)
-                        restored += 1
-                        matched = True
-                        break
-
-            # Strategy 2: role + name (fallback)
-            if not matched and role and name:
-                for node in nodes:
-                    node_role = getattr(node.role, "value", str(node.role))
-                    if node_role == role and node.name == name:
-                        self._ref_manager.register_node(ref, node)
-                        restored += 1
-                        break
-
+        restored = self._ref_manager.match_saved(fingerprints, snapshot.root)
+        for ref, node in restored:
+            self._ref_manager.restore_ref(ref, node)
         if restored:
-            logger.info("Restored %d/%d persisted refs", restored, len(fingerprints))
+            logger.info(
+                "Restored %d/%d persisted refs", len(restored), len(fingerprints)
+            )
 
     async def get_node_by_ref(self, ref: str) -> AccessibilityNode | None:
-        """Get a node by its ref ID from the current snapshot."""
-        if not self._current_snapshot:
-            return None
+        """Get a node from the current snapshot by ref ID."""
+        return self._ref_manager.get_node_by_ref(ref)
 
-        def find_node(node: AccessibilityNode) -> AccessibilityNode | None:
-            if node.ref == ref:
-                return node
-            for child in node.children:
-                found = find_node(child)
-                if found:
-                    return found
+    async def get_identity_by_ref(self, ref: str) -> str | None:
+        """Name an element by its runtime id, which it keeps while it exists."""
+        element = self._elements.get(id(await self.get_node_by_ref(ref)))
+        if element is None:
             return None
-
-        return find_node(self._current_snapshot.root)
+        try:
+            return str(element.GetRuntimeId())
+        except Exception as e:
+            logger.debug(f"{ref} has no runtime id: {e}")
+            return None
 
     async def find_nodes(
         self,
@@ -659,31 +654,50 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
         search(self._current_snapshot.root)
         return matches
 
-    async def click_by_ref(self, ref: str) -> bool:
-        """Click an element by ref using its center coordinates."""
+    def _is_covered(self, element: Any, x: int, y: int) -> bool:
+        """Check whether a point shows another window than an element's, or none."""
+        within = element
+        while within is not None and not within.NativeWindowHandle:
+            within = within.GetParentControl()
+        there = self._uia.WindowFromPoint(x, y)
+        if not there:
+            return True  # off the desktop, where the mouse would stop at the edge
+        if within is None:
+            return False
+        root = 2  # GA_ROOT: a dialog is a window of its own, unlike a child window
+        return bool(
+            self._uia.GetAncestor(within.NativeWindowHandle, root)
+            != self._uia.GetAncestor(there, root)
+        )
+
+    async def get_point_by_ref(self, ref: str) -> tuple[int, int]:
+        """Get the middle of an element where it is now."""
         node = await self.get_node_by_ref(ref)
-        if not node:
-            logger.warning(f"Element not found: {ref}")
-            return False
+        if node is None:
+            raise RuntimeError(f"{ref} is not in the current snapshot")
+        element = self._elements[id(node)]
+        bounds = None if element.IsOffscreen else _bounds_of(element)
+        if bounds is None:
+            raise RuntimeError(f"{ref} is no longer on the screen")
+        x = bounds.x + bounds.width // 2
+        y = bounds.y + bounds.height // 2
+        if self._is_covered(element, x, y):
+            raise RuntimeError(f"{ref} is covered by another window")
+        return x, y
 
-        if not node.bounds:
-            logger.warning(f"Element has no bounds: {ref}")
-            return False
-
-        # Calculate center
-        center_x = node.bounds.x + node.bounds.width // 2
-        center_y = node.bounds.y + node.bounds.height // 2
-
-        # Click using platform API
+    async def click_by_ref(self, ref: str) -> bool:
+        """Click the middle of an element where it is now."""
         try:
-            if self._uia:
-                self._uia.Click(center_x, center_y)
-                logger.info(f"Clicked {ref} at ({center_x}, {center_y})")
-                return True
+            x, y = await self.get_point_by_ref(ref)
+            # A window can block the lines above for longer than the caller waits.
+            # This lets a cancellation arrive before anything is pressed.
+            await asyncio.sleep(0)
+            self._uia.Click(x, y)
         except Exception as e:
             logger.error(f"Click failed: {e}")
-
-        return False
+            return False
+        logger.info(f"Clicked {ref} at ({x}, {y})")
+        return True
 
     async def type_by_ref(
         self,
@@ -698,8 +712,9 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
             logger.warning(f"Element not found: {ref}")
             return False
 
-        # Focus the element first
-        await self.focus_by_ref(ref)
+        # The keys go to whatever has the focus
+        if not await self.focus_by_ref(ref):
+            return False
         await asyncio.sleep(0.1)  # Small delay for focus
 
         try:
@@ -709,10 +724,10 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
                     self._uia.SendKeys("{Ctrl}a", waitTime=0)
                     await asyncio.sleep(0.05)
 
-                # Type the text
-                # Use SendKeys for special characters, otherwise direct text
-                self._uia.SendKeys(text, interval=0.02, waitTime=0)
-                logger.info(f"Typed into {ref}: {text[:20]}...")
+                # SendKeys reads a name in braces, such as {Enter}, as a key
+                literal = re.sub("[{}]", r"{\g<0>}", text)
+                self._uia.SendKeys(literal, interval=0.02, waitTime=0)
+                logger.info(f"Typed {len(text)} characters into {ref}")
                 return True
         except Exception as e:
             logger.error(f"Type failed: {e}")
@@ -720,30 +735,11 @@ class UIAAccessibilityCapture(IAccessibilityCapture):
         return False
 
     async def focus_by_ref(self, ref: str) -> bool:
-        """Focus an element by ref."""
-        node = await self.get_node_by_ref(ref)
-        if not node:
-            logger.warning(f"Element not found: {ref}")
+        """Focus an element by ref, with a click."""
+        if not await self.click_by_ref(ref):
             return False
-
-        if not node.bounds:
-            logger.warning(f"Element has no bounds for focus: {ref}")
-            return False
-
-        # Click to focus
-        center_x = node.bounds.x + node.bounds.width // 2
-        center_y = node.bounds.y + node.bounds.height // 2
-
-        try:
-            if self._uia:
-                self._uia.Click(center_x, center_y)
-                await asyncio.sleep(0.1)
-                logger.info(f"Focused {ref}")
-                return True
-        except Exception as e:
-            logger.error(f"Focus failed: {e}")
-
-        return False
+        await asyncio.sleep(0.1)
+        return True
 
     def get_backend_name(self) -> str:
         """Get the backend name."""

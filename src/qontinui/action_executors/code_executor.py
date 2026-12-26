@@ -474,7 +474,7 @@ class CodeExecutor(ActionExecutorBase):
                 variables = self.context.variable_context.get_all()
                 workflow_state = self.context.variable_context.get_all("workflow")
             else:
-                variables = dict(self.context.variable_context.variables)
+                variables = dict(self.context.variable_context.get_all_variables())
 
         # Get active states
         active_states = set()
@@ -623,7 +623,7 @@ class CodeExecutor(ActionExecutorBase):
                 context["global_vars"] = self.context.variable_context.get_all("global")
             else:
                 # Old context: backward compatibility
-                context["variables"] = dict(self.context.variable_context.variables)
+                context["variables"] = dict(self.context.variable_context.get_all_variables())
                 context["execution_vars"] = {}
                 context["workflow_vars"] = {}
                 context["global_vars"] = {}
@@ -692,6 +692,7 @@ class CodeExecutor(ActionExecutorBase):
             "monitor_index": action_result.monitor_index,
             "in_screen_coordinates": action_result.in_screen_coordinates,
             "limit_reached": action_result.limit_reached,
+            "has_screen_position": action_result.has_screen_position,
         }
 
     def _create_safe_import(self, project_root: str | None = None) -> Any:

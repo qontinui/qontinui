@@ -213,7 +213,7 @@ class MockInput(IInputController):
 
     def type_text(self, text: str, interval: float = 0.0) -> bool:
         """Mock type text string (instant)."""
-        logger.debug(f"[MOCK] Type text: '{text}'")
+        logger.debug(f"[MOCK] Type {len(text)} characters")
         self._record_action("type_text", text=text)
         return True
 

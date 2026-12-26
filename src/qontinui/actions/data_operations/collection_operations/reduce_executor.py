@@ -108,7 +108,7 @@ class ReduceExecutor:
         else:
             raise ValueError(f"Unknown reduce operation: {operation}")
 
-        logger.debug(f"Reduced {len(collection)} items to {result}")
+        logger.debug(f"Reduced {len(collection)} items")
         return result
 
     def _reduce_sum(self, collection: list[Any], initial_value: Any) -> float:

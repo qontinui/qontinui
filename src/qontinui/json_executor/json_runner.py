@@ -173,6 +173,8 @@ class JSONRunner:
         """
         if not self.config:
             raise RuntimeError("No configuration loaded")
+        if self.state_executor:
+            self.state_executor.close()
         self.state_executor = StateExecutor(self.config)
         self.state_executor.set_monitor_manager(self.monitor_manager)
         self.state_executor.initialize(initial_state_ids)
@@ -468,6 +470,8 @@ class JSONRunner:
             except (RuntimeError, OSError) as e:
                 logger.error(f"Error shutting down scheduler: {e}")
 
+        if self.state_executor:
+            self.state_executor.close()
         self._navigation.unload()
         self.parser.cleanup()
 

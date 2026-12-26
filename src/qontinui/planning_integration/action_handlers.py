@@ -116,7 +116,7 @@ def create_action_handlers(
         focusing any element (useful for keyboard shortcuts / escape).
         Otherwise the element is clicked first to ensure focus.
         """
-        logger.debug("type_text: element=%s text=%r", element_id, text)
+        logger.debug("type_text: element=%s length=%d", element_id, len(text))
 
         if element_id != "_keyboard":
             # Click the element to focus it before typing

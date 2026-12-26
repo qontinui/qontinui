@@ -17,6 +17,7 @@ from ..config.schema import Action
 
 if TYPE_CHECKING:
     from ..actions.action_result import ActionResult
+    from ..hal.services.accessibility_session import AccessibilitySession
 
 
 @dataclass
@@ -62,9 +63,24 @@ class ExecutionContext:
     emit_action_event: Callable[[str, str, bool, dict], None]
     emit_image_recognition_event: Callable[[dict], None]
 
-    # HAL container — provides access to accessibility_capture and action_dispatch.
-    # Optional: executors that need UIA pattern-based actions use this; others ignore it.
-    hal_container: Any | None = field(default=None)  # HALContainer
+    # Finds, clicks and types into the elements of accessibility targets
+    accessibility: AccessibilitySession | None = field(default=None)
+
+    # The browser page element that typing goes to: the one clicked last or, when
+    # the last click was not in a page, found last. The keyboard could reach
+    # another window.
+    page_field: ActionResult | None = field(default=None)
+    page_field_clicked: bool = field(default=False)
+
+    # The last FIND looked for an element of a browser page and did not find it
+    page_field_missed: bool = field(default=False)
+
+    # The last click or typing was in a browser page
+    page_has_focus: bool = field(default=False)
+
+    # What a click without a target is meant for: the result last found or clicked,
+    # or None after the mouse went to a point on the screen
+    pointed_at: ActionResult | None = field(default=None)
 
     # Project configuration
     project_root: Path | None = field(default=None)  # Root directory for code loading
@@ -116,6 +132,36 @@ class ExecutionContext:
             context.update_last_action_result(None)
         """
         self.last_action_result = result
+
+    def note_find(self, result: ActionResult | None, in_page: bool) -> None:
+        """Record what a FIND found.
+
+        Args:
+            result: What was found, or None
+            in_page: It looked for an element of a browser page
+        """
+        self.pointed_at = result
+        if not self.page_field_clicked:
+            found_in_page = result and result.matches and not result.has_screen_position
+            self.page_field = result if found_in_page else None
+            self.page_field_missed = in_page and not found_in_page
+
+    def note_press(self, element: ActionResult | None = None) -> None:
+        """Record what a mouse button was pressed on, as typing goes there.
+
+        Args:
+            element: Result whose first match was clicked, or None for a point on
+                the screen
+        """
+        in_page = element is not None and not element.has_screen_position
+        self.page_field = element if in_page else None
+        self.page_field_clicked = self.page_has_focus = in_page
+        self.page_field_missed = False
+        self.pointed_at = element
+
+    def note_typing_in_page(self) -> None:
+        """Record that a field of a browser page has the focus."""
+        self.page_has_focus = True
 
 
 class ActionExecutorBase(ABC):

@@ -55,8 +55,7 @@ def initialize_hal(config: HALConfig | None = None) -> HALContainer:
         >>> hal = initialize_hal()
         >>> try:
         ...     # Use hal throughout application
-        ...     executor = DelegatingActionExecutor(config, hal_container=hal)
-        ...     await executor.execute_action(action)
+        ...     hal.input_controller.mouse_click(100, 200)
         ... finally:
         ...     shutdown_hal(hal)
     """

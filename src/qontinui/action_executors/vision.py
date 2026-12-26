@@ -10,6 +10,7 @@ from typing import Any
 from ..config import FindActionConfig, VanishActionConfig
 from ..config.schema import Action
 from ..exceptions import ActionExecutionError
+from ..hal.services.accessibility_session import TreeUnsettledError
 from .base import ActionExecutorBase
 from .registry import register_executor
 from .target_resolver import TargetResolver
@@ -181,12 +182,22 @@ class VisionActionExecutor(ActionExecutorBase):
         try:
             start_time = self.context.time.now()
             elapsed = 0.0
+            unsettled: TreeUnsettledError | None = None
 
             while elapsed < timeout_seconds:
                 # Check if target still exists
-                result = await self.target_resolver.resolve(typed_config.target)
+                unsettled = None
+                try:
+                    result = await self.target_resolver.resolve(
+                        typed_config.target, vanishing=True
+                    )
+                except TreeUnsettledError as e:
+                    # As while an element collapses or a page loads
+                    unsettled = e
+                    logger.debug(f"VANISH cannot tell yet: {e}")
+                    result = None
 
-                if result is None or not result.success:
+                if unsettled is None and (result is None or not result.success):
                     logger.info(
                         f"VANISH action succeeded: element vanished after {elapsed:.2f}s"
                     )
@@ -196,6 +207,8 @@ class VisionActionExecutor(ActionExecutorBase):
                 self.context.time.wait(poll_seconds)
                 elapsed = (self.context.time.now() - start_time).total_seconds()
 
+            if unsettled is not None:
+                raise unsettled
             logger.warning(
                 f"VANISH action failed: element did not vanish within {timeout_seconds}s"
             )

@@ -22,9 +22,17 @@ def _add_matches(builder: ActionResultBuilder, *results: ActionResult) -> None:
     Matches of one coordinate system stay as they are, and the merged result gets
     that system. Otherwise all are translated to the screen. The merged result says
     that it was cut short if one of the results was.
+
+    Raises:
+        ValueError: If only some of the matches are positions in a browser page
     """
     builder.with_limit_reached(any(result.limit_reached for result in results))
     results = tuple(result for result in results if result.matches)
+    placed = {result.has_screen_position for result in results}
+    if len(placed) > 1:
+        raise ValueError("Matches in a browser page do not merge with those on screen")
+    if placed == {False}:
+        builder.without_screen_position()
     systems = {(r.monitor_index, r.in_screen_coordinates) for r in results}
     if len(systems) == 1:
         [(monitor_index, in_screen_coordinates)] = systems

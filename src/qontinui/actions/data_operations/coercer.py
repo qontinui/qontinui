@@ -107,6 +107,9 @@ class TypeCoercer:
             raise ValueError(
                 f"Failed to parse JSON while coercing to {target_type}: {e}"
             ) from e
-        except (ValueError, TypeError) as e:
-            logger.error(f"Type coercion failed: {e}")
-            raise ValueError(f"Failed to coerce value to {target_type}: {e}") from e
+        except (ValueError, TypeError):
+            # Without the cause: the message of int() and float() holds the value
+            logger.error(f"Type coercion of a {type(value).__name__} failed")
+            raise ValueError(
+                f"Failed to coerce a {type(value).__name__} to {target_type}"
+            ) from None

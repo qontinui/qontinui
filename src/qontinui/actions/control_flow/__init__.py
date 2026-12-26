@@ -241,7 +241,7 @@ class ControlFlowExecutor:
             name: Variable name
             value: Variable value
         """
-        logger.debug("Setting variable: %s = %s", name, value)
+        logger.debug("Setting variable: %s", name)
         self.variables[name] = value
         self._context.set_variable(name, value)
 

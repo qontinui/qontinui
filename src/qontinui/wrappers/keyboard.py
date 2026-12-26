@@ -91,22 +91,21 @@ class Keyboard:
         Returns:
             True if successful
         """
-        logger.debug(f"About to type text: '{text}', interval={interval}")
+        logger.debug(f"About to type {len(text)} characters, interval={interval}")
 
         is_mock = MockModeManager.is_mock_mode()
         logger.debug(f"is_mock={is_mock}")
 
         if is_mock:
             result = cls._mock_input.type_text(text, interval)
-            logger.debug(f"[MOCK] Typed text: '{text}'")
+            logger.debug(f"[MOCK] Typed {len(text)} characters")
         else:
             logger.debug("Getting input controller from lazy init")
             controller = cls._get_controller()
             logger.debug(f"Got controller: {controller}")
-            logger.debug(f"About to call controller.type_text('{text}', {interval})")
             result = controller.type_text(text, interval)
             logger.debug(f"controller.type_text returned: {result}")
-            logger.debug(f"[LIVE] Typed text: '{text}'")
+            logger.debug(f"[LIVE] Typed {len(text)} characters")
 
         # Emit event after successful typing
         if result:

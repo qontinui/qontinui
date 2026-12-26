@@ -99,6 +99,7 @@ from .qontinui_properties import (
 
 # Action schema - Pydantic models for action configurations
 from .schema import (  # Workflow graph format support; WorkflowFormat,  # Does not exist in schema.py
+                                    AccessibilityTarget,
                                     Action,
                                     BaseActionSettings,
                                     BreakActionConfig,
@@ -267,6 +268,7 @@ __all__ = [
     "ImageTarget",
     "CoordinatesTarget",
     "RegionTarget",
+    "AccessibilityTarget",
     "StateLocationTarget",
     "StateRegionTarget",
     "StateStringTarget",

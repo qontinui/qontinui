@@ -4,7 +4,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
 from qontinui import navigation_api
 from qontinui.action_executors import ActionOutcome, DelegatingActionExecutor
@@ -118,4 +117,17 @@ async def test_invalid_config_is_reported(executor: DelegatingActionExecutor):
     outcome = await executor.run_action(action)
 
     assert not outcome.success
-    assert isinstance(outcome.error, ValidationError)
+    assert isinstance(outcome.error, ActionExecutionError)
+    assert "stateIds" in str(outcome.error)
+
+
+async def test_the_values_of_an_invalid_config_are_not_logged(
+    executor: DelegatingActionExecutor, caplog: pytest.LogCaptureFixture
+):
+    action = Action(id="type", type="TYPE", config={"text": ["s3cret"]})
+
+    outcome = await executor.run_action(action)
+    assert not outcome.success
+    assert "s3cret" not in str(outcome.error)
+    assert "validation failed: text" in caplog.text
+    assert "s3cret" not in caplog.text

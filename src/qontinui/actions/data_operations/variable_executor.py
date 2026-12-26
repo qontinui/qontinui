@@ -234,7 +234,7 @@ class VariableExecutor:
         """
         # Direct value has priority
         if config.value is not None:
-            logger.debug(f"Using direct value: {config.value}")
+            logger.debug("Using direct value")
             return config.value
 
         # Check value source
@@ -275,7 +275,7 @@ class VariableExecutor:
         value = self.evaluator.safe_eval(
             expression, self.variable_context.get_all_variables()
         )
-        logger.debug(f"Evaluated expression to: {value}")
+        logger.debug("Evaluated expression")
         return value
 
     def _get_value_from_clipboard(self) -> str:
@@ -291,9 +291,7 @@ class VariableExecutor:
             raise ValueError("Clipboard access requires 'pyperclip' package")
 
         value = pyperclip.paste()
-        # Truncate for logging
-        value_preview = value[:50] + "..." if len(value) > 50 else value
-        logger.debug(f"Read from clipboard: {value_preview}")
+        logger.debug(f"Read {len(value)} characters from clipboard")
         return value  # type: ignore[no-any-return]
 
     def _get_value_from_ocr(self, config: SetVariableActionConfig) -> Any:

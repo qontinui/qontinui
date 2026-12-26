@@ -107,8 +107,6 @@ class SwitchExecutor:
             expression_value = self._evaluate_expression(config.expression)
             result["expression_value"] = expression_value
 
-            logger.debug("Expression evaluated to: %s", expression_value)
-
             # Find matching case
             actions_to_execute: list[str] = []
             matched = False
@@ -207,7 +205,7 @@ class SwitchExecutor:
         eval_context = {"variables": variables, **variables}
 
         result = SafeEvaluator.safe_eval(expression, eval_context)
-        logger.debug("Expression result: %s (type: %s)", result, type(result).__name__)
+        logger.debug("Expression result has type %s", type(result).__name__)
         return result
 
     def _matches_case(self, expression_value: Any, case_value: Any | list[Any]) -> bool:

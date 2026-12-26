@@ -231,7 +231,7 @@ class SafeEvaluator:
             # Evaluate
             result = eval(compile(tree, "<string>", "eval"), safe_namespace)
 
-            logger.debug(f"Expression evaluated to: {result}")
+            logger.debug("Expression evaluated")
             return result
 
         except SyntaxError as e:

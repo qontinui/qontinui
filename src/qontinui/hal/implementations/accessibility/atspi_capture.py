@@ -15,6 +15,7 @@ UI element hierarchies, properties, and actions for automation.
 import asyncio
 import logging
 import platform
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -229,6 +230,7 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
                     if child is not None:
                         children.append(child)
         except Exception as e:
+            self.is_partial = True
             logger.debug(f"Error getting children: {e}")
         return children
 
@@ -519,7 +521,7 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
 
     def _ref_persistence_path(self) -> Path | None:
         """Get the persistence file path for the current target's refs."""
-        if self._target_element is None:
+        if not self.saves_refs or self._target_element is None:
             return None
         title = self._get_name(self._target_element)
         if not title:
@@ -734,6 +736,7 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
             return node
 
         except Exception as e:
+            self.is_partial = True
             logger.debug(f"Error converting element: {e}")
             return None
 
@@ -761,6 +764,7 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
         # Reset ref manager and element map for new capture
         self._ref_manager.clear()
         self._atspi_elements_by_ref.clear()
+        self.is_partial = False
 
         # Capture in executor to avoid blocking
         loop = asyncio.get_event_loop()
@@ -837,44 +841,23 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
         if not fingerprints:
             return
 
-        # Flatten interactive nodes for matching
-        def flatten(node: AccessibilityNode) -> list[AccessibilityNode]:
-            result: list[AccessibilityNode] = []
-            if node.is_interactive:
-                result.append(node)
-            for child in node.children:
-                result.extend(flatten(child))
-            return result
-
-        nodes = flatten(snapshot.root)
-        restored = 0
-
-        for ref, fp in fingerprints.items():
-            auto_id = fp.get("automation_id")
-            role = fp.get("role")
-            name = fp.get("name")
-
-            # Strategy 1: automation_id (most stable)
-            matched = False
-            if auto_id:
-                for node in nodes:
-                    if node.automation_id == auto_id:
-                        self._ref_manager.register_node(ref, node)
-                        restored += 1
-                        matched = True
-                        break
-
-            # Strategy 2: role + name (fallback)
-            if not matched and role and name:
-                for node in nodes:
-                    node_role = getattr(node.role, "value", str(node.role))
-                    if node_role == role and node.name == name:
-                        self._ref_manager.register_node(ref, node)
-                        restored += 1
-                        break
-
+        restored = self._ref_manager.match_saved(fingerprints, snapshot.root)
+        for ref, node in restored:
+            self._restore_ref(ref, node)
         if restored:
-            logger.info("Restored %d/%d persisted refs", restored, len(fingerprints))
+            logger.info(
+                "Restored %d/%d persisted refs", len(restored), len(fingerprints)
+            )
+
+    def _restore_ref(self, ref: str, node: AccessibilityNode) -> None:
+        """Move a persisted ref to a node, along with the element it acts on."""
+        elements = self._atspi_elements_by_ref
+        freed = node.ref
+        element, displaced = elements.pop(freed, None), elements.pop(ref, None)
+        self._ref_manager.restore_ref(ref, node)
+        for name, owner in ((freed, displaced), (ref, element)):
+            if owner is not None:
+                elements[name] = owner
 
     async def get_node_by_ref(self, ref: str) -> AccessibilityNode | None:
         """Get a node by its ref ID from the current snapshot."""
@@ -988,8 +971,9 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
     async def click_by_ref(self, ref: str) -> bool:
         """Click an element by ref using AT-SPI action interface.
 
-        Falls back to coordinate-based click via xdotool if the action
-        interface is not available.
+        The mouse clicks a text field, as its action may submit it and does not
+        give its window the focus, and an element that has no action. Whether
+        another window covers the element is not known.
 
         Args:
             ref: Reference ID of element to click
@@ -1001,6 +985,13 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
         if not node:
             logger.warning(f"Element not found: {ref}")
             return False
+
+        if node.state.is_editable or node.role in (
+            AccessibilityRole.EDIT,
+            AccessibilityRole.TEXTBOX,
+            AccessibilityRole.SEARCHBOX,
+        ):
+            return await self._click_point(ref)
 
         # Try AT-SPI action interface first
         loop = asyncio.get_event_loop()
@@ -1057,38 +1048,42 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
             logger.info(f"Clicked {ref} via AT-SPI action")
             return True
 
-        # Fall back to coordinate-based click
-        if not node.bounds:
-            logger.warning(f"Element has no bounds: {ref}")
-            return False
+        return await self._click_point(ref)
 
-        center_x = node.bounds.x + node.bounds.width // 2
-        center_y = node.bounds.y + node.bounds.height // 2
+    async def get_point_by_ref(self, ref: str) -> tuple[int, int]:
+        """Get the middle of an element where it is now.
+
+        Whether another window covers it is not known.
+        """
+
+        def read() -> tuple[int, int]:
+            element = self._find_atspi_element_by_ref(ref)
+            extents = None if element is None else self._get_extents(element)
+            if extents is None or extents[2] <= 0 or extents[3] <= 0:
+                raise RuntimeError("the element has no position")
+            x, y, width, height = extents
+            return int(x + width // 2), int(y + height // 2)
+
+        return await asyncio.get_running_loop().run_in_executor(None, read)
+
+    async def _click_point(self, ref: str) -> bool:
+        """Click with the mouse in the middle of an element where it is now."""
+
+        def click(x: int, y: int) -> None:
+            subprocess.run(
+                ["xdotool", "mousemove", str(x), str(y), "click", "1"],
+                check=True,
+                capture_output=True,
+            )
 
         try:
-            import subprocess
-
-            await loop.run_in_executor(
-                None,
-                lambda: subprocess.run(
-                    [
-                        "xdotool",
-                        "mousemove",
-                        str(center_x),
-                        str(center_y),
-                        "click",
-                        "1",
-                    ],
-                    check=True,
-                    capture_output=True,
-                ),
-            )
-            logger.info(f"Clicked {ref} at ({center_x}, {center_y}) via xdotool")
-            return True
+            point = await self.get_point_by_ref(ref)
+            await asyncio.get_running_loop().run_in_executor(None, click, *point)
         except Exception as e:
-            logger.error(f"Click failed: {e}")
-
-        return False
+            logger.error(f"Could not click {ref}: {e}")
+            return False
+        logger.info(f"Clicked {ref} via xdotool")
+        return True
 
     async def type_by_ref(
         self,
@@ -1114,8 +1109,9 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
             logger.warning(f"Element not found: {ref}")
             return False
 
-        # Focus the element first
-        await self.focus_by_ref(ref)
+        # The keys go to whatever has the focus
+        if not await self.focus_by_ref(ref):
+            return False
         await asyncio.sleep(0.1)  # Small delay for focus
 
         loop = asyncio.get_event_loop()
@@ -1161,7 +1157,7 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
 
         result = await loop.run_in_executor(None, do_type)
         if result:
-            logger.info(f"Typed into {ref}: {text[:20]}...")
+            logger.info(f"Typed {len(text)} characters into {ref}")
             return True
 
         # Fall back to xdotool
@@ -1187,10 +1183,11 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
                     capture_output=True,
                 ),
             )
-            logger.info(f"Typed into {ref} via xdotool: {text[:20]}...")
+            logger.info(f"Typed {len(text)} characters into {ref} via xdotool")
             return True
         except Exception as e:
-            logger.error(f"Type failed: {e}")
+            # The message of a failed command holds the text
+            logger.error(f"Type failed: {type(e).__name__}")
 
         return False
 
@@ -1241,39 +1238,10 @@ class ATSPIAccessibilityCapture(IAccessibilityCapture):
             logger.info(f"Focused {ref}")
             return True
 
-        # Fall back to coordinate-based click
-        if not node.bounds:
-            logger.warning(f"Element has no bounds for focus: {ref}")
+        if not await self._click_point(ref):
             return False
-
-        center_x = node.bounds.x + node.bounds.width // 2
-        center_y = node.bounds.y + node.bounds.height // 2
-
-        try:
-            import subprocess
-
-            await loop.run_in_executor(
-                None,
-                lambda: subprocess.run(
-                    [
-                        "xdotool",
-                        "mousemove",
-                        str(center_x),
-                        str(center_y),
-                        "click",
-                        "1",
-                    ],
-                    check=True,
-                    capture_output=True,
-                ),
-            )
-            await asyncio.sleep(0.1)
-            logger.info(f"Focused {ref} via click")
-            return True
-        except Exception as e:
-            logger.error(f"Focus failed: {e}")
-
-        return False
+        await asyncio.sleep(0.1)
+        return True
 
     def get_backend_name(self) -> str:
         """Get the backend name."""

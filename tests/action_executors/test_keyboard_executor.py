@@ -55,6 +55,8 @@ class Rig:
         self.events: list[tuple[bool, dict]] = []
         self.keyboard = FakeKeyboard(self.log)
         context: Any = SimpleNamespace(
+            page_has_focus=False,
+            page_field_missed=False,
             keyboard=self.keyboard,
             time=SimpleNamespace(wait=lambda s: self.log.append(("wait", s))),
             emit_action_event=lambda _type, _id, ok, data: self.events.append(

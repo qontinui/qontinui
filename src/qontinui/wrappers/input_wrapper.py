@@ -294,10 +294,10 @@ class KeyboardWrapper(BaseWrapper):
             True if successful
         """
         if self.is_mock_mode():
-            logger.debug(f"KeyboardWrapper.type_text (MOCK): '{text[:50]}...'")
+            logger.debug(f"KeyboardWrapper.type_text (MOCK): {len(text)} characters")
             return self.mock_keyboard.type_text(text, interval)  # type: ignore[no-any-return]
         else:
-            logger.debug(f"KeyboardWrapper.type_text (REAL): '{text[:50]}...'")
+            logger.debug(f"KeyboardWrapper.type_text (REAL): {len(text)} characters")
             return self.hal_input.type_text(text, interval)  # type: ignore[no-any-return]
 
     def press(self, key: str, presses: int = 1) -> bool:

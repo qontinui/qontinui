@@ -37,7 +37,11 @@ class Rig:
             time=SimpleNamespace(wait=lambda s: self.log.append(("wait", s))),
             defaults=None,
             variable_context=None,
-            hal_container=None,
+            accessibility=None,
+            page_field=None,
+            page_has_focus=False,
+            page_field_missed=False,
+            note_press=lambda *_args: None,
             last_action_result=None,
             emit_action_event=lambda *_args: None,
         )
@@ -166,22 +170,6 @@ class TestType:
     def test_empty_text_alone_still_fails(self, rig: Rig):
         assert rig.run("TYPE", text="") is False
         assert rig.log == []
-
-    def test_empty_text_is_not_sent_to_the_accessibility_path(
-        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
-    ):
-        async def never(*_args: Any, **_kwargs: Any) -> None:
-            raise AssertionError("the accessibility path cannot empty a field")
-
-        monkeypatch.setattr(
-            "qontinui.action_executors.accessibility_action.try_accessibility_type",
-            never,
-        )
-        rig.executor.context.hal_container = object()
-        rig.executor.context.last_action_result = object()
-
-        assert rig.run("TYPE", text="", clearBefore=True) is True
-        assert ("press", "delete") in rig.log
 
 
 @pytest.mark.parametrize("use_all, typed", [(False, "foo"), (True, "barfoo")])

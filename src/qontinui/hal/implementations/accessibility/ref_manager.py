@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -225,6 +226,56 @@ class RefManager:
             logger.warning("Failed to load ref fingerprints from %s: %s", path, e)
             return {}
 
+    def match_saved(
+        self, saved: dict[str, dict[str, Any]], root: AccessibilityNode
+    ) -> list[tuple[str, AccessibilityNode]]:
+        """Pair saved refs with the interactive nodes of a new tree.
+
+        Role and name have to be the same, as a page gives the automation id of an
+        element to another one after a reload. The automation id tells elements that
+        look the same apart; without it they are paired in order, each with one ref.
+
+        Args:
+            saved: What load() returned
+            root: Root of the new tree
+
+        Returns:
+            The refs that were recognised, with their nodes
+        """
+        by_id: dict[tuple[str, str, str], deque[AccessibilityNode]] = {}
+        by_name: dict[tuple[str, str], deque[AccessibilityNode]] = {}
+        waiting = [root]
+        while waiting:
+            node = waiting.pop()
+            waiting.extend(reversed(node.children))
+            if node.is_interactive:
+                if node.automation_id:
+                    by_id.setdefault(
+                        (node.automation_id, node.role.value, node.name or ""), deque()
+                    ).append(node)
+                if node.name:
+                    by_name.setdefault((node.role.value, node.name), deque()).append(node)
+
+        pairs: dict[str, AccessibilityNode] = {}
+        used: set[int] = set()
+
+        def pair(ref: str, candidates: deque[AccessibilityNode] | None) -> None:
+            while candidates and ref not in pairs:
+                node = candidates.popleft()
+                if id(node) not in used:
+                    used.add(id(node))
+                    pairs[ref] = node
+
+        looks = {
+            ref: (element.get("role") or "", element.get("name") or "")
+            for ref, element in saved.items()
+        }
+        for ref, element in saved.items():
+            pair(ref, by_id.get((element.get("automation_id") or "", *looks[ref])))
+        for ref in saved:
+            pair(ref, by_name.get(looks[ref]))
+        return list(pairs.items())
+
     def register_node(self, ref: str, node: AccessibilityNode) -> None:
         """Manually register a node under a specific ref.
 
@@ -237,3 +288,23 @@ class RefManager:
         """
         node.ref = ref
         self._nodes_by_ref[ref] = node
+
+    def restore_ref(self, ref: str, node: AccessibilityNode) -> None:
+        """Give a node of the current tree the ref it had in an earlier one.
+
+        The node that holds the ref now takes the other's, so a ref never names
+        two nodes.
+
+        Args:
+            ref: The ref to give (e.g., "@e5").
+            node: The node to give it to.
+        """
+        if node.ref == ref:
+            return
+        previous = self._nodes_by_ref.get(ref)
+        freed = node.ref
+        self.register_node(ref, node)
+        if previous is not None:
+            self.register_node(freed or self.assign_ref(), previous)
+        else:
+            self._nodes_by_ref.pop(freed, None)

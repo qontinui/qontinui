@@ -18,7 +18,9 @@ from .verification import VerificationConfig
 class ClickActionConfig(BaseModel):
     """CLICK action configuration.
 
-    If no target is provided, clicks at the current mouse position (pure action).
+    If no target is provided, clicks at the current mouse position (pure action),
+    or the accessibility element last found or clicked, unless the mouse has been moved
+    or used elsewhere since.
     Providing a target makes this a composite action (move + click).
 
     Target can be:

@@ -300,7 +300,7 @@ class KeyboardOperations(IKeyboardController):
                 else:
                     self._type(buffer)
 
-            logger.debug(f"Typed text: '{text[:20]}...' ({len(text)} chars)")
+            logger.debug(f"Typed {len(text)} characters")
             return True
 
         except (OSError, RuntimeError, ValueError, TypeError) as e:

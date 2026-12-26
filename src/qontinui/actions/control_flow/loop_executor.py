@@ -345,14 +345,11 @@ class LoopExecutor:
         for index, item in enumerate(items):
             if self._is_past_deadline(result):
                 break
-            logger.debug(
-                "FOREACH iteration %d/%d, item=%s", index + 1, len(items), item
-            )
+            logger.debug("FOREACH iteration %d/%d", index + 1, len(items))
 
             # Set iterator variable if specified
             if config.iterator_variable:
                 self.context.set_variable(config.iterator_variable, item)
-                logger.debug("Set %s = %s", config.iterator_variable, item)
 
             if not await self._run_iteration(config, result):
                 break

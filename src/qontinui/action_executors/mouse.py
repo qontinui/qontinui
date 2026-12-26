@@ -46,10 +46,14 @@ including movement, clicking, dragging, and scrolling.
 
 import logging
 import time
+from dataclasses import replace
 from typing import Any
 
+from ..actions.action_result import ActionResult
 from ..actions.held_input import released
+from ..config.models.targets import ResultIndexTarget
 from ..config.schema import (
+    AccessibilityTarget,
     Action,
     ClickActionConfig,
     Coordinates,
@@ -62,8 +66,11 @@ from ..config.schema import (
     ScrollActionConfig,
     TargetConfig,
 )
+from ..coordinates import CoordinateService, ScreenPoint
 from ..exceptions import ActionExecutionError
+from ..find.match import Match
 from ..hal.interfaces.input_controller import MouseButton as HALMouseButton
+from .accessibility_action import click_element, first_element
 from .base import ActionExecutorBase
 from .registry import register_executor
 from .target_resolver import TargetResolver
@@ -176,11 +183,76 @@ class MouseActionExecutor(ActionExecutorBase):
             failed
         """
         if target.type == "currentPosition":
+            self.context.note_press()
             return bool(self.context.mouse.click())
+        element = await self.element_result(target)
+        if element is not None:
+            return await self.click_result(element)
         location = await self._get_target_location(target)
         if location is None:
             return False
+        self.context.note_press()
         return bool(self.context.mouse.click(*location))
+
+    async def click_result(self, element: ActionResult) -> bool:
+        """Left-click once the accessibility element behind a result.
+
+        Args:
+            element: Result from element_result()
+
+        Returns:
+            True if clicked
+        """
+        clicked = await self._click_itself(element)
+        if clicked is not None:
+            return clicked
+        self.context.note_press(element)
+        point = await self._match_to_screen_point(element, element.matches[0])
+        return bool(self.context.mouse.click(point.x, point.y))
+
+    async def _click_itself(self, element: ActionResult) -> bool | None:
+        """Click an element through its capture; None when nothing was sent."""
+        if element.has_screen_position:
+            # Refuses one the mouse cannot reach: the capture may use the mouse too
+            await self._match_to_screen_point(element, element.matches[0])
+        else:
+            # Before the click, which may have reached the page even if it fails
+            self.context.note_press(element)
+        clicked = await click_element(self.context, element)
+        if clicked:
+            self.context.note_press(element)
+        return clicked
+
+    async def element_result(self, target: TargetConfig | None) -> ActionResult | None:
+        """Get the result whose first match is the accessibility element meant.
+
+        Args:
+            target: Target configuration; None means the element last found or
+                clicked, until the mouse goes elsewhere
+
+        Returns:
+            The result, or None when the target names no accessibility element
+
+        Raises:
+            RuntimeError: If an accessibility target is not on screen
+        """
+        if isinstance(target, AccessibilityTarget):
+            located = await TargetResolver(self.context).wait_for(target)
+            if located is None:
+                raise RuntimeError("accessibility target was not found")
+            return located
+        index = 0
+        last: ActionResult | None = self.context.last_action_result
+        if target is None:
+            last = self.context.pointed_at
+        elif isinstance(target, ResultIndexTarget):
+            index = target.index
+        elif target.type not in ("lastFindResult", "allResults"):
+            return None
+        if last is None or not 0 <= index < len(last.matches):
+            return None
+        meant = replace(last, matches=(last.matches[index],)) if index else last
+        return meant if first_element(meant) is not None else None
 
     # Helper methods
 
@@ -197,9 +269,9 @@ class MouseActionExecutor(ActionExecutorBase):
         - ResultIndexTarget: Use specific match from last action result by index
         - ResultByImageTarget: Use match from specific image in last action result
         - ImageTarget, StateImageTarget, StateRegionTarget, StateLocationTarget,
-          StateStringTarget, TextTarget: Locate through TargetResolver, waiting
-          as long as the target's search options say and leaving the last action
-          result unchanged
+          StateStringTarget, TextTarget, AccessibilityTarget: Locate through
+          TargetResolver, waiting as long as the target's search options say and
+          leaving the last action result unchanged
         - None: Return None (no target specified)
 
         Args:
@@ -216,7 +288,6 @@ class MouseActionExecutor(ActionExecutorBase):
             LastFindResultTarget,
             RegionTarget,
             ResultByImageTarget,
-            ResultIndexTarget,
             StateImageTarget,
             StateLocationTarget,
             StateRegionTarget,
@@ -306,7 +377,9 @@ class MouseActionExecutor(ActionExecutorBase):
                 match = self.context.last_action_result.matches[0]
                 # Convert FIND match coordinates to absolute screen coordinates
                 # using the CoordinateService singleton
-                screen_point = self.context.last_action_result.to_screen(match)
+                screen_point = await self._match_to_screen_point(
+                    self.context.last_action_result, match
+                )
                 location = (screen_point.x, screen_point.y)
                 logger.debug(
                     f"Using last action result match[0]: raw=({match.x}, {match.y}), "
@@ -351,7 +424,9 @@ class MouseActionExecutor(ActionExecutorBase):
 
             match = matches[target.index]
             # Convert FIND match coordinates to absolute screen coordinates
-            screen_point = self.context.last_action_result.to_screen(match)
+            screen_point = await self._match_to_screen_point(
+                self.context.last_action_result, match
+            )
             location = (screen_point.x, screen_point.y)
             logger.debug(
                 f"Using match[{target.index}]: raw=({match.x}, {match.y}), "
@@ -369,7 +444,9 @@ class MouseActionExecutor(ActionExecutorBase):
             ):
                 match = self.context.last_action_result.matches[0]
                 # Convert FIND match coordinates to absolute screen coordinates
-                screen_point = self.context.last_action_result.to_screen(match)
+                screen_point = await self._match_to_screen_point(
+                    self.context.last_action_result, match
+                )
                 location = (screen_point.x, screen_point.y)
                 logger.warning(
                     "AllResultsTarget not supported for single-location actions, "
@@ -415,7 +492,9 @@ class MouseActionExecutor(ActionExecutorBase):
 
                     if source_id == target.image_id:
                         # Convert FIND match coordinates to absolute screen coordinates
-                        screen_point = self.context.last_action_result.to_screen(match)
+                        screen_point = await self._match_to_screen_point(
+                            self.context.last_action_result, match
+                        )
                         location = (screen_point.x, screen_point.y)
                         logger.debug(
                             f"Found match from source image '{target.image_id}': "
@@ -438,13 +517,14 @@ class MouseActionExecutor(ActionExecutorBase):
                 StateLocationTarget,
                 StateStringTarget,
                 TextTarget,
+                AccessibilityTarget,
             ),
         ):
             located = await TargetResolver(self.context).wait_for(target)
             if located is None or not located.matches:
                 logger.error(f"{target.type} target was not found")
                 return None
-            screen_point = located.to_screen(located.matches[0])
+            screen_point = await self._match_to_screen_point(located, located.matches[0])
             return (screen_point.x, screen_point.y)
 
         elif hasattr(target, "type") and target.type == "currentPosition":
@@ -474,12 +554,51 @@ class MouseActionExecutor(ActionExecutorBase):
         }
         return button_map.get(button_str.upper(), HALMouseButton.LEFT)
 
-    @staticmethod
-    def _targets_first_match(target: TargetConfig | None) -> bool:
-        """Whether a click on the target acts on the last result's first match."""
-        if target is None or target.type in ("lastFindResult", "allResults"):
-            return True
-        return target.type == "resultIndex" and target.index == 0
+    async def _match_to_screen_point(
+        self, result: ActionResult, match: Match
+    ) -> ScreenPoint:
+        """Convert a match to absolute screen coordinates.
+
+        The coordinate space belongs to the result the match came from:
+        - in_screen_coordinates: the match is already an absolute screen point
+        - monitor_index set: the match is relative to that monitor
+        - otherwise: the match is relative to the virtual desktop
+
+        An accessibility element is where it is now, when its capture can tell.
+
+        Args:
+            result: ActionResult that holds the match
+            match: Match to convert
+
+        Returns:
+            ScreenPoint with absolute screen coordinates
+
+        Raises:
+            ValueError: If the result names a monitor that does not exist
+            RuntimeError: If the match is an element in a browser page, on no
+                monitor, gone, or covered by another window
+        """
+        point = result.to_screen(match)
+        element = first_element(replace(result, matches=(match,)))
+        if element is None or not result.in_screen_coordinates:
+            logger.debug(
+                f"Translated ({match.x}, {match.y}) with "
+                f"monitor_index={result.monitor_index} to screen {point}"
+            )
+            return point
+        # The mouse would stop at the edge of the desktop and click there
+        monitor_at = CoordinateService.get_instance().get_monitor_at_point
+        if monitor_at(point.x, point.y) is not None:
+            if self.context.accessibility is not None:
+                now = await self.context.accessibility.point(element)
+                if now is not None:
+                    point = ScreenPoint(*now)
+        if monitor_at(point.x, point.y) is None:
+            raise RuntimeError(
+                f"The element at ({point.x}, {point.y}) is on no monitor; "
+                "its window may be minimized"
+            )
+        return point
 
     @staticmethod
     def _names_a_place(target: TargetConfig) -> bool:
@@ -536,6 +655,7 @@ class MouseActionExecutor(ActionExecutorBase):
             f"Moving mouse to {location} (duration: {duration_ms}ms = {duration_seconds}s)"
         )
         logger.info(f"Moving mouse to {location} (duration: {duration_ms}ms)")
+        self.context.pointed_at = None
         success = self.context.mouse.move(location[0], location[1], duration_seconds)
         logger.debug(f"context.mouse.move() returned: {success}")
 
@@ -575,6 +695,7 @@ class MouseActionExecutor(ActionExecutorBase):
         elif typed_config.coordinates:
             location = (typed_config.coordinates.x, typed_config.coordinates.y)
 
+        self.context.note_press()
         if location:
             logger.info(f"Pressing {button.value} button at {location}")
             success = self.context.mouse.down(location[0], location[1], button)
@@ -626,6 +747,7 @@ class MouseActionExecutor(ActionExecutorBase):
             location = (typed_config.coordinates.x, typed_config.coordinates.y)
 
         if location:
+            self.context.pointed_at = None
             logger.info(f"Releasing {button.value} button at {location}")
             success = self.context.mouse.up(location[0], location[1], button)
         else:
@@ -661,6 +783,7 @@ class MouseActionExecutor(ActionExecutorBase):
             location = await self._get_target_location(typed_config.target)
             if location:
                 # Move to location before scrolling
+                self.context.pointed_at = None
                 self.context.mouse.move(location[0], location[1], 0.0)
             elif self._names_a_place(typed_config.target):
                 logger.error("Failed to get target location for SCROLL")
@@ -705,42 +828,24 @@ class MouseActionExecutor(ActionExecutorBase):
         logger.info("[COMBINED ACTION: CLICK] Starting click action")
         logger.debug("Starting click action")
 
-        # Try accessibility-pattern click first when the last FIND came from
-        # an accessibility backend (metadata contains a 'ref').
-        # Only attempt this for left-button single clicks whose target is that
-        # FIND's first match: no target, lastFindResult, allResults or
-        # resultIndex 0. Any other target names a different place.
-        _should_try_a11y = (
-            (
-                typed_config.mouse_button is None
-                or str(typed_config.mouse_button.value).upper() == "LEFT"
-            )
-            and (typed_config.number_of_clicks or 1) == 1
-            and self.context.hal_container is not None
-            and self.context.last_action_result is not None
-            and self._targets_first_match(typed_config.target)
-        )
-        if _should_try_a11y:
-            import asyncio as _asyncio
-
-            from .accessibility_action import try_accessibility_click
-
-            a11y_result = await try_accessibility_click(
-                self.context.last_action_result,
-                self.context.hal_container,
-            )
-            if a11y_result.handled:
-                if a11y_result.wait_after_s > 0:
-                    await _asyncio.sleep(a11y_result.wait_after_s)
-                logger.debug(
-                    f"Accessibility click handled: success={a11y_result.success}, "
-                    f"wait={a11y_result.wait_after_s}s"
-                )
-                return a11y_result.success
+        # An accessibility element is clicked itself, by a single left click
+        target = typed_config.target
+        single_left = (
+            typed_config.mouse_button is None
+            or str(typed_config.mouse_button.value).upper() == "LEFT"
+        ) and (typed_config.number_of_clicks or 1) == 1
+        element = await self.element_result(target)
+        if element is not None and single_left:
+            clicked = await self._click_itself(element)
+            if clicked is not None:
+                return clicked
 
         # Check if target is None or currentPosition (pure action)
         location = None
-        if typed_config.target and typed_config.target.type != "currentPosition":
+        if element is not None:
+            screen_point = await self._match_to_screen_point(element, element.matches[0])
+            location = (screen_point.x, screen_point.y)
+        elif typed_config.target and typed_config.target.type != "currentPosition":
             logger.debug(f"Getting target location for: {typed_config.target}")
             location = await self._get_target_location(typed_config.target)
             logger.debug(f"Got location: {location}")
@@ -753,6 +858,9 @@ class MouseActionExecutor(ActionExecutorBase):
                 "No target specified - clicking at current position (pure action)"
             )
             logger.debug("No target - clicking at current position")
+
+        # Kept for a retry, which would click where the mouse is without it
+        self.context.note_press(element)
 
         # Get button
         button_value = (
@@ -1012,6 +1120,7 @@ class MouseActionExecutor(ActionExecutorBase):
         # Step 2: Press button
         self.context.time.wait(start_delay)
         logger.debug("Step 2: Press left button")
+        self.context.note_press()
         self.context.mouse.down(button=HALMouseButton.LEFT)
         with released(lambda: self.context.mouse.up(button=HALMouseButton.LEFT)):
             # Step 3: Move to end position (dragging)

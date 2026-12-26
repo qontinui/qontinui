@@ -14,15 +14,6 @@ Migration Guide:
         >>> hal = initialize_hal()
         >>> controller = hal.input_controller
 
-    For DelegatingActionExecutor:
-        Old:
-            >>> executor = DelegatingActionExecutor(config)
-            >>> # Uses HALFactory internally
-
-        New:
-            >>> hal = initialize_hal(config)
-            >>> executor = DelegatingActionExecutor(config, hal_container=hal)
-
 See HALContainer and initialize_hal() for the new dependency injection pattern.
 """
 

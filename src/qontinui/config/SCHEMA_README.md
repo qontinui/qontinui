@@ -223,6 +223,30 @@ Actions can target different types of screen elements:
 }
 ```
 
+### Accessibility Target
+
+```python
+{
+    "type": "accessibility",
+    "role": "button",            # or a list of roles
+    "name": "Submit",            # or "nameContains"
+    "cdpPort": 9222              # only for a browser page
+}
+```
+
+FIND, VANISH, the mouse actions and TYPE's `clickTarget` take this target. Without
+a `role`, a control comes before a heading or dialog of the same name.
+
+- With `cdpHost` or `cdpPort`, the element is looked for in the first page of that
+  browser. Otherwise the HAL configuration decides which accessibility tree is
+  read, usually that of the desktop.
+- The position of a page element on the screen is not known. It takes a single left
+  click and TYPE; other mouse actions refuse it. After a click or typing in a page,
+  KEY_PRESS, KEY_DOWN and HOTKEY are refused until a mouse button is pressed
+  elsewhere.
+- A `ref` names an element of the last tree that was read, and only of that one.
+  VANISH refuses it.
+
 ## Search Options
 
 Control how targets are found:
@@ -250,8 +274,8 @@ action can take as much longer as that search does.
 FIND, the mouse actions (clicks, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, SCROLL, DRAG
 and HIGHLIGHT) and the `clickTarget` of TYPE wait this way. FIND also takes
 `timeout` and `polling` from its own `searchOptions`, where the target does not
-set them. That is how a FIND waits for a `stateImage` or `stateString` target,
-which has no search options. VANISH ignores the timeout of its target and waits
+set them. That is how a FIND waits for a `stateImage`, `stateString` or
+`accessibility` target, which has no search options. VANISH ignores the timeout of its target and waits
 for `maxWaitTime`. FIND_STATE and conditions look once.
 
 ## Verification
