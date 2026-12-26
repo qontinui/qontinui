@@ -41,7 +41,10 @@ class BatchTemplateMatcher:
 
     Args:
         method: OpenCV matching method (1-5; method 0/TM_SQDIFF not supported by MTM).
-        nms_overlap_threshold: IoU threshold for cross-template NMS (0.0-1.0).
+        nms_overlap_threshold: IoU threshold for NMS (0.0-1.0).
+        cross_template_nms: If True, a match also suppresses overlapping
+            matches of other patterns. If False, each pattern is matched as if
+            it were searched for alone.
     """
 
     # MTM method mapping (MTM uses integer method IDs, not TM_SQDIFF=0)
@@ -57,6 +60,7 @@ class BatchTemplateMatcher:
         self,
         method: str = "TM_CCOEFF_NORMED",
         nms_overlap_threshold: float = 0.3,
+        cross_template_nms: bool = True,
     ) -> None:
         if method == "TM_SQDIFF":
             raise ValueError(
@@ -69,6 +73,7 @@ class BatchTemplateMatcher:
             )
         self.method = method
         self.nms_overlap_threshold = nms_overlap_threshold
+        self.cross_template_nms = cross_template_nms
 
     def find_all_patterns(
         self,
@@ -167,8 +172,6 @@ class BatchTemplateMatcher:
 
         Chunks patterns into batches of MAX_BATCH_SIZE to limit memory.
         """
-        import MTM
-
         all_results: dict[str, list[Match]] = {p.name: [] for p in patterns}
 
         # Chunk patterns to limit memory usage
@@ -177,6 +180,7 @@ class BatchTemplateMatcher:
 
             # Build MTM template list: [(label, template_array), ...]
             list_templates = []
+            names = []
             for p in chunk:
                 template_bgr = self._get_template_bgr(p)
                 if (
@@ -186,6 +190,7 @@ class BatchTemplateMatcher:
                     self._warn_unmatchable(p, "it is larger than the search area")
                     continue
                 list_templates.append((p.name, template_bgr))
+                names.append(p.name)
 
             if not list_templates:
                 continue
@@ -193,12 +198,13 @@ class BatchTemplateMatcher:
             method_id = self._METHOD_MAP[self.method]
 
             # MTM.matchTemplates returns list of (label, bbox, score) tuples
-            hits = MTM.matchTemplates(
+            hits = self._match_templates(
                 list_templates,
+                names,
                 search_img,
-                score_threshold=similarity,
-                method=method_id,
-                maxOverlap=self.nms_overlap_threshold,
+                similarity,
+                method_id,
+                self.nms_overlap_threshold,
             )
 
             # Convert MTM hits to Match objects, grouped by pattern name
@@ -229,6 +235,42 @@ class BatchTemplateMatcher:
             all_results[name].sort(key=lambda m: m.similarity, reverse=True)
 
         return all_results
+
+    def _match_templates(
+        self,
+        list_templates: list[tuple[str, np.ndarray]],
+        names: list[str],
+        search_img: np.ndarray,
+        similarity: float,
+        method_id: int,
+        max_overlap: float,
+    ) -> list[Any]:
+        """Run MTM, removing overlaps across patterns or within each one.
+
+        names holds the pattern name of each template, since a label may
+        carry a scale.
+        """
+        import MTM
+
+        if self.cross_template_nms:
+            groups = [list_templates]
+        else:
+            by_name: dict[str, list[tuple[str, np.ndarray]]] = {}
+            for name, template in zip(names, list_templates, strict=True):
+                by_name.setdefault(name, []).append(template)
+            groups = list(by_name.values())
+
+        return [
+            hit
+            for group in groups
+            for hit in MTM.matchTemplates(
+                group,
+                search_img,
+                score_threshold=similarity,
+                method=method_id,
+                maxOverlap=max_overlap,
+            )
+        ]
 
     @staticmethod
     def _warn_unmatchable(pattern: Pattern, reason: str) -> None:
@@ -339,7 +381,7 @@ class BatchTemplateMatcher:
             return {}
 
         try:
-            import MTM
+            import MTM  # noqa: F401 — availability check
         except ImportError as e:
             raise ImageProcessingError(
                 "Multi-Template-Matching not installed. "
@@ -371,6 +413,7 @@ class BatchTemplateMatcher:
         if unmasked_patterns:
             # Label format: "patternName@scale" to trace back after matching
             list_templates: list[tuple[str, np.ndarray]] = []
+            names = []
             for p in unmasked_patterns:
                 template_bgr = self._get_template_bgr(p)
                 for scale in scales:
@@ -386,18 +429,20 @@ class BatchTemplateMatcher:
                         continue
                     label = f"{p.name}@{scale}"
                     list_templates.append((label, scaled))
+                    names.append(p.name)
 
             if list_templates:
                 method_id = self._METHOD_MAP[self.method]
 
                 # Run MTM on the full set of scaled templates
                 # Use a generous maxOverlap here — we do our own cross-scale NMS
-                hits = MTM.matchTemplates(
+                hits = self._match_templates(
                     list_templates,
+                    names,
                     search_img,
-                    score_threshold=similarity,
-                    method=method_id,
-                    maxOverlap=0.8,  # Loose — tighten in cross-scale NMS
+                    similarity,
+                    method_id,
+                    0.8,  # Loose — tighten in cross-scale NMS
                 )
 
                 # Group hits by original pattern name
