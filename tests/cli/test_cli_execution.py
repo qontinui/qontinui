@@ -190,6 +190,16 @@ def test_run_executes_actions_in_connection_order(tmp_path: Path, mouse: FakeInp
     assert mouse.clicks == [(1, 1), (2, 2), (3, 3)]
 
 
+def test_the_process_exits_1_when_an_action_fails(tmp_path: Path, mouse: FakeInput):
+    path = write_config(tmp_path / "config.json", [workflow(click("a", 1), fail("b"), a={"main": to("b")})])
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["run", path])
+
+    assert exit_info.value.code == 1
+    assert mouse.clicks == [(1, 1)]
+
+
 def test_run_exits_1_when_an_action_fails_and_goes_on(tmp_path: Path, mouse: FakeInput):
     result = invoke(
         tmp_path,
