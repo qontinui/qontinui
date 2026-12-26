@@ -352,7 +352,7 @@ class FindExecutor:
             [None], meaning all of it, if there is no region.
         """
         if isinstance(search_region, SearchRegions):
-            regions = search_region.regions
+            regions = search_region.get_regions(fixed=True)
         else:
             regions = [search_region] if search_region is not None else []
         if not regions:

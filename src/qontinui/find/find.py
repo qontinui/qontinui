@@ -303,7 +303,7 @@ class Find:
             has no screen to search, so it runs once, in the first region.
         """
         if isinstance(self._search_region, SearchRegions):
-            regions = self._search_region.regions
+            regions = self._search_region.get_regions(fixed=True)
         else:
             regions = [self._search_region] if self._search_region else []
 
@@ -343,7 +343,7 @@ class Find:
         """
         if not isinstance(self._search_region, SearchRegions):
             return self._search_region
-        regions = self._search_region.regions
+        regions = self._search_region.get_regions(fixed=True)
         default = regions[0] if regions else None
         first = matches.first
         return default if first is None else sources.get(id(first), default)

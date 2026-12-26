@@ -24,6 +24,7 @@ from qontinui.cache import ActionCache, get_action_cache, set_action_cache
 from qontinui.config.models.search import SearchOptions
 from qontinui.find.backends.base import DetectionBackend, DetectionResult
 from qontinui.find.backends.cascade import CascadeDetector
+from qontinui.find.filters import RegionFilter
 from qontinui.find.find_executor import FindExecutor
 from qontinui.find.matchers import CachedTemplateMatcher, TemplateMatcher
 from qontinui.find.matchers.batch_template_matcher import BatchTemplateMatcher
@@ -985,6 +986,27 @@ class TestFindExecutor:
     def _executor(self, screen, **kwargs):
         kwargs.setdefault("matcher", TemplateMatcher())
         return FindExecutor(PureActionsScreenshotProvider(screen), **kwargs)
+
+    def test_searches_only_a_fixed_region(self, pattern):
+        executor = self._executor(FakeScreen([(600, 550), (100, 100)]))
+        regions = SearchRegions([Region(50, 50, 200, 200)])
+        regions.set_fixed_region(Region(550, 500, 200, 200))
+
+        matches = executor.execute(
+            pattern, search_region=regions, similarity=0.9, find_all=True
+        )
+
+        assert [(m.region.x, m.region.y) for m in matches] == [(600, 550)]
+
+    def test_region_filter_keeps_only_matches_in_a_fixed_region(self, pattern):
+        executor = self._executor(FakeScreen([(600, 550), (100, 100)]))
+        matches = executor.execute(pattern, similarity=0.9, find_all=True)
+        regions = SearchRegions()
+        regions.set_fixed_region(Region(550, 500, 200, 200))
+
+        kept = RegionFilter(regions).filter(list(matches))
+
+        assert [(m.region.x, m.region.y) for m in kept] == [(600, 550)]
 
     def test_finds_image_inside_region_in_screen_coordinates(self, pattern):
         executor = self._executor(FakeScreen([(600, 550), (100, 100)]))

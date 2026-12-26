@@ -19,7 +19,7 @@ class RegionFilter(MatchFilter):
 
     The filter uses the match's center point (not bounding box) for
     containment testing. A match is kept if its center is inside any
-    of the search regions.
+    of the search regions. A fixed region, if set, is the only one used.
 
     Example:
         >>> # Single region
@@ -57,7 +57,7 @@ class RegionFilter(MatchFilter):
             )
 
         # Validate that we have at least one region
-        if not self.search_regions.regions:
+        if not self.search_regions.get_regions(fixed=True):
             raise ValueError("search_region must contain at least one region")
 
     def filter(self, matches: list[Match]) -> list[Match]:
@@ -87,7 +87,7 @@ class RegionFilter(MatchFilter):
                 match_center = match.center
 
                 # Check if center is in ANY of the search regions
-                for search_region in self.search_regions.regions:
+                for search_region in self.search_regions.get_regions(fixed=True):
                     if search_region.contains(match_center):
                         filtered_matches.append(match)
                         break  # Found in at least one region, move to next match

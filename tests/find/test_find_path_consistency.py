@@ -341,6 +341,18 @@ class TestSearchRegions:
         return finder
 
     @pytest.mark.asyncio
+    async def test_searches_only_a_fixed_region(self, make_find, find_class):
+        screen = _screen((RED_BLUE, 600, 550), (RED_BLUE, 100, 100))
+        finder = self._find(make_find, find_class, screen)
+        regions = SearchRegions([Region(50, 50, 200, 200)])
+        regions.set_fixed_region(Region(550, 500, 200, 200))
+
+        results = await finder.search_region(regions).find_all(True).execute()
+
+        assert [(m.region.x, m.region.y) for m in results.matches] == [(600, 550)]
+        assert results.search_region == regions.fixed_region
+
+    @pytest.mark.asyncio
     async def test_finds_an_image_in_the_second_region(self, make_find, find_class):
         finder = self._find(make_find, find_class, _screen((RED_BLUE, 600, 550)))
         regions = SearchRegions()
