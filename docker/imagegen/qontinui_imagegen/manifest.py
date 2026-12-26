@@ -1724,6 +1724,8 @@ def _scan_network(node: Any, where: str, report: _Report) -> None:
                 report.add("network_fetch", child, "loads are local_files_only")
             elif name.upper() == "HF_HUB_OFFLINE" and str(value) != "1":
                 report.add("network_fetch", child, "the provider runs with HF_HUB_OFFLINE=1")
+            elif name.upper() == "USE_HUB_KERNELS" and str(value) != "0":
+                report.add("network_fetch", child, "the provider runs with USE_HUB_KERNELS=0")
             elif name in HUB_LOADER_KEYS:
                 report.add(
                     "network_fetch",

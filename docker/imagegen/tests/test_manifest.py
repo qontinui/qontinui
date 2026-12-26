@@ -116,6 +116,7 @@ RECIPE_MUTATIONS: dict[str, set[str]] = {
     "mutation-trust-remote-code.yaml": {"network_fetch"},
     "mutation-hub-url.yaml": {"network_fetch"},
     "mutation-hub-online.yaml": {"network_fetch"},
+    "mutation-hub-kernels.yaml": {"network_fetch"},
     "mutation-local-files-only.yaml": {"network_fetch"},
     "mutation-hub-revision.yaml": {"network_fetch"},
     "mutation-custom-pipeline.yaml": {"network_fetch"},
