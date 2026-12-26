@@ -167,8 +167,9 @@ class TypeText(Action):
         """Initialize with optional TypeOptions and PureActions.
 
         Args:
-            config: TypeOptions (either class) or None for defaults. Of the
-                builder-made class only type_delay applies.
+            config: TypeOptions (either class) or None for defaults. The
+                builder-made class gives type_delay and modifiers, the latter
+                joined by "+".
             pure_actions: PureActions instance or None to create default (for testing)
         """
         super().__init__()
@@ -187,12 +188,17 @@ class TypeText(Action):
         config = self._config
         if isinstance(config, BuiltTypeOptions):
             typing_delay = config.type_delay
+            modifiers = [
+                name.strip().lower()
+                for name in config.modifiers.split("+")
+                if name.strip()
+            ]
             config = TypeOptions()
         else:
             typing_delay = config._typing_delay
+            modifiers = [modifier.value for modifier in config._modifiers]
         clear_before = config._clear_before
         press_enter = config._press_enter
-        modifiers = config._modifiers
 
         def type_action():
             held: list[str] = []
@@ -228,7 +234,7 @@ class TypeText(Action):
 
                 # Press modifiers if any
                 for modifier in modifiers:
-                    result = hold(modifier.value)
+                    result = hold(modifier)
                     if not result.success:
                         return result
 
