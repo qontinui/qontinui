@@ -84,6 +84,10 @@ class FindOptions:
     search_region_is_absolute: bool = False
     """search_region is in absolute screen coordinates, as the regions of a
     StateImage or Pattern are, even when monitor_index is given."""
+    fallback_search_regions: list[Region] = field(default_factory=list)
+    """Alternatives to search_region, in the same coordinates. One region is searched:
+    the first that has its centre on the captured frame or covers the centre of the
+    frame, or else the first that overlaps it. Mock finds use only search_region."""
     timeout: float = 0.0
     collect_debug: bool = False
     monitor_index: int | None = (
