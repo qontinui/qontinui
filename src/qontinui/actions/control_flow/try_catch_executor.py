@@ -79,7 +79,8 @@ class TryCatchExecutor:
                 - action_id: ID of the action executed
 
         Raises:
-            Exception: Exceptions are caught and handled, not raised
+            BreakLoop, ContinueLoop: From the actions, once the finally actions ran.
+                All other exceptions are caught and handled
         """
         logger.info("Executing TRY_CATCH (action_id=%s)", action.id)
 
@@ -95,6 +96,7 @@ class TryCatchExecutor:
         }
 
         error_caught = None
+        loop_signal: BreakLoop | ContinueLoop | None = None
 
         # Execute try block
         try:
@@ -115,6 +117,9 @@ class TryCatchExecutor:
             else:
                 result["branch_taken"] = "try"
                 logger.debug("TRY block succeeded")
+
+        except (BreakLoop, ContinueLoop) as e:
+            loop_signal = e
 
         except Exception as e:
             # Unexpected exception during try block execution
@@ -147,6 +152,9 @@ class TryCatchExecutor:
                     if isinstance(result["errors"], list):
                         result["errors"].extend(catch_result["errors"])
                     result["success"] = False
+
+            except (BreakLoop, ContinueLoop) as e:
+                loop_signal = e
 
             except Exception as e:
                 # Unexpected exception during catch block execution
@@ -188,6 +196,9 @@ class TryCatchExecutor:
                     if result["branch_taken"] == "catch" or error_caught:
                         result["success"] = False
 
+            except (BreakLoop, ContinueLoop) as e:
+                loop_signal = e
+
             except Exception as e:
                 # Unexpected exception during finally block execution
                 logger.error(
@@ -203,6 +214,8 @@ class TryCatchExecutor:
                 # Finally failures always mark as failed
                 result["success"] = False
 
+        if loop_signal is not None:
+            raise loop_signal
         return result
 
     async def _execute_action_sequence(self, action_ids: list[str]) -> dict[str, Any]:

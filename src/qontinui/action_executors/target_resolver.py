@@ -26,6 +26,7 @@ from ..config import (
 from ..find.match import Match as FindMatch
 from ..model.element import Location, Pattern, Region
 from ..model.match import Match as ModelMatch
+from ..navigation_visibility import VisualSearchError
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import StateImage
@@ -64,13 +65,10 @@ def _configured_similarity(
     if state_image is None:
         return None
     pattern = next((p for p in state_image.patterns if p.image_id == image_id), None)
-    if pattern is not None and pattern.similarity is not None:
-        similarity = pattern.similarity
-    elif "threshold" in state_image.model_fields_set:
+    similarity = pattern.similarity if pattern is not None else None
+    if similarity is None:
         similarity = state_image.threshold
-    else:
-        return None
-    return max(0.0, min(1.0, similarity))
+    return None if similarity is None else max(0.0, min(1.0, similarity))
 
 
 class TargetResolver:
@@ -126,6 +124,7 @@ class TargetResolver:
             ValueError: If the target type is not supported, the target is not
                 registered or configured, a registered region has no area, or there is no last
                 find result
+            VisualSearchError: If no image was found and one could not be searched for
         """
         logger.debug(f"locate() called with target_config type: {type(target_config)}")
         logger.debug(f"  target_config value: {target_config}")
@@ -171,6 +170,11 @@ class TargetResolver:
 
         Returns:
             ActionResult with found matches or None
+
+        Raises:
+            ValueError: If no image has a file to search for
+            VisualSearchError: If nothing was found and an image could not be
+                searched for, so whether the target is on screen is unknown
         """
         logger.debug("_resolve_image_target() called")
 
@@ -203,7 +207,7 @@ class TargetResolver:
             )
         logger.debug(f"  Resolved strategy: {strategy}")
 
-        patterns = self._load_patterns(image_ids, owner_state_name)
+        patterns, errors = self._load_patterns(image_ids, owner_state_name)
         if not patterns:
             raise ValueError(f"No image file to search for in {image_ids}")
 
@@ -246,6 +250,8 @@ class TargetResolver:
                         best_result = find_result
                         best_pattern = pattern
                         best_monitor = monitor
+                elif cause := (find_result.debug_data or {}).get("error"):
+                    errors.append(f"image '{pattern.name}': {cause}")
 
             if best_result and best_pattern:
                 logger.debug(f"  Best match score: {best_score}")
@@ -322,6 +328,8 @@ class TargetResolver:
                     break  # First match wins - stop searching
                 else:
                     logger.debug(f"    Pattern '{pattern.name}' not found, trying next")
+                    if cause := (find_result.debug_data or {}).get("error"):
+                        errors.append(f"image '{pattern.name}': {cause}")
 
             if result is None:
                 logger.debug("  No patterns matched")
@@ -339,13 +347,16 @@ class TargetResolver:
                 f"  result.matches count: {len(result.matches) if result.matches else 0}"
             )
             return result
-        else:
-            logger.debug("  Returning None (no result)")
-            return None
+        if errors:
+            raise VisualSearchError(
+                f"Could not tell whether {image_ids} is on screen: {'; '.join(errors)}"
+            )
+        logger.debug("  Returning None (no result)")
+        return None
 
     def _load_patterns(
         self, image_ids: list[str], owner_state_name: str | None
-    ) -> list[tuple[Pattern, int | None]]:
+    ) -> tuple[list[tuple[Pattern, int | None]], list[str]]:
         """Load the patterns to search for, in the order they are configured.
 
         A StateImage ID stands for all patterns of that StateImage, each at the
@@ -358,12 +369,14 @@ class TargetResolver:
 
         Returns:
             Each pattern with the monitor to search it on (None = all monitors):
-            that of its StateImage, else of the image, else of the context
+            that of its StateImage, else of the image, else of the context.
+            And why each of the other images cannot be searched for
         """
         from qontinui import registry
 
         image_map = self._config_map("image_map")
         patterns: list[tuple[Pattern, int | None]] = []
+        errors: list[str] = []
 
         for image_id in image_ids:
             configured = self._configured_state_image(image_id)
@@ -384,6 +397,7 @@ class TargetResolver:
                 )
                 if not file_path:
                     logger.warning(f"No image file for '{pattern_id}', skipping it")
+                    errors.append(f"image '{pattern_id}': no image file")
                     continue
                 monitors = state_image_monitors or metadata.get("monitors")
                 monitor = (
@@ -402,7 +416,7 @@ class TargetResolver:
                     pattern = pattern.with_similarity(similarity)
                 patterns.append((pattern, monitor))
 
-        return patterns
+        return patterns, errors
 
     def _config_map(self, name: str) -> dict[str, Any]:
         """Get a lookup map of the configuration, empty if there is none."""

@@ -41,6 +41,12 @@ class MultiPatternMode(StrEnum):
     COMBINED = "combined"  # Search using combined/averaged vector
 
 
+def image_name(image: Any) -> str:
+    """Name an image in a message. A registered value may be no Image at all, which
+    building its pattern reports."""
+    return getattr(image, "name", None) or type(image).__name__
+
+
 @dataclass
 class StateImage:
     """Image associated with a state.
@@ -83,8 +89,9 @@ class StateImage:
     # 5. Library default (action_defaults = 0.7) - LOWEST
     #
     # This value is applied to Patterns created from this StateImage (via get_pattern())
-    # only if the Pattern doesn't already have its own similarity set
-    _similarity: float = 0.7
+    # only if the Pattern doesn't already have its own similarity set. None means
+    # not set, which leaves the choice to the levels below.
+    _similarity: float | None = None
 
     # Cascade detection settings (optional per-target overrides)
     _match_settings: Any = None  # MatchSettings from find.backends.cascade
@@ -148,7 +155,7 @@ class StateImage:
 
         # Apply StateImage similarity only if Pattern doesn't have its own
         # This respects the similarity priority hierarchy
-        if pattern.similarity is None:
+        if pattern.similarity is None and self._similarity is not None:
             pattern = pattern.with_similarity(self._similarity)
 
         # Always apply search region from StateImage
@@ -355,7 +362,7 @@ class StateImage:
             try:
                 patterns.append(self.to_pattern(image))
             except Exception as e:
-                errors.append(f"image '{image.name}': {type(e).__name__}: {e}")
+                errors.append(f"image '{image_name(image)}': {type(e).__name__}: {e}")
         return patterns, errors
 
     def get_patterns(self) -> list[Pattern]:

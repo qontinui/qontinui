@@ -4,6 +4,11 @@ This module defines custom exceptions used to control loop execution flow,
 including breaking out of loops and continuing to the next iteration.
 """
 
+from contextvars import ContextVar
+
+inside_loop: ContextVar[bool] = ContextVar("inside_loop", default=False)
+"""Whether the running action is in the body of a loop that these can reach."""
+
 
 class BreakLoop(Exception):
     """Exception raised to break out of a loop.
