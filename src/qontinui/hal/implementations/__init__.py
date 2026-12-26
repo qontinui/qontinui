@@ -1,9 +1,16 @@
 """HAL implementation modules."""
 
-# Screen capture implementations
+import sys
+from contextlib import redirect_stdout
+
 # Input controller implementations (standalone keyboard and mouse)
-from .keyboard_operations import KeyboardOperations
-from .mouse_operations import MouseOperations
+# pynput connects to the display when imported, and python-xlib prints a warning
+# without credentials for it. Our stdout may carry a command's report.
+with redirect_stdout(sys.stderr):
+    from .keyboard_operations import KeyboardOperations
+    from .mouse_operations import MouseOperations
+
+# Screen capture implementations
 from .mss_capture import MSSScreenCapture
 
 # Pattern matcher implementations

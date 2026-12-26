@@ -93,11 +93,10 @@ jobs:
 
           # Also run Qontinui CLI tests
           poetry run python -m qontinui.cli run \
-            --config "$CONFIG_FILE" \
+            "$CONFIG_FILE" \
             --headless \
             --timeout 3600 \
             --output-dir .qontinui/test-results \
-            --enable-coverage \
             --verbose
         env:
           DISPLAY: :99
@@ -131,8 +130,8 @@ jobs:
         id: parse-results
         run: |
           if [ -f .qontinui/test-results/results.json ]; then
-            TOTAL=$(jq '.summary.total' .qontinui/test-results/results.json)
-            PASSED=$(jq '.summary.passed' .qontinui/test-results/results.json)
+            TOTAL=$(jq '.summary.total_actions' .qontinui/test-results/results.json)
+            PASSED=$(jq '.summary.completed' .qontinui/test-results/results.json)
             FAILED=$(jq '.summary.failed' .qontinui/test-results/results.json)
             DURATION=$(jq '.summary.duration' .qontinui/test-results/results.json)
 

@@ -254,6 +254,17 @@ def get_workflow_name(workflow_id: str) -> str | None:
     return _workflow_names.get(workflow_id)
 
 
+def unregister_images(images: dict[str, Image]) -> None:
+    """Remove the given images, where the registry still holds that object.
+
+    An ID that has since been registered again with something else is kept.
+    """
+    for image_id, image in images.items():
+        if _image_registry.get(image_id) is image:
+            del _image_registry[image_id]
+            _image_metadata_registry.pop(image_id, None)
+
+
 def clear_images() -> None:
     """Clear all registered images and their metadata.
 

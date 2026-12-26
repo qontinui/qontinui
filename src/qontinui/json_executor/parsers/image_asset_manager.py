@@ -18,12 +18,8 @@ class ImageAssetManager:
 
     ImageAssetManager separates image management concerns from configuration parsing.
     It handles:
-    - Building image lookup maps from configuration
     - Saving images to temporary files for OpenCV usage
     - Cleaning up temporary directories on completion
-
-    The manager works with ImageExtractor to build a comprehensive image_map that
-    includes both direct image assets and StateImage-derived images.
 
     Attributes:
         temp_dir: Temporary directory where images are saved for execution.
@@ -59,7 +55,7 @@ class ImageAssetManager:
 
         # Save all images from image_map
         saved_count = 0
-        for _image_id, image in config.image_map.items():
+        for image in config.image_map.values():
             try:
                 if image.file_path is None:  # Only save if not already saved
                     image.save_to_file(self.temp_dir)

@@ -1,16 +1,16 @@
 """Graph-based workflow execution engine.
 
 This module provides the main GraphExecutor class that orchestrates execution
-of graph-format workflows using the GraphTraverser and ConnectionRouter components.
+of graph-format workflows using the GraphTraverser.
 """
 
 import logging
 import time
-from collections import deque
 from typing import TYPE_CHECKING, Any, Union
 
 from ..config import Action, Workflow
-from .connection_router import ConnectionRouter
+from ..exceptions import ActionExecutionError
+from .coroutine_runner import run_coroutine_sync
 from .graph_traverser import GraphTraverser, TraversalState
 
 if TYPE_CHECKING:
@@ -63,6 +63,7 @@ class ExecutionState:
     def mark_failed(self, action_id: str, error: Any):
         """Mark action as failed."""
         self.action_states[action_id] = TraversalState.FAILED
+        self.execution_order.append(action_id)
         self.errors.append(
             {"action_id": action_id, "error": str(error), "timestamp": time.time()}
         )
@@ -122,11 +123,10 @@ class GraphExecutor:
 
     The GraphExecutor orchestrates the execution of workflows by:
     1. Validating workflow structure using GraphTraverser
-    2. Finding entry points and initializing execution state
-    3. Traversing the graph and executing actions sequentially
-    4. Routing between actions using ConnectionRouter
-    5. Delegating individual action execution to ActionExecutor
-    6. Managing execution hooks for monitoring and debugging
+    2. Walking the graph with GraphTraverser, as RUN_WORKFLOW does
+    3. Delegating individual action execution to the action executor
+    4. Recording how each action ended
+    5. Managing execution hooks for monitoring and debugging
 
     Note: All actions are executed sequentially, which is appropriate for GUI
     automation where only one action can interact with the UI at a time (single
@@ -136,7 +136,6 @@ class GraphExecutor:
         workflow: The workflow to execute
         action_executor: ActionExecutor instance for running individual actions
         traverser: GraphTraverser for graph navigation
-        router: ConnectionRouter for determining next actions
         hooks: List of execution hooks
         execution_state: Current execution state
     """
@@ -153,7 +152,6 @@ class GraphExecutor:
 
         # Initialize graph components
         self.traverser = GraphTraverser(workflow)
-        self.router = ConnectionRouter(workflow.connections, self.traverser.action_map)  # type: ignore[arg-type]
 
         # Execution hooks
         self.hooks: list[Any] = []
@@ -188,9 +186,8 @@ class GraphExecutor:
         This is the main entry point for workflow execution. It:
         1. Validates workflow structure
         2. Initializes execution state
-        3. Finds entry points
-        4. Executes actions in graph order
-        5. Returns final execution context
+        3. Executes actions in graph order
+        4. Returns final execution context
 
         Args:
             initial_context: Initial context variables (optional)
@@ -218,23 +215,17 @@ class GraphExecutor:
         # Initialize context from workflow variables and initial context
         self.execution_state.context = self._initialize_context(initial_context)
 
-        # Step 3: Find entry points
-        entry_points = self.traverser.find_entry_points()
-        if not entry_points:
-            raise ValueError("No entry points found in workflow")
-
-        logger.info(f"Executing from {len(entry_points)} entry points: {entry_points}")
-
-        # Step 4: Execute workflow
+        # Step 3: Execute workflow
         try:
-            self._execute_from_entry_points(entry_points)
+            run_coroutine_sync(self.traverser.walk(self._run_action))
         except Exception as e:
             logger.error(f"Workflow execution failed: {e}", exc_info=True)
             self.execution_state.end_time = time.time()
             raise
 
-        # Step 5: Finalize execution
+        # Step 4: Finalize execution
         self.execution_state.end_time = time.time()
+        self._mark_unreached_skipped(self.execution_state)
 
         logger.info(
             f"Workflow execution completed in {self.execution_state.get_elapsed_time():.2f}s - "
@@ -278,175 +269,66 @@ class GraphExecutor:
         logger.debug(f"Initialized context with {len(context)} variables")
         return context
 
-    def _execute_from_entry_points(self, entry_points: list[str]):
-        """Execute workflow starting from entry points.
-
-        Uses breadth-first traversal to execute actions. Actions are added
-        to a queue and executed in order, respecting dependencies and merge points.
+    async def _run_action(self, action: ActionType) -> bool:
+        """Run one action, record how it ended, and tell the hooks.
 
         Args:
-            entry_points: List of entry point action IDs
-        """
-        # Queue of actions to execute: (action_id, from_action_id)
-        # from_action_id is None for entry points
-        execution_queue: deque[tuple[str, str | None]] = deque(
-            [(entry_id, None) for entry_id in entry_points]
-        )
-
-        # Track which actions are queued to avoid duplicates
-        queued_actions: set[str] = set(entry_points)
-
-        while execution_queue:
-            action_id, from_action_id = execution_queue.popleft()
-
-            # Skip if already executed
-            if self.execution_state is not None and self.execution_state.is_completed(
-                action_id
-            ):
-                logger.debug(f"Skipping '{action_id}' - already executed")
-                continue
-
-            # Get action
-            action = self.traverser.action_map.get(action_id)
-            if not action:
-                logger.error(f"Action '{action_id}' not found in workflow")
-                continue
-
-            # Execute action
-            try:
-                result = self._execute_action(action)
-
-                # Mark as completed
-                if self.execution_state is not None:
-                    self.execution_state.mark_completed(action_id, result)
-
-                # Route to next actions
-                next_actions = self._route_to_next_actions(action, result)
-
-                # Add next actions to queue
-                for next_action_id, _ in next_actions:
-                    if next_action_id not in queued_actions:
-                        execution_queue.append((next_action_id, action_id))  # type: ignore[arg-type]
-                        queued_actions.add(next_action_id)
-
-            except Exception as e:
-                # Mark as failed
-                if self.execution_state is not None:
-                    self.execution_state.mark_failed(action_id, e)
-
-                # Model-based GUI automation principle: always continue, never stop on error
-                # Check for error path to follow
-                error_next = self.router._get_connections(action_id, "error")  # type: ignore[attr-defined]
-                if error_next:
-                    # Follow error path
-                    logger.debug(f"Action '{action_id}' failed, following error path")
-                    for next_action_id, _ in error_next:
-                        if next_action_id not in queued_actions:
-                            execution_queue.append((next_action_id, action_id))  # type: ignore[arg-type]
-                            queued_actions.add(next_action_id)
-                else:
-                    # No error path - continue with normal execution
-                    logger.debug(
-                        f"Action '{action_id}' failed with no error path, continuing execution"
-                    )
-
-    def _execute_action(self, action: ActionType) -> dict[str, Any]:
-        """Execute a single action.
-
-        This method:
-        1. Calls before_action hooks
-        2. Executes the action using ActionExecutor
-        3. Calls after_action hooks
-        4. Returns the result
-
-        Args:
-            action: The action to execute (local or schema type)
+            action: The action to run (local or schema type)
 
         Returns:
-            Execution result dictionary
-
-        Raises:
-            Exception: If action execution fails
+            Whether the action succeeded; an exception counts as a failure
         """
         logger.info(f"Executing action '{action.id}' (type={action.type})")
+        state = self.execution_state
+        assert state is not None
 
-        # Mark as executing
-        if self.execution_state is not None:
-            self.execution_state.mark_executing(action.id)
+        state.mark_executing(action.id)
+        self._call_hooks("before_action", action, state.context)
 
-        # Call before_action hooks
+        try:
+            outcome = await self.action_executor.run_action(action)
+            if not outcome.success:
+                raise outcome.error or ActionExecutionError(
+                    action_type=action.type,
+                    reason="the action did not succeed",
+                    action_id=action.id,
+                )
+        except Exception as e:
+            state.mark_failed(action.id, e)
+            self._call_hooks("on_error", action, state.context, e)
+            return False
+
+        result = {
+            "success": True,
+            "action_id": action.id,
+            "action_type": action.type,
+            "context": state.context.copy(),
+        }
+        state.mark_completed(action.id, result)
+        self._call_hooks("after_action", action, state.context, result)
+        return True
+
+    def _call_hooks(self, event: str, *args: Any) -> None:
+        """Call one hook method on every hook; a broken hook stops nothing."""
         for hook in self.hooks:
             try:
-                if self.execution_state is not None:
-                    hook.before_action(action, self.execution_state.context)
+                getattr(hook, event)(*args)
             except Exception as e:
-                logger.warning(f"Hook {type(hook).__name__}.before_action failed: {e}")
+                logger.warning(f"Hook {type(hook).__name__}.{event} failed: {e}")
 
-        # Execute action
-        try:
-            success = self.action_executor.execute_action(action)
-
-            # Build result
-            result = {
-                "success": success,
-                "action_id": action.id,
-                "action_type": action.type,
-                "context": (
-                    self.execution_state.context.copy()
-                    if self.execution_state is not None
-                    else {}
-                ),
-            }
-
-            # Call after_action hooks
-            for hook in self.hooks:
-                try:
-                    if self.execution_state is not None:
-                        hook.after_action(action, self.execution_state.context, result)
-                except Exception as e:
-                    logger.warning(
-                        f"Hook {type(hook).__name__}.after_action failed: {e}"
-                    )
-
-            return result
-
-        except Exception as e:
-            # Call error hooks
-            for hook in self.hooks:
-                try:
-                    if self.execution_state is not None:
-                        hook.on_error(action, self.execution_state.context, e)
-                except Exception as hook_error:
-                    logger.warning(
-                        f"Hook {type(hook).__name__}.on_error failed: {hook_error}"
-                    )
-
-            raise
-
-    def _route_to_next_actions(
-        self, action: ActionType, result: dict[str, Any]
-    ) -> list[tuple[str, int]]:
-        """Determine next actions to execute based on result.
-
-        Args:
-            action: The action that just executed (local or schema type)
-            result: Execution result
-
-        Returns:
-            List of (action_id, input_index) tuples for next actions
-        """
-        # Use router to determine next actions
-        context = (
-            self.execution_state.context if self.execution_state is not None else {}
-        )
-        routing_decision = self.router.route(action, result, context)  # type: ignore[arg-type]
-
-        logger.debug(
-            f"Routing decision for '{action.id}': {routing_decision.connection_type} -> "  # type: ignore[attr-defined]
-            f"{len(routing_decision.next_actions)} actions ({routing_decision.reason})"  # type: ignore[attr-defined]
-        )
-
-        return routing_decision.next_actions  # type: ignore[attr-defined,no-any-return]
+    def _mark_unreached_skipped(self, state: ExecutionState) -> None:
+        """Say why the actions that this executor did not run were left out."""
+        children = self.traverser.find_control_flow_children()
+        for action in self.workflow.actions:
+            if state.is_pending(action.id):
+                state.mark_skipped(
+                    action.id,
+                    (
+                        "left to its control-flow action"
+                        if action.id in children
+                        else "not reached"
+                    ),
+                )
 
     def get_execution_progress(self) -> dict[str, Any]:
         """Get current execution progress.
@@ -486,30 +368,6 @@ class GraphExecutor:
                 else None
             ),
         }
-
-    def validate_before_execution(self) -> tuple[bool, list[str]]:
-        """Validate workflow before execution.
-
-        Performs comprehensive validation including:
-        - Workflow structure
-        - Routing configuration
-
-        Returns:
-            Tuple of (is_valid, list of errors/warnings)
-        """
-        all_errors = []
-
-        # Validate workflow structure
-        is_valid, errors = self.traverser.validate_workflow()
-        all_errors.extend(errors)
-
-        # Validate routing for critical actions
-        for action in self.workflow.actions:
-            is_valid_routing, routing_warnings = self.router.validate_routing(action.id)  # type: ignore[arg-type]
-            if not is_valid_routing:
-                all_errors.extend(routing_warnings)
-
-        return len(all_errors) == 0, all_errors
 
     def get_execution_statistics(self) -> dict[str, Any]:
         """Get detailed execution statistics.

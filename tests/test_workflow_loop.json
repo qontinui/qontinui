@@ -10,7 +10,7 @@
       "name": "Initial State",
       "is_initial": true,
       "is_final": false,
-      "identifying_images": [],
+      "stateImages": [],
       "state_strings": []
     }
   ],

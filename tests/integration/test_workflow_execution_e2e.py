@@ -17,6 +17,7 @@ Test coverage:
 """
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -420,14 +421,14 @@ class TestWorkflowExecutionE2E:
         context = ExecutionContext(initial_variables={})
 
         # Create condition evaluator
-        evaluator = ConditionEvaluator(context)
+        evaluator = ConditionEvaluator(context, action_context=SimpleNamespace())
 
         # Test with non-existent image (should raise ValueError)
         condition_missing = ConditionConfig(
             type="image_exists", image_id="non-existent-image"
         )
 
-        with pytest.raises(ValueError, match="not found in registry"):
+        with pytest.raises(ValueError, match="No image file to search for"):
             await evaluator.evaluate_condition(condition_missing)
 
     @pytest.mark.asyncio
@@ -566,7 +567,6 @@ class TestWorkflowExecutionE2E:
         executor = DelegatingActionExecutor(
             config=config_obj,
             state_executor=None,
-            use_graph_execution=False,
             workflow_executor=None,
         )
 
@@ -800,12 +800,12 @@ class TestErrorHandling:
         from qontinui.config import ConditionConfig
 
         context = ExecutionContext(initial_variables={})
-        evaluator = ConditionEvaluator(context)
+        evaluator = ConditionEvaluator(context, action_context=SimpleNamespace())
 
         # Try to evaluate condition with non-existent image
         condition = ConditionConfig(type="image_exists", image_id="non-existent-image")
 
-        with pytest.raises(ValueError, match="not found in registry"):
+        with pytest.raises(ValueError, match="No image file to search for"):
             await evaluator.evaluate_condition(condition)
 
     def test_workflow_executor_not_set(self, sample_bdo_config, mock_image):

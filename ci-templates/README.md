@@ -70,56 +70,7 @@ All tests passed!
 
 ---
 
-### 2. `qontinui-test-with-streaming.yml` - Tests with Real-Time Streaming
-
-**Use when:** You want live test results streamed to the Qontinui dashboard for monitoring.
-
-**Features:**
-- Everything from basic test workflow, plus:
-- Creates test run in Qontinui dashboard
-- Streams results in real-time during execution
-- Provides live monitoring link
-- Better debugging with centralized results
-
-**Required Secrets:**
-```yaml
-QONTINUI_API_KEY: "your-api-key-here"
-```
-
-**Optional Variables:**
-```yaml
-QONTINUI_STREAM_URL: "https://api.qontinui.io/v1/test-runs"
-```
-
-**Setup:**
-1. Get your API key from [qontinui.io/settings/api-keys](https://qontinui.io/settings/api-keys)
-2. Add it to your repository secrets:
-   - Go to Settings → Secrets and variables → Actions
-   - Click "New repository secret"
-   - Name: `QONTINUI_API_KEY`
-   - Value: Your API key
-
-**Example PR comment:**
-```
-## Qontinui Test Results
-
-All tests passed!
-
-| Metric | Count |
-|--------|-------|
-| Total | 15 |
-| Passed | ✅ 15 |
-| Failed | ❌ 0 |
-
-### 🔗 Links
-
-- View live results on Qontinui Dashboard
-- GitHub Actions workflow
-```
-
----
-
-### 3. `qontinui-nightly.yml` - Comprehensive Nightly Tests
+### 2. `qontinui-nightly.yml` - Comprehensive Nightly Tests
 
 **Use when:** You want thorough daily testing with coverage reporting.
 
@@ -157,7 +108,7 @@ on:
 
 ---
 
-### 4. `qontinui-visual-regression.yml` - Visual Regression Testing
+### 3. `qontinui-visual-regression.yml` - Visual Regression Testing
 
 **Use when:** You want to detect unintended UI changes automatically.
 
@@ -415,7 +366,7 @@ jobs:
 
 **Test timeout:**
 ```bash
-poetry run python -m qontinui.cli run \
+poetry run python -m qontinui.cli run ./tests/ci-test-config.json \
   --timeout 1200  # Adjust as needed (seconds)
 ```
 
@@ -452,21 +403,13 @@ export DISPLAY=:99
 Xvfb :99 -screen 0 1920x1080x24 &
 ```
 
-**macOS:** No virtual display needed for headless mode
-
-**Windows:** Use `--headless` flag
+**macOS, Windows:** No virtual display needed
 
 ---
 
 ## Required Secrets
 
 Add these secrets to your repository settings (Settings → Secrets and variables → Actions):
-
-### For Streaming Workflow
-
-| Secret | Description | How to Get |
-|--------|-------------|------------|
-| `QONTINUI_API_KEY` | Qontinui API key | [qontinui.io/settings/api-keys](https://qontinui.io/settings/api-keys) |
 
 ### For Nightly Workflow (Optional)
 
@@ -510,7 +453,6 @@ sleep 3  # Wait for Xvfb to start
 **Cause:** Different screen resolution or DPI.
 
 **Solution:**
-- Use `--headless` mode with fixed resolution
 - Ensure Xvfb uses same resolution as test patterns: `1920x1080x24`
 - Adjust pattern matching thresholds for CI
 
@@ -667,14 +609,13 @@ Add a step to parse custom test results:
       -d @.qontinui/test-results/results.json
 ```
 
-**Convert to JUnit format:**
+**Write JUnit format** (`results.xml`; this runs the workflows):
 ```yaml
-- name: Convert to JUnit
+- name: Test with a JUnit report
   run: |
-    poetry run python -m qontinui.cli convert \
-      --input .qontinui/test-results/results.json \
-      --output junit.xml \
-      --format junit
+    poetry run python -m qontinui.cli test ./tests/ci-test-config.json \
+      --output-dir .qontinui/test-results \
+      --output-format junit
 ```
 
 ---

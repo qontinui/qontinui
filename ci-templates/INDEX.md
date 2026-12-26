@@ -22,7 +22,6 @@ ci-templates/
 │   ├── setup-qontinui/
 │   │   └── action.yml                          # Reusable setup action
 │   ├── qontinui-test.yml                       # Basic test workflow
-│   ├── qontinui-test-with-streaming.yml        # Tests with result streaming
 │   ├── qontinui-nightly.yml                    # Nightly comprehensive tests
 │   └── qontinui-visual-regression.yml          # Visual regression testing
 └── examples/                                    # Example test configurations
@@ -58,32 +57,7 @@ ci-templates/
 
 ---
 
-### 2. `github-actions/qontinui-test-with-streaming.yml`
-
-**Purpose:** Real-time test result streaming to Qontinui dashboard
-
-**Key Features:**
-- Everything from basic test workflow
-- Live test monitoring
-- Centralized result storage
-- Dashboard integration
-
-**When to use:**
-- You want to monitor tests in real-time
-- You need centralized test history
-- You're using qontinui.io dashboard
-
-**Required setup:**
-- Copy `setup-qontinui/action.yml` to `.github/actions/`
-- Create test config at `tests/ci-test-config.json`
-- Add `QONTINUI_API_KEY` secret
-
-**Secrets needed:**
-- `QONTINUI_API_KEY` - Get from [qontinui.io/settings/api-keys](https://qontinui.io/settings/api-keys)
-
----
-
-### 3. `github-actions/qontinui-nightly.yml`
+### 2. `github-actions/qontinui-nightly.yml`
 
 **Purpose:** Comprehensive testing with coverage and performance metrics
 
@@ -110,7 +84,7 @@ ci-templates/
 
 ---
 
-### 4. `github-actions/qontinui-visual-regression.yml`
+### 3. `github-actions/qontinui-visual-regression.yml`
 
 **Purpose:** Detect unintended UI changes through screenshot comparison
 
@@ -332,7 +306,6 @@ ci-templates/
 | File | Size | Complexity |
 |------|------|------------|
 | `qontinui-test.yml` | ~150 lines | Simple |
-| `qontinui-test-with-streaming.yml` | ~200 lines | Moderate |
 | `qontinui-nightly.yml` | ~250 lines | Moderate |
 | `qontinui-visual-regression.yml` | ~350 lines | Complex |
 | `setup-qontinui/action.yml` | ~100 lines | Simple |
@@ -374,11 +347,11 @@ ci-templates/
 **Goal:** Continuous monitoring with alerts
 
 **Recommended:**
-- `qontinui-test-with-streaming.yml` - CI with dashboard
+- `qontinui-test.yml` - Basic CI
 - `qontinui-nightly.yml` - Comprehensive nightly
 - Custom scheduled workflow - Hourly production checks
 
-**Rationale:** Real-time visibility and monitoring
+**Rationale:** Frequent runs with alerts
 
 ---
 
@@ -401,7 +374,7 @@ ci-templates/
 - [ ] Copy a workflow template to `.github/workflows/`
 - [ ] Copy an example config to `tests/`
 - [ ] Customize config with your URLs and actions
-- [ ] Add required secrets (if using streaming/notifications)
+- [ ] Add required secrets (if using notifications)
 - [ ] Commit and push
 - [ ] Create PR and verify tests run
 - [ ] Review test results

@@ -1,0 +1,133 @@
+"""GraphExecutor and RUN_WORKFLOW walk a workflow's graph in the same way."""
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from qontinui.action_executors.delegating_executor import ActionOutcome
+from qontinui.action_executors.navigation import NavigationActionExecutor
+from qontinui.config import Action, Workflow
+from qontinui.execution.graph_executor import GraphExecutor
+
+
+class Recorder:
+    """Action executor that records what runs; `failing` and `raising` do not succeed."""
+
+    def __init__(self, failing: str = "", raising: str = "") -> None:
+        self.failing = failing.split()
+        self.raising = raising.split()
+        self.ran: list[str] = []
+
+    async def run_action(self, action: Action) -> ActionOutcome:
+        self.ran.append(action.id)
+        if action.id in self.raising:
+            raise RuntimeError("boom")
+        return ActionOutcome(success=action.id not in self.failing)
+
+    async def execute_action(self, action: Action) -> bool:
+        return (await self.run_action(action)).success
+
+
+def _workflow(ids: str, routes: dict[str, str], **configs: Any) -> Workflow:
+    """`routes` maps "source" or "source.type" to the target IDs."""
+    connections: dict[str, Any] = {}
+    for source, targets in routes.items():
+        action_id, _, kind = source.partition(".")
+        kind = kind or "main"
+        connections.setdefault(action_id, {})[kind] = [
+            [{"action": t, "type": kind, "index": 0} for t in targets.split()]
+        ]
+    actions = [
+        {"id": i, **configs.get(i, {"type": "WAIT", "config": {}})} for i in ids.split()
+    ]
+    return Workflow.model_validate(
+        {
+            "id": "wf",
+            "name": "wf",
+            "version": "1.0.0",
+            "actions": actions,
+            "connections": connections,
+        }
+    )
+
+
+IF = {"type": "IF", "config": {"condition": {}, "thenActions": ["yes"], "elseActions": ["no"]}}
+SWITCH = {
+    "type": "SWITCH",
+    "config": {"expression": "", "cases": [{"value": 1, "actions": ["yes"]}]},
+}
+
+WALKS = {
+    "connection order": (_workflow("c b a", {"a": "b", "b": "c"}), "", "a b c"),
+    "failure goes on": (_workflow("a b", {"a": "b"}), "a", "a b"),
+    "failure takes the error route": (
+        _workflow("a b h", {"a": "b", "a.error": "h"}),
+        "a",
+        "a h",
+    ),
+    "success leaves the error route": (
+        _workflow("a b h", {"a": "b", "a.error": "h"}),
+        "",
+        "a b",
+    ),
+    "a merge runs once": (_workflow("a b c d", {"a": "b c", "b": "d", "c": "d"}), "", "a b c d"),
+    "a loop back ends": (_workflow("a b c", {"a": "b", "b": "c", "c": "b"}), "", "a b c"),
+    "a full cycle ends": (_workflow("a b h", {"a": "b", "b": "a", "a.error": "h"}), "", "a b"),
+    "IF children": (_workflow("if yes no z", {"if": "z"}, **{"if": IF}), "", "if z"),
+    "SWITCH children": (_workflow("s yes", {}, s=SWITCH), "", "s"),
+    "a path through a child": (_workflow("if yes z", {"if": "yes", "yes": "z"}, **{"if": IF}), "", "if z"),
+}
+
+
+@pytest.mark.parametrize("name", WALKS)
+def test_graph_executor_walk(name: str):
+    workflow, failing, expected = WALKS[name]
+    recorder = Recorder(failing)
+
+    result = GraphExecutor(workflow, recorder).execute()
+
+    assert recorder.ran == expected.split()
+    assert result["summary"]["execution_order"] == expected.split()
+    assert result["success"] is not bool(failing)
+
+
+@pytest.mark.parametrize("name", WALKS)
+async def test_run_workflow_walk(name: str):
+    workflow, failing, expected = WALKS[name]
+    recorder = Recorder(failing)
+    context: Any = SimpleNamespace(
+        execute_action=recorder.execute_action, emit_event=lambda *_: None
+    )
+
+    success = await NavigationActionExecutor(context)._execute_workflow_once(
+        workflow, "wf", 1, 1
+    )
+
+    assert recorder.ran == expected.split()
+    assert success is not bool(failing)
+
+
+def test_the_summary_counts_every_action_once():
+    workflow = _workflow("a b if yes h", {"a": "b", "b": "if", "a.error": "h"}, **{"if": IF})
+
+    summary = GraphExecutor(workflow, Recorder(raising="b")).execute()["summary"]
+
+    counts = {k: summary[k] for k in ("completed", "failed", "skipped", "pending")}
+    assert counts == {"completed": 2, "failed": 1, "skipped": 2, "pending": 0}
+    assert [(e["action_id"], e["error"]) for e in summary["errors"]] == [("b", "boom")]
+
+
+async def test_execute_works_while_an_event_loop_runs():
+    recorder = Recorder()
+
+    assert GraphExecutor(_workflow("a", {}), recorder).execute()["success"]
+    assert recorder.ran == ["a"]
+
+
+def test_a_connection_to_a_missing_action_is_refused():
+    recorder = Recorder()
+
+    with pytest.raises(ValueError, match="nowhere"):
+        GraphExecutor(_workflow("a", {"a": "nowhere"}), recorder).execute()
+    assert recorder.ran == []

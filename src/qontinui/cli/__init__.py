@@ -4,12 +4,11 @@ Provides CLI commands for:
 - Running workflows
 - Running integration tests in mock mode
 - Validating workflow configurations
-- Converting between configuration formats
 
 Usage:
     python -m qontinui.cli --help
-    python -m qontinui.cli run --config workflow.json
-    python -m qontinui.cli integration-test --workflow workflow.json --mock
+    python -m qontinui.cli run workflow.json
+    python -m qontinui.cli integration-test workflow.json
 
 Or via the installed entry point:
     qontinui --help

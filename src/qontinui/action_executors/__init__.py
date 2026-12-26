@@ -19,7 +19,7 @@ Usage:
     executor = DelegatingActionExecutor(config)
 
     # Execute action (internally delegates to specialized executors)
-    success = executor.execute_action(action)
+    success = await executor.execute_action(action)
 
     # Low-level usage (for direct access to specialized executors)
     from qontinui.action_executors import ExecutionContext, create_executor
@@ -35,7 +35,7 @@ Usage:
     executor = create_executor("CLICK", context)
 
     # Execute action
-    success = executor.execute(action, typed_config)
+    success = await executor.execute(action, typed_config)
 """
 
 # Import executor modules to trigger @register_executor decorator

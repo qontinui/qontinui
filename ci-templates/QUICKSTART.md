@@ -26,11 +26,6 @@ Pick one based on your needs:
 cp ci-templates/github-actions/qontinui-test.yml .github/workflows/
 ```
 
-### For real-time result streaming:
-```bash
-cp ci-templates/github-actions/qontinui-test-with-streaming.yml .github/workflows/
-```
-
 ### For nightly comprehensive tests:
 ```bash
 cp ci-templates/github-actions/qontinui-nightly.yml .github/workflows/
@@ -176,20 +171,6 @@ git add .qontinui/screenshots/baseline
 git commit -m "Add visual regression baselines"
 ```
 
-### Enable Result Streaming
-
-Add `QONTINUI_API_KEY` secret:
-1. Get API key from [qontinui.io/settings/api-keys](https://qontinui.io/settings/api-keys)
-2. Settings → Secrets and variables → Actions
-3. New repository secret
-4. Name: `QONTINUI_API_KEY`
-5. Value: Your API key
-
-Then use the streaming workflow:
-```bash
-cp ci-templates/github-actions/qontinui-test-with-streaming.yml .github/workflows/
-```
-
 ---
 
 ## Troubleshooting
@@ -200,7 +181,6 @@ cp ci-templates/github-actions/qontinui-test-with-streaming.yml .github/workflow
 
 ### Screenshots are blank
 - Check Xvfb is running (setup action handles this)
-- Ensure `--headless` flag is used in workflow
 
 ### Pattern matching fails
 - Use same resolution in CI as locally: `1920x1080x24`
@@ -268,6 +248,5 @@ This quick start gives you:
 - ✅ Coverage reporting (nightly)
 - ✅ Slack notifications (nightly)
 - ✅ Visual regression testing (optional)
-- ✅ Result streaming (optional)
 
 You can enable more features by copying additional workflow templates!

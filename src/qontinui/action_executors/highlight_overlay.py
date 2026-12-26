@@ -10,6 +10,8 @@ import threading
 import tkinter as tk
 from typing import Literal
 
+from ..config.framework_settings import get_settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -62,8 +64,10 @@ class HighlightOverlay:
         """Display the highlight overlay in a separate thread.
 
         This method is non-blocking and returns immediately after starting
-        the overlay thread.
+        the overlay thread. In headless mode it does nothing.
         """
+        if get_settings().core.headless:
+            return
         thread = threading.Thread(target=self._create_and_run, daemon=True)
         thread.start()
 

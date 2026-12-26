@@ -230,7 +230,7 @@ class TestErrorHandling:
                     "name": "Initial",
                     "is_initial": True,
                     "is_final": False,
-                    "identifying_images": [],
+                    "stateImages": [],
                     "state_strings": [],
                 }
             ],
