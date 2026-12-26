@@ -1,7 +1,7 @@
 name: Qontinui Tests
 
 # This workflow runs Qontinui automation tests on every push and pull request.
-# It uses a Qontinui test configuration file to define which workflows to run.
+# It runs every workflow of a Qontinui configuration file and reports each as a test.
 
 on:
   push:
@@ -40,7 +40,6 @@ jobs:
           mkdir -p .qontinui/test-results
 
           # Set environment variables for test mode
-          echo "QONTINUI_TEST_MODE=true" >> $GITHUB_ENV
           echo "QONTINUI_LOG_LEVEL=INFO" >> $GITHUB_ENV
 
       - name: Run Qontinui tests
@@ -48,7 +47,7 @@ jobs:
         run: |
           # Run Qontinui with the test configuration
           # Adjust the path to your test configuration file
-          poetry run python -m qontinui.cli run \
+          poetry run python -m qontinui.cli test \
             ./tests/ci-test-config.json \
             --headless \
             --timeout 600 \
@@ -64,8 +63,8 @@ jobs:
           # Check if results file exists
           if [ -f .qontinui/test-results/results.json ]; then
             # Extract test summary
-            TOTAL=$(jq '.summary.total_actions' .qontinui/test-results/results.json)
-            PASSED=$(jq '.summary.completed' .qontinui/test-results/results.json)
+            TOTAL=$(jq '.summary.total_tests' .qontinui/test-results/results.json)
+            PASSED=$(jq '.summary.passed' .qontinui/test-results/results.json)
             FAILED=$(jq '.summary.failed' .qontinui/test-results/results.json)
 
             echo "total=$TOTAL" >> $GITHUB_OUTPUT
@@ -127,7 +126,7 @@ jobs:
             }
 
             const results = JSON.parse(fs.readFileSync(resultsPath, 'utf8'));
-            const { total_actions: total, completed: passed, failed, errors } = results.summary;
+            const { total_tests: total, passed, failed } = results.summary;
 
             const icon = failed === 0 ? '✅' : '❌';
             const status = failed === 0 ? 'All tests passed!' : `${failed} test(s) failed`;
@@ -141,9 +140,9 @@ jobs:
             comment += `| Failed | ❌ ${failed} |\n\n`;
 
             if (failed > 0) {
-              comment += `### Failed Actions\n\n`;
-              errors.forEach(failure => {
-                comment += `- **${failure.action_id}**: ${failure.error}\n`;
+              comment += `### Failed Workflows\n\n`;
+              results.tests.filter(test => !test.success).forEach(test => {
+                comment += `- **${test.workflow_name}**: ${test.error}\n`;
               });
             }
 

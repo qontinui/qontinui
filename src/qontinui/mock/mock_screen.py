@@ -4,6 +4,7 @@ Based on Brobot's mock pattern - simulates screen capture instantly.
 """
 
 import logging
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -98,7 +99,8 @@ class MockScreen(IScreenCapture):
         else:
             image = self.capture_screen(monitor_index)
 
-        # Actually save the mock image
+        # Actually save the mock image, creating the directory as the real capture does
+        Path(file_path).parent.mkdir(parents=True, exist_ok=True)
         pil_image = Image.fromarray(image)
         pil_image.save(file_path)
 

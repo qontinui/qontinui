@@ -12,6 +12,7 @@ from qontinui_schemas.config.models import Category
 
 from ..config.models.nesting import refuse_child_cycles
 from ..config.schema import Workflow
+from ..scheduling.schedule_config import ScheduleConfig
 from .constants import DEFAULT_SIMILARITY_THRESHOLD
 
 logger = logging.getLogger(__name__)
@@ -925,7 +926,7 @@ class QontinuiConfig(BaseModel):
     recognition_settings: RecognitionSettings = Field(
         default_factory=RecognitionSettings
     )
-    schedules: list[Any] = Field(default_factory=list)  # List of ScheduleConfig objects
+    schedules: list[ScheduleConfig] = Field(default_factory=list)
     transitions: list[
         Annotated[
             "OutgoingTransition | IncomingTransition", Field(discriminator="type")
@@ -955,11 +956,11 @@ class QontinuiConfig(BaseModel):
 
     @field_validator("schedules", mode="before")
     @classmethod
-    def normalize_schedules(cls, v: Any) -> list[Any]:
-        """Convert None to empty list for schedules field."""
-        if v is None:
-            return []
-        return list(v) if not isinstance(v, list) else v
+    def normalize_schedules(cls, v: Any) -> Any:
+        """Read the schedules as the web app exports them; null means none."""
+        if not isinstance(v, list):
+            return [] if v is None else v
+        return [ScheduleConfig.from_dict(s) if isinstance(s, dict) else s for s in v]
 
     # Runtime data
     image_directory: Path | None = None
@@ -967,9 +968,7 @@ class QontinuiConfig(BaseModel):
     action_map: dict[str, Any] = Field(default_factory=dict)
     state_map: dict[str, State] = Field(default_factory=dict)
     image_map: dict[str, ImageAsset] = Field(default_factory=dict)
-    schedule_map: dict[str, Any] = Field(
-        default_factory=dict
-    )  # Schedule ID -> ScheduleConfig
+    schedule_map: dict[str, ScheduleConfig] = Field(default_factory=dict)
 
     model_config = {"populate_by_name": True, "arbitrary_types_allowed": True}
 

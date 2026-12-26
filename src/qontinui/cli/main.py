@@ -18,7 +18,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import click
 
@@ -57,44 +57,6 @@ def setup_logging(verbose: bool = False, log_file: str | None = None) -> None:
     )
 
 
-def load_config_file(config_path: str) -> dict[str, Any] | None:
-    """Load and parse a configuration file.
-
-    Args:
-        config_path: Path to JSON or YAML configuration file
-
-    Returns:
-        Parsed configuration dictionary, or None if loading fails
-    """
-    path = Path(config_path)
-
-    if not path.exists():
-        click.echo(f"Error: Configuration file not found: {config_path}", err=True)
-        return None
-
-    try:
-        with open(path) as f:
-            if path.suffix in (".yaml", ".yml"):
-                try:
-                    import yaml
-
-                    return cast(dict[str, Any] | None, yaml.safe_load(f))
-                except ImportError:
-                    click.echo(
-                        "Error: PyYAML not installed. Install with: pip install pyyaml",
-                        err=True,
-                    )
-                    return None
-            else:
-                return cast(dict[str, Any] | None, json.load(f))
-    except json.JSONDecodeError as e:
-        click.echo(f"Error: Invalid JSON in {config_path}: {e}", err=True)
-        return None
-    except Exception as e:
-        click.echo(f"Error loading config: {e}", err=True)
-        return None
-
-
 def use_headless_mode() -> None:
     """Open no windows of our own."""
     from ..config.framework_settings import get_settings
@@ -127,6 +89,21 @@ def loaded_runner(config_path: str) -> Iterator["JSONRunner"]:
     finally:
         with redirect_stdout(sys.stderr):
             runner.cleanup()
+
+
+def differences_from_export(config_path: str) -> list[str]:
+    """Where a configuration file differs from the format that the web app exports."""
+    from pydantic import ValidationError
+    from qontinui_schemas import QontinuiConfig
+
+    from ..json_executor.config_parser import read_config_file
+    from ..json_executor.json_runner import describe_problems
+
+    try:
+        QontinuiConfig.model_validate(read_config_file(config_path))
+    except ValidationError as e:
+        return describe_problems(e)
+    return []
 
 
 def select_workflows(runner: "JSONRunner", name_or_id: str | None) -> list["Workflow"]:
@@ -189,6 +166,11 @@ class ExecutionLogHook(ExecutionHook):
         )
 
 
+headless_option = click.option(
+    "--headless", is_flag=True, help="Open no windows of our own, such as highlights"
+)
+
+
 @click.group()
 @click.version_option(prog_name="qontinui")
 @click.pass_context
@@ -207,57 +189,38 @@ def validate(config_path: str, verbose: bool) -> None:
     """Validate a workflow configuration file.
 
     CONFIG_PATH: Path to the configuration file (JSON or YAML)
+
+    Loads the file as the run command does, so it refuses the same files for the
+    same reasons, but starts nothing. It also notes where the file differs from the
+    format that the web app exports; such a file still runs.
     """
     setup_logging(verbose)
 
-    config = load_config_file(config_path)
-    if config is None:
-        sys.exit(EXIT_CONFIG_ERROR)
-
-    try:
-        from qontinui_schemas import QontinuiConfig
-
-        validated = QontinuiConfig.model_validate(config)
+    with loaded_runner(config_path) as runner:
+        config = runner.config
+        assert config is not None
+        for difference in differences_from_export(config_path):
+            click.echo(f"Note: not in the web app's format: {difference}", err=True)
 
         click.echo(f"Configuration is valid: {config_path}")
-
         if verbose:
-            click.echo(f"\nVersion: {validated.version}")
-            click.echo(
-                f"Name: {validated.metadata.name if validated.metadata else 'N/A'}"
-            )
-            click.echo(f"\nStates: {len(validated.states)}")
-            for state in validated.states:
-                click.echo(
-                    f"  - {state.name} (id={state.id}, initial={state.is_initial})"
-                )
-
-            click.echo(f"\nWorkflows: {len(validated.workflows)}")
-            for workflow in validated.workflows:
+            click.echo(f"\nVersion: {config.version}")
+            click.echo(f"Name: {config.metadata.get('name', 'N/A')}")
+            click.echo(f"\nStates: {len(config.states)}")
+            for state in config.states:
+                click.echo(f"  - {state.name} (id={state.id}, initial={state.is_initial})")
+            click.echo(f"\nWorkflows: {len(config.workflows)}")
+            for workflow in config.workflows:
                 click.echo(f"  - {workflow.name} ({len(workflow.actions)} actions)")
-
-            click.echo(f"\nTransitions: {len(validated.transitions)}")
-            click.echo(f"Images: {len(validated.images)}")
-
-        sys.exit(EXIT_SUCCESS)
-
-    except ImportError:
-        click.echo(
-            "Error: qontinui-schemas not installed. Install with: pip install qontinui-schemas",
-            err=True,
-        )
-        sys.exit(EXIT_CONFIG_ERROR)
-    except Exception as e:
-        click.echo(f"Validation error: {e}", err=True)
-        sys.exit(EXIT_CONFIG_ERROR)
+            click.echo(f"\nTransitions: {len(config.transitions)}")
+            click.echo(f"Images: {len(config.images)}")
+            click.echo(f"Schedules: {len(config.schedules)}")
 
 
 @main.command()
 @click.argument("config_path", type=click.Path(exists=True))
 @click.option("--workflow", "-w", help="Workflow name or ID to run")
-@click.option(
-    "--headless", is_flag=True, help="Open no windows of our own, such as highlights"
-)
+@headless_option
 @click.option(
     "--timeout",
     type=click.IntRange(min=1),
@@ -356,7 +319,16 @@ def run(
 
 @main.command()
 @click.argument("config_path", type=click.Path(exists=True))
-@click.option("--workflow", "-w", help="Workflow name or ID to test")
+@click.option("--workflow", "-w", help="Workflow name or ID to test; all without it")
+@headless_option
+@click.option(
+    "--timeout",
+    type=click.IntRange(min=1),
+    default=600,
+    show_default=True,
+    help="Seconds each workflow may take. None of its actions starts after that and "
+    "it fails, but a running action is not interrupted",
+)
 @click.option(
     "--output-dir", "-o", type=click.Path(), help="Output directory for results"
 )
@@ -367,6 +339,8 @@ def run(
 def test(
     config_path: str,
     workflow: str | None,
+    headless: bool,
+    timeout: int,
     output_dir: str | None,
     output_format: str,
     verbose: bool,
@@ -375,7 +349,7 @@ def test(
 
     CONFIG_PATH: Path to the configuration file (JSON or YAML)
 
-    Runs workflows with test assertions and generates test reports.
+    Runs each workflow from its own initial states and reports which succeeded.
     """
     setup_logging(verbose)
 
@@ -384,6 +358,9 @@ def test(
         os.makedirs(output_dir, exist_ok=True)
 
     try:
+        if headless:
+            use_headless_mode()
+
         if is_mock_mode_requested():
             click.get_current_context().call_on_close(use_mock_mode())
             click.echo("Running in MOCK mode", err=True)
@@ -398,10 +375,14 @@ def test(
                 tolerated: list[dict[str, str]] = []
 
                 try:
-                    summary = execute_workflow(runner, wf)
+                    summary = execute_workflow(runner, wf, timeout=timeout)
                     success = summary["success"]
                     tolerated = summary["tolerated_errors"]
-                    error = "; ".join(f["error"] for f in summary["errors"]) or None
+                    errors = [f["error"] for f in summary["errors"]]
+                    if time.time() - wf_start >= timeout:
+                        success = False
+                        errors.insert(0, f"timed out after {timeout}s")
+                    error = "; ".join(errors) or None
                 except Exception as e:
                     success = False
                     error = str(e) or type(e).__name__

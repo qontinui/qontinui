@@ -16,22 +16,12 @@ This directory contains ready-to-use GitHub Actions workflow templates for integ
    ```
 
 3. **Create a Qontinui test configuration:**
-   ```json
-   {
-     "workflows": [
-       {
-         "name": "Login Test",
-         "actions": [
-           {
-             "type": "CLICK",
-             "target": "login_button"
-           }
-         ]
-       }
-     ]
-   }
+   ```bash
+   mkdir -p tests
+   cp ci-templates/examples/ci-test-config.json tests/
    ```
-   Save this as `tests/ci-test-config.json` in your repository.
+   Put in your own URLs, texts and images: see
+   [Test Configuration Files](#test-configuration-files).
 
 4. **Commit and push** - the workflow will run automatically on your next PR!
 
@@ -44,7 +34,7 @@ This directory contains ready-to-use GitHub Actions workflow templates for integ
 **Features:**
 - Runs on push to main/develop and on pull requests
 - Installs Qontinui with all dependencies
-- Runs tests from configuration file
+- Runs every workflow of the configuration file as a test
 - Uploads test results as artifacts
 - Posts test summary as PR comment
 - Fails CI if tests fail
@@ -78,7 +68,6 @@ All tests passed!
 - Runs daily at 2 AM UTC (configurable)
 - Extended timeout (2 hours)
 - Full test suite with coverage reporting
-- Performance metrics collection
 - Slack notifications on failure
 - Manual trigger support
 
@@ -197,132 +186,85 @@ The `setup-qontinui` action handles all environment setup. It's used by all work
 
 ## Test Configuration Files
 
-Qontinui workflows require JSON configuration files defining which tests to run.
+A JSON configuration file describes the states of your application, how to get from one to
+the next, and the workflows to test. The templates run every workflow of the file.
 
-### Basic Configuration
+| Example | Copy to | Used by |
+|---------|---------|---------|
+| [ci-test-config.json](examples/ci-test-config.json) | `tests/ci-test-config.json` | `qontinui-test.yml` |
+| [nightly-full-config.json](examples/nightly-full-config.json) | `tests/nightly-full-config.json` | `qontinui-nightly.yml` |
+| [visual-regression-config.json](examples/visual-regression-config.json) | `tests/visual-regression-config.json` | `qontinui-visual-regression.yml` |
 
-**File:** `tests/ci-test-config.json`
+The example describes `https://myapp.com`, and its images are drawings of buttons and
+headings. Put in your own URLs and texts, and replace each image's `data` with a
+base64-encoded PNG that you cut out of a screenshot of your application. Then check it:
+
+```bash
+# Does it load? This gives the same reasons as a run would
+poetry run python -m qontinui.cli validate tests/ci-test-config.json
+
+# Do the workflows get through the states? No browser is opened
+QONTINUI_MOCK_MODE=true poetry run python -m qontinui.cli test tests/ci-test-config.json
+```
+
+In the examples each transition does what leads to the next page, and then waits for that
+page: a `FIND` with `"execution": {"retryCount": 10}` looks again every second. So a
+workflow only has to say `GO_TO_STATE`, and fails if the page does not appear.
+
+### Smallest Configuration
 
 ```json
 {
-  "name": "CI Test Suite",
-  "description": "Fast tests for CI pipeline",
-  "timeout": 600,
+  "version": "2.0.0",
+  "metadata": {"name": "My CI Tests"},
+  "states": [{"id": "closed", "name": "Browser closed", "isInitial": true}],
   "workflows": [
     {
-      "name": "Login Test",
-      "description": "Verify user can log in",
+      "id": "smoke-test",
+      "name": "Quick Smoke Test",
+      "version": "1.0.0",
       "actions": [
         {
-          "type": "CLICK",
-          "target": "login_button",
-          "wait": 1000
+          "id": "open",
+          "type": "SHELL",
+          "config": {
+            "command": "google-chrome --no-first-run --app=https://myapp.com >/dev/null 2>&1 &"
+          }
         },
+        {"id": "wait", "type": "WAIT", "config": {"duration": 5000}},
         {
-          "type": "TYPE",
-          "target": "username_field",
-          "text": "testuser"
-        },
-        {
-          "type": "TYPE",
-          "target": "password_field",
-          "text": "testpass123"
-        },
-        {
-          "type": "CLICK",
-          "target": "submit_button"
-        },
-        {
-          "type": "WAIT_FOR",
-          "target": "dashboard",
-          "timeout": 5000
+          "id": "capture",
+          "type": "SCREENSHOT",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots",
+              "filename": "home.png"
+            }
+          }
         }
       ],
-      "success_criteria": {
-        "required_states": ["logged_in", "dashboard_visible"]
-      }
+      "connections": {}
     }
   ]
 }
 ```
 
-### Nightly Configuration
+### Screenshots for Visual Regression
 
-**File:** `tests/nightly-full-config.json`
-
-```json
-{
-  "name": "Nightly Full Test Suite",
-  "description": "Comprehensive tests run nightly",
-  "timeout": 3600,
-  "workflows": [
-    {
-      "name": "User Registration Flow",
-      "actions": [...]
-    },
-    {
-      "name": "Complete Purchase Flow",
-      "actions": [...]
-    },
-    {
-      "name": "Admin Panel Access",
-      "actions": [...]
-    }
-  ],
-  "coverage": {
-    "enabled": true,
-    "threshold": 80
-  },
-  "performance": {
-    "enabled": true,
-    "max_action_time": 1000,
-    "max_vision_time": 500
-  }
-}
-```
-
-### Visual Regression Configuration
-
-**File:** `tests/visual-regression-config.json`
+`qontinui-visual-regression.yml` compares the files in `.qontinui/screenshots/current`, so
+save them there, each under a name of its own:
 
 ```json
 {
-  "name": "Visual Regression Tests",
-  "description": "Capture screenshots for visual comparison",
-  "workflows": [
-    {
-      "name": "Capture Login Page",
-      "actions": [
-        {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/login"
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "login-page",
-          "full_page": true
-        }
-      ]
-    },
-    {
-      "name": "Capture Dashboard",
-      "actions": [
-        {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/dashboard"
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "dashboard",
-          "full_page": true
-        }
-      ]
+  "id": "capture-dashboard",
+  "type": "SCREENSHOT",
+  "config": {
+    "saveToFile": {
+      "enabled": true,
+      "directory": ".qontinui/screenshots/current",
+      "filename": "dashboard.png"
     }
-  ],
-  "screenshot_options": {
-    "format": "png",
-    "quality": 100,
-    "full_page": true
   }
 }
 ```
@@ -366,8 +308,8 @@ jobs:
 
 **Test timeout:**
 ```bash
-poetry run python -m qontinui.cli run ./tests/ci-test-config.json \
-  --timeout 1200  # Adjust as needed (seconds)
+poetry run python -m qontinui.cli test ./tests/ci-test-config.json \
+  --timeout 1200  # Seconds each workflow may take
 ```
 
 ### Multiple Python Versions
@@ -471,7 +413,6 @@ sleep 3  # Wait for Xvfb to start
 
 **Solution:**
 - Adjust similarity threshold in comparison script: `similarity < 0.95` → `similarity < 0.90`
-- Use higher quality screenshots: `quality: 100`
 - Ensure consistent fonts and rendering
 
 ---
@@ -496,10 +437,12 @@ sleep 3  # Wait for Xvfb to start
 - Add retries for unstable actions:
   ```json
   {
+    "id": "submit",
     "type": "CLICK",
-    "target": "submit_button",
-    "retry": 3,
-    "retry_delay": 1000
+    "config": {
+      "target": {"type": "stateImage", "stateId": "form", "imageIds": ["submit-button"]}
+    },
+    "execution": {"retryCount": 3}
   }
   ```
 - Use explicit waits instead of sleeps
@@ -538,15 +481,7 @@ tests/
 
 **Setup:**
 1. Copy `qontinui-test.yml` to `.github/workflows/`
-2. Create `tests/ci-test-config.json`:
-   ```json
-   {
-     "workflows": [
-       {"name": "Login", "actions": [...]},
-       {"name": "Navigate Home", "actions": [...]}
-     ]
-   }
-   ```
+2. Copy `examples/ci-test-config.json` to `tests/` and adapt it
 3. Push and create PR - tests run automatically
 
 ---
@@ -558,7 +493,7 @@ tests/
 **Setup:**
 1. Copy `qontinui-nightly.yml` to `.github/workflows/`
 2. Add `SLACK_WEBHOOK_URL` secret
-3. Create `tests/nightly-full-config.json` with checkout workflow
+3. Copy `examples/nightly-full-config.json` to `tests/` and adapt its Purchase workflow
 4. Tests run daily at 2 AM, Slack notification on failure
 
 ---
@@ -569,16 +504,8 @@ tests/
 
 **Setup:**
 1. Copy `qontinui-visual-regression.yml`
-2. Create `tests/visual-regression-config.json`:
-   ```json
-   {
-     "workflows": [
-       {"name": "Button Variants", "actions": [...]},
-       {"name": "Form Components", "actions": [...]},
-       {"name": "Modal Dialogs", "actions": [...]}
-     ]
-   }
-   ```
+2. Copy `examples/visual-regression-config.json` to `tests/`, and give each component a
+   workflow that opens and captures it
 3. Commit baseline screenshots
 4. PR automatically blocked if visual changes detected
 
@@ -609,7 +536,7 @@ Add a step to parse custom test results:
       -d @.qontinui/test-results/results.json
 ```
 
-**Write JUnit format** (`results.xml`; this runs the workflows):
+**Write JUnit format** (`results.xml` instead of `results.json`):
 ```yaml
 - name: Test with a JUnit report
   run: |

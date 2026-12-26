@@ -76,7 +76,7 @@ class TestStateAwareScheduler:
         """Test registering a schedule."""
         scheduler = StateAwareScheduler()
         schedule = ScheduleConfig(
-            id="test-1", name="Test Schedule", process_id="process-1"
+            id="test-1", name="Test Schedule", workflow_id="workflow-1"
         )
 
         scheduler.register_schedule(schedule)
@@ -90,7 +90,7 @@ class TestStateAwareScheduler:
         """Test unregistering a schedule."""
         scheduler = StateAwareScheduler()
         schedule = ScheduleConfig(
-            id="test-1", name="Test Schedule", process_id="process-1"
+            id="test-1", name="Test Schedule", workflow_id="workflow-1"
         )
 
         scheduler.register_schedule(schedule)
@@ -111,7 +111,7 @@ class TestStateAwareScheduler:
         schedule = ScheduleConfig(
             id="test-1",
             name="Test",
-            process_id="process-1",
+            workflow_id="workflow-1",
             required_states=["state1", "state2"],
             check_mode=CheckMode.CHECK_INACTIVE_ONLY,
         )
@@ -153,7 +153,7 @@ class TestStateAwareScheduler:
         schedule = ScheduleConfig(
             id="test-1",
             name="Test",
-            process_id="process-1",
+            workflow_id="workflow-1",
             required_states=["state1", "state2"],
             check_mode=CheckMode.CHECK_INACTIVE_ONLY,
         )
@@ -174,7 +174,7 @@ class TestStateAwareScheduler:
         schedule = ScheduleConfig(
             id="test-1",
             name="Test",
-            process_id="process-1",
+            workflow_id="workflow-1",
             required_states=["state1"],
             forbidden_states=["error"],
         )
@@ -199,7 +199,7 @@ class TestStateAwareScheduler:
         schedule = ScheduleConfig(
             id="test-1",
             name="Test",
-            process_id="process-1",
+            workflow_id="workflow-1",
             required_states=["state1"],
             rebuild_on_mismatch=True,
         )
@@ -222,7 +222,7 @@ class TestStateAwareScheduler:
         schedule = ScheduleConfig(
             id="test-1",
             name="Test",
-            process_id="process-1",
+            workflow_id="workflow-1",
             required_states=["state1", "state2"],
             check_mode=CheckMode.CHECK_ALL,
         )
@@ -252,7 +252,7 @@ class TestStateAwareScheduler:
         schedule = ScheduleConfig(
             id="test-1",
             name="Test",
-            process_id="process-1",
+            workflow_id="workflow-1",
             required_states=["state1"],
             max_iterations=3,
             interval_seconds=0.05,  # Very short interval for testing
@@ -290,7 +290,7 @@ class TestStateAwareScheduler:
         schedule = ScheduleConfig(
             id="test-1",
             name="Test",
-            process_id="process-1",
+            workflow_id="workflow-1",
             required_states=["missing-state"],
             skip_if_states_missing=True,
             max_iterations=1,
@@ -334,7 +334,7 @@ class TestStateAwareScheduler:
     def test_get_schedule(self):
         """Test retrieving a schedule by ID."""
         scheduler = StateAwareScheduler()
-        schedule = ScheduleConfig(id="test-1", name="Test", process_id="process-1")
+        schedule = ScheduleConfig(id="test-1", name="Test", workflow_id="workflow-1")
 
         scheduler.register_schedule(schedule)
 
@@ -348,8 +348,8 @@ class TestStateAwareScheduler:
         """Test retrieving all schedules."""
         scheduler = StateAwareScheduler()
 
-        schedule1 = ScheduleConfig(id="test-1", name="Test 1", process_id="process-1")
-        schedule2 = ScheduleConfig(id="test-2", name="Test 2", process_id="process-2")
+        schedule1 = ScheduleConfig(id="test-1", name="Test 1", workflow_id="workflow-1")
+        schedule2 = ScheduleConfig(id="test-2", name="Test 2", workflow_id="workflow-2")
 
         scheduler.register_schedule(schedule1)
         scheduler.register_schedule(schedule2)
@@ -362,7 +362,7 @@ class TestStateAwareScheduler:
     def test_get_iteration_count(self):
         """Test getting iteration count for a schedule."""
         scheduler = StateAwareScheduler()
-        schedule = ScheduleConfig(id="test-1", name="Test", process_id="process-1")
+        schedule = ScheduleConfig(id="test-1", name="Test", workflow_id="workflow-1")
 
         scheduler.register_schedule(schedule)
         assert scheduler.get_iteration_count("test-1") == 0
@@ -384,7 +384,7 @@ class TestStateAwareScheduler:
         schedule = ScheduleConfig(
             id="test-1",
             name="Test",
-            process_id="process-1",
+            workflow_id="workflow-1",
             interval_seconds=1,
             max_iterations=-1,
         )
@@ -415,7 +415,7 @@ class TestStateAwareScheduler:
             state_detector=state_detector, state_memory=state_memory
         )
 
-        schedule = ScheduleConfig(id="test-1", name="Test", process_id="process-1")
+        schedule = ScheduleConfig(id="test-1", name="Test", workflow_id="workflow-1")
         scheduler.register_schedule(schedule)
 
         stats = scheduler.get_statistics()
@@ -433,7 +433,7 @@ class TestStateAwareScheduler:
         schedule = ScheduleConfig(
             id="test-1",
             name="Test",
-            process_id="process-1",
+            workflow_id="workflow-1",
             interval_seconds=1,
         )
 

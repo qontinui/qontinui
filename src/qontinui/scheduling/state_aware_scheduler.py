@@ -65,7 +65,8 @@ class StateAwareScheduler:
         # Control
         self._running = False
         self._lock = threading.Lock()
-        self._stop_event = threading.Event()
+        self._stop_events: dict[str, threading.Event] = {}
+        """By schedule ID, what ends its repetition."""
 
         # Ensure leaked schedulers (e.g. tests that forget to call shutdown())
         # don't keep non-daemon worker threads alive at interpreter exit.
@@ -98,6 +99,8 @@ class StateAwareScheduler:
             schedule_id: ID of schedule to remove
         """
         with self._lock:
+            if stopped := self._stop_events.pop(schedule_id, None):
+                stopped.set()
             if schedule_id in self._schedules:
                 # Cancel any running execution
                 if schedule_id in self._schedule_futures:
@@ -129,6 +132,10 @@ class StateAwareScheduler:
         """
         iteration_count = 0
         max_iterations = schedule.max_iterations
+        with self._lock:
+            stopped = self._stop_events.get(schedule.id)
+            if stopped is None or stopped.is_set():
+                stopped = self._stop_events[schedule.id] = threading.Event()
 
         def wrapped_task():
             nonlocal iteration_count
@@ -137,7 +144,7 @@ class StateAwareScheduler:
             record = ExecutionRecord(
                 id=f"{schedule.id}_{utc_now().timestamp()}",
                 schedule_id=schedule.id,
-                process_id=schedule.process_id,
+                workflow_id=schedule.workflow_id,
                 start_time=utc_now(),
             )
 
@@ -197,8 +204,7 @@ class StateAwareScheduler:
 
                     # For interval-based schedules, sleep
                     if schedule.interval_seconds:
-                        # Use an interruptible wait so shutdown() can wake us.
-                        if self._stop_event.wait(schedule.interval_seconds):
+                        if stopped.wait(schedule.interval_seconds):
                             record.status = "completed"
                             record.end_time = utc_now()
                             record.iteration_count = iteration_count
@@ -451,15 +457,17 @@ class StateAwareScheduler:
             return self._iteration_counts.get(schedule_id, 0)
 
     def stop_schedule(self, schedule_id: str) -> bool:
-        """Stop a running schedule.
+        """Stop a schedule. A run that has begun finishes, and no other follows.
 
         Args:
             schedule_id: Schedule ID
 
         Returns:
-            True if schedule was stopped
+            True if a run that had not begun was cancelled
         """
         with self._lock:
+            if stopped := self._stop_events.get(schedule_id):
+                stopped.set()
             if schedule_id in self._schedule_futures:
                 future = self._schedule_futures[schedule_id]
                 cancelled = future.cancel()
@@ -473,8 +481,8 @@ class StateAwareScheduler:
         """Interpreter-shutdown cleanup. Called via threading._register_atexit.
 
         Runs BEFORE concurrent.futures.thread._python_exit, so setting
-        the stop event here wakes any worker still parked in
-        self._stop_event.wait(interval), letting them exit before
+        the stop events here wakes any worker still parked between two
+        runs of an interval schedule, letting them exit before
         _python_exit tries to join() them.
 
         Avoids self.shutdown() to skip its logging calls, which can hit
@@ -482,10 +490,15 @@ class StateAwareScheduler:
         and produce noisy "I/O operation on closed file" tracebacks.
         """
         try:
-            self._stop_event.set()
+            self._stop_all()
             self.executor.shutdown(wait=False)
         except Exception:  # noqa: BLE001 — best-effort cleanup at exit
             pass
+
+    def _stop_all(self) -> None:
+        """Wake the workers waiting between two runs, so that they can finish."""
+        for stopped in list(self._stop_events.values()):
+            stopped.set()
 
     def shutdown(self, wait: bool = True):
         """Shutdown the scheduler.
@@ -494,9 +507,7 @@ class StateAwareScheduler:
             wait: Whether to wait for pending tasks
         """
         logger.info("Shutting down StateAwareScheduler")
-        # Wake any worker thread parked in self._stop_event.wait(interval)
-        # so the executor can actually finish shutting down.
-        self._stop_event.set()
+        self._stop_all()
         self.executor.shutdown(wait=wait)
         logger.info("StateAwareScheduler shutdown complete")
 

@@ -5,7 +5,6 @@ Complete reference for all files in the CI/CD templates directory.
 ## Quick Navigation
 
 - **New to Qontinui CI?** → Start with [QUICKSTART.md](QUICKSTART.md)
-- **Have existing CI?** → Read [MIGRATION.md](MIGRATION.md)
 - **Need full details?** → See [README.md](README.md)
 
 ---
@@ -16,7 +15,6 @@ Complete reference for all files in the CI/CD templates directory.
 ci-templates/
 ├── README.md                                    # Complete documentation
 ├── QUICKSTART.md                                # 5-minute quick start guide
-├── MIGRATION.md                                 # Existing CI integration guide
 ├── INDEX.md                                     # This file
 ├── github-actions/                              # GitHub Actions workflows
 │   ├── setup-qontinui/
@@ -59,19 +57,17 @@ ci-templates/
 
 ### 2. `github-actions/qontinui-nightly.yml`
 
-**Purpose:** Comprehensive testing with coverage and performance metrics
+**Purpose:** Comprehensive testing with coverage
 
 **Key Features:**
 - Runs daily at 2 AM UTC
 - Extended timeout (2 hours)
 - Coverage reporting
-- Performance tracking
 - Slack notifications
 
 **When to use:**
 - You want thorough daily testing
 - You need coverage reports
-- You want to track performance trends
 - You want alerts on failures
 
 **Required setup:**
@@ -167,11 +163,11 @@ ci-templates/
 **Purpose:** Comprehensive test suite
 
 **Contents:**
-- User registration flow
-- Complete purchase flow
-- Admin panel access
+- User registration
+- Purchase
+- Admin panel
 - Search and filter
-- Settings and profile update
+- Profile update
 
 **Estimated runtime:** 15-30 minutes
 
@@ -187,14 +183,12 @@ ci-templates/
 **Purpose:** Screenshot capture for visual comparison
 
 **Contents:**
-- Login page screenshots (multiple states)
-- Dashboard screenshots
-- Product list screenshots
-- Shopping cart screenshots
-- Checkout page screenshots
-- Settings page screenshots
-- Modal dialog screenshots
-- Responsive viewport screenshots
+- Login page (as it opens, with a focused field, after a refused input)
+- Dashboard
+- Product list (top, and scrolled)
+- Shopping cart and both checkout steps
+- Each tab of the settings
+- Home page in four window sizes
 
 **Estimated runtime:** 10-15 minutes
 
@@ -235,19 +229,6 @@ ci-templates/
 
 ---
 
-### MIGRATION.md
-
-**Integration guide** covering:
-- Adding Qontinui to existing workflows
-- Parallel vs sequential strategies
-- Migrating from Selenium/Playwright/Cypress
-- Build time optimization
-- Advanced patterns
-
-**Start here if:** You have existing CI/CD
-
----
-
 ### INDEX.md (this file)
 
 **File reference** listing:
@@ -284,17 +265,12 @@ ci-templates/
 
 ### For Existing Projects
 
-1. **Read migration guide:**
-   ```bash
-   cat ci-templates/MIGRATION.md
-   ```
-
-2. **Add Qontinui to existing workflow:**
+1. **Add Qontinui to existing workflow:**
    - Copy setup action
    - Add Qontinui steps to existing workflow
    - Run in parallel with existing tests
 
-3. **Gradually migrate tests:**
+2. **Gradually migrate tests:**
    - Start with smoke tests
    - Add more comprehensive tests
    - Eventually replace old E2E framework
@@ -309,9 +285,9 @@ ci-templates/
 | `qontinui-nightly.yml` | ~250 lines | Moderate |
 | `qontinui-visual-regression.yml` | ~350 lines | Complex |
 | `setup-qontinui/action.yml` | ~100 lines | Simple |
-| `ci-test-config.json` | ~60 lines | Simple |
-| `nightly-full-config.json` | ~250 lines | Moderate |
-| `visual-regression-config.json` | ~350 lines | Moderate |
+| `ci-test-config.json` | ~400 lines | Simple |
+| `nightly-full-config.json` | ~1800 lines | Moderate |
+| `visual-regression-config.json` | ~1100 lines | Moderate |
 
 ---
 
@@ -373,7 +349,7 @@ ci-templates/
 - [ ] Copy `setup-qontinui` action to `.github/actions/`
 - [ ] Copy a workflow template to `.github/workflows/`
 - [ ] Copy an example config to `tests/`
-- [ ] Customize config with your URLs and actions
+- [ ] Put your URLs, texts and images into the config, and check it with `validate`
 - [ ] Add required secrets (if using notifications)
 - [ ] Commit and push
 - [ ] Create PR and verify tests run
@@ -386,7 +362,6 @@ ci-templates/
 
 - **Full Documentation:** [README.md](README.md)
 - **Quick Start:** [QUICKSTART.md](QUICKSTART.md)
-- **Migration Guide:** [MIGRATION.md](MIGRATION.md)
 - **GitHub Issues:** [github.com/qontinui/qontinui/issues](https://github.com/qontinui/qontinui/issues)
 - **Discord:** [discord.gg/qontinui](https://discord.gg/qontinui)
 

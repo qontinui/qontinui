@@ -637,3 +637,88 @@ def test_cleanup_removes_inline_workflows(tmp_path: Path):
     runner.cleanup()
 
     assert registry.get_all_workflow_ids() == []
+
+
+UNKNOWN_WORKFLOW = {**menu_config(), "workflows": [workflow(click("a", 1))]}
+REFUSED = [
+    pytest.param({"processes": [], "workflows": []}, "v1.0.0 is no longer supported", id="v1"),
+    pytest.param({"workflows": [{"name": "x", "actions": []}]}, "workflows.0.id: Field required", id="no-id"),
+    pytest.param({"workflows": [], "states": []}, "No states defined", id="no-states"),
+    pytest.param(UNKNOWN_WORKFLOW, "unknown workflow: opener", id="unknown-workflow"),
+    pytest.param(
+        {"workflows": [], "settings": {"execution": {"executionMode": "screenshot"}}},
+        "Only the desktop runner",
+        id="screenshot-mode",
+    ),
+    pytest.param(
+        {"workflows": [], "schedules": [{"id": "s", "name": "S", "workflowId": "gone"}]},
+        "Schedule s references unknown workflow: gone",
+        id="schedule-of-nothing",
+    ),
+    pytest.param(
+        {"workflows": [], "schedules": [{"id": "s", "name": "S"}]},
+        "schedule 's' has no 'workflowId'",
+        id="incomplete-schedule",
+    ),
+]
+
+
+@pytest.mark.parametrize("config, reason", REFUSED)
+def test_validate_refuses_what_run_refuses_for_the_same_reason(
+    tmp_path: Path, config: dict[str, Any], reason: str
+):
+    path = write_config(tmp_path / "config.json", **config)
+
+    messages = {}
+    for command in ("validate", "run"):
+        result = CliRunner().invoke(main, [command, path])
+        assert result.exit_code == 2, result.output
+        assert reason in result.stderr
+        messages[command] = result.stderr
+
+    assert messages["validate"] == messages["run"]
+
+
+def test_validate_accepts_what_run_accepts(tmp_path: Path, mouse: FakeInput):
+    # The web app would export more fields than this file has
+    path = write_config(tmp_path / "config.json", [workflow(click("a", 1))])
+
+    result = CliRunner().invoke(main, ["validate", path])
+
+    assert result.exit_code == 0, result.output
+    assert "metadata.created: Field required" in result.stderr
+    assert mouse.clicks == []
+    assert CliRunner().invoke(main, ["run", path]).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "action, reason",
+    [
+        ({"id": "a", "type": "NAVIGATE", "config": {}}, "unknown action type NAVIGATE"),
+        ({"id": "a", "type": "KEY_PRESS", "config": {}}, "keys: Field required"),
+    ],
+)
+def test_loading_warns_of_an_action_that_cannot_run(
+    tmp_path: Path, action: dict[str, Any], reason: str
+):
+    result = invoke(tmp_path, "validate", workflows=[workflow(action)])
+
+    assert f"Warning: action a of workflow wf cannot run: {reason}" in result.stderr
+
+
+def test_test_reports_a_workflow_that_took_too_long(tmp_path: Path, mouse: FakeInput):
+    wait = {"id": "wait", "type": "WAIT", "config": {"duration": 1100}}
+
+    result = invoke(
+        tmp_path,
+        "test",
+        "--timeout",
+        "1",
+        workflows=[workflow(wait, click("a", 1)), workflow(click("b", 2), workflow_id="next")],
+    )
+
+    assert result.exit_code == 1
+    slow, quick = json.loads(result.stdout)["tests"]
+    assert "timed out after 1s" in slow["error"]
+    assert quick["success"]
+    assert mouse.clicks == [(2, 2)]

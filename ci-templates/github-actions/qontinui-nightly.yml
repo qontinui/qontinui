@@ -53,9 +53,7 @@ jobs:
           echo "TEST_SUITE=$TEST_SUITE" >> $GITHUB_ENV
 
           # Configure for comprehensive testing
-          echo "QONTINUI_TEST_MODE=true" >> $GITHUB_ENV
           echo "QONTINUI_LOG_LEVEL=DEBUG" >> $GITHUB_ENV
-          echo "QONTINUI_ENABLE_PROFILING=true" >> $GITHUB_ENV
 
       - name: Run comprehensive test suite
         id: run-tests
@@ -92,10 +90,10 @@ jobs:
             --durations=20
 
           # Also run Qontinui CLI tests
-          poetry run python -m qontinui.cli run \
+          poetry run python -m qontinui.cli test \
             "$CONFIG_FILE" \
             --headless \
-            --timeout 3600 \
+            --timeout 1200 \
             --output-dir .qontinui/test-results \
             --verbose
         env:
@@ -130,10 +128,10 @@ jobs:
         id: parse-results
         run: |
           if [ -f .qontinui/test-results/results.json ]; then
-            TOTAL=$(jq '.summary.total_actions' .qontinui/test-results/results.json)
-            PASSED=$(jq '.summary.completed' .qontinui/test-results/results.json)
+            TOTAL=$(jq '.summary.total_tests' .qontinui/test-results/results.json)
+            PASSED=$(jq '.summary.passed' .qontinui/test-results/results.json)
             FAILED=$(jq '.summary.failed' .qontinui/test-results/results.json)
-            DURATION=$(jq '.summary.duration' .qontinui/test-results/results.json)
+            DURATION=$(jq '.summary.total_duration | round' .qontinui/test-results/results.json)
 
             echo "total=$TOTAL" >> $GITHUB_OUTPUT
             echo "passed=$PASSED" >> $GITHUB_OUTPUT
@@ -152,17 +150,6 @@ jobs:
             echo "| Passed | ✅ $PASSED |" >> $GITHUB_STEP_SUMMARY
             echo "| Failed | ❌ $FAILED |" >> $GITHUB_STEP_SUMMARY
             echo "| Duration | ${DURATION}s |" >> $GITHUB_STEP_SUMMARY
-
-            # Extract performance metrics
-            if [ -f .qontinui/test-results/performance.json ]; then
-              AVG_ACTION_TIME=$(jq '.avg_action_time' .qontinui/test-results/performance.json)
-              AVG_VISION_TIME=$(jq '.avg_vision_time' .qontinui/test-results/performance.json)
-
-              echo "" >> $GITHUB_STEP_SUMMARY
-              echo "### Performance Metrics" >> $GITHUB_STEP_SUMMARY
-              echo "- Average Action Time: ${AVG_ACTION_TIME}ms" >> $GITHUB_STEP_SUMMARY
-              echo "- Average Vision Time: ${AVG_VISION_TIME}ms" >> $GITHUB_STEP_SUMMARY
-            fi
 
             # Fail if tests failed
             if [ "$FAILED" -gt 0 ]; then

@@ -1,98 +1,411 @@
 {
-  "name": "CI Test Suite",
-  "description": "Fast smoke tests for CI pipeline - runs on every push/PR",
-  "version": "1.0.0",
-  "timeout": 600,
-  "workflows": [
+  "version": "2.0.0",
+  "metadata": {
+    "name": "CI Test Suite",
+    "description": "Fast smoke tests for every push and pull request",
+    "author": "Qontinui",
+    "created": "2026-01-01T00:00:00Z",
+    "modified": "2026-01-01T00:00:00Z",
+    "tags": ["ci"]
+  },
+  "states": [
     {
-      "name": "Login Test",
-      "description": "Verify user can log in successfully",
-      "timeout": 60,
-      "actions": [
-        {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/login",
-          "wait": 2000
-        },
-        {
-          "type": "TYPE",
-          "target": {
-            "type": "OCR",
-            "text": "Email"
-          },
-          "text": "test@example.com"
-        },
-        {
-          "type": "TYPE",
-          "target": {
-            "type": "OCR",
-            "text": "Password"
-          },
-          "text": "testpassword123"
-        },
-        {
-          "type": "CLICK",
-          "target": {
-            "type": "OCR",
-            "text": "Sign In"
-          }
-        },
-        {
-          "type": "WAIT_FOR",
-          "target": {
-            "type": "OCR",
-            "text": "Dashboard"
-          },
-          "timeout": 5000
-        }
-      ],
-      "success_criteria": {
-        "required_states": ["logged_in"],
-        "forbidden_states": ["error_message"]
-      }
+      "id": "closed",
+      "name": "Browser closed",
+      "description": "Nothing is open yet. Every workflow starts here",
+      "position": {"x": 100, "y": 100},
+      "isInitial": true,
+      "stateImages": []
     },
     {
-      "name": "Navigation Test",
-      "description": "Verify main navigation works",
-      "timeout": 30,
-      "actions": [
+      "id": "login",
+      "name": "Login page",
+      "description": "Asks for the credentials",
+      "position": {"x": 350, "y": 100},
+      "stateImages": [
         {
-          "type": "CLICK",
-          "target": {
-            "type": "OCR",
-            "text": "Products"
-          }
+          "id": "email-field",
+          "name": "Email",
+          "patterns": [{"id": "email-field-1", "name": "Email", "imageId": "email-field.png"}]
         },
         {
-          "type": "WAIT_FOR",
-          "target": {
-            "type": "OCR",
-            "text": "Product List"
-          },
-          "timeout": 3000
+          "id": "password-field",
+          "name": "Password",
+          "patterns": [
+            {"id": "password-field-1", "name": "Password", "imageId": "password-field.png"}
+          ]
         },
         {
-          "type": "CLICK",
-          "target": {
-            "type": "OCR",
-            "text": "Settings"
-          }
+          "id": "sign-in-button",
+          "name": "Sign In",
+          "patterns": [
+            {"id": "sign-in-button-1", "name": "Sign In", "imageId": "sign-in-button.png"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "menu",
+      "name": "Menu bar",
+      "description": "The links at the top, shown beside every page after signing in",
+      "position": {"x": 600, "y": 100},
+      "stateImages": [
+        {
+          "id": "products-link",
+          "name": "Products",
+          "patterns": [
+            {"id": "products-link-1", "name": "Products", "imageId": "products-link.png"}
+          ]
         },
         {
-          "type": "WAIT_FOR",
-          "target": {
-            "type": "OCR",
-            "text": "User Settings"
-          },
-          "timeout": 3000
+          "id": "settings-link",
+          "name": "Settings",
+          "patterns": [
+            {"id": "settings-link-1", "name": "Settings", "imageId": "settings-link.png"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dashboard",
+      "name": "Dashboard",
+      "description": "Shown after signing in",
+      "position": {"x": 850, "y": 100},
+      "stateImages": [
+        {
+          "id": "dashboard-heading",
+          "name": "Dashboard",
+          "patterns": [
+            {"id": "dashboard-heading-1", "name": "Dashboard", "imageId": "dashboard-heading.png"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "products",
+      "name": "Product list",
+      "description": "Opened from the menu bar",
+      "position": {"x": 100, "y": 250},
+      "stateImages": [
+        {
+          "id": "products-heading",
+          "name": "Product List",
+          "patterns": [
+            {"id": "products-heading-1", "name": "Product List", "imageId": "products-heading.png"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "settings",
+      "name": "User settings",
+      "description": "Opened from the menu bar",
+      "position": {"x": 350, "y": 250},
+      "stateImages": [
+        {
+          "id": "settings-heading",
+          "name": "User Settings",
+          "patterns": [
+            {"id": "settings-heading-1", "name": "User Settings", "imageId": "settings-heading.png"}
+          ]
         }
       ]
     }
   ],
-  "global_config": {
-    "retry_on_failure": true,
-    "max_retries": 2,
-    "screenshot_on_error": true,
-    "screenshot_on_success": false
-  }
+  "transitions": [
+    {
+      "id": "closed-to-login",
+      "type": "OutgoingTransition",
+      "fromState": "closed",
+      "toState": "login",
+      "inlineWorkflows": [
+        {
+          "id": "closed-to-login-workflow",
+          "name": "From closed to login",
+          "actions": [
+            {
+              "id": "closed-to-login-1",
+              "type": "SHELL_SCRIPT",
+              "name": "Open /login in a new browser",
+              "config": {
+                "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1920,1080 --app=https://myapp.com/login >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+                "failOnError": true
+              }
+            },
+            {
+              "id": "closed-to-login-2",
+              "type": "FIND",
+              "name": "Wait for sign-in-button",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "login",
+                  "imageIds": ["sign-in-button"]
+                }
+              },
+              "execution": {"retryCount": 30}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "login-to-dashboard",
+      "type": "OutgoingTransition",
+      "fromState": "login",
+      "toState": "dashboard",
+      "activateStates": ["menu"],
+      "inlineWorkflows": [
+        {
+          "id": "login-to-dashboard-workflow",
+          "name": "From login to dashboard",
+          "actions": [
+            {
+              "id": "login-to-dashboard-1",
+              "type": "TYPE",
+              "name": "Fill in email-field",
+              "config": {
+                "clickTarget": {
+                  "type": "stateImage",
+                  "stateId": "login",
+                  "imageIds": ["email-field"]
+                },
+                "clearBefore": true,
+                "text": "test@example.com"
+              }
+            },
+            {
+              "id": "login-to-dashboard-2",
+              "type": "TYPE",
+              "name": "Fill in password-field",
+              "config": {
+                "clickTarget": {
+                  "type": "stateImage",
+                  "stateId": "login",
+                  "imageIds": ["password-field"]
+                },
+                "clearBefore": true,
+                "text": "testpassword123"
+              }
+            },
+            {
+              "id": "login-to-dashboard-3",
+              "type": "CLICK",
+              "name": "Click sign-in-button",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "login",
+                  "imageIds": ["sign-in-button"]
+                }
+              }
+            },
+            {
+              "id": "login-to-dashboard-4",
+              "type": "FIND",
+              "name": "Wait for dashboard-heading",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "dashboard",
+                  "imageIds": ["dashboard-heading"]
+                }
+              },
+              "execution": {"retryCount": 10}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "menu-to-products",
+      "type": "OutgoingTransition",
+      "fromState": "menu",
+      "toState": "products",
+      "staysVisible": true,
+      "deactivateStates": ["dashboard", "settings"],
+      "inlineWorkflows": [
+        {
+          "id": "menu-to-products-workflow",
+          "name": "From menu to products",
+          "actions": [
+            {
+              "id": "menu-to-products-1",
+              "type": "CLICK",
+              "name": "Click products-link",
+              "config": {
+                "target": {"type": "stateImage", "stateId": "menu", "imageIds": ["products-link"]}
+              }
+            },
+            {
+              "id": "menu-to-products-2",
+              "type": "FIND",
+              "name": "Wait for products-heading",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "products",
+                  "imageIds": ["products-heading"]
+                }
+              },
+              "execution": {"retryCount": 10}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "menu-to-settings",
+      "type": "OutgoingTransition",
+      "fromState": "menu",
+      "toState": "settings",
+      "staysVisible": true,
+      "deactivateStates": ["dashboard", "products"],
+      "inlineWorkflows": [
+        {
+          "id": "menu-to-settings-workflow",
+          "name": "From menu to settings",
+          "actions": [
+            {
+              "id": "menu-to-settings-1",
+              "type": "CLICK",
+              "name": "Click settings-link",
+              "config": {
+                "target": {"type": "stateImage", "stateId": "menu", "imageIds": ["settings-link"]}
+              }
+            },
+            {
+              "id": "menu-to-settings-2",
+              "type": "FIND",
+              "name": "Wait for settings-heading",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "settings",
+                  "imageIds": ["settings-heading"]
+                }
+              },
+              "execution": {"retryCount": 10}
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "id": "login-test",
+      "name": "Login Test",
+      "description": "A user can sign in",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "login-test-1",
+          "type": "GO_TO_STATE",
+          "name": "Go to dashboard",
+          "config": {"stateIds": ["dashboard"]}
+        }
+      ],
+      "connections": {}
+    },
+    {
+      "id": "navigation-test",
+      "name": "Navigation Test",
+      "description": "The menu bar leads to each page",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "navigation-test-1",
+          "type": "GO_TO_STATE",
+          "name": "Go to dashboard",
+          "config": {"stateIds": ["dashboard"]}
+        },
+        {
+          "id": "navigation-test-2",
+          "type": "GO_TO_STATE",
+          "name": "Go to products",
+          "config": {"stateIds": ["products"]}
+        },
+        {
+          "id": "navigation-test-3",
+          "type": "GO_TO_STATE",
+          "name": "Go to settings",
+          "config": {"stateIds": ["settings"]}
+        }
+      ],
+      "connections": {}
+    }
+  ],
+  "categories": [{"name": "Main", "automationEnabled": true}],
+  "settings": {"execution": {"failureStrategy": "stop"}},
+  "images": [
+    {
+      "id": "email-field.png",
+      "name": "email-field.png",
+      "format": "png",
+      "width": 50,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAADIAAAAaBAMAAAAH7hLZAAAAGFBMVEXr6+vf39/Ly8u1tbWQkJBaWloqKioUFBQTOrANAAAAo0lEQVR42mMMZcAFAnCIszLh1DIoZUSZCxkYGBhYGBgYGJhLGBhWPoDJCL5jgMsw/OpH0nOLGUmGgYGBufDTOaNTF0Pld7PfQbOHcb3hegOW3wsMoHyIHrbyf33/3vG9E/x//50gisyvfgbmfwz/GBj+igbjcDUr3zkGFD1woHj2CQ4ZBgU2BgYGRmQXMOxhYGBgYLjroMLI8O/LYI9TRpwpEQDFXCU2TMTJ5gAAAABJRU5ErkJggg=="
+    },
+    {
+      "id": "password-field.png",
+      "name": "password-field.png",
+      "format": "png",
+      "width": 80,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAFAAAAAaBAMAAADS/MaUAAAAGFBMVEXr6+vi4uLJycmcnJxkZGRaWlo1NTUWFhZ2p9XpAAABHUlEQVR42uWUP0vDUBTFz3tJO0mSWsf+VddKyKCTEAjtLFrd1SGzre130O8gOCtYZ1EQsgmGYDYpmlfqZpp01fY917YgvL13/nHuPYfDJYeQnD05LENlBZcNpGcAoAIA7eC9J6X4c6lKrhYDrLkn2O5UFHc/aytt1NHomrTdUtzjhRutmyHdvTY3XxReIWOU1MKVA3rnPISzICnhO2GGiCMkPs/RN6Ln/TjElNU+X2fAbHcCVrf5lx18NKecGmx9ZKQYQxAxb+aih4M4wG3G/r1vgpVHuei/HOmKD7r1aG70PQw0sZqmBnRAEJAFM4SacEiqmjpYmVej2MrXABFWrXmQe+eB5rWe+zsFJJrQ0snw9AmAf1Rc4oYT2QfwB05RXeyHPjtiAAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "sign-in-button.png",
+      "name": "sign-in-button.png",
+      "format": "png",
+      "width": 59,
+      "height": 29,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAADsAAAAdBAMAAADm/gmrAAAAGFBMVEXr6+vg4ODNzc2kpKRiYmJaWlozMzMUFBTvC5B0AAAA4klEQVR42mMMZcADfjME4JMOYGLAC4aCtChuaabwFAZBJEFzARiLhYGBgUHk5jeHA1h1szAwMDAIfnisZX7zc8ofvmP/HVY9YGBgLv7yex7CboW/GxgYnHdeZmDQme/AwMDAwLzrC8LuO2ZODAyMug/OMjCceyfIwMDA8Pf+QwG49N+5ogYMjP8ZGBgYPkDs/I/isbdrDaB8bNKuDP8FGP4zMjBid/kjwycPGP5fVhDDHix3zPwPMDCcc5fFkiDgrCAG5gR0SRYE+4uC2AU8MXbOXfcCVqdBwJuZQyqtMeLPYwBwhjuyvojphwAAAABJRU5ErkJggg=="
+    },
+    {
+      "id": "products-link.png",
+      "name": "products-link.png",
+      "format": "png",
+      "width": 75,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAEsAAAAaBAMAAAANsryLAAAAGFBMVEXr6+vh4eHOzs6np6dpaWlaWlovLy8UFBTjzjF1AAABD0lEQVR42uWTv0rDUBSHv5sbnFq8mC4OSoodDYQKZpWizqXqC7RCZqn0IVx8gj6CuHeQ4ihtDdTJwURx02IGp1p7HRRa0wyZ9YyHj9/59zviiAzxQTULVjXIFH8T89RizgSQp9xfpmiUXuNfauMzM62UlSyqn2SzafoN2G4peYKnTL8mdxrSryV6My4qnTvXdNo2AJXOe77bLt3IeUysM310wr5r9UcRgHDCWwW8DeawpdaEqdBopWJiAKF5ieDhMD+blPE5Mt1B3d1ghn2PIRBxvIrSAqUFhRxs9GRyvXpY3ApGZcvWxoqth8VyhCq4ywtXuNrfDD6f64G+Pg4Y7OUID3re2o8x/4t7RbZ3/gLNpEzMtiqdhQAAAABJRU5ErkJggg=="
+    },
+    {
+      "id": "settings-link.png",
+      "name": "settings-link.png",
+      "format": "png",
+      "width": 69,
+      "height": 29,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAEUAAAAdBAMAAAAOfryAAAAAGFBMVEXr6+vh4eHPz8+lpaVpaWlaWlozMzMVFRWo8yaVAAABKUlEQVR42mMMZSAEfjMEEFQTwMRAGAwPNarY1TCFp0A4jgwqAozY1Yi8POTAwMDAwGjAIMxwC0MNCwMDA4Pgg8daDG76q8XZjB1sjtxJ+PJ7HnPKH75JKa/XIdyj8HcDC898gzO/zh6Yy8DAvOsLg/Opywwqp5gRdt0xc2IQPvdWCWr23/sPBXXPn2NgeH8OoebvXFEDgfAymP3/GRgY/zP8Z7gXwotwD8PbtTHHVz5gYIargSSKAy4X4Oa4MvwX+CDAlIjwyn9GBkYG5TOHEeY8cnzy4K330/sMjAwMAhA1lxVFGUR4+ZHcrGZ/4O9T/wv/vhrcD4YYdM5NluGMuSw0lWGPo2AG5gRYOmTBEY+fFcQeEIr3c+66B1DiAgt4M3Nop2dGIvI7AGvaV1ht3CzJAAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "dashboard-heading.png",
+      "name": "dashboard-heading.png",
+      "format": "png",
+      "width": 89,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAFkAAAAaBAMAAAAu6e1eAAAAGFBMVEXr6+vi4uLLy8uqqqp0dHRaWlozMzMVFRVzah6DAAABO0lEQVR42u2Uz0oCcRDHP79Vu4krSh0kUQJPGotSnsStqLMlvkC+QQg9Qw+hdTafIOgf3oK1X+jRagk7bq7HMt0Oemitg57rC8PA8GGY78CMKDG/hhQWoAsKi+iv0ll1Ej+r4AXwVLAa9ty9P05u9+eZxDvN3Tzh4rC2mT8noddJ6Hc33vJnVexq9RXel7UH19zOC+l6T8mdaSRPdZLVDNsXHc0TqelEOqvVmNvlQB31B6pjmbTegrSstkg9Gxr3/SBPIcMyZ3Ziy5I2ft2S2IDNQDg46shXBFO1sd10gINHSSOsT+mJfFHjt32LqOJvoaQaGgAxAo5A2HHDBGwV1UVvWAhFEzti0jUdSjnteEairgFWOvTd5dLx+vW4WZH+5pEEoFO+5GovKbvZnIBR71BO7+H/dmYlFvo+X7vrZmUL6cq2AAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "products-heading.png",
+      "name": "products-heading.png",
+      "format": "png",
+      "width": 95,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAF8AAAAaBAMAAAAj950ZAAAAGFBMVEXr6+vh4eHQ0NCurq5zc3NaWlotLS0UFBQc2obuAAABO0lEQVR42u2Uv0vDQBTHvy8XOilciY7KCboZSFXaSUgrOpeK/gFG7Kxi+zfo36DgH1BwFyzFbmJpQCeXRu0mhQy6RJtzSBuSmsHs/S7HvXef9+Med7SHVPpGOR1QVpBSUyBQgU9aViYBVq9XkqIt8wAnAFCKkQzeBUsCtNH6AgBkREuSb+zUUqsWsFPj7BgFrlYrzDwcF5k/ExsZM96Dcld6eDbUhSsBACjdfs62Lse+zWvj0WtFAFqE/6p3O4bWGTgAQHqvG20+sIZApvYDnyQkFy5cACCJDyc87veLdgzwzm9Gezf59htz5t85SAK5LgcHgUvCvAhdTG8YCcBTbt0erGnCVzQh35dyDjiAbJYDW+QG04hNuplftYf9A1veWw6a2zPo7QLYP7IwbJ/Y/leQZPri/iFK+5H9AjDWVnMxn7n5AAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "settings-heading.png",
+      "name": "settings-heading.png",
+      "format": "png",
+      "width": 101,
+      "height": 29,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAGUAAAAdBAMAAABBI79QAAAAGFBMVEXr6+vh4eHQ0NCqqqptbW1aWlozMzMVFRVWaWcwAAABjklEQVR42u1UTUsCURQ9zze1Shqxj5UwibkI1EGhNlHZ5zLBxE0LI39AbupX1KJdi2odUdTWhQwVBDJNobsQnZIWoTJCtmmYmRbmRxoxtu5s3uPddzjnwrmXRNArVIR65oQs6B3/HDOc8Z85NAGaaH+MxutnEC6WmNMZer2aAwDCw47HrjLTvNF46ZzZLF1uYdcmFyew7Dsd7Q/MTd/kYjX1iMY16368dP5dx5WmCCbfYDkDOO2CGTjmxY874RCgyRoW0hm40rTTmyIRTyHD6TJyk/OwSxXnV0ErPNk89xKgSB2c/JqV9O3EWB3QDod5Nrrd6N4AiAED+TVrRz+qsJhR90BnAFTO1m9PZNAmp/HjoaljWAAlIF4bBG4WwBIMtspaNlq+DQKCgHjd8qYXuYDM8INGdsxXBfAcdMoVv10BAdg6JzvmB8MPtvWTWvEK4pQDUqQMADn3rKC9rAr6O18I14WkZQfEKcfX1JnLWBg01phTxmQuKTci95rr1IpX6M7O7ygf/O+DdpA/7OtPGQp8MqL2u5MAAAAASUVORK5CYII="
+    }
+  ]
 }
