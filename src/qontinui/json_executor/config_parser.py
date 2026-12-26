@@ -256,6 +256,7 @@ class Pattern(BaseModel):
         validation_alias=AliasChoices("imageId", "image"),
         serialization_alias="imageId",
     )  # Reference to image in images array
+    similarity: float | None = None  # Overrides the StateImage's threshold
     mask: str | None = None  # Optional mask data (None = match entire image)
     search_regions: list[SearchRegion] = Field(
         default_factory=list, alias="searchRegions"

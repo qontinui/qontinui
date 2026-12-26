@@ -68,7 +68,7 @@ from ..find.match import Match
 from ..hal.interfaces.input_controller import MouseButton as HALMouseButton
 from .base import ActionExecutorBase
 from .registry import register_executor
-from .target_resolver import TargetResolver, first_monitor
+from .target_resolver import TargetResolver
 
 logger = logging.getLogger(__name__)
 
@@ -191,15 +191,14 @@ class MouseActionExecutor(ActionExecutorBase):
         """Get target location from TargetConfig.
 
         Handles different target types:
-        - ImageTarget: Find image on screen
         - CoordinatesTarget: Use specified coordinates
         - RegionTarget: Use center of region
         - CurrentPositionTarget: Return None (use current position)
         - LastFindResultTarget: Use first match from last action result
         - ResultIndexTarget: Use specific match from last action result by index
         - ResultByImageTarget: Use match from specific image in last action result
-        - StateImageTarget, StateRegionTarget, StateLocationTarget: Locate through
-          TargetResolver, leaving the last action result unchanged
+        - ImageTarget, StateImageTarget, StateRegionTarget, StateLocationTarget:
+          Locate through TargetResolver, leaving the last action result unchanged
         - TextTarget, StateStringTarget: Not supported by any action yet; logs an
           error and returns None
         - None: Return None (no target specified)
@@ -257,78 +256,7 @@ class MouseActionExecutor(ActionExecutorBase):
             return None
 
         # Handle typed targets
-        if isinstance(target, ImageTarget):
-            # Use find wrapper to locate image
-            # Note: ImageTarget now supports multiple image_ids, but for mouse actions
-            # we use the first image_id for backward compatibility
-            image_ids = target.image_ids
-            if not image_ids:
-                logger.error("ImageTarget has no image_ids")
-                return None
-
-            image_id = image_ids[0]  # Use first image for single target
-            similarity = 0.8  # Default similarity
-
-            if target.search_options and target.search_options.similarity is not None:
-                similarity = target.search_options.similarity
-
-            logger.debug(f"Finding image {image_id} with similarity {similarity}")
-
-            # Get monitor setting from StateImage registry (if this is a StateImage)
-            from .. import registry
-
-            monitor_index: int | None = None
-            state_image_meta = registry.get_image_metadata(image_id)
-            if state_image_meta and state_image_meta.get("monitors"):
-                monitors = state_image_meta.get("monitors")
-                monitor_index = first_monitor(monitors)
-                logger.debug(f"Using monitor {monitor_index} from StateImage config")
-            else:
-                # Fall back to context monitor_index if not set from StateImage
-                monitor_index = getattr(self.context, "monitor_index", None)
-                logger.debug(f"Using monitor {monitor_index} from ExecutionContext")
-
-            image = self.context.config.image_map.get(image_id)
-            if image and image.file_path:
-                # Use FindAction to locate image on screen
-                from ..actions.find import FindAction, FindOptions
-                from ..model.element import Pattern
-
-                # Create pattern from image file
-                pattern = Pattern.from_file(image.file_path)
-                options = FindOptions(
-                    similarity=similarity, monitor_index=monitor_index
-                )
-
-                # Use FindAction to find the pattern
-                find_action = FindAction()
-                result = await find_action.find(pattern, options)
-
-                if result.found and result.best_match:
-                    # Get raw match coordinates (relative to capture context)
-                    match_x = result.best_match.center.x
-                    match_y = result.best_match.center.y
-
-                    # Translate to absolute screen coordinates using CoordinateService
-                    service = CoordinateService.get_instance()
-                    screen_point = service.to_screen(match_x, match_y, monitor_index)
-                    logger.debug(
-                        f"ImageTarget: Translated ({match_x}, {match_y}) with "
-                        f"monitor_index={monitor_index} to screen ({screen_point.x}, {screen_point.y})"
-                    )
-
-                    return (screen_point.x, screen_point.y)
-                else:
-                    logger.warning(f"Image {image_id} not found on screen")
-                    return None
-            else:
-                if not image:
-                    logger.error(f"Image ID not found in image_map: {image_id}")
-                else:
-                    logger.error(f"Image file_path is None for image: {image_id}")
-                return None
-
-        elif isinstance(target, CoordinatesTarget):
+        if isinstance(target, CoordinatesTarget):
             coords = target.coordinates
             logger.debug(f"Using coordinates: ({coords.x}, {coords.y})")
             return (coords.x, coords.y)
@@ -511,7 +439,8 @@ class MouseActionExecutor(ActionExecutorBase):
             return None
 
         elif isinstance(
-            target, (StateImageTarget, StateRegionTarget, StateLocationTarget)
+            target,
+            (ImageTarget, StateImageTarget, StateRegionTarget, StateLocationTarget),
         ):
             located = await TargetResolver(self.context).locate(target)
             if located is None or not located.matches:
@@ -765,9 +694,6 @@ class MouseActionExecutor(ActionExecutorBase):
         direction = typed_config.direction
         clicks = typed_config.clicks or 3  # Default to 3 clicks
 
-        # Convert direction to scroll amount (positive for up, negative for down)
-        scroll_amount = clicks if direction == "up" else -clicks
-
         # Get optional target location
         location = None
         if typed_config.target:
@@ -780,7 +706,11 @@ class MouseActionExecutor(ActionExecutorBase):
                 return False
 
         logger.info(f"Scrolling {direction} by {clicks} clicks")
-        success = self.context.mouse.scroll(scroll_amount)
+        amount = clicks if direction in ("up", "right") else -clicks
+        if direction in ("left", "right"):
+            success = self.context.mouse.scroll(0, horizontal_clicks=amount)
+        else:
+            success = self.context.mouse.scroll(amount)
 
         if success:
             logger.debug(f"[PURE ACTION] Scrolled {direction} by {clicks}")

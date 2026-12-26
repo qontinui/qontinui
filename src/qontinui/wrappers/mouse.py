@@ -361,25 +361,43 @@ class Mouse:
         return result
 
     @classmethod
-    def scroll(cls, clicks: int, x: int | None = None, y: int | None = None) -> bool:
+    def scroll(
+        cls,
+        clicks: int,
+        x: int | None = None,
+        y: int | None = None,
+        horizontal_clicks: int = 0,
+    ) -> bool:
         """Scroll mouse wheel.
 
         Args:
-            clicks: Number of scroll clicks (positive=up, negative=down)
+            clicks: Number of vertical scroll clicks (positive=up, negative=down)
             x: X coordinate (None for current position)
             y: Y coordinate (None for current position)
+            horizontal_clicks: Number of horizontal scroll clicks
+                (positive=right, negative=left)
 
         Returns:
             True if successful
         """
         if MockModeManager.is_mock_mode():
-            result = cls._mock_input.mouse_scroll(clicks, x, y)
-            logger.debug(f"[MOCK] Mouse scrolled {clicks} clicks")
+            result = cls._mock_input.mouse_scroll(
+                clicks, x, y, horizontal_clicks=horizontal_clicks
+            )
+            logger.debug(
+                f"[MOCK] Mouse scrolled {clicks} vertical, "
+                f"{horizontal_clicks} horizontal clicks"
+            )
             return result
         else:
             controller = cls._get_controller()
-            result = controller.mouse_scroll(clicks, x, y)
-            logger.debug(f"[LIVE] Mouse scrolled {clicks} clicks")
+            result = controller.mouse_scroll(
+                clicks, x, y, horizontal_clicks=horizontal_clicks
+            )
+            logger.debug(
+                f"[LIVE] Mouse scrolled {clicks} vertical, "
+                f"{horizontal_clicks} horizontal clicks"
+            )
             return result
 
     @classmethod
