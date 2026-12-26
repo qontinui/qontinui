@@ -1,15 +1,20 @@
 """Tests for ScheduleConfig and related dataclasses."""
 
-from datetime import datetime
+import time
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
 
 from qontinui.scheduling import (
     CheckMode,
     ExecutionRecord,
     ScheduleConfig,
     ScheduleType,
-    StateCheckResult,
     TriggerType,
 )
+from qontinui.scheduling.schedule_config import next_cron_time
 
 
 class TestScheduleConfig:
@@ -73,14 +78,12 @@ class TestScheduleConfig:
             required_states=["main-menu", "logged-in"],
             forbidden_states=["error-dialog"],
             check_mode=CheckMode.CHECK_INACTIVE_ONLY,
-            rebuild_on_mismatch=True,
             skip_if_states_missing=False,
         )
 
         assert config.required_states == ["main-menu", "logged-in"]
         assert config.forbidden_states == ["error-dialog"]
         assert config.check_mode == CheckMode.CHECK_INACTIVE_ONLY
-        assert config.rebuild_on_mismatch is True
         assert config.skip_if_states_missing is False
 
     def test_schedule_config_with_iteration_limit(self):
@@ -137,7 +140,6 @@ class TestScheduleConfig:
             "requiredStates": ["main-menu"],
             "forbiddenStates": ["error"],
             "checkMode": "CHECK_INACTIVE_ONLY",
-            "rebuildOnMismatch": True,
             "skipIfStatesMissing": False,
             "maxIterations": 5,
             "enabled": True,
@@ -156,7 +158,6 @@ class TestScheduleConfig:
         assert config.required_states == ["main-menu"]
         assert config.forbidden_states == ["error"]
         assert config.check_mode == CheckMode.CHECK_INACTIVE_ONLY
-        assert config.rebuild_on_mismatch is True
         assert config.skip_if_states_missing is False
         assert config.max_iterations == 5
         assert config.enabled is True
@@ -188,6 +189,117 @@ class TestScheduleConfig:
         assert restored.forbidden_states == original.forbidden_states
         assert restored.check_mode == original.check_mode
         assert restored.max_iterations == original.max_iterations
+
+
+WEB: dict[str, Any] = {
+    "id": "s",
+    "name": "S",
+    "workflowId": "wf",
+    "triggerType": "INTERVAL",
+    "scheduleType": "FIXED_RATE",
+    "checkMode": "CHECK_INACTIVE_ONLY",
+    "intervalSeconds": 60,
+    "stateCheckDelaySeconds": 5,
+    "stateRebuildDelaySeconds": 10,
+    "failureThreshold": 3,
+    "enabled": True,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+}
+
+
+@pytest.mark.parametrize(
+    "fields, message",
+    [
+        ({"intervalSeconds": None}, "an INTERVAL trigger needs intervalSeconds"),
+        ({"intervalSeconds": "60"}, "intervalSeconds must be a number above 0, not '60'"),
+        ({"intervalSeconds": 0}, "intervalSeconds must be"),
+        ({"intervalSeconds": True}, "intervalSeconds must be"),
+        ({"intervalSeconds": float("nan")}, "intervalSeconds must be"),
+        ({"triggerType": "TIME"}, "a TIME trigger needs cronExpression"),
+        ({"triggerType": "TIME", "cronExpression": "nope"}, "invalid cron expression 'nope'"),
+        ({"triggerType": "TIME", "cronExpression": 5}, "invalid cron expression 5"),
+        ({"triggerType": "TIME", "cronExpression": "0 0 30 2 *"}, "invalid cron expression"),
+        ({"triggerType": "STATE", "triggerState": ""}, "a STATE trigger needs triggerState"),
+        ({"triggerType": "interval"}, "invalid triggerType 'interval'"),
+        ({"startTime": "tomorrow"}, "invalid startTime 'tomorrow'"),
+        ({"endTime": 5}, "invalid endTime 5"),
+        ({"maxIterations": 0}, "maxIterations must be"),
+        ({"maxRetries": -1}, "maxRetries must be"),
+        ({"failureThreshold": 0}, "failureThreshold must be"),
+        ({"timeoutSeconds": 0}, "timeoutSeconds must be"),
+        ({"stateCheckDelaySeconds": 0}, "stateCheckDelaySeconds must be"),
+        ({"initialDelaySeconds": "1"}, "initialDelaySeconds must be"),
+        ({"priority": "high"}, "priority must be"),
+        ({"enabled": "false"}, "enabled must be true or false"),
+        ({"requiredStates": "Menu"}, "requiredStates must be a list"),
+    ],
+)
+def test_an_invalid_value_is_refused_with_its_name(fields: dict[str, Any], message: str):
+    with pytest.raises(ValueError, match="schedule 's': ") as error:
+        ScheduleConfig.from_dict(WEB | fields)
+    assert message in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "fields, message",
+    [
+        ({"requiredStates": ["A"], "checkMode": "CHECK_ALL"}, "checkMode"),
+        ({"forbiddenStates": ["A"], "rebuildOnMismatch": True}, "rebuildOnMismatch"),
+        ({"triggerType": "MANUAL", "initialDelaySeconds": 3}, "initialDelaySeconds"),
+        ({"maxIteration": 3}, "unknown maxIteration has no effect"),
+        ({}, None),
+        ({"checkMode": "CHECK_ALL", "projectName": "P"}, None),
+        ({"requiredStates": ["A"], "triggerState": ""}, None),
+    ],
+)
+def test_a_setting_without_effect_says_so(
+    caplog: pytest.LogCaptureFixture, fields: dict[str, Any], message: str | None
+):
+    ScheduleConfig.from_dict(WEB | fields)
+    if message:
+        assert message in caplog.text
+    else:
+        assert caplog.text == ""
+
+
+@pytest.fixture
+def new_york(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs a settable time zone")
+@pytest.mark.usefixtures("new_york")
+class TestLocalTime:
+    def test_a_time_without_a_zone_is_local(self):
+        config = ScheduleConfig.from_dict(
+            WEB | {"startTime": "2026-07-01T09:00:00", "endTime": "2026-07-01T09:00:00Z"}
+        )
+        assert config.start_time == datetime(2026, 7, 1, 13, tzinfo=UTC)
+        assert config.end_time == datetime(2026, 7, 1, 9, tzinfo=UTC)
+
+    @pytest.mark.parametrize(
+        "expression, after, expected",
+        [
+            ("0 9 * * *", (2026, 7, 1, 12), (2026, 7, 1, 13)),
+            # The clock changes in the night before
+            ("0 9 * * *", (2026, 3, 7, 15), (2026, 3, 8, 13)),
+            ("0 9 * * *", (2026, 10, 31, 15), (2026, 11, 1, 14)),
+            # 1:30 is shown twice, first at 5:30 and then at 6:30 UTC
+            ("*/10 * * * *", (2026, 11, 1, 5, 30), (2026, 11, 1, 5, 40)),
+            ("*/10 * * * *", (2026, 11, 1, 6, 30), (2026, 11, 1, 6, 40)),
+            # 2:30 is not shown
+            ("*/30 * * * *", (2026, 3, 8, 6, 45), (2026, 3, 8, 7, 0)),
+        ],
+    )
+    def test_a_cron_expression_is_in_local_time(
+        self, expression: str, after: tuple[int, ...], expected: tuple[int, ...]
+    ):
+        due = next_cron_time(expression, datetime(*after, tzinfo=UTC))  # type: ignore[arg-type, misc]
+        assert due == datetime(*expected, tzinfo=UTC)  # type: ignore[arg-type, misc]
 
 
 class TestExecutionRecord:
@@ -260,81 +372,6 @@ class TestExecutionRecord:
         assert data["status"] == "success"
         assert data["iterationCount"] == 5
         assert data["durationSeconds"] == 300.0
-
-
-class TestStateCheckResult:
-    """Tests for StateCheckResult dataclass."""
-
-    def test_state_check_result_creation(self):
-        """Test creating a StateCheckResult."""
-        timestamp = datetime.now()
-        result = StateCheckResult(
-            timestamp=timestamp,
-            required_states=["state1", "state2"],
-            forbidden_states=["state3"],
-            active_states=["state1", "state2"],
-            check_passed=True,
-            check_mode=CheckMode.CHECK_ALL,
-        )
-
-        assert result.timestamp == timestamp
-        assert result.required_states == ["state1", "state2"]
-        assert result.forbidden_states == ["state3"]
-        assert result.active_states == ["state1", "state2"]
-        assert result.check_passed is True
-        assert result.check_mode == CheckMode.CHECK_ALL
-        assert result.states_rebuilt is False
-
-    def test_state_check_result_with_rebuild(self):
-        """Test StateCheckResult with state rebuilding."""
-        result = StateCheckResult(
-            timestamp=datetime.now(),
-            required_states=["state1"],
-            forbidden_states=[],
-            active_states=["state1"],
-            check_passed=True,
-            check_mode=CheckMode.CHECK_INACTIVE_ONLY,
-            states_rebuilt=True,
-            rebuild_success=True,
-        )
-
-        assert result.states_rebuilt is True
-        assert result.rebuild_success is True
-
-    def test_state_check_result_failed(self):
-        """Test failed state check."""
-        result = StateCheckResult(
-            timestamp=datetime.now(),
-            required_states=["state1", "state2"],
-            forbidden_states=[],
-            active_states=["state1"],
-            check_passed=False,
-            check_mode=CheckMode.CHECK_ALL,
-            error_message="State 'state2' is not active",
-        )
-
-        assert result.check_passed is False
-        assert result.error_message == "State 'state2' is not active"
-
-    def test_state_check_result_to_dict(self):
-        """Test converting StateCheckResult to dictionary."""
-        timestamp = datetime(2025, 1, 13, 10, 0, 0)
-        result = StateCheckResult(
-            timestamp=timestamp,
-            required_states=["state1"],
-            forbidden_states=["state2"],
-            active_states=["state1"],
-            check_passed=True,
-            check_mode=CheckMode.CHECK_INACTIVE_ONLY,
-        )
-
-        data = result.to_dict()
-
-        assert data["requiredStates"] == ["state1"]
-        assert data["forbiddenStates"] == ["state2"]
-        assert data["activeStates"] == ["state1"]
-        assert data["checkPassed"] is True
-        assert data["checkMode"] == "CHECK_INACTIVE_ONLY"
 
 
 class TestTriggerType:

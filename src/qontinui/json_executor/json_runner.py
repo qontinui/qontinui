@@ -73,9 +73,7 @@ class JSONRunner:
         self.parser = ConfigParser()
         self.config: QontinuiConfig | None = None
         self.state_executor: StateExecutor | None = None
-        self.scheduler_executor: SchedulerExecutor | None = (
-            None  # State-aware scheduler
-        )
+        self.scheduler_executor: SchedulerExecutor | None = None
         self._navigation = NavigationSetup()
         self.monitor_index: int = 0  # Default to primary monitor
         self.monitor_manager = MonitorManager()
@@ -149,7 +147,6 @@ class JSONRunner:
         self._release()
         self.parser = parser
         self.config = config
-        self.scheduler_executor = None
 
         loaded = False
         try:
@@ -178,7 +175,7 @@ class JSONRunner:
             print(f"Initializing scheduler with {len(config.schedules)} schedules...")
             self.scheduler_executor = SchedulerExecutor(
                 runner=self,
-                state_executor=self.state_executor,
+                active_states=self._active_states,
                 schedules=config.schedules,
             )
             print("Scheduler initialized")
@@ -239,6 +236,7 @@ class JSONRunner:
 
         # Validate transitions reference existing states and workflows
         state_ids = {s.id for s in self.config.states}
+        state_keys = state_ids | {s.name for s in self.config.states}
         workflow_ids = {w.id for w in self.config.workflows}
 
         for state in self.config.states:
@@ -276,6 +274,11 @@ class JSONRunner:
                 errors.append(
                     f"Schedule {schedule.id} references unknown workflow: {schedule.workflow_id}"
                 )
+            for state_key in schedule.states_named():
+                if state_key not in state_keys:
+                    errors.append(
+                        f"Schedule {schedule.id} references unknown state: {state_key}"
+                    )
 
         if self.config.execution_settings.execution_mode == "screenshot":
             errors.append("Only the desktop runner has the execution mode 'screenshot'")
@@ -292,6 +295,12 @@ class JSONRunner:
             return False
 
         return True
+
+    def _active_states(self) -> set[str]:
+        """The names and the IDs of the active states."""
+        names = set(navigation_api.get_active_states())
+        states = self.config.states if self.config else []
+        return names | {state.id for state in states if state.name in names}
 
     def _warn_of_unusable_actions(self) -> None:
         """Name the actions that are bound to fail, before any workflow runs."""
@@ -330,8 +339,13 @@ class JSONRunner:
         return stopping
 
     @contextmanager
-    def _running(self) -> Iterator[threading.Event]:
+    def _running(
+        self, stop: threading.Event | None = None
+    ) -> Iterator[threading.Event]:
         """Run a workflow in the body of the with statement, and no other meanwhile.
+
+        Args:
+            stop: The event that asks the run to stop, by default a new one
 
         Yields:
             The event that asks the run to stop
@@ -339,7 +353,7 @@ class JSONRunner:
         Raises:
             RuntimeError: If no workflow of the configuration can run now
         """
-        with self._gate.run() as stop:
+        with self._gate.run(stop) as stop:
             if not self.config:
                 raise RuntimeError("No configuration loaded")
             simulated = self.config.execution_settings.execution_mode == "mock"
@@ -350,6 +364,8 @@ class JSONRunner:
         self,
         process_id: str,
         monitor_index: int | None = None,
+        timeout: float | None = None,
+        stop: threading.Event | None = None,
     ) -> bool:
         """Run a workflow, and tell whether every action that ran succeeded.
 
@@ -357,6 +373,8 @@ class JSONRunner:
             process_id: ID of the workflow/process to execute.
                 Named 'process_id' for backward compatibility with v1.0.0.
             monitor_index: Index of monitor to run automation on (0-based)
+            timeout: Seconds after which no action starts any more
+            stop: Ends the run before its next action when set, as request_stop does
 
         Returns:
             False if an action failed, also when an error connection or the failure
@@ -364,14 +382,14 @@ class JSONRunner:
             another one is running for example, or request_stop ended it
         """
         try:
-            with self._running() as stop:
+            with self._running(stop) as stop:
                 assert self.config is not None
                 workflow = self.config.workflow_map.get(process_id)
                 if workflow is None:
                     print(f"Workflow '{process_id}' not found in configuration")
                     return False
                 print(f"\n=== Running workflow: {workflow.name} ===\n")
-                summary = self._execute(workflow, stop, monitor_index)
+                summary = self._execute(workflow, stop, monitor_index, timeout)
                 active_states = navigation_api.get_active_states()
         except KeyboardInterrupt:
             print("\n\nAutomation interrupted by user")
@@ -399,6 +417,7 @@ class JSONRunner:
         monitor_index: int | None = None,
         timeout: float | None = None,
         hook: ExecutionHook | None = None,
+        stop: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Run a workflow from its initial states and return its execution summary.
 
@@ -410,6 +429,7 @@ class JSONRunner:
             monitor_index: Index of monitor to run automation on (0-based)
             timeout: Seconds after which no action starts any more
             hook: Is told of every action of the workflow
+            stop: Ends the run before its next action when set, as request_stop does
 
         Returns:
             Summary of GraphExecutor.execute()
@@ -420,7 +440,7 @@ class JSONRunner:
             RuntimeError: If no workflow can run now, because another one is running
                 for example
         """
-        with self._running() as stop:
+        with self._running(stop) as stop:
             assert self.config is not None
             if self.config.workflow_map.get(workflow.id) is not workflow:
                 raise ValueError(
@@ -515,10 +535,10 @@ class JSONRunner:
             self.monitor_manager.primary_monitor_index = 0
 
     def start_scheduler(self):
-        """Start the scheduler service.
+        """Let the schedules of the configuration run by themselves.
 
-        This enables all registered schedules to begin execution
-        according to their trigger configurations.
+        Returns:
+            False if there are none, or no configuration is loaded
         """
         if not self.scheduler_executor:
             print("No scheduler initialized")
@@ -529,9 +549,10 @@ class JSONRunner:
         return True
 
     def stop_scheduler(self):
-        """Stop the scheduler service.
+        """End all schedules, and a workflow of theirs before its next action.
 
-        This stops all running schedules.
+        Returns:
+            False if there are none, or no configuration is loaded
         """
         if not self.scheduler_executor:
             print("No scheduler initialized")
@@ -566,6 +587,7 @@ class JSONRunner:
                 self.scheduler_executor.shutdown()
             except (RuntimeError, OSError) as e:
                 logger.error(f"Error shutting down scheduler: {e}")
+            self.scheduler_executor = None
 
         self._forget_configuration()
         self.parser.cleanup()

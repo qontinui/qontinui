@@ -22,10 +22,13 @@ class RunGate:
         self._at_end: Callable[[], None] | None = None
 
     @contextmanager
-    def run(self) -> Iterator[threading.Event]:
+    def run(self, stop: threading.Event | None = None) -> Iterator[threading.Event]:
         """Run a workflow in the body of the with statement.
 
         Waits for a run that was asked to stop.
+
+        Args:
+            stop: The event that asks this run to stop, by default a new one
 
         Yields:
             The event that asks this run to stop
@@ -45,7 +48,7 @@ class RunGate:
                 if self._stop is not None and not self._stop.is_set():
                     raise RuntimeError("another workflow is running on this runner")
                 self._changed.wait()
-            stop = self._stop = threading.Event()
+            stop = self._stop = stop or threading.Event()
         token = _enclosing_runs.set((*_enclosing_runs.get(), stop))
         try:
             yield stop

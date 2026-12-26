@@ -8,12 +8,10 @@ from .schedule_config import (
                               ExecutionRecord,
                               ScheduleConfig,
                               ScheduleType,
-                              StateCheckResult,
                               TriggerType,
 )
 from .scheduled_task import ScheduledTask, TaskPriority, TaskStatus
 from .scheduler_executor import SchedulerExecutor
-from .state_aware_scheduler import StateAwareScheduler
 from .state_scheduler import StateScheduler
 from .state_tracker import StateTracker
 from .task_executor import TaskExecutor
@@ -25,12 +23,10 @@ __all__ = [
     "TaskStatus",
     "TaskExecutor",
     "StateTracker",
-    "StateAwareScheduler",
     "SchedulerExecutor",
     "ScheduleConfig",
     "ScheduleType",
     "TriggerType",
     "CheckMode",
     "ExecutionRecord",
-    "StateCheckResult",
 ]
