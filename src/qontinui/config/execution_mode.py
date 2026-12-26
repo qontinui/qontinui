@@ -127,7 +127,7 @@ class ExecutionModeConfig:
             config = ExecutionModeConfig.from_env()
             assert config.is_mock() == True
         """
-        mode_str = os.getenv("QONTINUI_MOCK_MODE", "real")
+        mode_str = os.getenv("QONTINUI_MOCK_MODE", "real").lower()
         try:
             mode = MockMode(mode_str)
         except ValueError:

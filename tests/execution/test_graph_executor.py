@@ -79,6 +79,36 @@ WALKS = {
         "",
         "a d b c",
     ),
+    "a child leads back to its parent": (
+        _workflow("if yes z", {"yes": "if", "if": "z"}, **{"if": IF}),
+        "",
+        "if z",
+    ),
+    "what follows an error handler of a cycle": (
+        _workflow("a x b c h", {"b": "c", "c": "b", "b.error": "h", "h": "x"}),
+        "",
+        "a b c",
+    ),
+    "a failure in a cycle": (
+        _workflow("a x b c h", {"b": "c", "c": "b", "b.error": "h", "h": "x"}),
+        "b",
+        "a b h x",
+    ),
+    "a handler that tries again": (
+        _workflow("h a b", {"a": "b", "a.error": "h", "h": "a"}),
+        "a",
+        "a h",
+    ),
+    "an action behind two cycles": (
+        _workflow("d a b c e", {"a": "b", "b": "a d", "c": "e", "e": "c d"}),
+        "",
+        "a c b e d",
+    ),
+    "the error handler of a child": (
+        _workflow("if yes h x", {"yes": "if", "yes.error": "h", "h": "x"}, **{"if": IF}),
+        "",
+        "if",
+    ),
     "IF children": (_workflow("if yes no z", {"if": "z"}, **{"if": IF}), "", "if z"),
     "SWITCH children": (_workflow("s yes", {}, s=SWITCH), "", "s"),
     "a path through a child": (_workflow("if yes z", {"if": "yes", "yes": "z"}, **{"if": IF}), "", "if z"),

@@ -172,21 +172,39 @@ class GraphTraverser:
             run_action: Runs one action and says whether it succeeded
         """
         children = self.find_control_flow_children()
-        entry_points = self.find_entry_points()
-        # What no entry point leads to is in a cycle or behind one: take it last, in
-        # array order, but no error handler unless something fails.
-        handlers = self._connection_targets("error") - self._connection_targets("main")
-        led_to = self._reachable_from(entry_points)
-        start_ids = [i for i in entry_points if i not in children]
-        cyclic = [
-            i
-            for i in self.action_map
-            if i not in led_to and i not in children and i not in handlers
-        ]
+        start_ids = [i for i in self.find_entry_points() if i not in children]
+        led_to = self._reachable_from(start_ids)
 
         reached: set[str] = set()
         await self._walk_from(start_ids, children, reached, run_action)
-        await self._walk_from(cyclic, children, reached, run_action)
+        await self._walk_from(
+            self._find_cycle_starts(children | led_to), children, reached, run_action
+        )
+
+    def _find_cycle_starts(self, left_out: set[str]) -> list[str]:
+        """Where to start on the actions that no entry point leads to.
+
+        That is one action, the first in array order, of each cycle that nothing
+        outside it leads to. An action behind a cycle or an error handler is not a
+        start: it runs when the walk comes to it, or not at all.
+
+        Args:
+            left_out: Actions that are no start and lead to none
+        """
+        handlers = self._connection_targets("error") - self._connection_targets("main")
+        reachable = {
+            i: self._reachable_from([i]) for i in self.action_map if i not in left_out
+        }
+        starts: list[str] = []
+        for action_id, onward in reachable.items():
+            leading_here = [i for i, found in reachable.items() if action_id in found]
+            if (
+                action_id not in handlers
+                and onward.issuperset(leading_here)
+                and not any(i in leading_here for i in starts)
+            ):
+                starts.append(action_id)
+        return starts
 
     def _reachable_from(self, action_ids: list[str]) -> set[str]:
         """The actions and all that connections of any type lead to from them."""

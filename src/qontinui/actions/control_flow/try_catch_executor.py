@@ -127,8 +127,7 @@ class TryCatchExecutor:
                     "message": "One or more actions in try block failed",
                     "details": e.errors,
                 }
-                if config.catch_actions:
-                    e.errors = []
+                e.errors = []
 
         except Exception as e:
             # Unexpected exception during try block execution
@@ -164,6 +163,7 @@ class TryCatchExecutor:
 
             except (BreakLoop, ContinueLoop) as e:
                 loop_signal = e
+                result["errors"].extend(e.errors)
 
             except Exception as e:
                 # Unexpected exception during catch block execution
@@ -207,6 +207,7 @@ class TryCatchExecutor:
 
             except (BreakLoop, ContinueLoop) as e:
                 loop_signal = e
+                result["errors"].extend(e.errors)
 
             except Exception as e:
                 # Unexpected exception during finally block execution
@@ -224,10 +225,8 @@ class TryCatchExecutor:
                 result["success"] = False
 
         if loop_signal is not None:
-            loop_signal.errors = [
-                *(e for e in result["errors"] if e is not error_caught),
-                *loop_signal.errors,
-            ]
+            # Every failure that no CATCH handled, whichever block sent the signal
+            loop_signal.errors = result["errors"]
             raise loop_signal
         return result
 

@@ -523,7 +523,7 @@ def test_a_tap_report_keeps_an_error_on_its_line(tmp_path: Path):
     assert "\n" in yaml.safe_load(textwrap.dedent(block))["error"]
 
 
-@pytest.mark.parametrize("value", ["true", "mock"])
+@pytest.mark.parametrize("value", ["true", "mock", "MOCK"])
 @pytest.mark.parametrize("command", ["run", "test"])
 def test_the_environment_can_ask_for_mock_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mouse: FakeInput, command: str, value: str
@@ -531,6 +531,7 @@ def test_the_environment_can_ask_for_mock_mode(
     monkeypatch.setattr(MockModeManager, "_initialized", False)
     monkeypatch.delenv("PYTEST_CURRENT_TEST")
     monkeypatch.setenv("QONTINUI_MOCK_MODE", value)
+    monkeypatch.setenv("QONTINUI_SCREENSHOT_DIR", str(tmp_path))
 
     result = invoke(tmp_path, command, workflows=[workflow(click("a", 1))])
 
@@ -542,9 +543,29 @@ def test_the_environment_can_ask_for_mock_mode(
 @pytest.mark.parametrize("command, made", [("integration-test", False), ("run", True)])
 def test_mock_mode_runs_no_shell_command(tmp_path: Path, command: str, made: bool):
     path = tmp_path / "made"
-    touch = {"id": "a", "type": "SHELL", "config": {"command": f"touch {path}"}}
+    touch = {
+        "id": "a",
+        "type": "SHELL",
+        "config": {"command": f"touch {path}", "exitCodeVariable": "rc"},
+    }
+    fails = {"id": "bad", "type": "CLICK", "config": {"target": {"type": "coordinates"}}}
+    check = {
+        "id": "if",
+        "type": "IF",
+        "config": {
+            "condition": {
+                "type": "variable",
+                "variableName": "rc",
+                "operator": "==",
+                "expectedValue": 0,
+            },
+            "thenActions": [],
+            "elseActions": ["bad"],
+        },
+    }
+    steps = workflow(touch, check, fails, a={"main": to("if")})
 
-    result = invoke(tmp_path, command, workflows=[workflow(touch)])
+    result = invoke(tmp_path, command, workflows=[steps])
 
     assert result.exit_code == 0, result.output
     assert path.exists() is made
@@ -575,6 +596,21 @@ def test_nothing_runs_after_a_refused_configuration(tmp_path: Path, mouse: FakeI
     assert mouse.clicks == []
     assert registry.get_all_workflow_ids() == []
     runner.cleanup()
+
+
+def test_cleanup_keeps_a_workflow_of_the_host_program(tmp_path: Path):
+    host = [click("own", 9)]
+    registry.register_workflow("host", host, "Host")
+    try:
+        config = menu_config(click("open", 1), inline=True)
+        runner = JSONRunner(write_config(tmp_path / "c.json", **config))
+        assert runner.load_configuration()
+        runner.cleanup()
+
+        assert registry.get_all_workflow_ids() == ["host"]
+        assert registry.get_workflow("host") is host
+    finally:
+        registry.unregister_workflows({"host": host})
 
 
 def test_cleanup_removes_inline_workflows(tmp_path: Path):

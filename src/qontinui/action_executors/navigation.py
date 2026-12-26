@@ -270,6 +270,9 @@ class NavigationActionExecutor(ActionExecutorBase):
                     )
                     return True
 
+                if self.context.is_past_deadline():
+                    return False
+
                 # Delay before next attempt (if not the last run)
                 if run_num < total_runs and delay_seconds > 0:
                     logger.debug(f"Waiting {delay_ms}ms before next attempt")
@@ -286,6 +289,10 @@ class NavigationActionExecutor(ActionExecutorBase):
                     workflow, workflow_id, run_num, total_runs
                 )
                 results.append(success)
+
+                if run_num < total_runs and self.context.is_past_deadline():
+                    logger.error(f"Time limit reached after {run_num}/{total_runs} runs")
+                    return False
 
                 # Delay before next run (if not the last run)
                 if run_num < total_runs and delay_seconds > 0:

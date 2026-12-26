@@ -85,6 +85,10 @@ class ShellActionExecutor(ActionExecutorBase):
 
         if get_execution_mode().is_mock():
             logger.info(f"MOCK: not running {action_type} (ID: {action.id})")
+            # A command that succeeds, for a condition on its exit code
+            exit_code_variable = getattr(typed_config, "exit_code_variable", None)
+            if exit_code_variable:
+                self._store_variable(exit_code_variable, 0)
             self._emit_action_success(action, {"mock": True})
             return True
 

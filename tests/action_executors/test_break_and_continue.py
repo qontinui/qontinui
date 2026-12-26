@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 
 from qontinui.action_executors.delegating_executor import ActionOutcome, DelegatingActionExecutor
+from qontinui.action_executors.navigation import NavigationActionExecutor
 from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
+from qontinui.actions.control_flow.loop_executor import LoopExecutor
 from qontinui.config import Action, Workflow
 
 TRUE = {"type": "expression", "expression": "True"}
@@ -279,23 +281,71 @@ def test_a_failure_before_the_signal_is_caught(signal: str):
 
 @SIGNALS
 @pytest.mark.parametrize(
-    "nest",
+    "nest, failures",
     [
-        ("IF", {"condition": TRUE, "thenActions": ["fails", "signal"]}),
-        ("SWITCH", {"expression": "1", "cases": [], "defaultActions": ["fails", "signal"]}),
-        try_catch("fails", "signal"),
+        (("IF", {"condition": TRUE, "thenActions": ["fails", "signal"]}), 1),
+        (("SWITCH", {"expression": "1", "cases": [], "defaultActions": ["fails", "signal"]}), 1),
+        (try_catch("fails", "signal"), 1),
+        (try_catch("fails", finallyActions=["signal"]), 1),
+        (try_catch("fails", "signal", finallyActions=["fails", "signal"]), 2),
+        (try_catch("fails", catchActions=["fails", "signal"], finallyActions=["signal"]), 1),
     ],
-    ids=["if", "switch", "try"],
+    ids=["if", "switch", "try", "finally", "try-and-finally", "catch-and-finally"],
 )
-def test_a_failure_before_the_signal_reaches_the_loop(signal: str, nest: tuple[str, dict]):
+def test_a_failure_before_the_signal_reaches_the_loop(
+    monkeypatch: pytest.MonkeyPatch, signal: str, nest: tuple[str, dict], failures: int
+):
+    results = []
+    execute_loop = LoopExecutor.execute_loop
+
+    async def record(self: LoopExecutor, *args: Any) -> dict[str, Any]:
+        results.append(await execute_loop(self, *args))
+        return results[-1]
+
+    monkeypatch.setattr(LoopExecutor, "execute_loop", record)
     outer = loop("nest")
     outer[1]["breakOnError"] = True
-    executor = Run(
-        actions(loop=outer, nest=nest, fails=FAILS, signal=(signal, {})), "loop"
-    )
+    run = Run(actions(loop=outer, nest=nest, fails=FAILS, signal=(signal, {})), "loop")
 
     # breakOnError ends the loop for a CONTINUE as well
-    assert executor.iterations("loop") == [1]
+    assert run.iterations("loop") == [1]
+    assert len(results[0]["errors"]) == failures
+
+
+@pytest.mark.parametrize("until_success", [True, False])
+def test_no_repetition_starts_after_the_time_limit(
+    monkeypatch: pytest.MonkeyPatch, until_success: bool
+):
+    called = Workflow(id="w", name="w", version="1.0", format="graph", actions=[], connections={})
+    repetition = {
+        "enabled": True,
+        "maxRepeats": 5,
+        "delay": 1000,
+        "untilSuccess": until_success,
+    }
+    action = Action(
+        id="run",
+        type="RUN_WORKFLOW",
+        config={"workflowId": "w", "workflowRepetition": repetition},
+    )
+    executor = DelegatingActionExecutor(
+        SimpleNamespace(workflows=[], action_map={}, workflow_map={"w": called})
+    )
+    runs, waits = [], []
+
+    async def once(*_: Any) -> bool:
+        runs.append(1)
+        if len(runs) == 2:
+            executor.context.deadline = 0.0
+        return not until_success
+
+    monkeypatch.setattr(NavigationActionExecutor, "_execute_workflow_once", once)
+    monkeypatch.setattr(executor.context.time, "wait", waits.append)
+
+    outcome = asyncio.run(executor.run_action(action))
+
+    assert not outcome.success
+    assert (len(runs), waits) == (2, [1.0])
 
 
 def test_a_while_loop_ends_at_the_time_limit(monkeypatch: pytest.MonkeyPatch):
