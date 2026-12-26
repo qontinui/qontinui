@@ -230,3 +230,13 @@ def test_builder_merges_a_nearly_blank_image_into_a_larger_blank_one(
     builder.deduplicate_tracked_images()
 
     assert len(builder.tracked_images) == 1
+
+
+def test_image_of_one_grey_shade_is_not_claimed_to_be_in_a_fixed_position() -> None:
+    """Two colours of equal brightness, which grayscale matching cannot tell apart."""
+    image = np.zeros((10, 10, 3), dtype=np.uint8)
+    image[:, :5] = (100, 0, 0)
+    image[:, 5:] = (0, 19, 0)
+
+    assert not PositionClassifier().is_position_fixed(image, [SCREEN])
+    assert PositionClassifier().classify_position_type(image, [SCREEN]) == "unknown"

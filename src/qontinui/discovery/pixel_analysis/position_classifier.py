@@ -82,7 +82,7 @@ class PositionClassifier:
             True if position is fixed (same location across frames), False otherwise.
         """
         # A single colour cannot be searched for, so do not claim a fixed position
-        if is_unscorable(image):
+        if self._is_unsearchable(image):
             return False
 
         occurrences = self.find_occurrences(image, frames)
@@ -106,6 +106,12 @@ class PositionClassifier:
         )
 
         return bool(is_fixed)
+
+    def _is_unsearchable(self, image: np.ndarray[Any, Any]) -> bool:
+        """Whether the image is a single shade in grayscale, as it is matched."""
+        if len(image.shape) == 3:
+            image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        return is_unscorable(image)
 
     def find_occurrences(
         self,
@@ -180,7 +186,7 @@ class PositionClassifier:
             "fixed" if position is fixed, "unknown" if the image cannot be
             searched for, "dynamic" otherwise.
         """
-        if is_unscorable(image):
+        if self._is_unsearchable(image):
             return "unknown"
 
         is_fixed = self.is_position_fixed(image, frames)
