@@ -110,11 +110,6 @@ class VariableContext:
         # Normalize scope
         scope = scope.lower() if scope else "local"
 
-        # Truncate value for logging if it's too large
-        value_str = str(value)
-        if len(value_str) > 100:
-            value_str = value_str[:97] + "..."
-
         try:
             scope_enum = VariableScope(scope)
         except ValueError as err:
@@ -124,13 +119,13 @@ class VariableContext:
 
         if scope_enum == VariableScope.LOCAL:
             self.local_vars[name] = value
-            logger.debug(f"Set local variable '{name}' = {value_str}")
+            logger.debug(f"Set local variable '{name}'")
         elif scope_enum == VariableScope.PROCESS:
             self.process_vars[name] = value
-            logger.debug(f"Set process variable '{name}' = {value_str}")
+            logger.debug(f"Set process variable '{name}'")
         elif scope_enum == VariableScope.GLOBAL:
             self.global_vars[name] = value
-            logger.debug(f"Set global variable '{name}' = {value_str}")
+            logger.debug(f"Set global variable '{name}'")
 
     def get(self, name: str, default: Any = None) -> Any:
         """Get a variable value from any scope.

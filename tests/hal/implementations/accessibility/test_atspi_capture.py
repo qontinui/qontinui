@@ -3,6 +3,7 @@
 All AT-SPI / GI imports are mocked so the tests run on any platform.
 """
 
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -11,8 +12,10 @@ from unittest.mock import MagicMock, patch
 src_path = Path(__file__).parent.parent.parent.parent.parent / "src"
 sys.path.insert(0, str(src_path))
 
+import pytest
 from qontinui_schemas.accessibility import AccessibilityConfig, AccessibilityRole
 
+from qontinui.hal.implementations.accessibility import atspi_capture
 from qontinui.hal.implementations.accessibility.atspi_capture import (
     ATSPI_ROLE_MAP,
     ATSPIAccessibilityCapture,
@@ -432,6 +435,75 @@ class TestAtspiRefPersistence:
 # ===================================================================
 # 5. Platform guard tests
 # ===================================================================
+
+
+class TestClick:
+    @pytest.mark.parametrize(
+        "role_name, moved_to, point",
+        [
+            ("push button", (300, 400, 20, 10), None),
+            ("entry", (300, 400, 20, 10), ["310", "405"]),
+            ("entry", None, None),
+        ],
+    )
+    async def test_the_mouse_clicks_a_text_field_where_it_is_now(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        role_name: str,
+        moved_to: tuple[int, int, int, int] | None,
+        point: list[str] | None,
+    ):
+        capture = _make_capture()
+        element = _mock_atspi_element(name="Name", role_name=role_name)
+        action = element.queryAction.return_value
+        action.nActions = 1
+        action.getName.return_value = "activate"
+        capture._current_snapshot = MagicMock()
+        node = capture._element_to_node(element, AccessibilityConfig(), depth=0)
+        assert node is not None and node.ref is not None
+        capture._current_snapshot.get_node_by_ref.return_value = node
+        capture._current_snapshot.root = node
+        run = MagicMock()
+        monkeypatch.setattr(atspi_capture.subprocess, "run", run)
+        monkeypatch.setattr(capture, "_get_extents", lambda _element: moved_to)
+
+        is_field = role_name == "entry"
+        assert await capture.click_by_ref(node.ref) is (not is_field or bool(point))
+        assert action.doAction.called is not is_field
+        clicked = [call.args[0][2:4] for call in run.call_args_list]
+        assert clicked == ([point] if point else [])
+
+
+class TestType:
+    @pytest.mark.parametrize("focused", [True, False])
+    async def test_the_keyboard_types_only_with_the_focus_and_logs_no_text(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        focused: bool,
+    ):
+        capture = _make_capture()
+        element = _mock_atspi_element(name="Name", role_name="entry")
+        element.queryEditableText.side_effect = NotImplementedError
+        if not focused:
+            element.queryComponent.side_effect = NotImplementedError
+        capture._current_snapshot = MagicMock()
+        node = capture._element_to_node(element, AccessibilityConfig(), depth=0)
+        assert node is not None and node.ref is not None
+        capture._current_snapshot.get_node_by_ref.return_value = node
+        capture._current_snapshot.root = node
+        monkeypatch.setattr(capture, "_get_extents", lambda _element: None)
+        commands: list[list[str]] = []
+
+        def fail(command: list[str], **_options: object) -> None:
+            commands.append(command)
+            raise subprocess.CalledProcessError(1, command)
+
+        monkeypatch.setattr(atspi_capture.subprocess, "run", fail)
+
+        assert await capture.type_by_ref(node.ref, "s3cret") is False
+        assert [c[1] for c in commands] == (["type"] if focused else [])
+        assert caplog.text and "s3cret" not in caplog.text
 
 
 class TestPlatformGuard:

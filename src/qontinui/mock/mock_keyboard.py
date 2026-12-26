@@ -50,7 +50,7 @@ class MockKeyboard:
         Returns:
             Always True
         """
-        logger.debug(f"MockKeyboard.type_text: '{text[:50]}...', interval={interval}")
+        logger.debug(f"MockKeyboard.type_text: {len(text)} characters, interval={interval}")
 
         self.operations.append(
             {

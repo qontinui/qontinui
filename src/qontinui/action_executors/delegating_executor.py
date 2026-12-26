@@ -20,6 +20,7 @@ from ..actions.control_flow import (
 )
 from ..config import Action, get_typed_config
 from ..exceptions import ActionExecutionError
+from ..hal.services.accessibility_session import AccessibilitySession
 from ..wrappers import Keyboard, Mouse, Screen, TimeWrapper
 from .base import ActionOutcome, ExecutionContext, failure_reason
 from .registry import create_executor, get_registered_action_types
@@ -78,7 +79,6 @@ class DelegatingActionExecutor:
         config: Any,  # QontinuiConfig
         state_executor: Any | None = None,
         workflow_executor: Any | None = None,
-        hal_container: Any | None = None,
     ) -> None:
         """Initialize DelegatingActionExecutor.
 
@@ -86,7 +86,6 @@ class DelegatingActionExecutor:
             config: Parsed automation configuration
             state_executor: Optional state executor for GO_TO_STATE navigation
             workflow_executor: Optional reference to workflow executor for RUN_WORKFLOW
-            hal_container: Optional HALContainer for accessibility-aware action dispatch.
         """
         self.config = config
         self.state_executor = state_executor
@@ -135,14 +134,18 @@ class DelegatingActionExecutor:
             emit_event=self._emit_event,
             emit_action_event=self._emit_action_event,
             emit_image_recognition_event=self._emit_image_recognition_event,
-            # HAL container for accessibility-aware action dispatch
-            hal_container=hal_container,
+            accessibility=AccessibilitySession(),
         )
 
         logger.info(
             f"DelegatingActionExecutor initialized with "
             f"{len(get_registered_action_types())} registered action types"
         )
+
+    def close(self) -> None:
+        """Release what the executor holds open: its accessibility connections."""
+        if self.context.accessibility is not None:
+            self.context.accessibility.close()
 
     def _create_defaults(self) -> SimpleNamespace:
         """Create default configuration for actions.
@@ -232,14 +235,24 @@ class DelegatingActionExecutor:
             typed_config = get_typed_config(action)
             logger.debug(f"Action config validated: {type(typed_config).__name__}")
         except ValidationError as e:
-            logger.error(f"Action config validation failed: {e}")
+            # Without the values, which may be secret
+            problems = "\n".join(
+                f"{'.'.join(map(str, error['loc']))}: {error['msg']}"
+                for error in e.errors()
+            )
+            logger.error(f"Action config validation failed: {problems}")
             self._emit_action_event(
                 action.type,
                 action.id,
                 False,
-                {"error": f"Validation failed: {str(e)}"},
+                {"error": f"Validation failed: {problems}"},
             )
-            return ActionOutcome(success=False, error=e)
+            invalid = ActionExecutionError(
+                action_type=action.type,
+                reason=f"Validation failed: {problems}",
+                action_id=action.id,
+            )
+            return ActionOutcome(success=False, error=invalid)
         except ValueError as e:
             logger.warning(
                 f"Unknown action type {action.type}, continuing without validation: {e}"
@@ -318,15 +331,9 @@ class DelegatingActionExecutor:
             try:
                 # Delegate to specialized executor via registry
                 result = await self._delegate_to_executor(action, typed_config)
-                logger.debug(f"Executor returned: {result}")
-
                 logger.debug(
-                    "DELEGATING EXECUTOR: action=%s id=%s _delegate_to_executor returned %r (type=%s); will return %s",
-                    action.type,
-                    action.id,
-                    result,
-                    type(result),
-                    bool(result),
+                    f"Action {action.type} (ID: {action.id}) returned "
+                    f"{type(result).__name__} {bool(result)}"
                 )
                 outcome = self._outcome_of(action, result)
 
@@ -334,11 +341,11 @@ class DelegatingActionExecutor:
                     # Add execution details if available
                     if isinstance(result, dict):
                         action_details.update(result)
-                        logger.debug(f"Action returned details: {result}")
+                        logger.debug(f"Action returned details: {sorted(result)}")
 
                     # Emit success event
                     event_data = {**action_details, "attempts": attempt + 1}
-                    logger.debug(f"Emitting success event with data: {event_data}")
+                    logger.debug(f"Emitting success event with: {sorted(event_data)}")
                     self._emit_action_event(action.type, action.id, True, event_data)
 
                     # Pause after action if specified

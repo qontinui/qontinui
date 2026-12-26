@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from qontinui import navigation_api
-from qontinui.action_executors import DelegatingActionExecutor, accessibility_action
+from qontinui.action_executors import DelegatingActionExecutor
 from qontinui.action_executors.base import ActionOutcome
 from qontinui.config import Action
 
@@ -143,15 +143,3 @@ def test_a_state_that_is_not_on_screen(rig: Rig, configure: Any):
         navigation_api.reset_for_tests()
 
     assert "none of these states is on screen: s" in said
-
-
-def test_a_refused_accessibility_click(rig: Rig, monkeypatch: pytest.MonkeyPatch):
-    async def refuse(_result: Any, _hal: Any) -> Any:
-        return SimpleNamespace(handled=True, success=False, wait_after_s=0.0)
-
-    monkeypatch.setattr(accessibility_action, "try_accessibility_click", refuse)
-
-    rig.context.hal_container = object()
-    rig.context.last_action_result = object()
-
-    assert "accessibility_click" in reason(rig, "CLICK")

@@ -207,7 +207,7 @@ class SortExecutor:
         try:
             return float(value or 0)
         except (ValueError, TypeError):
-            logger.debug(f"Could not convert '{value}' to numeric, using 0")
+            logger.debug("Could not convert a value to numeric, using 0")
             return 0.0
 
     def _alphabetic_key(self, value: Any) -> str:
@@ -242,7 +242,7 @@ class SortExecutor:
             try:
                 return datetime.fromisoformat(value)
             except (ValueError, TypeError):
-                logger.debug(f"Could not parse '{value}' as ISO date")
+                logger.debug("Could not parse a value as ISO date")
                 return datetime.min
 
         return datetime.min

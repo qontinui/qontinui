@@ -100,6 +100,7 @@ from .state_actions import (
 
 # Target configurations
 from .targets import (
+                         AccessibilityTarget,
                          AllResultsTarget,
                          CoordinatesTarget,
                          CurrentPositionTarget,
@@ -161,6 +162,7 @@ __all__ = [
     "ResultByImageTarget",
     "ResultIndexTarget",
     "StateImageTarget",
+    "AccessibilityTarget",
     "StateLocationTarget",
     "StateRegionTarget",
     "StateStringTarget",

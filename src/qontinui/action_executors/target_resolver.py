@@ -19,6 +19,7 @@ from .. import registry
 from ..actions.action_result import ActionResult, ActionResultBuilder
 from ..actions.result_mergers import add_matches
 from ..config import (
+    AccessibilityTarget,
     CoordinatesTarget,
     ImageTarget,
     LastFindResultTarget,
@@ -40,6 +41,7 @@ from ..configured_search import (
 from ..exceptions import VisualSearchError
 from ..find.filters import NMSFilter
 from ..find.match import Match as FindMatch
+from ..hal.services.accessibility_session import TreeUnsettledError
 from ..model.element import Location, Pattern, Position, Region
 from ..model.match import Match as ModelMatch
 from ..model.match import MatchMetadata
@@ -175,6 +177,7 @@ class TargetResolver:
         find_all: bool | None = None,
         wait: bool = False,
         search_options: SearchOptions | None = None,
+        vanishing: bool = False,
     ) -> ActionResult | None:
         """Locate a target and record the outcome as the last action result.
 
@@ -187,6 +190,7 @@ class TargetResolver:
                 the target's search options
             wait: Whether to wait for the target, instead of looking once
             search_options: The action's own search options, see wait_for()
+            vanishing: The caller waits for the target to disappear
 
         Returns:
             ActionResult with matches or None if not found
@@ -198,9 +202,17 @@ class TargetResolver:
                     target_config, search_options, find_all=find_all
                 )
             else:
-                result = await self.locate(target_config, find_all=find_all)
+                result = await self.locate(
+                    target_config, find_all=find_all, vanishing=vanishing
+                )
         finally:
             self.context.update_last_action_result(result)
+            if not vanishing:
+                self.context.note_find(
+                    result,
+                    isinstance(target_config, AccessibilityTarget)
+                    and self.context.accessibility.is_in_page(target_config),
+                )
         return result
 
     async def wait_for(
@@ -231,8 +243,8 @@ class TargetResolver:
         Raises:
             ValueError: As for locate(), without waiting, or if the timeout or
                 the polling is out of range
-            VisualSearchError: If the last look could not tell whether the
-                target is on screen
+            VisualSearchError or TreeUnsettledError: If the last look could not
+                tell whether the target is on screen
             ExecutionStoppedException: If a stop ended the wait
             TimeoutError: If the time limit of the run ended it, and the last look
                 did not fail
@@ -248,14 +260,14 @@ class TargetResolver:
         looks = 0
         reported: set[str] = set()
         while True:
-            failure: VisualSearchError | None = None
+            failure: VisualSearchError | TreeUnsettledError | None = None
             # A look shows the screen as it was when the look started
             waited = (time.now() - start).total_seconds()
             try:
                 result = await self._look(target_config, find_all)
                 if result is not None:
                     return result
-            except VisualSearchError as error:
+            except (VisualSearchError, TreeUnsettledError) as error:
                 failure = error
                 if str(error) not in reported:
                     reported.add(str(error))
@@ -278,7 +290,11 @@ class TargetResolver:
                 self.context.wait(self.context.within_time_limit(pause))
 
     async def locate(
-        self, target_config: Any, *, find_all: bool | None = None
+        self,
+        target_config: Any,
+        *,
+        find_all: bool | None = None,
+        vanishing: bool = False,
     ) -> ActionResult | None:
         """Look for a target once, without changing the last action result.
 
@@ -291,6 +307,7 @@ class TargetResolver:
             target_config: Target configuration
             find_all: Whether an image search returns every match. None leaves it to
                 the target's search options
+            vanishing: The caller waits for the target to disappear
 
         Returns:
             ActionResult with matches or None if not found
@@ -304,7 +321,9 @@ class TargetResolver:
         """
         search_options = getattr(target_config, "search_options", None)
         self._name_ignored(target_config, search_options, waits=False)
-        return await self._look(_for_any_match(target_config), find_all)
+        return await self._look(
+            _for_any_match(target_config), find_all, vanishing=vanishing
+        )
 
     def _name_ignored(
         self, target: Any, options: SearchOptions | None, *, waits: bool
@@ -316,27 +335,29 @@ class TargetResolver:
             kind = "image"
         else:
             kind = "place"
-            # The image that it is linked to is waited for
-            waits &= isinstance(target, StateRegionTarget | StateLocationTarget)
+            # The image that it is linked to is waited for, and so is an element
+            waits &= isinstance(
+                target, StateRegionTarget | StateLocationTarget | AccessibilityTarget
+            )
         if ignored := options_without_effect(options, kind, waits=waits):
             self.context.warn_once(f"{_name(target)}: {ignored}")
 
     async def _look(
-        self, target_config: Any, find_all: bool | None
+        self, target_config: Any, find_all: bool | None, *, vanishing: bool = False
     ) -> ActionResult | None:
         """Look for a target as locate() does, without a word about its options.
 
         Fewer matches than minMatches are none.
         """
         search_options = getattr(target_config, "search_options", None)
-        result = await self._locate_all(target_config, find_all)
+        result = await self._locate_all(target_config, find_all, vanishing)
         limit = search_options.max_matches if search_options else None
         if result is None or not limit or len(result.matches) <= limit:
             return result
         return replace(result, matches=result.matches[:limit], limit_reached=True)
 
     async def _locate_all(
-        self, target_config: Any, find_all: bool | None
+        self, target_config: Any, find_all: bool | None, vanishing: bool
     ) -> ActionResult | None:
         """Locate a target as locate() does, without the limit of maxMatches."""
         logger.debug(f"locate() called with target_config type: {type(target_config)}")
@@ -386,8 +407,55 @@ class TargetResolver:
                 getattr(self.context, "monitor_index", None),
                 self._variables(),
             )
+        elif isinstance(target_config, AccessibilityTarget):
+            return await self._resolve_accessibility_target(target_config, vanishing)
         else:
             raise ValueError(f"Unsupported target type: {type(target_config)}")
+
+    async def _resolve_accessibility_target(
+        self, target: AccessibilityTarget, vanishing: bool
+    ) -> ActionResult | None:
+        """Resolve AccessibilityTarget to one match per element.
+
+        Args:
+            target: AccessibilityTarget with the ref, role or name to look for
+            vanishing: The caller waits for the element to disappear
+
+        Returns:
+            ActionResult whose matches carry the element they stand for, or None
+        """
+        found = await self.context.accessibility.find(target, vanishing=vanishing)
+        if not found.elements:
+            return None
+        builder = ActionResultBuilder().with_success(True)
+        if found.in_page:
+            builder.without_screen_position()
+        else:
+            builder.with_screen_coordinates()
+        for item in found.elements:
+            bounds = item.bounds
+            region = Region(bounds.x, bounds.y, bounds.width, bounds.height)
+            match = ModelMatch(
+                score=1.0,
+                target=Location(
+                    x=bounds.x + bounds.width // 2,
+                    y=bounds.y + bounds.height // 2,
+                    region=region,
+                ),
+                metadata=MatchMetadata(
+                    backend_metadata={
+                        "ref": item.element.ref,
+                        "role": item.role,
+                        "snapshot": item.element.snapshot,
+                        "identity": item.element.identity,
+                        "name": item.element.name,
+                    }
+                ),
+            )
+            builder.add_match(
+                FindMatch(match_object=match, in_screen_coordinates=not found.in_page)
+            )
+        return builder.build()
 
     async def _resolve_image_target(
         self,

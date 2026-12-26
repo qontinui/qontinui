@@ -332,9 +332,7 @@ class LoopExecutor:
         for index, item in enumerate(items[:max_iterations]):
             if self._is_halted(result):
                 break
-            logger.debug(
-                "FOREACH iteration %d/%d, item=%s", index + 1, len(items), item
-            )
+            logger.debug("FOREACH iteration %d/%d", index + 1, len(items))
 
             if config.collection.type == "matches":
                 item = self._publish_match(item)
@@ -342,7 +340,6 @@ class LoopExecutor:
             # Set iterator variable if specified
             if config.iterator_variable:
                 self.context.variables.set(config.iterator_variable, item)
-                logger.debug("Set %s = %s", config.iterator_variable, item)
 
             if not await self._run_iteration(config, result):
                 break

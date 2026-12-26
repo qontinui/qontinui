@@ -242,7 +242,11 @@ async def test_state_image_target_misses_a_state_not_shown(tmp_path: Path):
     assert cv2.imwrite(str(file_path), pixels)
     registry.register_image("si-target", _image("si-target"), str(file_path))
     resolver = TargetResolver(
-        SimpleNamespace(monitor_index=None, update_last_action_result=lambda _: None)
+        SimpleNamespace(
+            monitor_index=None,
+            update_last_action_result=lambda _: None,
+            note_find=lambda *_args: None,
+        )
     )
     target = StateImageTarget(
         type="stateImage", stateId="id-B", imageIds=["si-target"], stateName="B"

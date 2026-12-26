@@ -3,10 +3,10 @@
 This module implements Phase 3 of PLAN-10: UIA Cascade Hardening.
 
 Each UIA control type (button, combobox, treeitem, etc.) requires a different
-interaction strategy.  Rather than using a single generic click/type path for
+interaction strategy.  Rather than using a single generic click path for
 everything, this registry maps ``AccessibilityRole`` → ``ActionStrategy`` and
 lets each strategy try the appropriate UIA pattern first (invoke, toggle,
-expand_collapse, …), falling back to generic click/type when the pattern is
+expand_collapse, …), falling back to a generic click when the pattern is
 unavailable.
 
 Usage::
@@ -99,11 +99,11 @@ class ActionStrategy(ABC):
 
         Args:
             node:    The accessibility node to act on.
-            action:  Logical action name ("click", "type", "toggle", …).
+            action:  Logical action name ("click", "toggle", …).
             capture: Live capture instance whose ``perform_action`` /
-                     ``click_by_ref`` / ``type_by_ref`` are available.
+                     ``click_by_ref`` are available.
             **kwargs: Action-specific keyword arguments
-                      (e.g. ``text`` for type, ``value`` for sliders).
+                      (e.g. ``value`` for sliders).
 
         Returns:
             :class:`ActionResult` describing what happened.
@@ -400,72 +400,6 @@ class SliderStrategy(ActionStrategy):
         return await _click_center(node, capture)
 
 
-class TextBoxStrategy(ActionStrategy):
-    """Strategy for TEXTBOX / EDIT control type.
-
-    Primary:  UIA Value pattern (``set_value:<text>``).
-    Fallback: Click to focus then type via :meth:`IAccessibilityCapture.type_by_ref`.
-    """
-
-    def supported_actions(self) -> list[str]:
-        return ["click", "type", "set", "clear", "focus"]
-
-    async def execute(
-        self,
-        node: AccessibilityNode,
-        action: str,
-        capture: IAccessibilityCapture,
-        **kwargs: object,
-    ) -> ActionResult:
-        text = kwargs.get("text", "")
-        clear_first = bool(kwargs.get("clear_first", False))
-
-        if text:
-            # Try Value.SetValue pattern first.
-            result = await _perform_pattern_action(node, f"set_value:{text}", capture)
-            if result.success:
-                return result
-
-        # Fallback: click to focus then type via the capture interface.
-        logger.debug(
-            "TextBoxStrategy: set_value failed, falling back to click+type (%s)",
-            node.ref,
-        )
-        click_result = await _click_center(node, capture)
-        if not click_result.success:
-            return click_result
-
-        if text:
-            try:
-                ok = await capture.type_by_ref(
-                    node.ref, str(text), clear_first=clear_first
-                )
-                return ActionResult(
-                    success=ok,
-                    action_performed="click_then_type",
-                    wait_after_s=_POST_ACTION_WAIT_S.get(node.role, _DEFAULT_WAIT_S),
-                    message="" if ok else f"type_by_ref returned False for {node.ref}",
-                )
-            except Exception as exc:
-                logger.warning(
-                    "TextBoxStrategy type_by_ref failed for %s: %s", node.ref, exc
-                )
-                return ActionResult(
-                    success=False,
-                    action_performed="click_then_type",
-                    wait_after_s=_DEFAULT_WAIT_S,
-                    message=str(exc),
-                )
-
-        # Action was just a focus/click with no text.
-        return ActionResult(
-            success=click_result.success,
-            action_performed="click_focus",
-            wait_after_s=_POST_ACTION_WAIT_S.get(node.role, _DEFAULT_WAIT_S),
-            message=click_result.message,
-        )
-
-
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
@@ -524,9 +458,6 @@ class ActionDispatchRegistry:
         self.register(AccessibilityRole.MENUITEMRADIO, MenuItemStrategy())
         self.register(AccessibilityRole.CHECKBOX, CheckboxStrategy())
         self.register(AccessibilityRole.SLIDER, SliderStrategy())
-        self.register(AccessibilityRole.TEXTBOX, TextBoxStrategy())
-        self.register(AccessibilityRole.EDIT, TextBoxStrategy())
-        self.register(AccessibilityRole.SEARCHBOX, TextBoxStrategy())
 
     def register(self, role: AccessibilityRole, strategy: ActionStrategy) -> None:
         """Register (or replace) a strategy for *role*.
@@ -567,17 +498,17 @@ class ActionDispatchRegistry:
         """Dispatch *action* on *node* using the best available strategy.
 
         If no strategy is registered for ``node.role``, falls back to a
-        generic click (for "click"-like actions) or a no-op failure result.
+        generic click.
 
         The ``wait_after_s`` field of the returned result is already
         scaled by the speed-profile multiplier.
 
         Args:
             node:    Target accessibility node.
-            action:  Logical action name ("click", "type", "toggle", …).
+            action:  Logical action name ("click", "toggle", …).
             capture: Live capture backend for performing actions.
             **kwargs: Additional action parameters forwarded to the strategy
-                      (e.g. ``text="hello"`` for TextBoxStrategy).
+                      (e.g. ``value=50`` for SliderStrategy).
 
         Returns:
             :class:`ActionResult` with ``wait_after_s`` already adjusted
@@ -588,44 +519,11 @@ class ActionDispatchRegistry:
         if strategy is not None:
             result = await strategy.execute(node, action, capture, **kwargs)
         else:
-            result = await self._default_action(node, action, capture, **kwargs)
+            result = await _click_center(node, capture)
 
         # Apply speed-profile scaling to the stabilisation wait.
         result.wait_after_s *= self._speed_multiplier
         return result
-
-    async def _default_action(
-        self,
-        node: AccessibilityNode,
-        action: str,
-        capture: IAccessibilityCapture,
-        **kwargs: object,
-    ) -> ActionResult:
-        """Generic fallback when no strategy is registered for a role.
-
-        For "type" actions attempts ``type_by_ref``; for everything else
-        falls back to ``click_by_ref``.
-        """
-        if action == "type":
-            text = str(kwargs.get("text", ""))
-            clear_first = bool(kwargs.get("clear_first", False))
-            try:
-                ok = await capture.type_by_ref(node.ref, text, clear_first=clear_first)
-                return ActionResult(
-                    success=ok,
-                    action_performed="default_type",
-                    wait_after_s=_POST_ACTION_WAIT_S.get(node.role, _DEFAULT_WAIT_S),
-                    message="" if ok else f"type_by_ref returned False for {node.ref}",
-                )
-            except Exception as exc:
-                return ActionResult(
-                    success=False,
-                    action_performed="default_type",
-                    wait_after_s=_DEFAULT_WAIT_S,
-                    message=str(exc),
-                )
-
-        return await _click_center(node, capture)
 
 
 __all__ = [
@@ -638,7 +536,6 @@ __all__ = [
     "MenuItemStrategy",
     "CheckboxStrategy",
     "SliderStrategy",
-    "TextBoxStrategy",
     "_POST_ACTION_WAIT_S",
     "_DEFAULT_WAIT_S",
 ]

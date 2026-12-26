@@ -943,3 +943,55 @@ async def test_loop_with_if_simulation(mock_action_executor):
 
     assert result["success"] is True
     assert result["iterations_completed"] == 3
+
+
+@pytest.mark.parametrize(
+    "action_type, config",
+    [
+        (
+            "LOOP",
+            {
+                "loopType": "FOREACH",
+                "collection": {"type": "variable", "variableName": "secrets"},
+                "iteratorVariable": "secret",
+                "actions": ["a"],
+            },
+        ),
+        (
+            "IF",
+            {
+                "condition": {
+                    "type": "variable",
+                    "variableName": "secret",
+                    "operator": "==",
+                    "expectedValue": "s3cret",
+                },
+                "thenActions": ["a"],
+            },
+        ),
+        (
+            "IF",
+            {
+                "condition": {"type": "expression", "expression": "secret"},
+                "thenActions": ["a"],
+            },
+        ),
+        ("SWITCH", {"expression": "secret", "cases": [{"value": "x", "actions": ["a"]}]}),
+    ],
+)
+async def test_the_values_of_variables_are_not_logged(
+    mock_action_executor, caplog, action_type, config
+):
+    variables = VariableContext()
+    variables.set("secret", "s3cret")
+    variables.set("secrets", ["s3cret"])
+    executor = ControlFlowExecutor(
+        action_executor=mock_action_executor,
+        variables=variables,
+    )
+    execute = getattr(executor, f"execute_{action_type.lower()}")
+    with caplog.at_level("DEBUG"):
+        result = await execute(Action(id="c", type=action_type, config=config))
+    assert result["success"]
+    assert caplog.text
+    assert "s3cret" not in caplog.text

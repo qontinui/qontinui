@@ -90,6 +90,10 @@ class ActionResult:
     limit_reached: bool = False
     """True when a search stopped at its limit, so there may be more matches."""
 
+    has_screen_position: bool = True
+    """False when the matches are positions in a browser page, whose place on the
+    screen is not known."""
+
     @property
     def is_success(self) -> bool:
         """Check if action was successful.
@@ -116,7 +120,13 @@ class ActionResult:
 
         Raises:
             ValueError: If monitor_index names a monitor that does not exist
+            RuntimeError: If the match is an element in a browser page
         """
+        if not self.has_screen_position:
+            raise RuntimeError(
+                "The element is in a browser page, and its place on the screen is "
+                "not known; only a single left click and typing can use it"
+            )
         if self.in_screen_coordinates or match.in_screen_coordinates:
             return ScreenPoint(match.x, match.y)
         return CoordinateService.get_instance().to_screen(
@@ -179,6 +189,7 @@ class ActionResultBuilder:
         self._monitor_index: int | None = None
         self._in_screen_coordinates = False
         self._limit_reached = False
+        self._has_screen_position = True
 
     @property
     def action_config(self) -> ActionConfig | None:
@@ -424,6 +435,16 @@ class ActionResultBuilder:
             self._limit_reached = limit_reached
         return self
 
+    def without_screen_position(self) -> ActionResultBuilder:
+        """Mark the matches as positions in a browser page, not on the screen.
+
+        Returns:
+            Self for method chaining
+        """
+        with self._lock:
+            self._has_screen_position = False
+        return self
+
     def build(self) -> ActionResult:
         """Build immutable ActionResult.
 
@@ -455,6 +476,7 @@ class ActionResultBuilder:
                 monitor_index=self._monitor_index,
                 in_screen_coordinates=self._in_screen_coordinates,
                 limit_reached=self._limit_reached,
+                has_screen_position=self._has_screen_position,
             )
 
 

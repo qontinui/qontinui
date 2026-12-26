@@ -8,6 +8,7 @@ apps via UIA, etc.).
 from abc import ABC, abstractmethod
 
 from qontinui_schemas.accessibility import (
+    AccessibilityBounds,
     AccessibilityCaptureOptions,
     AccessibilityNode,
     AccessibilitySelector,
@@ -35,6 +36,14 @@ class IAccessibilityCapture(ABC):
         >>> await capture.click_by_ref("@e3")
         >>> await capture.type_by_ref("@e2", "hello@example.com")
     """
+
+    # Whether refs are kept on disk for the next connection to the same target.
+    # The file holds the names of the elements, which can contain typed text.
+    saves_refs: bool = True
+
+    # Whether reading a part of the last tree failed, so that an element missing
+    # from it may still be there
+    is_partial: bool = False
 
     @abstractmethod
     async def connect(
@@ -127,6 +136,63 @@ class IAccessibilityCapture(ABC):
             List of matching nodes (may be empty)
         """
         ...
+
+    async def get_bounds_by_ref(self, ref: str) -> AccessibilityBounds | None:
+        """Get an element's current position.
+
+        Args:
+            ref: Reference ID
+
+        Returns:
+            Bounds on the screen, or in the page for a browser backend; None
+            when the element is unknown or has no position
+        """
+        node = await self.get_node_by_ref(ref)
+        return None if node is None else node.bounds
+
+    async def get_point_by_ref(self, ref: str) -> tuple[int, int]:
+        """Get the point where the mouse reaches an element now.
+
+        Args:
+            ref: Reference ID
+
+        Returns:
+            The middle of the element, in the coordinates of get_bounds_by_ref()
+
+        Raises:
+            RuntimeError: If the element is gone or hidden, or the backend sees
+                that something else covers it
+        """
+        bounds = await self.get_bounds_by_ref(ref)
+        if bounds is None:
+            raise RuntimeError(f"{ref} has no position")
+        return bounds.x + bounds.width // 2, bounds.y + bounds.height // 2
+
+    async def get_identity_by_ref(self, ref: str) -> str | None:
+        """Get a name for an element that stays the same in later snapshots.
+
+        Args:
+            ref: Reference ID
+
+        Returns:
+            The name, or None for a backend whose elements have none
+        """
+        return None
+
+    async def insert_text(self, text: str) -> bool:
+        """Type where the focus of a page is, for backends that type into one.
+
+        Args:
+            text: Text to type
+
+        Returns:
+            True if typed, False if the backend cannot
+        """
+        return False
+
+    async def press_enter(self) -> bool:
+        """Press Enter where the focus of a page is, like insert_text()."""
+        return False
 
     @abstractmethod
     async def click_by_ref(self, ref: str) -> bool:

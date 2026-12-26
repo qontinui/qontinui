@@ -12,6 +12,7 @@ maintainability. This module re-exports everything for backward compatibility.
 # Re-export all models from the organized submodules
 from .models import (
                      ACTION_CONFIG_MAP,
+                     AccessibilityTarget,
                      Action,
                      BaseActionSettings,
                      BreakActionConfig,
@@ -128,6 +129,7 @@ __all__ = [
     "ImageTarget",
     "LastFindResultTarget",
     "RegionTarget",
+    "AccessibilityTarget",
     "StateLocationTarget",
     "StateRegionTarget",
     "StateStringTarget",

@@ -57,13 +57,6 @@ def compare_values(actual: Any, operator: str, expected: Any) -> bool:
             raise ValueError(f"Unknown operator: {operator}")
 
     except TypeError as e:
-        logger.error(
-            "Type error comparing values: %s %s %s - %s",
-            actual,
-            operator,
-            expected,
-            str(e),
-        )
         raise ValueError(
             f"Cannot compare {type(actual).__name__} and {type(expected).__name__} "
             f"with operator '{operator}'"
@@ -181,13 +174,7 @@ class ConditionEvaluator:
         expected = condition.expected_value
         operator = condition.operator or "=="
 
-        logger.debug(
-            "Variable condition: %s %s %s (actual=%s)",
-            var_name,
-            operator,
-            expected,
-            var_value,
-        )
+        logger.debug("Variable condition: %s %s ...", var_name, operator)
 
         return compare_values(var_value, operator, expected)
 
@@ -238,7 +225,7 @@ class ConditionEvaluator:
         except Exception as e:  # NameError, ZeroDivisionError, TypeError, etc.
             raise ValueError(f"Invalid expression: {e}") from e
 
-        logger.debug("Expression result: %s", result)
+        logger.debug("Expression result: %s", bool(result))
         return bool(result)
 
     async def _evaluate_image_exists_condition(

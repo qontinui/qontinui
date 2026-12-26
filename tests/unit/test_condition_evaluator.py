@@ -11,7 +11,10 @@ import pytest
 from PIL import Image as PILImage
 
 from qontinui import registry
-from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
+from qontinui.actions.control_flow.condition_evaluator import (
+    ConditionEvaluator,
+    compare_values,
+)
 from qontinui.actions.data_operations import VariableContext
 from qontinui.actions.find import FindAction
 from qontinui.actions.find.find_result import FindResult
@@ -83,3 +86,11 @@ class TestRefusals:
         condition = ConditionConfig(type=condition_type, image_id="button")
         with pytest.raises(ValueError, match="'button' requires an action context"):
             await ConditionEvaluator(VariableContext()).evaluate_condition(condition)
+
+
+def test_values_that_cannot_be_compared_are_not_logged(
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level("DEBUG")
+    with pytest.raises(ValueError, match="Cannot compare str and int") as error:
+        compare_values("s3cret", ">", 5)

@@ -66,29 +66,20 @@ class RealFindImplementation:
     - Event emission: Emits IMAGE_RECOGNITION events
     """
 
-    def __init__(self, accessibility_capture: Any = None):
-        """Initialize real implementation with components.
-
-        Args:
-            accessibility_capture: Optional IAccessibilityCapture for
-                UIA/CDP accessibility-first detection in the cascade.
-        """
+    def __init__(self) -> None:
+        """Initialize real implementation with components."""
         self.screenshot_provider = PureActionsScreenshotProvider()
         self.template_matcher = TemplateMatcher()
         self.visual_debug = VisualDebugGenerator()
-        self._cascade_detector = self._create_cascade_detector(accessibility_capture)
+        self._cascade_detector = self._create_cascade_detector()
 
     @staticmethod
-    def _create_cascade_detector(accessibility_capture: Any = None) -> Any:
+    def _create_cascade_detector() -> Any:
         """Create a CascadeDetector with available backends.
 
         Pulls OCR engine from the HAL factory and VisionLLMClient from the
         healing subsystem when they are available, so the cascade can use
         text detection and vision-LLM backends as expensive fallbacks.
-
-        Args:
-            accessibility_capture: Optional IAccessibilityCapture for
-                accessibility-tree-first detection.
 
         Returns the detector or None if creation fails.
         """
@@ -99,7 +90,6 @@ class RealFindImplementation:
             llm_client = RealFindImplementation._get_llm_client()
 
             return CascadeDetector(
-                accessibility_capture=accessibility_capture,
                 ocr_engine=ocr_engine,
                 llm_client=llm_client,
             )

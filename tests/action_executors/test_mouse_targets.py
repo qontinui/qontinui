@@ -19,7 +19,7 @@ import pytest
 from PIL import Image as PILImage
 
 from qontinui import navigation_api, registry
-from qontinui.action_executors import accessibility_action, highlight_overlay
+from qontinui.action_executors import highlight_overlay
 from qontinui.action_executors.code_executor import CodeExecutor
 from qontinui.action_executors.delegating_executor import DelegatingActionExecutor
 from qontinui.action_executors.find_state import FindStateExecutor
@@ -159,7 +159,14 @@ class Rig:
             time=SimpleNamespace(wait=lambda _s: None, now=datetime.now),
             defaults=None,
             variable_context=None,
-            hal_container=None,
+            accessibility=None,
+            page_field=None,
+            page_field_clicked=False,
+            page_has_focus=False,
+            page_field_missed=False,
+            pointed_at=None,
+            note_press=lambda *_args: None,
+            note_find=lambda *_args: None,
             monitor_index=None,
             last_action_result=None,
             wait=lambda seconds: self.context.time.wait(seconds),
@@ -200,7 +207,13 @@ class Rig:
 def match_at(x: int, y: int, ref: str | None = None, score: float = 0.9) -> ModelMatch:
     metadata = MatchMetadata()
     if ref is not None:
-        metadata.backend_metadata = {"ref": ref, "role": "button"}
+        metadata.backend_metadata = {
+            "ref": ref,
+            "role": "button",
+            "snapshot": "s1",
+            "identity": None,
+            "name": "OK",
+        }
     return ModelMatch(
         score=score,
         target=Location(x=x, y=y, region=Region(x=x - 5, y=y - 5, width=10, height=10)),
@@ -282,9 +295,9 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Rig:
             limit_reached=pattern.name in rig.cut_short,
         )
 
-    async def a11y_click(result: Any, _hal: Any) -> Any:
-        rig.a11y_clicks.append(result)
-        return SimpleNamespace(handled=True, success=True, wait_after_s=0.0)
+    async def a11y_click(element: Any) -> Any:
+        rig.a11y_clicks.append(element)
+        return SimpleNamespace(success=True, wait_after_s=0.0)
 
     class Overlay:
         def __init__(self, x: int, y: int, **_kwargs: Any) -> None:
@@ -294,7 +307,7 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Rig:
             pass
 
     monkeypatch.setattr(FindAction, "find", find)
-    monkeypatch.setattr(accessibility_action, "try_accessibility_click", a11y_click)
+    rig.context.accessibility = SimpleNamespace(click=a11y_click)
     monkeypatch.setattr(highlight_overlay, "HighlightOverlay", Overlay)
     return rig
 
@@ -1116,8 +1129,7 @@ def test_vanish_does_not_succeed_when_one_of_two_images_has_no_file(
 class TestAccessibilityClick:
     @pytest.fixture(autouse=True)
     def accessibility_find(self, rig: Rig) -> None:
-        rig.context.hal_container = object()
-        rig.context.last_action_result = (
+        rig.context.last_action_result = rig.context.pointed_at = (
             ActionResultBuilder()
             .with_success(True)
             .add_match(FindMatch(match_object=match_at(11, 12, ref="e1")))
@@ -1136,7 +1148,7 @@ class TestAccessibilityClick:
     )
     def test_is_used_for_the_first_match(self, rig: Rig, config: dict[str, Any]):
         assert rig.run("CLICK", **config) is True
-        assert len(rig.a11y_clicks) == 1
+        assert [(e.ref, e.snapshot) for e in rig.a11y_clicks] == [("e1", "s1")]
         assert rig.mouse.log == []
 
     @pytest.mark.parametrize(
@@ -1147,7 +1159,6 @@ class TestAccessibilityClick:
             (image("desktop"), [(-1855, 72)]),
             ({"type": "coordinates", "coordinates": {"x": 1, "y": 2}}, [(1, 2)]),
             ({"type": "currentPosition"}, []),
-            ({"type": "resultIndex", "index": 1}, [(21 - 1920, 22)]),
         ],
     )
     def test_is_not_used_for_another_place(

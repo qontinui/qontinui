@@ -23,6 +23,7 @@ from qontinui.actions.held_input import hold_button
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.actions.repetition_options import RepetitionOptions
 from qontinui.actions.result_mergers import ResultMerger
+from qontinui.actions.screen_points import screen_points
 from qontinui.actions.verification_options import Event, VerificationOptions
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
@@ -796,3 +797,31 @@ async def test_find_says_why_it_could_not_search(screen: dict[str, Any]):
 
     assert not result.success
     assert "capture broke" in result.output_text
+
+
+def test_an_element_in_a_browser_page_has_no_screen_point():
+    in_page = (
+        ActionResultBuilder()
+        .add_match(Match(match_object=ModelMatch(target=Location(5, 6), score=1.0)))
+        .with_screen_coordinates()
+        .without_screen_position()
+        .build()
+    )
+    collection = ObjectCollectionBuilder().with_matches(in_page).build()
+
+    with pytest.raises(RuntimeError, match="browser page"):
+        screen_points(collection)
+
+
+def test_merging_keeps_elements_of_a_browser_page_off_the_screen():
+    match = Match(match_object=ModelMatch(target=Location(5, 6), score=1.0))
+    on_screen = ActionResultBuilder().add_match(match).build()
+    in_page = ActionResultBuilder().add_match(match).without_screen_position().build()
+    empty = ActionResultBuilder().build()
+
+    assert not ResultMerger.add_all_results(in_page, empty).has_screen_position
+    assert not ResultMerger.add_match_objects(empty, in_page).has_screen_position
+    assert not ResultMerger.add_non_match_results(in_page, empty).has_screen_position
+    assert ResultMerger.add_all_results(on_screen, empty).has_screen_position
+    with pytest.raises(ValueError, match="browser page"):
+        ResultMerger.add_all_results(on_screen, in_page)

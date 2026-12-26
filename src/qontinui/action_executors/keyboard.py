@@ -9,6 +9,7 @@ import sys
 import time
 from typing import Any, TypeVar, cast
 
+from ..actions.action_result import ActionResult
 from ..config.schema import (
     Action,
     HotkeyActionConfig,
@@ -19,6 +20,7 @@ from ..config.schema import (
 )
 from ..exceptions import ActionExecutionError
 from ..execution.variable_utils import substitute_variables
+from .accessibility_action import first_element
 from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
 from .mouse import MouseActionExecutor
 from .registry import register_executor
@@ -86,6 +88,11 @@ class KeyboardActionExecutor(ActionExecutorBase):
         action_type = action.type
 
         try:
+            if self.context.page_has_focus and action_type not in ("TYPE", "KEY_UP"):
+                raise RuntimeError(
+                    "The last click or typing was in a browser page, and the keyboard could "
+                    "reach another window; use TYPE, or click on the desktop first"
+                )
             if action_type == "KEY_DOWN":
                 return self._execute_key_down(action, typed_config)
             elif action_type == "KEY_UP":
@@ -455,7 +462,7 @@ class KeyboardActionExecutor(ActionExecutorBase):
         # Get text directly or from text_source
         if typed_config.text:
             text = typed_config.text
-            logger.debug(f"Using direct text: '{text}'")
+            logger.debug(f"Using direct text of {len(text)} characters")
 
         elif typed_config.text_source:
             # Get text from state string
@@ -474,7 +481,7 @@ class KeyboardActionExecutor(ActionExecutorBase):
                     state = state_map[state_id]
                     state_strings = getattr(state, "state_strings", [])
                     logger.debug(
-                        f"State strings in '{state_id}': {[(s.id, s.value) for s in state_strings]}"
+                        f"State strings in '{state_id}': {[s.id for s in state_strings]}"
                     )
 
                     # The state's first string named in stringIds, or with useAll
@@ -486,7 +493,7 @@ class KeyboardActionExecutor(ActionExecutorBase):
                         for state_string in state_strings:
                             if state_string.id in string_ids:
                                 text = state_string.value
-                                logger.debug(f"Found matching string: '{text}'")
+                                logger.debug(f"Found string '{state_string.id}'")
                                 break
 
                     if not text:
@@ -513,90 +520,52 @@ class KeyboardActionExecutor(ActionExecutorBase):
             for name in unknown:
                 logger.warning(f"Variable '{name}' not found in context")
 
-        # Try accessibility-pattern type first when the last FIND came from an
-        # accessibility backend (metadata contains a 'ref').
-        # It types into the element the last FIND returned, and can neither
-        # hold modifiers nor pace characters, so it is skipped when the action
-        # asks for another target or for either of those.
         # Empty text given with clearBefore asks for the field to be emptied.
         wanted = bool(text) or bool(
             typed_config.clear_before and typed_config.text is not None
         )
 
-        # It cannot empty a field either: with no text to set it reports success
-        # and leaves the old value, so empty text goes to the keyboard.
-        if (
-            text
-            and typed_config.click_target is None
-            and not modifiers
-            and not type_delay
-            and self.context.hal_container is not None
-            and self.context.last_action_result is not None
-        ):
-            from .accessibility_action import try_accessibility_type
-
-            a11y_result = await try_accessibility_type(
-                self.context.last_action_result,
-                self.context.hal_container,
-                text,
-                clear_first=bool(typed_config.clear_before),
-            )
-            if a11y_result.handled:
-                if a11y_result.wait_after_s > 0:
-                    import asyncio as _asyncio
-
-                    await _asyncio.sleep(a11y_result.wait_after_s)
-                if a11y_result.success:
-                    if typed_config.press_enter:
-                        logger.info("Pressing Enter key after accessibility type...")
-                        if not self.context.keyboard.press("enter"):
-                            self._emit_action_failure(
-                                action, "Enter was not pressed", {"text": text}
-                            )
-                            return False
-
-                    from ..reporting.events import EventType, emit_event
-
-                    emit_event(
-                        EventType.TEXT_TYPED,
-                        {
-                            "text": text,
-                            "character_count": len(text),
-                            "timestamp": time.time(),
-                            "length": len(text),
-                            "action_id": action.id if action.id else "unknown",
-                            "success": True,
-                        },
-                    )
-                    self._emit_action_success(
-                        action, {"text": text, "length": len(text)}
-                    )
-                else:
-                    self._emit_action_failure(
-                        action, "accessibility type failed", {"text": text}
-                    )
-                return a11y_result.success
-
         # Type the text if we have it
         if wanted:
             try:
-                if typed_config.click_target is not None:
+                element = self.context.page_field
+                if typed_config.click_target is None:
+                    if element is None and self.context.page_field_missed:
+                        raise RuntimeError(
+                            "The page element that was looked for last was not "
+                            "found, and the keyboard could reach another window"
+                        )
+                    if element is None and self.context.page_has_focus:
+                        raise RuntimeError(
+                            "The last typing was in a browser page, and the keyboard "
+                            "could reach another window; click the field to type into"
+                        )
+                else:
                     mouse = MouseActionExecutor(self.context)
-                    await mouse.click_target(typed_config.click_target)
+                    element = await mouse.element_result(typed_config.click_target)
+                    if element is not None:
+                        await mouse.click_result(element)
+                    else:
+                        await mouse.click_target(typed_config.click_target)
 
-                if typed_config.clear_before:
-                    self._clear_field()
+                if element is not None and not element.has_screen_position:
+                    # Before typing, which may have reached the page even if it fails
+                    self.context.note_typing_in_page()
+                    await self._type_into_page(element, text, typed_config)
+                else:
+                    if typed_config.clear_before:
+                        self._clear_field()
 
-                self._type_holding(text, modifiers, type_delay / 1000.0)
-                logger.info(f"Successfully typed: '{text}'")
+                    self._type_holding(text, modifiers, type_delay / 1000.0)
 
-                # Press Enter after typing if configured
-                if typed_config.press_enter:
-                    logger.info("Pressing Enter key after typing...")
-                    self._require(
-                        self.context.keyboard.press("enter"), "press", "enter"
-                    )
-                    logger.info("Pressed Enter key")
+                    # Press Enter after typing if configured
+                    if typed_config.press_enter:
+                        logger.info("Pressing Enter key after typing...")
+                        self._require(
+                            self.context.keyboard.press("enter"), "press", "enter"
+                        )
+                        logger.info("Pressed Enter key")
+                logger.info(f"Typed {len(text)} characters")
 
                 # Emit TEXT_TYPED event for runner/frontend
                 from ..reporting.events import EventType, emit_event
@@ -618,12 +587,12 @@ class KeyboardActionExecutor(ActionExecutorBase):
 
             except TargetNotFoundError as e:
                 # Raised before the click that comes before all else
-                logger.error(f"Failed to type text '{text}': {e}")
+                logger.error(f"Failed to type {len(text)} characters: {e}")
                 self._emit_action_failure(action, str(e), {"text": text})
                 return ActionOutcome(success=False, error=e, did_nothing=True)
 
             except Exception as e:
-                logger.error(f"Failed to type text '{text}': {e}")
+                logger.error(f"Failed to type {len(text)} characters: {e}")
                 self._emit_action_failure(action, str(e), {"text": text})
                 return False
 
@@ -631,6 +600,28 @@ class KeyboardActionExecutor(ActionExecutorBase):
         logger.error(error_msg)
         self._emit_action_failure(action, error_msg)
         return False
+
+    async def _type_into_page(
+        self, element: ActionResult, text: str, typed_config: TypeActionConfig
+    ) -> None:
+        """Type into the element of a browser page behind a result.
+
+        The keyboard types wherever the focus is, which may be another window.
+
+        Raises:
+            RuntimeError: If the element cannot be typed into
+        """
+        if typed_config.modifiers:
+            raise RuntimeError("Modifiers cannot be held while typing into a page")
+        ref, session = first_element(element), self.context.accessibility
+        assert ref is not None and session is not None
+        await session.type_text(
+            ref,
+            text,
+            clear_first=bool(typed_config.clear_before),
+            delay_s=(typed_config.type_delay or 0) / 1000.0,
+            press_enter=bool(typed_config.press_enter),
+        )
 
     def _clear_field(self) -> None:
         """Empty the focused text field: select all, then delete."""

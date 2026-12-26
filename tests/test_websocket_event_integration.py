@@ -164,7 +164,10 @@ class TestWebSocketEventIntegration:
         context.keyboard = MagicMock()
         context.keyboard.type_text = MagicMock(return_value=True)
         context.variable_context = None  # Skip variable substitution
-        context.hal_container = None  # Skip UIA path
+        # Type with the keyboard
+        context.page_field = None
+        context.page_has_focus = False
+        context.page_field_missed = False
         context.last_action_result = None
         context.config = MagicMock()
         context.emit_action_event = MagicMock()

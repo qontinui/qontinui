@@ -19,7 +19,6 @@ from qontinui.hal.implementations.accessibility.action_dispatch import (
     ComboBoxStrategy,
     MenuItemStrategy,
     SliderStrategy,
-    TextBoxStrategy,
     TreeItemStrategy,
 )
 
@@ -56,13 +55,11 @@ def _make_node(
 def _make_capture(
     perform_action_return: bool = True,
     click_by_ref_return: bool = True,
-    type_by_ref_return: bool = True,
 ) -> MagicMock:
     """Build a mock IAccessibilityCapture."""
     capture = MagicMock()
     capture.perform_action = AsyncMock(return_value=perform_action_return)
     capture.click_by_ref = AsyncMock(return_value=click_by_ref_return)
-    capture.type_by_ref = AsyncMock(return_value=type_by_ref_return)
     return capture
 
 
@@ -82,7 +79,6 @@ class TestActionDispatchRegistry:
             AccessibilityRole.MENUITEM,
             AccessibilityRole.CHECKBOX,
             AccessibilityRole.SLIDER,
-            AccessibilityRole.TEXTBOX,
         ]:
             assert (
                 registry.get_strategy(role) is not None
@@ -129,16 +125,6 @@ class TestActionDispatchRegistry:
         """MENUITEMRADIO is also registered."""
         registry = ActionDispatchRegistry()
         assert registry.get_strategy(AccessibilityRole.MENUITEMRADIO) is not None
-
-    def test_edit_has_strategy(self):
-        """EDIT role maps to a strategy."""
-        registry = ActionDispatchRegistry()
-        assert registry.get_strategy(AccessibilityRole.EDIT) is not None
-
-    def test_searchbox_has_strategy(self):
-        """SEARCHBOX role maps to a strategy."""
-        registry = ActionDispatchRegistry()
-        assert registry.get_strategy(AccessibilityRole.SEARCHBOX) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -389,67 +375,6 @@ class TestSliderStrategy:
 
 
 # ---------------------------------------------------------------------------
-# TestTextBoxStrategy
-# ---------------------------------------------------------------------------
-
-
-class TestTextBoxStrategy:
-    def test_textbox_set_value_success(self):
-        """TextBoxStrategy uses set_value pattern when text is provided."""
-        node = _make_node(ref="@tb", role=AccessibilityRole.TEXTBOX, name="Search")
-        capture = _make_capture(perform_action_return=True)
-
-        strategy = TextBoxStrategy()
-        result = asyncio.run(strategy.execute(node, "type", capture, text="hello"))
-
-        assert result.success
-        assert result.action_performed == "set_value:hello"
-
-    def test_textbox_fallback_click_then_type(self):
-        """When set_value fails, falls back to click then type."""
-        node = _make_node(ref="@tb", role=AccessibilityRole.TEXTBOX, name="Search")
-        capture = _make_capture(
-            perform_action_return=False,
-            click_by_ref_return=True,
-            type_by_ref_return=True,
-        )
-
-        strategy = TextBoxStrategy()
-        result = asyncio.run(strategy.execute(node, "type", capture, text="hello"))
-
-        assert result.success
-        assert result.action_performed == "click_then_type"
-        capture.type_by_ref.assert_called_once_with("@tb", "hello", clear_first=False)
-
-    def test_textbox_click_focus_no_text(self):
-        """With no text, TextBoxStrategy just clicks to focus."""
-        node = _make_node(ref="@tb", role=AccessibilityRole.TEXTBOX, name="Search")
-        capture = _make_capture(click_by_ref_return=True)
-
-        strategy = TextBoxStrategy()
-        result = asyncio.run(strategy.execute(node, "focus", capture))
-
-        assert result.success
-        assert result.action_performed == "click_focus"
-
-    def test_textbox_clear_first_passed_through(self):
-        """clear_first kwarg is forwarded to type_by_ref."""
-        node = _make_node(ref="@tb", role=AccessibilityRole.TEXTBOX, name="Search")
-        capture = _make_capture(
-            perform_action_return=False,
-            click_by_ref_return=True,
-            type_by_ref_return=True,
-        )
-
-        strategy = TextBoxStrategy()
-        asyncio.run(
-            strategy.execute(node, "type", capture, text="world", clear_first=True)
-        )
-
-        capture.type_by_ref.assert_called_once_with("@tb", "world", clear_first=True)
-
-
-# ---------------------------------------------------------------------------
 # TestDispatchIntegration
 # ---------------------------------------------------------------------------
 
@@ -501,17 +426,6 @@ class TestDispatchIntegration:
         assert result.success
         assert result.action_performed == "expand_collapse"
 
-    def test_dispatch_unknown_role_type_action(self):
-        """Unknown role with 'type' action uses default_type fallback."""
-        registry = ActionDispatchRegistry()
-        node = _make_node(ref="@win", role=AccessibilityRole.WINDOW, name="App")
-        capture = _make_capture(type_by_ref_return=True)
-
-        result = asyncio.run(registry.dispatch(node, "type", capture, text="hello"))
-
-        assert result.success
-        assert result.action_performed == "default_type"
-
     def test_dispatch_default_profile_does_not_scale(self):
         """Default profile leaves wait_after_s unchanged (multiplier=1.0)."""
         registry = ActionDispatchRegistry(speed_profile="default")
@@ -526,10 +440,10 @@ class TestDispatchIntegration:
     def test_dispatch_kwargs_forwarded_to_strategy(self):
         """Extra kwargs are forwarded through dispatch to the strategy."""
         registry = ActionDispatchRegistry()
-        node = _make_node(ref="@tb", role=AccessibilityRole.TEXTBOX, name="Input")
+        node = _make_node(ref="@sl", role=AccessibilityRole.SLIDER, name="Volume")
         capture = _make_capture(perform_action_return=True)
 
-        result = asyncio.run(registry.dispatch(node, "type", capture, text="test"))
+        result = asyncio.run(registry.dispatch(node, "set", capture, value=50))
 
         assert result.success
-        assert result.action_performed == "set_value:test"
+        assert result.action_performed == "set_range_value:50"

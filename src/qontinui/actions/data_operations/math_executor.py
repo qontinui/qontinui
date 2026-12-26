@@ -102,9 +102,7 @@ class MathExecutor:
             operation, resolved_operands, custom_expression
         )
 
-        logger.debug(
-            f"Math operation {operation} executed: {resolved_operands} -> {result}"
-        )
+        logger.debug(f"Math operation {operation} executed")
         return result
 
     def _resolve_operands(self, operands: list[Any]) -> list[float]:

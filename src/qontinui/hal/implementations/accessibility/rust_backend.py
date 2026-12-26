@@ -91,8 +91,8 @@ class RustBackendCapture(IAccessibilityCapture):
                         f"Runner API error {resp.status} on POST {path}: {body}"
                     )
                 return cast(dict[str, Any], await resp.json())
-        except aiohttp.ClientError as e:
-            raise RuntimeError(f"Failed to reach runner at {url}: {e}") from e
+        except (aiohttp.ClientError, TimeoutError) as e:
+            raise RuntimeError(f"Failed to reach runner at {url}: {e!r}") from e
 
     async def _get(
         self, path: str, params: dict[str, Any] | None = None
@@ -119,8 +119,8 @@ class RustBackendCapture(IAccessibilityCapture):
                         f"Runner API error {resp.status} on GET {path}: {body}"
                     )
                 return cast(dict[str, Any], await resp.json())
-        except aiohttp.ClientError as e:
-            raise RuntimeError(f"Failed to reach runner at {url}: {e}") from e
+        except (aiohttp.ClientError, TimeoutError) as e:
+            raise RuntimeError(f"Failed to reach runner at {url}: {e!r}") from e
 
     # ========================================================================
     # IAccessibilityCapture implementation
@@ -176,19 +176,12 @@ class RustBackendCapture(IAccessibilityCapture):
             return False
 
     async def disconnect(self) -> None:
-        """Disconnect from the current accessibility source."""
-        try:
-            await self._post("/a11y/disconnect")
-        except RuntimeError:
-            logger.debug(
-                "Disconnect request failed (runner may be down)", exc_info=True
-            )
-        finally:
-            self._connected = False
-            self._last_snapshot = None
-            if self._session and not self._session.closed:
-                await self._session.close()
-                self._session = None
+        """Leave the runner. Its connection stays, as all its clients share it."""
+        self._connected = False
+        self._last_snapshot = None
+        if self._session and not self._session.closed:
+            await self._session.close()
+        self._session = None
 
     def is_connected(self) -> bool:
         """Check if connected to an accessibility source."""
@@ -218,13 +211,19 @@ class RustBackendCapture(IAccessibilityCapture):
             include_hidden = options.config.include_hidden
             max_depth = options.config.max_depth
 
-        result = await self._post(
-            "/a11y/capture",
-            json={
-                "include_hidden": include_hidden,
-                "max_depth": max_depth,
-            },
-        )
+        try:
+            result = await self._post(
+                "/a11y/capture",
+                json={
+                    "include_hidden": include_hidden,
+                    "max_depth": max_depth,
+                },
+            )
+        except RuntimeError:
+            # The runner has one connection for all its clients, and any of them
+            # or a restart can end it
+            self._connected = False
+            raise
 
         snapshot = _parse_snapshot(result)
         self._last_snapshot = snapshot
@@ -254,18 +253,20 @@ class RustBackendCapture(IAccessibilityCapture):
 
         Returns:
             List of matching nodes
+
+        Raises:
+            ValueError: If the runner cannot filter by a field of the selector
         """
+        _refuse_unsupported(selector)
+
         # Use the runner's query endpoint for server-side filtering
         params: dict[str, Any] = {
             "interactive_only": selector.is_interactive or False,
         }
 
         if selector.role is not None:
-            if isinstance(selector.role, list):
-                # Query endpoint supports a single role; use first
-                params["role"] = selector.role[0].value if selector.role else None
-            else:
-                params["role"] = selector.role.value
+            role = selector.role[0] if isinstance(selector.role, list) else selector.role
+            params["role"] = role.value
 
         if selector.name is not None:
             params["label"] = selector.name
@@ -276,7 +277,16 @@ class RustBackendCapture(IAccessibilityCapture):
         result = await self._post("/a11y/query", json=params)
 
         nodes_data = result.get("nodes", [])
-        return [_parse_query_node(n) for n in nodes_data]
+        nodes = [_parse_query_node(n) for n in nodes_data]
+        if selector.name_contains is not None and selector.case_sensitive:
+            # The runner then ignores case, for the whole name too
+            nodes = [
+                n
+                for n in nodes
+                if selector.name_contains in (n.name or "")
+                and selector.name in (None, n.name)
+            ]
+        return nodes
 
     async def click_by_ref(self, ref: str) -> bool:
         """Click an element by ref via the Rust runner.
@@ -402,6 +412,31 @@ class RustBackendCapture(IAccessibilityCapture):
 # ============================================================================
 # Parsing helpers
 # ============================================================================
+
+
+# Selector fields the runner's query can filter by
+_QUERY_FIELDS = {"role", "name", "name_contains", "is_interactive", "case_sensitive"}
+
+
+def _refuse_unsupported(selector: AccessibilitySelector) -> None:
+    """Refuse a selector that the query would answer with too many nodes."""
+    unsupported = {
+        name
+        for name in type(selector).model_fields
+        if name not in _QUERY_FIELDS
+        and getattr(selector, name) is not None
+    }
+    if isinstance(selector.role, list) and len(selector.role) != 1:
+        unsupported.add("role (as a list)")
+    if selector.is_interactive is False:
+        unsupported.add("is_interactive=False")
+    if selector.name is not None and not selector.case_sensitive:
+        unsupported.add("name (ignoring case)")
+    if unsupported:
+        raise ValueError(
+            "The runner's accessibility query cannot filter by "
+            + ", ".join(sorted(unsupported))
+        )
 
 
 def _parse_snapshot(data: dict[str, Any]) -> AccessibilitySnapshot:

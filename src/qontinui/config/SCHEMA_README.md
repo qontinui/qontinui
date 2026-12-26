@@ -240,6 +240,30 @@ a `referenceImageId` has neither.
 }
 ```
 
+### Accessibility Target
+
+```python
+{
+    "type": "accessibility",
+    "role": "button",            # or a list of roles
+    "name": "Submit",            # or "nameContains"
+    "cdpPort": 9222              # only for a browser page
+}
+```
+
+FIND, VANISH, the mouse actions and TYPE's `clickTarget` take this target. Without
+a `role`, a control comes before a heading or dialog of the same name.
+
+- With `cdpHost` or `cdpPort`, the element is looked for in the first page of that
+  browser. Otherwise the HAL configuration decides which accessibility tree is
+  read, usually that of the desktop.
+- The position of a page element on the screen is not known. It takes a single left
+  click and TYPE; other mouse actions refuse it. After a click or typing in a page,
+  KEY_PRESS, KEY_DOWN and HOTKEY are refused until a mouse button is pressed
+  elsewhere.
+- A `ref` names an element of the last tree that was read, and only of that one.
+  VANISH refuses it.
+
 ## Search Options
 
 Control how targets are found:
@@ -271,6 +295,7 @@ FIND, the mouse actions (clicks, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, SCROLL, DRAG
 and HIGHLIGHT), the `clickTarget` of TYPE, the `target` of a SET_VARIABLE with the source
 `ocr` and a FOREACH loop over matches wait this way.
 A FIND of a region or location of a state waits for the image that it is linked to.
+An `accessibility` target has no search options, so a FIND waits for it by its own.
 VANISH ignores the timeout of its target and waits for `maxWaitTime`, where 0 is a single
 look. FIND_STATE and conditions look once.
 

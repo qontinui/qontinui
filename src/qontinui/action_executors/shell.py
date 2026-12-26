@@ -527,7 +527,7 @@ class ShellActionExecutor(ActionExecutorBase):
         """
         if self.context.variable_context:
             self.context.variable_context.set(name, value)
-            logger.debug(f"Stored variable '{name}' = {repr(value)[:100]}")
+            logger.debug(f"Stored variable '{name}'")
 
     def _emit_stream_event(self, action: Action, line: str) -> None:
         """Emit a streaming output event for real-time display in runner.

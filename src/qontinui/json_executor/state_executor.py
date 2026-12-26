@@ -37,6 +37,10 @@ class StateExecutor:
         self.action_executor = DelegatingActionExecutor(config, state_executor=self)
         self._monitor_manager = None
 
+    def close(self) -> None:
+        """Release what the action executor holds open."""
+        self.action_executor.close()
+
     def set_monitor_manager(self, monitor_manager: Any) -> None:
         """Set the monitor manager for multi-monitor support.
 

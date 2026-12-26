@@ -20,7 +20,6 @@ from qontinui.hal.implementations.accessibility.action_dispatch import (
     ComboBoxStrategy,
     MenuItemStrategy,
     SliderStrategy,
-    TextBoxStrategy,
     TreeItemStrategy,
 )
 from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
@@ -39,7 +38,6 @@ __all__ = [
     "RefManager",
     "RustBackendCapture",
     "SliderStrategy",
-    "TextBoxStrategy",
     "TreeItemStrategy",
 ]
 

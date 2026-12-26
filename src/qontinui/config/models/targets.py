@@ -8,6 +8,9 @@ targets that actions can operate on (images, regions, text, coordinates, etc.).
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+from qontinui_schemas.config.models.targets import (
+    AccessibilityTarget as SchemaAccessibilityTarget,
+)
 
 from .geometry import Coordinates, Region
 from .search import SearchOptions, TextSearchOptions
@@ -278,6 +281,30 @@ class StateImageTarget(BaseModel):
         return data
 
 
+class AccessibilityTarget(SchemaAccessibilityTarget):
+    """Target the elements an accessibility tree lists under a ref, role or name.
+
+    Naming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the
+    HAL configuration decides which accessibility backend is read.
+    """
+
+    @model_validator(mode="after")
+    def _require_selector(self) -> "AccessibilityTarget":
+        roles = self.role if isinstance(self.role, list) else [self.role]
+        if "" in (self.ref, self.name, self.name_contains, *roles):
+            raise ValueError(
+                "An accessibility target's ref, role, name and nameContains must "
+                "not be empty; leave out the ones that are not used"
+            )
+        selected = self.ref or self.role or self.name or self.name_contains
+        if not selected and self.is_interactive is None:
+            raise ValueError(
+                "An accessibility target needs a ref, role, name, nameContains "
+                "or isInteractive"
+            )
+        return self
+
+
 # Union type for all target configurations
 TargetConfig = (
     ImageTarget
@@ -293,4 +320,5 @@ TargetConfig = (
     | ResultIndexTarget
     | AllResultsTarget
     | ResultByImageTarget
+    | AccessibilityTarget
 )
