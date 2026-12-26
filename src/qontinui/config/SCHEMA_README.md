@@ -383,6 +383,34 @@ follows its own `errorHandling`: `"skip"` goes on without its result, `"fallback
 that is the action's `retryCount` or the configuration's, and at least once. What code
 changed before it failed is undone.
 
+## Schedules
+
+`schedules` runs workflows between `JSONRunner.start_scheduler()` and `stop_scheduler()`,
+one at a time. The CLI starts no schedules. A stop also ends the workflow that is running,
+before its next action. A file with an invalid value, an unknown workflow or an unknown
+state does not load.
+
+| Field | Effect |
+|-------|--------|
+| `triggerType` | `"INTERVAL"` repeats, `"TIME"` follows `cronExpression`, `"STATE"` runs whenever `triggerState` becomes active, `"MANUAL"` runs only through `execute_schedule()`. The settings of the other triggers are not read |
+| `intervalSeconds`, `scheduleType` | For `INTERVAL`: from start to start with `"FIXED_RATE"`, from end to start with `"FIXED_DELAY"` |
+| `cronExpression` | For `TIME`: in local time. A time that comes during the schedule's last run is left out |
+| `triggerState` | For `STATE`: name or ID. It also counts as becoming active if it is active at the beginning |
+| `startTime`, `endTime` | No run starts before or after. A time without a zone is local |
+| `initialDelaySeconds` | Before the first run |
+| `requiredStates`, `forbiddenStates` | Names or IDs of states that must, or must not, be active for a run to start |
+| `stateCheckDelaySeconds` | Until the active states are looked at again, for `triggerState` and while a run waits for its states (default 5) |
+| `skipIfStatesMissing` | `true` leaves a run out whose states are not right, instead of waiting |
+| `maxIterations` | Number of runs, without retries, until the schedule is over |
+| `timeoutSeconds` | Time limit of a run. No action starts after it, and the run has failed |
+| `maxRetries`, `retryDelaySeconds` | How often a failed run is repeated (default 0), and how long after (default 5) |
+| `failureThreshold`, `stateRebuildDelaySeconds` | After so many failures in a row (default 3) the schedule pauses for so long (default 30) |
+| `priority` | Of several schedules that wait to run, the lowest number is next (default 10) |
+
+The active states are those that the last run left active; the screen is not searched for
+them, so `checkMode` and `rebuildOnMismatch` have no effect. Every run starts in the
+initial states of its workflow.
+
 ## Settings for the whole configuration
 
 `settings` (or `execution_settings` and `recognition_settings`) holds what applies where
