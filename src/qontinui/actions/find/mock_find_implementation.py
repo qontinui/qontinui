@@ -223,7 +223,11 @@ class MockFindImplementation:
         height = random.randint(30, 100)
 
         match = Match(
-            target=Location(region=Region(x, y, width, height)),
+            target=Location(
+                x=x + width // 2,
+                y=y + height // 2,
+                region=Region(x, y, width, height),
+            ),
             score=random.uniform(0.85, 0.99),
             ocr_text="",
         )

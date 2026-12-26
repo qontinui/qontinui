@@ -152,7 +152,13 @@ class ActionRecord:
             region = Region(r["x"], r["y"], r["w"], r["h"])
 
         # Reconstruct location
-        location = Location(region=region) if region else Location()
+        location = Location()
+        if region:
+            location = Location(
+                x=region.x + region.width // 2,
+                y=region.y + region.height // 2,
+                region=region,
+            )
 
         # Create Match object
         match = Match(
