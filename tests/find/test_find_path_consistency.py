@@ -268,6 +268,16 @@ class TestBatch:
         with pytest.raises(ValueError, match="max_concurrent"):
             await find.execute([_pattern(OTHER, "a")], FindOptions(), max_concurrent=0)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mock", [True, False])
+    async def test_wrapper_rejects_a_limit_below_one(self, monkeypatch, mock):
+        monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", mock)
+
+        with pytest.raises(ValueError, match="max_concurrent"):
+            await FindAction().find(
+                _pattern(OTHER, "a"), FindOptions(), max_concurrent=0
+            )
+
 
 @pytest.mark.parametrize("find_class", [Find, FindImage])
 class TestSearchRegions:
