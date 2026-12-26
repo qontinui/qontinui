@@ -244,9 +244,10 @@ class RealFindImplementation:
     ) -> list[FindResult]:
         """Execute real find operations for multiple patterns.
 
-        When batch matching is enabled and multiple unmasked patterns are
-        provided, uses BatchTemplateMatcher to search all templates against
-        a single screenshot capture with cross-template NMS.
+        When batch matching is enabled and multiple patterns are provided,
+        uses BatchTemplateMatcher to search all templates against a single
+        screenshot capture, each as if searched for alone. A pattern it does
+        not find gets a single find.
 
         Args:
             patterns: List of patterns to find
@@ -307,12 +308,25 @@ class RealFindImplementation:
         """
         import asyncio
 
-        # Skip batch if patterns need individual preprocessing
-        has_preprocessing = (
-            options.grayscale or options.edge_detection or options.color_tolerance > 0
+        # Skip batch for options that only the single-pattern find carries out
+        needs_single_find = (
+            options.grayscale
+            or options.edge_detection
+            or options.color_tolerance > 0
+            or options.rotation_invariant
+            or options.use_cache
+            or options.store_in_cache
+            or options.enable_healing
+            or options.enable_validation
+            or options.collect_debug
         )
-        if has_preprocessing:
-            logger.debug("Batch matching skipped: patterns require preprocessing")
+        if needs_single_find:
+            logger.debug("Batch matching skipped: options require single finds")
+            return None
+
+        # The matcher keys its results by name
+        if len({p.name for p in patterns}) < len(patterns):
+            logger.debug("Batch matching skipped: patterns share a name")
             return None
 
         try:
@@ -341,6 +355,7 @@ class RealFindImplementation:
             # Run batch matching in a thread to avoid blocking
             batch_matcher = BatchTemplateMatcher(
                 nms_overlap_threshold=self.template_matcher.nms_overlap_threshold,
+                cross_template_nms=False,
             )
 
             # Use multi-scale batch matching when scale_invariant is enabled
@@ -364,7 +379,8 @@ class RealFindImplementation:
             total_ms = (time.time() - start_time) * 1000
 
             # Convert to FindResult list (preserving pattern order)
-            final_results = []
+            final_results: list[FindResult] = []
+            missed: list[int] = []
             for pattern in patterns:
                 raw_matches_list = batch_results.get(pattern.name, [])
                 # Convert find.match.Match to model.match.Match
@@ -385,17 +401,29 @@ class RealFindImplementation:
                             name=pattern.name,
                         )
                     )
+                if not converted_list:
+                    # A single find has more to try (the cascade) and says why
+                    # a pattern cannot be matched. Filled in below.
+                    missed.append(len(final_results))
+                    final_results.append(
+                        FindResult(
+                            matches=Matches(),
+                            found=False,
+                            pattern_name=pattern.name,
+                            duration_ms=total_ms,
+                        )
+                    )
+                    continue
                 if not options.find_all:
                     converted_list = sorted(
                         converted_list, key=lambda m: m.similarity, reverse=True
                     )[:1]
                 matches_list = converted_list
                 matches_obj = Matches(matches_list)
-                found = len(matches_list) > 0
 
                 result = FindResult(
                     matches=matches_obj,
-                    found=found,
+                    found=True,
                     pattern_name=pattern.name,
                     duration_ms=total_ms,
                     debug_data={
@@ -406,22 +434,27 @@ class RealFindImplementation:
                     },
                 )
 
-                # Emit event for each pattern
-                emit_event(
-                    EventType.MATCH_ATTEMPTED,
-                    {
-                        "pattern_name": pattern.name,
-                        "found": found,
-                        "match_count": len(matches_list),
-                        "best_score": (
-                            matches_list[0].similarity if matches_list else 0.0
-                        ),
-                        "duration_ms": total_ms,
-                        "batch_matching": True,
-                    },
+                await asyncio.to_thread(
+                    self._emit_image_recognition_event,
+                    pattern=pattern,
+                    matches=matches_list,
+                    options=options,
+                    duration_ms=total_ms,
+                    debug_data=None,
+                    screenshot_timestamp=start_time,
+                    screenshot=screenshot,
                 )
 
                 final_results.append(result)
+
+            singles = await asyncio.gather(
+                *(
+                    asyncio.to_thread(self._execute_single, patterns[i], options)
+                    for i in missed
+                )
+            )
+            for i, single in zip(missed, singles, strict=True):
+                final_results[i] = single
 
             logger.info(
                 f"Batch matching completed: {len(patterns)} patterns in {total_ms:.1f}ms "

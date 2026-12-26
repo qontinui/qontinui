@@ -16,8 +16,15 @@ from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.find import Find, FindImage
 from qontinui.model.element import Pattern, Region
 from qontinui.model.search_regions import SearchRegions
+from qontinui.reporting.events import EventCollector, EventType
 
-from .test_search_region_applied_once import FakeScreen, H, W, _boxes, make_find
+from .test_search_region_applied_once import (
+    FakeScreen,
+    H,
+    W,
+    _boxes,
+    make_find,
+)
 
 __all__ = ["make_find"]
 
@@ -105,6 +112,98 @@ class TestBatch:
             [(300, 200, W, H)],
             [(400, 200, W, H)],
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "option",
+        [
+            {"grayscale": True},
+            {"edge_detection": True},
+            {"color_tolerance": 10},
+            {"rotation_invariant": True},
+            {"use_cache": True},
+            {"store_in_cache": True},
+            {"enable_healing": True},
+            {"enable_validation": True},
+            {"collect_debug": True},
+        ],
+        ids=lambda option: next(iter(option)),
+    )
+    async def test_leaves_single_find_options_to_single_finds(self, make_find, option):
+        find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+
+        results = await find._try_batch_execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")], FindOptions(**option)
+        )
+
+        assert results is None
+
+    @pytest.mark.asyncio
+    async def test_patterns_do_not_suppress_each_other(self, make_find):
+        find = make_find(_screen((RED_BLUE, 100, 100)))
+
+        results = await find._try_batch_execute(
+            [_pattern(RED_BLUE, "a"), _pattern(RED_BLUE, "b")], FindOptions()
+        )
+
+        assert results is not None
+        assert [_boxes(r) for r in results] == [[(100, 100, W, H)]] * 2
+
+    @pytest.mark.asyncio
+    async def test_leaves_patterns_that_share_a_name_to_single_finds(self, make_find):
+        find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+
+        results = await find.execute(
+            [_pattern(RED_BLUE, "x"), _pattern(OTHER, "x")], FindOptions()
+        )
+
+        assert [_boxes(r) for r in results] == [
+            [(100, 100, W, H)],
+            [(500, 100, W, H)],
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_missing_pattern_gets_a_single_find(self, make_find, monkeypatch):
+        find = make_find(_screen((RED_BLUE, 600, 550)))
+        singles = []
+        single = find._execute_single
+
+        def spy(pattern, options):
+            singles.append(pattern.name)
+            return single(pattern, options)
+
+        monkeypatch.setattr(find, "_execute_single", spy)
+
+        results = await find._try_batch_execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")], FindOptions()
+        )
+
+        assert singles == ["b"]
+        assert [r.pattern_name for r in results] == ["a", "b"]
+        assert [r.found for r in results] == [True, False]
+
+    @pytest.mark.asyncio
+    async def test_match_event_is_like_a_single_finds(self, make_find):
+        find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+
+        with EventCollector([EventType.MATCH_ATTEMPTED]) as collector:
+            await find._try_batch_execute(
+                [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")], FindOptions()
+            )
+
+        for event in collector.get_events():
+            assert {"image_id", "location", "screenshot_base64"} <= set(event.data)
+        assert len(collector.get_events()) == 2
+
+    @pytest.mark.asyncio
+    async def test_names_with_an_at_sign_stay_separate(self, make_find):
+        find = make_find(_screen((RED_BLUE, 100, 100)))
+
+        results = await find._try_batch_execute(
+            [_pattern(RED_BLUE, "icon"), _pattern(RED_BLUE, "icon@2x")], FindOptions()
+        )
+
+        assert [_boxes(r) for r in results] == [[(100, 100, W, H)]] * 2
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("find_all, count", [(False, 1), (True, 2)])
