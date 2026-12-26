@@ -162,7 +162,7 @@ def test_type_text_primitive_releases_modifiers_on_interrupt(monkeypatch):
     action = TypeText(pure_actions=pure)  # type: ignore[arg-type]
     monkeypatch.setattr(action, "execute", lambda run, target=None: run())
     monkeypatch.setattr(
-        action._config, "_modifiers", [type("M", (), {"value": "ctrl"})()], False
+        action._config, "_modifiers", [type("M", (), {"value": "ctrl"})()]
     )
     with pytest.raises(KeyboardInterrupt):
         action.execute_text("abc")

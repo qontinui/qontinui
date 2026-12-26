@@ -536,3 +536,32 @@ class TestTrajectoryConverterEdgeCases:
 
         # Should use fallback format
         assert "step_5" in hash_result
+
+
+def test_hotkey_transition_keeps_its_keys() -> None:
+    """A hotkey transition names the combination as HOTKEY spells it."""
+    steps = [
+        UITARSStep(
+            step_index=index,
+            thought=UITARSThought(reasoning="save"),
+            action=UITARSAction(
+                action_type=UITARSActionType.HOTKEY, keys=["ctrl", "s"]
+            ),
+        )
+        for index in range(2)
+    ]
+    states = [
+        ConvertedState(
+            id=f"state_{index}",
+            name=f"State {index}",
+            description="",
+            screenshot_hash=str(index),
+        )
+        for index in range(2)
+    ]
+    converter = TrajectoryConverter()
+    converter._get_step_hash = lambda step, when: str(step.step_index)  # type: ignore[method-assign]
+
+    (transition,) = converter._create_transitions(steps, states)
+
+    assert transition.action_value == "ctrl+s"

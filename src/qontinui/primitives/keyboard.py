@@ -6,9 +6,9 @@ to get lifecycle management capabilities.
 
 import sys
 
-from ..actions import Action, ActionConfig, TypeOptions
-from ..actions.action_options import KeyDownOptions as KeyDownOptionsLegacy
-from ..actions.basic.type.key_up_options import KeyUpOptions, KeyUpOptionsBuilder
+from ..actions import Action, ActionConfig
+from ..actions.action_options import KeyDownOptions, KeyUpOptions, TypeOptions
+from ..actions.basic.type import TypeOptions as BuiltTypeOptions
 from ..actions.pure import ActionResult, PureActions
 
 
@@ -48,14 +48,14 @@ class KeyDown(Action):
     Presses and holds a key.
     """
 
-    def __init__(self, config: KeyDownOptionsLegacy | None = None) -> None:
+    def __init__(self, config: KeyDownOptions | None = None) -> None:
         """Initialize with optional KeyDownOptions.
 
         Args:
             config: KeyDownOptions instance or None for defaults
         """
         super().__init__()
-        self._config = config or KeyDownOptionsLegacy()
+        self._config = config or KeyDownOptions()
         self._pure = PureActions()
 
     def execute_key(self, key: str) -> ActionResult:
@@ -119,7 +119,7 @@ class KeyUp(Action):
             config: KeyUpOptions instance or None for defaults
         """
         super().__init__()
-        self._config = config or KeyUpOptionsBuilder().build()
+        self._config = config or KeyUpOptions()
         self._pure = PureActions()
 
     def execute_key(self, key: str) -> ActionResult:
@@ -131,7 +131,7 @@ class KeyUp(Action):
         Returns:
             ActionResult
         """
-        release_modifiers = getattr(self._config, "_release_modifiers", True)
+        release_modifiers = self._config._release_modifiers
 
         def key_up_action():
             # Release the main key
@@ -161,21 +161,18 @@ class TypeText(Action):
 
     def __init__(
         self,
-        config: TypeOptions | None = None,
+        config: TypeOptions | BuiltTypeOptions | None = None,
         pure_actions: "PureActions | None" = None,
     ) -> None:
         """Initialize with optional TypeOptions and PureActions.
 
         Args:
-            config: TypeOptions instance or None for defaults
+            config: TypeOptions (either class) or None for defaults. Of the
+                builder-made class only type_delay applies.
             pure_actions: PureActions instance or None to create default (for testing)
         """
         super().__init__()
-        if config is None:
-            from ..actions.basic.type import TypeOptionsBuilder
-
-            config = TypeOptionsBuilder().build()
-        self._config = config
+        self._config = config or TypeOptions()
         self._pure = pure_actions if pure_actions is not None else PureActions()
 
     def execute_text(self, text: str) -> ActionResult:
@@ -187,10 +184,15 @@ class TypeText(Action):
         Returns:
             ActionResult
         """
-        typing_delay = getattr(self._config, "_typing_delay", 0.05)
-        clear_before = getattr(self._config, "_clear_before", False)
-        press_enter = getattr(self._config, "_press_enter", False)
-        modifiers = getattr(self._config, "_modifiers", [])
+        config = self._config
+        if isinstance(config, BuiltTypeOptions):
+            typing_delay = config.type_delay
+            config = TypeOptions()
+        else:
+            typing_delay = config._typing_delay
+        clear_before = config._clear_before
+        press_enter = config._press_enter
+        modifiers = config._modifiers
 
         def type_action():
             held: list[str] = []
