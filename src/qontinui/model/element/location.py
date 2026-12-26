@@ -72,10 +72,10 @@ class Location:
     """
 
     x: int = 0
-    """X coordinate in pixels."""
+    """X coordinate in pixels. Negative on a monitor left of the primary one."""
 
     y: int = 0
-    """Y coordinate in pixels."""
+    """Y coordinate in pixels. Negative on a monitor above the primary one."""
 
     name: str | None = None
     """Optional name for this location."""
@@ -101,13 +101,6 @@ class Location:
 
     reference_image_id: str | None = None
     """ID of StateImage this location is relative to. Used to link to match at runtime."""
-
-    def __post_init__(self):
-        """Validate location after initialization."""
-        if self.x < 0:
-            self.x = 0
-        if self.y < 0:
-            self.y = 0
 
     @classmethod
     def from_tuple(cls, coords: tuple[int, int]) -> Location:

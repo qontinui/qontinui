@@ -22,6 +22,7 @@ from ..config import (
     StateImageTarget,
     StateLocationTarget,
     StateRegionTarget,
+    StateStringTarget,
     TextTarget,
 )
 from ..find.match import Match as FindMatch
@@ -80,7 +81,7 @@ class TargetResolver:
     - Convert RegionTarget to ActionResult with single match at region center
     - Retrieve cached ActionResult for "Last Find Result"
     - Find ImageTarget images through FindAction
-    - Find TextTarget texts through text_search
+    - Find TextTarget texts and the strings of a StateStringTarget through text_search
     """
 
     def __init__(self, context: Any):
@@ -158,6 +159,14 @@ class TargetResolver:
 
             return await locate_text(
                 target_config, getattr(self.context, "monitor_index", None)
+            )
+        elif isinstance(target_config, StateStringTarget):
+            from .text_search import locate_state_strings
+
+            return await locate_state_strings(
+                target_config,
+                self._config_map("state_map"),
+                getattr(self.context, "monitor_index", None),
             )
         else:
             raise ValueError(f"Unsupported target type: {type(target_config)}")
