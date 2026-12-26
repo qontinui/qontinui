@@ -198,10 +198,8 @@ class MouseActionExecutor(ActionExecutorBase):
         - ResultIndexTarget: Use specific match from last action result by index
         - ResultByImageTarget: Use match from specific image in last action result
         - ImageTarget, StateImageTarget, StateRegionTarget, StateLocationTarget,
-          TextTarget: Locate through TargetResolver, leaving the last action
-          result unchanged
-        - StateStringTarget: Not supported by any action yet; logs an error and
-          returns None
+          StateStringTarget, TextTarget: Locate through TargetResolver, leaving
+          the last action result unchanged
         - None: Return None (no target specified)
 
         Args:
@@ -446,6 +444,7 @@ class MouseActionExecutor(ActionExecutorBase):
                 StateImageTarget,
                 StateRegionTarget,
                 StateLocationTarget,
+                StateStringTarget,
                 TextTarget,
             ),
         ):
@@ -455,13 +454,6 @@ class MouseActionExecutor(ActionExecutorBase):
                 return None
             screen_point = self._match_to_screen_point(located, located.matches[0])
             return (screen_point.x, screen_point.y)
-
-        elif isinstance(target, StateStringTarget):
-            logger.error(
-                f"No action can locate a '{target.type}' target yet; "
-                "use an image, text, region or location target"
-            )
-            return None
 
         elif hasattr(target, "type") and target.type == "currentPosition":
             # CurrentPositionTarget - use current mouse position

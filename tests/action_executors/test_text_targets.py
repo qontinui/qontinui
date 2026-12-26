@@ -19,6 +19,9 @@ import pytest
 from qontinui.action_executors import text_search
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.exceptions import ActionExecutionError
+from qontinui.json_executor.config_parser import ConfigParser
+from qontinui.mock import mock_state_management
+from qontinui.mock.mock_state_management import MockStateManagement
 
 from .test_mouse_targets import HERE, LAST, PRIMARY, Rig, desktop, rig, state_model
 
@@ -638,3 +641,246 @@ def test_a_mock_run_does_not_read_the_screen(
     [(x, y)] = rig.mouse.moves
     assert 0 <= x < PRIMARY["width"] and 0 <= y < PRIMARY["height"]
     assert screen.captured == [] and screen.loaded == []
+
+
+# The strings of a state
+
+
+@pytest.fixture
+def strings(rig: Rig) -> Callable[..., None]:
+    """Configure the strings of a state, in the form the web app exports them."""
+
+    def strings(*exported: dict[str, Any]) -> None:
+        rig.context.config = ConfigParser().parse_config(
+            {
+                "version": "2.0.0",
+                "metadata": {},
+                "images": [],
+                "states": [
+                    {
+                        "id": "s",
+                        "name": "S",
+                        "description": "",
+                        "stateImages": [],
+                        "regions": [],
+                        "locations": [],
+                        "strings": [
+                            {
+                                "name": string["id"],
+                                "identifier": False,
+                                "inputText": False,
+                                "expectedText": True,
+                            }
+                            | string
+                            for string in exported
+                        ],
+                        "position": {"x": 0, "y": 0},
+                    }
+                ],
+                "workflows": [],
+                "transitions": [],
+            }
+        )
+
+    return strings
+
+
+def state_string(
+    *string_ids: str, state_id: str = "s", **config: Any
+) -> dict[str, Any]:
+    return {
+        "type": "stateString",
+        "stateId": state_id,
+        "stringIds": list(string_ids),
+    } | config
+
+
+SAVE = {"id": "save", "value": "Save", "regexPattern": False}
+QUIT = {"id": "quit", "value": "Quit", "regexPattern": False}
+
+
+def test_click_lands_on_the_state_string(rig: Rig, screen: Screen, strings: Any):
+    strings(SAVE, QUIT)
+    screen.write("Save", 300, 400)
+    screen.write("Quit", 500, 400)
+    assert rig.run("CLICK", target=state_string("quit")) is True
+    assert rig.mouse.moves == [(520 - 1920, 410)]
+
+
+@pytest.mark.parametrize(
+    "monitors, searched, point",
+    [
+        (None, 1, (320, 410)),
+        ([], 1, (320, 410)),
+        ([0], 0, (320 - 1920, 1110)),
+        ([0, 1], 0, (320 - 1920, 1110)),
+        ([-1], None, (320 - 1920, 410)),
+    ],
+)
+def test_a_string_is_searched_on_its_own_monitor(
+    rig: Rig,
+    screen: Screen,
+    strings: Any,
+    monitors: Any,
+    searched: int | None,
+    point: tuple[int, int],
+):
+    rig.context.monitor_index = 1
+    strings(SAVE if monitors is None else SAVE | {"monitors": monitors})
+    screen.write("Save", 300, 400, monitor=searched)
+    assert rig.run("CLICK", target=state_string("save")) is True
+    assert screen.captured == [searched]
+    assert rig.mouse.moves == [point]
+
+
+@pytest.mark.parametrize("pattern_key", ["regexPattern", "regex"])
+def test_a_string_can_be_a_regex(
+    rig: Rig, screen: Screen, strings: Any, pattern_key: str
+):
+    strings({"id": "page", "value": r"page \d+", pattern_key: True})
+    screen.write("Page x Page 12", 100, 200)
+    assert found(rig, state_string("page")) == [("Page 12", 205, 210)]
+
+
+def test_a_string_is_no_regex_by_default(rig: Rig, screen: Screen, strings: Any):
+    strings({"id": "page", "value": "1.5"})
+    screen.write("125", 100, 100)
+    screen.write("1.5", 100, 200)
+    assert found(rig, state_string("page")) == [("1.5", 115, 210)]
+
+
+@pytest.mark.parametrize(
+    "target, reason",
+    [
+        (state_string("save", state_id="other"), "'other' is not configured"),
+        (state_string("other"), "no string 'other'"),
+        (state_string("save", "other"), "no string 'other'"),
+        (state_string(), "No strings"),
+        (state_string("blank"), "'blank' of state 'S' has no text"),
+        (state_string("save", "blank"), "'blank' of state 'S' has no text"),
+        (state_string("broken"), "Invalid regular expression"),
+    ],
+)
+def test_strings_that_cannot_be_searched_for(
+    rig: Rig, screen: Screen, strings: Any, target: dict[str, Any], reason: str
+):
+    strings(
+        SAVE,
+        {"id": "blank", "value": ""},
+        {"id": "broken", "value": "(", "regexPattern": True},
+    )
+    screen.write("Save", 300, 400)
+    assert reason in why_not(rig, target)
+    assert rig.run("VANISH", target=target, maxWaitTime=1) is False
+    assert screen.captured == []
+
+
+def test_the_first_string_that_is_found_counts(rig: Rig, screen: Screen, strings: Any):
+    strings(SAVE, QUIT, {"id": "open", "value": "Open"})
+    screen.write("Save", 300, 400)
+    screen.write("Quit", 500, 400)
+    # In the order of the target, not of the state
+    target = state_string("open", "quit", "save")
+    assert found(rig, target) == [("Quit", 520, 410)]
+    # The strings are on one monitor, which is read once
+    assert len(screen.images) == 1
+
+
+def test_use_all_finds_every_string(
+    rig: Rig, screen: Screen, strings: Any, caplog: pytest.LogCaptureFixture
+):
+    strings(SAVE, QUIT, {"id": "open", "value": "Open"})
+    screen.write("Save", 300, 400)
+    screen.write("Quit", 500, 400)
+    screen.write("Quit", 500, 600)
+    with caplog.at_level(logging.WARNING, text_search.__name__):
+        both = state_string("quit", "save", useAll=True)
+        assert found(rig, both) == [
+            ("Quit", 520, 410),
+            ("Quit", 520, 610),
+            ("Save", 320, 410),
+        ]
+        assert not caplog.records
+        assert len(found(rig, state_string("open", "save", useAll=True))) == 1
+    [warning] = {record.getMessage() for record in caplog.records}
+    assert "'open'" in warning and "'save'" not in warning
+
+
+def test_vanish_waits_for_all_strings(rig: Rig, screen: Screen, strings: Any):
+    strings(SAVE, QUIT)
+    target = state_string("save", "quit", useAll=True)
+    screen.write("Quit", 500, 400)
+    assert rig.run("VANISH", target=target, maxWaitTime=1) is False
+    screen.lines.clear()
+    assert rig.run("VANISH", target=target, maxWaitTime=1) is True
+
+
+def test_strings_on_two_monitors_are_in_one_result(
+    rig: Rig, screen: Screen, strings: Any
+):
+    strings(SAVE | {"monitors": [1]}, QUIT | {"monitors": [0]})
+    screen.write("Save", 300, 400, monitor=1)
+    screen.write("Quit", 500, 400, monitor=0)
+    target = state_string("save", "quit", useAll=True)
+    assert rig.run("FIND", target=target) is True
+    result = rig.context.last_action_result
+    assert result.in_screen_coordinates
+    assert [(m.x, m.y) for m in result.matches] == [(320, 410), (520 - 1920, 1110)]
+    # The region moves with the position
+    region = result.matches[1].region
+    assert (region.x, region.y) == (500 - 1920, 400 + 700)
+
+    quit_match = {"type": "resultIndex", "index": 1}
+    assert rig.run("CLICK", target=quit_match) is True
+    assert rig.mouse.moves == [(520 - 1920, 1110)]
+
+
+def test_a_monitor_that_cannot_be_read(
+    rig: Rig, screen: Screen, strings: Any, monkeypatch: pytest.MonkeyPatch
+):
+    strings(SAVE | {"monitors": [0]}, QUIT | {"monitors": [1]})
+
+    def capture(monitor: int | None = None) -> np.ndarray:
+        if monitor == 0:
+            raise RuntimeError("no such monitor")
+        screen.captured.append(monitor)
+        return screen.frame
+
+    monkeypatch.setattr(screen, "capture", capture)
+    target = state_string("save", "quit")
+    # Whether the first string is on screen is unknown
+    assert "no such monitor" in why_not(rig, target)
+    assert rig.run("VANISH", target=target, maxWaitTime=1) is False
+    # That does not hide the second one
+    screen.write("Quit", 500, 400, monitor=1)
+    assert rig.run("CLICK", target=target) is True
+    assert rig.mouse.moves == [(520, 410)]
+
+
+def test_a_mock_screen_shows_the_strings_of_active_states(
+    rig: Rig, screen: Screen, strings: Any, monkeypatch: pytest.MonkeyPatch
+):
+    states = MockStateManagement()
+    monkeypatch.setattr(
+        mock_state_management, "get_mock_state_management", lambda: states
+    )
+    monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", True)
+    strings(SAVE)
+
+    states.activate_state("S")
+    assert [shown for shown, _, _ in found(rig, state_string("save"))] == ["Save"]
+    states.set_state_probabilities(0, "S")
+    states.activate_state("S")
+    assert found(rig, state_string("save")) == []
+    states.set_state_probabilities(100, "S")
+    states.deactivate_state("S")
+    assert found(rig, state_string("save")) == []
+    assert rig.run("VANISH", target=state_string("save"), maxWaitTime=1) is True
+    assert screen.captured == []
+
+
+def test_a_find_left_of_the_primary_monitor_keeps_its_position(rig: Rig):
+    point = {"type": "coordinates", "coordinates": {"x": -100, "y": -5}}
+    assert rig.run("FIND", target=point) is True
+    assert rig.run("CLICK", target=LAST) is True
+    assert rig.mouse.moves == [(-100, -5)]

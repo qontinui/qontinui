@@ -11,9 +11,10 @@ import asyncio
 import logging
 import threading
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import cv2
 
@@ -36,8 +37,10 @@ from ..actions.basic.find.implementations.find_text import (
 from ..actions.basic.find.options.text_find_options import TextPreprocessing
 from ..actions.find.find_options import FindOptions
 from ..actions.find.mock_find_implementation import MockFindImplementation
-from ..config import TextTarget
+from ..config import StateStringTarget, TextTarget
 from ..config.framework_settings import FrameworkSettings
+from ..config.models.search import TextSearchOptions
+from ..coordinates import CoordinateService
 from ..find.filters import merge_areas
 from ..find.match import Match as FindMatch
 from ..find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
@@ -45,6 +48,10 @@ from ..find.search_frame import crop_to_search_regions, to_bgr
 from ..model.element import Location, Region
 from ..model.match import Match as ModelMatch
 from ..navigation_visibility import VisualSearchError
+from .target_resolver import first_monitor
+
+if TYPE_CHECKING:
+    from ..json_executor.config_parser import State
 
 logger = logging.getLogger(__name__)
 
@@ -366,7 +373,109 @@ async def locate_text(target: TextTarget, monitor: int | None) -> ActionResult |
     matches = await TextSearch(target).find(monitor)
     if not matches:
         return None
-    builder = ActionResultBuilder().with_success(True).with_monitor_index(monitor)
+    return _result(matches).with_monitor_index(monitor).build()
+
+
+async def locate_state_strings(
+    target: StateStringTarget, states: Mapping[str, State], monitor: int | None
+) -> ActionResult | None:
+    """Locate the strings of a state.
+
+    Args:
+        target: State and the IDs of its strings
+        states: Configured states by ID
+        monitor: Monitor to search for a string that has none (None = all monitors)
+
+    Returns:
+        ActionResult with every occurrence of the first string that is on screen,
+        or of all of them with use_all. None if none of them is on screen.
+
+    Raises:
+        ValueError: If the state or a string is not configured, has no text, or
+            cannot be searched for
+        VisualSearchError: If no string was found and one could not be searched for
+    """
+    state = states.get(target.state_id)
+    if state is None:
+        raise ValueError(f"State '{target.state_id}' is not configured")
+    if not target.string_ids:
+        raise ValueError(f"No strings of state '{state.name}' to search for")
+    searches = [
+        _state_string_search(state, string_id, monitor)
+        for string_id in dict.fromkeys(target.string_ids)
+    ]
+
+    readings: dict[int | None, _Reading] = {}
+    found: list[tuple[int | None, list[FindMatch]]] = []
+    missing: list[str] = []
+    errors: list[str] = []
+    for string_id, search, searched_monitor in searches:
+        try:
+            matches = await search.find(searched_monitor, readings)
+        except VisualSearchError as e:
+            errors.append(f"string '{string_id}': {e}")
+            continue
+        if not matches:
+            missing.append(f"string '{string_id}': not on screen")
+            continue
+        found.append((searched_monitor, matches))
+        if not target.use_all:
+            break
+
+    if not found:
+        if errors:
+            raise VisualSearchError("; ".join(errors))
+        return None
+    if target.use_all and (missing or errors):
+        logger.warning(
+            f"Not all strings of state '{state.name}' were found: "
+            f"{'; '.join(missing + errors)}"
+        )
+
+    # A result has one coordinate space
+    if len({searched_monitor for searched_monitor, _ in found}) == 1:
+        [(only_monitor, _), *_] = found
+        all_matches = [match for _, matches in found for match in matches]
+        return _result(all_matches).with_monitor_index(only_monitor).build()
+    on_screen = [_on_screen(match, m) for m, matches in found for match in matches]
+    return _result(on_screen).with_screen_coordinates().build()
+
+
+def _state_string_search(
+    state: State, string_id: str, monitor: int | None
+) -> tuple[str, TextSearch, int | None]:
+    """Prepare the search for one string: its ID, the search and its monitor."""
+    string = next((s for s in state.state_strings if s.id == string_id), None)
+    if string is None:
+        raise ValueError(f"State '{state.name}' has no string '{string_id}'")
+    if not string.value:
+        raise ValueError(f"String '{string_id}' of state '{state.name}' has no text")
+    options = TextSearchOptions(match_type="REGEX" if string.regex else "CONTAINS")
+    search = TextSearch(
+        TextTarget(text=string.value, text_options=options),
+        owner_state_name=state.name,
+    )
+    return (
+        string_id,
+        search,
+        first_monitor(string.monitors) if string.monitors else monitor,
+    )
+
+
+def _on_screen(match: FindMatch, monitor: int | None) -> FindMatch:
+    """Move a match from the coordinates of a monitor to those of the screen."""
+    point = CoordinateService.get_instance().to_screen(match.x, match.y, monitor)
+    found = match.match_object
+    region = match.region
+    if region is not None:
+        region = region.offset(point.x - match.x, point.y - match.y)
+    found.target = Location(x=point.x, y=point.y, region=region)
+    return FindMatch(match_object=found)
+
+
+def _result(matches: list[FindMatch]) -> ActionResultBuilder:
+    """Start the result that holds the matches."""
+    builder = ActionResultBuilder().with_success(True)
     for match in matches:
         builder.add_match(match)
-    return builder.build()
+    return builder

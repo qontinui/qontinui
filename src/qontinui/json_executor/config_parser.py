@@ -480,6 +480,7 @@ class StateString(BaseModel):
         input_text: If True, this string should be typed into an input field.
         expected_text: If True, this string is expected to appear in the state.
         regex: If True, value is interpreted as a regular expression pattern.
+        monitors: Monitors the text appears on (0-based), or None if not configured.
 
     Example:
         >>> welcome_msg = StateString(
@@ -496,7 +497,8 @@ class StateString(BaseModel):
     identifier: bool = False
     input_text: bool = Field(default=False, alias="inputText")
     expected_text: bool = Field(default=False, alias="expectedText")
-    regex: bool = False
+    regex: bool = Field(default=False, alias="regexPattern")
+    monitors: list[int] | None = None
 
     model_config = {"populate_by_name": True}
 

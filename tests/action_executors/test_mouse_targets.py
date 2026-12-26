@@ -90,7 +90,7 @@ UNRESOLVED = [
     pytest.param(image(), id="no-images"),
     pytest.param(image("off-screen"), id="image-not-on-screen"),
     pytest.param(
-        {"type": "stateString", "stateId": "s", "stringIds": ["x"]}, id="state-string"
+        {"type": "stateString", "stateId": "s", "stringIds": ["x"]}, id="unknown-state-string"
     ),
 ]
 
