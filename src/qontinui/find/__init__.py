@@ -15,7 +15,6 @@ from .find import Find
 from .find_image import FindImage
 from .find_results import FindResults
 from .line_zone import LineZone, Point
-from .masked_find import MaskedFind, MaskedFindBuilder
 from .match import Match
 from .matches import Matches
 from .zones import PolygonZone, Position
@@ -30,8 +29,6 @@ __all__ = [
     "FindResults",
     "LabelAnnotator",
     "LineZone",
-    "MaskedFind",
-    "MaskedFindBuilder",
     "Match",
     "Matches",
     "Point",

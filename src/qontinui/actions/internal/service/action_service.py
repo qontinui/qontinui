@@ -95,10 +95,6 @@ class ActionService:
         ):
             if self.basic_action:
                 return self.basic_action.get_action(ActionType.FIND)
-        # Color-based find operations
-        elif "ColorFindOptions" in config_class_name:
-            if self.basic_action:
-                return self.basic_action.get_action(ActionType.FIND)
         # Click operations
         elif "ClickOptions" in config_class_name:
             if self.basic_action:

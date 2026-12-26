@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from ..transitions.state_transition import StateTransition
+    from ..transition.state_transition import StateTransition
     from .state import State
 
 
@@ -65,9 +65,9 @@ class StateMemory:
         record = TransitionRecord(
             transition=transition,
             timestamp=time.time(),
-            from_state=transition.from_state.name if transition.from_state else None,
-            to_state=transition.to_state.name if transition.to_state else None,
-            transition_type=transition.transition_type.value,
+            from_state=transition.from_state,
+            to_state=transition.to_state,
+            transition_type=transition.transition_type,
         )
         self._transition_history.append(record)
         self._total_transitions_recorded += 1

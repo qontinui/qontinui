@@ -29,8 +29,6 @@ class CaptureProvider(Enum):
     AUTO = "AUTO"
     MSS = "MSS"
     OPENCV = "OPENCV"
-    PILLOW = "PILLOW"
-    NATIVE = "NATIVE"
     CUSTOM = "CUSTOM"
 
 
@@ -51,7 +49,7 @@ class CaptureConfig:
     def __post_init__(self):
         """Initialize default fallback providers."""
         if self.fallback_providers is None:
-            self.fallback_providers = ["MSS", "PILLOW", "NATIVE"]
+            self.fallback_providers = ["MSS"]
 
 
 class UnifiedCaptureService:
@@ -143,7 +141,7 @@ class UnifiedCaptureService:
             Capture provider instance
         """
         # Try providers in order of preference
-        preference_order = ["MSS", "OPENCV", "PILLOW", "NATIVE"]
+        preference_order = ["MSS", "OPENCV"]
 
         for provider_name in preference_order:
             try:
@@ -169,13 +167,14 @@ class UnifiedCaptureService:
         backend_map = {
             "MSS": CaptureBackend.MSS,
             "OPENCV": CaptureBackend.MSS,  # Use MSS for now
-            "PILLOW": CaptureBackend.PILLOW,
-            "NATIVE": CaptureBackend.NATIVE,
         }
 
         backend = backend_map.get(provider_name.upper())
         if not backend:
-            raise ValueError(f"Unknown provider: {provider_name}")
+            raise ValueError(
+                f"Unknown capture provider: {provider_name} "
+                f"(supported: AUTO, {', '.join(backend_map)})"
+            )
 
         # Create HAL config with specific backend
         hal_config = HALConfig(
@@ -198,7 +197,8 @@ class UnifiedCaptureService:
         # This would load a custom provider class dynamically
         # For now, we'll raise an error
         raise NotImplementedError(
-            f"Custom provider loading not implemented: {class_name}"
+            f"No capture provider {class_name} (supported: AUTO, MSS, OPENCV); "
+            "loading a custom class is not implemented"
         )
 
     def _get_fallback_provider(self):

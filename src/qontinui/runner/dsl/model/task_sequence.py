@@ -17,8 +17,7 @@ class TaskSequence:
     be executed in order. This is a core concept in the DSL that allows
     complex automation workflows to be defined declaratively.
 
-    Built internally by ActionSequenceBuilder in the fluent API or
-    defined directly in JSON.
+    Defined in JSON.
 
     Example in JSON:
         {

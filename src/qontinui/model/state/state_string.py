@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from qontinui.actions.action_result import ActionResult
     from qontinui.model.match.match import Match
     from qontinui.model.state.state import State
 
@@ -67,18 +66,6 @@ class StateString:
             The string value
         """
         return self.string
-
-    def type(self) -> ActionResult:
-        """Type this string.
-
-        Returns:
-            ActionResult from typing
-        """
-        from ..actions import Action, TypeOptions
-
-        action = Action(TypeOptions())
-        result: ActionResult = action.type_text(self.string)
-        return result
 
     def matches(self, text: str) -> bool:
         """Check if text matches this string.

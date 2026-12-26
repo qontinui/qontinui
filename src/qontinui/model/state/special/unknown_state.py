@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 from ..state import State
 
 if TYPE_CHECKING:
-    from ...action.action import Action
     from ..state_service import StateService
 
 
@@ -81,7 +80,7 @@ class UnknownState:
         """
         self._state = State(name="unknown")
         if state_service:
-            state_service.save(self._state)  # type: ignore[attr-defined]
+            state_service.add_state(self._state)
 
     @property
     def state(self) -> State:
@@ -108,24 +107,6 @@ class UnknownState:
             Always True for UnknownState
         """
         return True
-
-    def add_recovery_transition(self, target_state: State, action: Action) -> None:
-        """Add a recovery transition to a known state.
-
-        Args:
-            target_state: State to transition to
-            action: Action to perform for transition
-        """
-        from ..state_transition import StateTransition
-
-        transition = StateTransition(
-            from_state=self._state, to_state=target_state, action=action
-        )
-        self._state.add_transition(transition)
-
-    def clear_recovery_transitions(self) -> None:
-        """Clear all recovery transitions."""
-        self._state.transitions.clear()
 
     def __str__(self) -> str:
         """String representation."""

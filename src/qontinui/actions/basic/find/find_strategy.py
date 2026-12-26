@@ -45,7 +45,7 @@ class FindStrategy(Enum):
     """User-defined find strategy. Must be registered with FindStrategyRegistry
     before use."""
 
-    # Color-based strategies (used by ColorFindOptions)
+    # Color-based strategies
     COLOR = auto()
     """Finds regions based on color analysis using k-means clustering,
     mean color statistics, or classification."""

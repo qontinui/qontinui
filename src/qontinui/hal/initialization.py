@@ -6,9 +6,8 @@ components using explicit dependency injection instead of global factories.
 
 import logging
 import sys
-from typing import cast
 
-from .config import HALConfig
+from .config import CaptureBackend, HALConfig, MatcherBackend, OCRBackend, unsupported
 from .container import HALContainer
 from .interfaces import (
     IAccessibilityCapture,
@@ -56,8 +55,8 @@ def initialize_hal(config: HALConfig | None = None) -> HALContainer:
         >>> hal = initialize_hal()
         >>> try:
         ...     # Use hal throughout application
-        ...     executor = ActionExecutor(config, hal=hal)
-        ...     executor.execute_action(action)
+        ...     executor = DelegatingActionExecutor(config, hal_container=hal)
+        ...     await executor.execute_action(action)
         ... finally:
         ...     shutdown_hal(hal)
     """
@@ -153,49 +152,8 @@ def _create_screen_capture(config: HALConfig) -> IScreenCapture:
 
         return MSSScreenCapture(config)
 
-    elif backend == "pillow":
-        from .implementations.pillow_capture import PillowScreenCapture
-
-        return PillowScreenCapture(config)  # type: ignore[no-any-return]
-
-    elif backend == "native":
-        return _create_native_screen_capture(config)
-
     else:
-        raise ValueError(f"Unsupported screen capture backend: {backend}")
-
-
-def _create_native_screen_capture(config: HALConfig) -> IScreenCapture:
-    """Create native screen capture for current platform.
-
-    Args:
-        config: HAL configuration
-
-    Returns:
-        Native screen capture implementation
-
-    Raises:
-        ValueError: If no native implementation for platform
-    """
-    platform = _detect_platform(config)
-
-    if platform == "windows":
-        from .implementations.platform.windows_capture import WindowsScreenCapture
-
-        return cast(IScreenCapture, WindowsScreenCapture(config))
-
-    elif platform == "macos":
-        from .implementations.platform.macos_capture import MacOSScreenCapture
-
-        return cast(IScreenCapture, MacOSScreenCapture(config))
-
-    elif platform == "linux":
-        from .implementations.platform.linux_capture import LinuxScreenCapture
-
-        return cast(IScreenCapture, LinuxScreenCapture(config))
-
-    else:
-        raise ValueError(f"No native screen capture for platform: {platform}")
+        raise unsupported("screen capture backend", backend, CaptureBackend)
 
 
 def _create_pattern_matcher(config: HALConfig) -> IPatternMatcher:
@@ -218,16 +176,11 @@ def _create_pattern_matcher(config: HALConfig) -> IPatternMatcher:
 
         return OpenCVMatcher(config)  # type: ignore[no-any-return]
 
-    elif backend == "tensorflow":
-        from .implementations.tensorflow_matcher import TensorFlowMatcher
-
-        return TensorFlowMatcher(config)  # type: ignore[no-any-return]
-
     elif backend == "native":
         return _create_native_pattern_matcher(config)
 
     else:
-        raise ValueError(f"Unsupported pattern matcher backend: {backend}")
+        raise unsupported("pattern matcher backend", backend, MatcherBackend)
 
 
 def _create_native_pattern_matcher(config: HALConfig) -> IPatternMatcher:
@@ -377,56 +330,26 @@ def _create_ocr_engine(config: HALConfig) -> IOCREngine:
 
         return EasyOCREngine(config)  # type: ignore[no-any-return]
 
-    elif backend == "tesseract":
-        from .implementations.tesseract_engine import TesseractEngine
-
-        return TesseractEngine(config)  # type: ignore[no-any-return]
-
-    elif backend == "cloud":
-        from .implementations.cloud_ocr_engine import CloudOCREngine
-
-        return CloudOCREngine(config)  # type: ignore[no-any-return]
-
-    elif backend == "none":
-        from .implementations.null_ocr_engine import NullOCREngine
-
-        return NullOCREngine(config)  # type: ignore[no-any-return]
-
     else:
-        raise ValueError(f"Unsupported OCR engine backend: {backend}")
+        raise unsupported("OCR engine backend", backend, OCRBackend)
 
 
-def _create_platform_specific(config: HALConfig) -> IPlatformSpecific:
+def _create_platform_specific(config: HALConfig) -> IPlatformSpecific | None:
     """Create platform-specific implementation.
 
     Args:
         config: HAL configuration
 
     Returns:
-        Platform-specific implementation
-
-    Raises:
-        ValueError: If platform is not supported
+        Platform-specific implementation, or None on a platform that has none.
+        Every other component works without it.
     """
-    platform = _detect_platform(config)
+    if _detect_platform(config) != "linux":
+        return None
 
-    if platform == "windows":
-        from .implementations.platform.windows import WindowsPlatform
+    from .implementations.platform.linux import LinuxPlatform
 
-        return WindowsPlatform(config)  # type: ignore[no-any-return]
-
-    elif platform == "macos":
-        from .implementations.platform.macos import MacOSPlatform
-
-        return MacOSPlatform(config)  # type: ignore[no-any-return]
-
-    elif platform == "linux":
-        from .implementations.platform.linux import LinuxPlatform
-
-        return LinuxPlatform(config)
-
-    else:
-        raise ValueError(f"Unsupported platform: {platform}")
+    return LinuxPlatform(config)
 
 
 def _create_accessibility_capture(config: HALConfig) -> IAccessibilityCapture | None:

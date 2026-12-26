@@ -4,7 +4,7 @@ import logging
 
 import numpy as np
 
-from ......model.element.region import Region
+from .......model.element.region import Region
 from .base_ocr_engine import BaseOCREngine, OCRResult
 
 logger = logging.getLogger(__name__)
