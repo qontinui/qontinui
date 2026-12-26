@@ -8,6 +8,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Union
 
+from ..action_executors.base import ActionOutcome
 from ..config import Action, Workflow
 from ..exceptions import ActionExecutionError
 from .coroutine_runner import run_coroutine_sync
@@ -39,6 +40,7 @@ class ExecutionState:
         self.action_results: dict[str, dict[str, Any]] = {}
         self.execution_order: list[str] = []
         self.errors: list[dict[str, Any]] = []
+        self.tolerated_errors: list[dict[str, str]] = []
         self.start_time: float | None = None
         self.end_time: float | None = None
 
@@ -120,7 +122,9 @@ class ExecutionState:
             "pending": pending,
             "execution_order": self.execution_order,
             "elapsed_time": self.get_elapsed_time(),
+            "success": not self.errors,
             "errors": self.errors,
+            "tolerated_errors": self.tolerated_errors,
         }
 
 
@@ -199,7 +203,10 @@ class GraphExecutor:
             initial_context: Initial context variables (optional)
 
         Returns:
-            Dictionary with execution results and final context
+            Dictionary with "success", which no failed action allows, "context",
+            "summary" and "results". The summary lists in "errors" the actions that
+            failed, and in "tolerated_errors" failures inside one that did not make
+            it fail.
 
         Raises:
             ValueError: If workflow validation fails
@@ -223,7 +230,8 @@ class GraphExecutor:
 
         # Step 3: Execute workflow
         try:
-            run_coroutine_sync(self.traverser.walk(self._run_action))
+            config = getattr(self.action_executor, "config", None)
+            run_coroutine_sync(self.traverser.walk(self._run_action, config))
         except Exception as e:
             logger.error(f"Workflow execution failed: {e}", exc_info=True)
             self.execution_state.end_time = time.time()
@@ -240,7 +248,7 @@ class GraphExecutor:
 
         # Return results
         return {
-            "success": len(self.execution_state.errors) == 0,
+            "success": not self.execution_state.errors,
             "context": self.execution_state.context,
             "summary": self.execution_state.get_summary(),
             "results": self.execution_state.action_results,
@@ -275,14 +283,14 @@ class GraphExecutor:
         logger.debug(f"Initialized context with {len(context)} variables")
         return context
 
-    async def _run_action(self, action: ActionType) -> bool:
+    async def _run_action(self, action: ActionType) -> ActionOutcome:
         """Run one action, record how it ended, and tell the hooks.
 
         Args:
             action: The action to run (local or schema type)
 
         Returns:
-            Whether the action succeeded; an exception counts as a failure
+            How the action ended; an exception counts as a failure
         """
         logger.info(f"Executing action '{action.id}' (type={action.type})")
         state = self.execution_state
@@ -291,18 +299,22 @@ class GraphExecutor:
         state.mark_executing(action.id)
         self._call_hooks("before_action", action, state.context)
 
+        outcome: ActionOutcome
         try:
             outcome = await self.action_executor.run_action(action)
-            if not outcome.success:
-                raise outcome.error or ActionExecutionError(
-                    action_type=action.type,
-                    reason="the action did not succeed",
-                    action_id=action.id,
-                )
         except Exception as e:
-            state.mark_failed(action.id, e)
-            self._call_hooks("on_error", action, state.context, e)
-            return False
+            outcome = ActionOutcome(success=False, error=e)
+        state.tolerated_errors.extend(outcome.tolerated)
+
+        if not outcome.success:
+            error = outcome.error or ActionExecutionError(
+                action_type=action.type,
+                reason="the action did not succeed",
+                action_id=action.id,
+            )
+            state.mark_failed(action.id, error)
+            self._call_hooks("on_error", action, state.context, error)
+            return outcome
 
         result = {
             "success": True,
@@ -312,7 +324,7 @@ class GraphExecutor:
         }
         state.mark_completed(action.id, result)
         self._call_hooks("after_action", action, state.context, result)
-        return True
+        return outcome
 
     def _call_hooks(self, event: str, *args: Any) -> None:
         """Call one hook method on every hook; a broken hook stops nothing."""

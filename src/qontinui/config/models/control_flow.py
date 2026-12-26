@@ -54,7 +54,15 @@ class LoopCollection(BaseModel):
 
 
 class LoopActionConfig(BaseModel):
-    """LOOP action configuration."""
+    """LOOP action configuration.
+
+    Attributes:
+        break_on_error: What a failure in the body does. True ends the loop, which
+            has then failed. False tolerates it: the loop goes on and can succeed.
+            Unset, the loop has failed, and goes on if the run goes on after the
+            action that failed.
+        max_iterations: Safety limit. A loop that it cuts short has failed.
+    """
 
     loop_type: Literal["FOR", "WHILE", "FOREACH"] = Field(alias="loopType")
     iterations: int | None = None

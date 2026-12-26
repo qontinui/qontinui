@@ -329,18 +329,25 @@ def test_foreach_acts_on_every_match(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_foreach_clicks_on_the_monitor_it_searched(monkeypatch: pytest.MonkeyPatch):
-    run = Run(loop=foreach_match(plain_image("on-left"), "click"), click=CLICK_IT)
+    # The iterator variable is where that monitor's click goes too
+    run = Run(
+        loop=foreach_match(plain_image("on-left"), "click", "add"),
+        click=CLICK_IT,
+        add=set_to("seen", "seen + [[m['x'], m['y']]]"),
+    )
+    run.variables.set("seen", [])
     screen = Screen(monkeypatch, run, **{"on-left": three()})
 
     assert run.run("loop").success
 
     assert [s[2] for s in screen.searches] == [0]
     assert screen.mouse.moves == [(-1910, 720), (-1900, 740), (-1890, 760)]
+    assert run.variables.get("seen") == [[-1910, 720], [-1900, 740], [-1890, 760]]
 
 
 def test_a_search_in_the_body_does_not_change_the_next_match(monkeypatch: pytest.MonkeyPatch):
     run = Run(
-        loop=foreach_match(plain_image("desktop"), "click", "other"),
+        loop=foreach_match(plain_image("desktop"), "click", "other", breakOnError=False),
         click=CLICK_IT,
         other=("FIND", {"target": plain_image("off-screen")}),
     )
@@ -377,14 +384,20 @@ def test_foreach_searches_as_find_does(
     assert [s[0] for s in screen.searches] == ["light", "dark"]
 
 
-@pytest.mark.parametrize("limits", [{"max_matches": 2}, {"max_iterations": 2}], ids=str)
-def test_foreach_stops_at_the_limit(monkeypatch: pytest.MonkeyPatch, limits: dict[str, int]):
-    options = {"maxMatches": limits["max_matches"]} if "max_matches" in limits else {}
-    spec = foreach_match(plain_image("desktop", **options))
-    spec[1]["maxIterations"] = limits.get("max_iterations")
-    run = Run(loop=spec)
+def test_foreach_takes_as_many_matches_as_it_asks_for(monkeypatch: pytest.MonkeyPatch):
+    run = Run(loop=foreach_match(plain_image("desktop", maxMatches=2)))
     Screen(monkeypatch, run, desktop=three())
     assert run.run("loop").success
+    assert run.iterations("loop") == [2]
+
+
+def test_foreach_fails_when_the_safety_limit_leaves_out_matches(monkeypatch: pytest.MonkeyPatch):
+    run = Run(loop=foreach_match(plain_image("desktop"), maxIterations=2))
+    Screen(monkeypatch, run, desktop=three())
+
+    outcome = run.run("loop")
+
+    assert "cut short after 2 iterations" in str(outcome.error)
     assert run.iterations("loop") == [2]
 
 

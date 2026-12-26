@@ -131,8 +131,9 @@ class ConditionalExecutor:
             if exec_result["errors"]:
                 result["success"] = False
 
-        except (BreakLoop, ContinueLoop):
+        except (BreakLoop, ContinueLoop) as signal:
             # For the enclosing loop, not an error
+            signal.branch = "true" if result["condition_result"] else "false"
             raise
 
         except ValueError as e:

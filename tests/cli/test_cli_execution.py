@@ -213,6 +213,7 @@ def test_run_exits_1_when_an_action_fails_and_goes_on(tmp_path: Path, mouse: Fak
         "--output-dir",
         str(tmp_path / "out"),
         workflows=[workflow(fail("a"), click("b", 2), a={"main": to("b")})],
+        settings={"execution": {"failureStrategy": "continue"}},
     )
 
     assert result.exit_code == 1, result.output

@@ -9,10 +9,20 @@ from typing import Any
 
 from qontinui.config import Action, TryCatchActionConfig
 
-from .context import ControlFlowContext
+from .context import ControlFlowContext, describe_failures
 from .exceptions import BreakLoop, ContinueLoop
 
 logger = logging.getLogger(__name__)
+
+
+def _try_block_error(errors: list[dict[str, Any]]) -> dict[str, Any]:
+    """The failures of the try actions as the one error that is caught."""
+    return {
+        "type": "TryBlockError",
+        "message": describe_failures(errors),
+        "details": errors,
+        "goes_on": all(error["goes_on"] for error in errors),
+    }
 
 
 class TryCatchExecutor:
@@ -107,11 +117,7 @@ class TryCatchExecutor:
             # Check if try block had errors
             if try_result["errors"]:
                 # Treat errors in try block as caught errors
-                error_caught = {
-                    "type": "TryBlockError",
-                    "message": "One or more actions in try block failed",
-                    "details": try_result["errors"],
-                }
+                error_caught = _try_block_error(try_result["errors"])
                 result["branch_taken"] = "catch"
                 logger.debug("TRY block had errors, executing CATCH block")
             else:
@@ -122,11 +128,7 @@ class TryCatchExecutor:
             loop_signal = e
             if e.errors:
                 # Caught here, before the signal goes on to the loop
-                error_caught = {
-                    "type": "TryBlockError",
-                    "message": "One or more actions in try block failed",
-                    "details": e.errors,
-                }
+                error_caught = _try_block_error(e.errors)
                 e.errors = []
 
         except Exception as e:
@@ -197,13 +199,9 @@ class TryCatchExecutor:
                 )
                 result["finally_actions_executed"] = finally_result["actions_executed"]
 
-                # Finally errors are added but don't override success if try succeeded
                 if finally_result["errors"]:
-                    if isinstance(result["errors"], list):
-                        result["errors"].extend(finally_result["errors"])
-                    # Mark as failed only if not already successful
-                    if result["branch_taken"] == "catch" or error_caught:
-                        result["success"] = False
+                    result["errors"].extend(finally_result["errors"])
+                    result["success"] = False
 
             except (BreakLoop, ContinueLoop) as e:
                 loop_signal = e

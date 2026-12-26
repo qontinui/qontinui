@@ -5,14 +5,17 @@ from typing import Any
 
 import pytest
 
-from qontinui.action_executors.delegating_executor import ActionOutcome
+from qontinui.action_executors.base import ActionOutcome, ChildRun
 from qontinui.action_executors.navigation import NavigationActionExecutor
 from qontinui.config import Action, Workflow
 from qontinui.execution.graph_executor import GraphExecutor
 
 
 class Recorder:
-    """Action executor that records what runs; `failing` and `raising` do not succeed."""
+    """Action executor that records what runs; `failing` and `raising` do not succeed.
+
+    An IF chooses "true" and runs its child "yes".
+    """
 
     def __init__(self, failing: str = "", raising: str = "") -> None:
         self.failing = failing.split()
@@ -23,10 +26,10 @@ class Recorder:
         self.ran.append(action.id)
         if action.id in self.raising:
             raise RuntimeError("boom")
+        if action.type == "IF":
+            yes = ChildRun(ActionOutcome(success=True), goes_on=True)
+            return ActionOutcome(success=True, branch="true", children={"yes": yes})
         return ActionOutcome(success=action.id not in self.failing)
-
-    async def execute_action(self, action: Action) -> bool:
-        return (await self.run_action(action)).success
 
 
 def _workflow(ids: str, routes: dict[str, str], **configs: Any) -> Workflow:
@@ -60,7 +63,7 @@ SWITCH = {
 
 WALKS = {
     "connection order": (_workflow("c b a", {"a": "b", "b": "c"}), "", "a b c"),
-    "failure goes on": (_workflow("a b", {"a": "b"}), "a", "a b"),
+    "failure ends the run": (_workflow("a b", {"a": "b"}), "a", "a"),
     "failure takes the error route": (
         _workflow("a b h", {"a": "b", "a.error": "h"}),
         "a",
@@ -159,15 +162,15 @@ async def test_run_workflow_walk(name: str):
     workflow, failing, expected = WALKS[name]
     recorder = Recorder(failing)
     context: Any = SimpleNamespace(
-        execute_action=recorder.execute_action, emit_event=lambda *_: None
+        config=None, run_action=recorder.run_action, emit_event=lambda *_: None
     )
 
-    success = await NavigationActionExecutor(context)._execute_workflow_once(
+    outcome = await NavigationActionExecutor(context)._execute_workflow_once(
         workflow, "wf", 1, 1
     )
 
     assert recorder.ran == expected.split()
-    assert success is not bool(failing)
+    assert outcome.success is not bool(failing)
 
 
 def test_the_summary_counts_every_action_once():
@@ -176,7 +179,7 @@ def test_the_summary_counts_every_action_once():
     summary = GraphExecutor(workflow, Recorder(raising="b")).execute()["summary"]
 
     counts = {k: summary[k] for k in ("completed", "failed", "skipped", "pending")}
-    assert counts == {"completed": 2, "failed": 1, "skipped": 1, "pending": 0}
+    assert counts == {"completed": 1, "failed": 1, "skipped": 2, "pending": 0}
     assert summary["total_actions"] == 4  # "yes" is part of "if"
     assert [(e["action_id"], e["error"]) for e in summary["errors"]] == [("b", "boom")]
 

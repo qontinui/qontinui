@@ -343,6 +343,30 @@ Verify that an action had the expected result:
 }
 ```
 
+`breakOnError` decides what a failure in the body does. `True` ends the loop, which has
+then failed. `False` tolerates it: the loop goes on and can succeed, and the results list
+the failure under `tolerated_errors`. Without it the loop has failed, and goes on only if
+the run goes on after the failed action (see below).
+
+`maxIterations` is a safety limit: a loop that it cuts short has failed. To act on fewer
+matches, set `maxMatches` in the target's search options instead.
+
+## What a run does after a failure
+
+A failed action makes the run fail. Whether the run goes on is decided by the first of
+these that applies:
+
+1. The action has `error` connections: the run goes on there, and nowhere else.
+2. The action's own `continueOnError`: `True` goes on with its `main` connections, `False`
+   ends the run.
+3. For a control-flow action: the run went on after every failed action inside it.
+4. The configuration's failure strategy (`settings.execution.failureStrategy`, or
+   `execution_settings`): `"continue"` goes on; `"stop"`, the default, ends the run, as do
+   `"retry"` and `"pause"`.
+
+The same rules hold for the actions that a control-flow action runs. A workflow runs in
+the same way whether the CLI, `JSONRunner` or a `RUN_WORKFLOW` action runs it.
+
 ## Example: IF Action
 
 ```python

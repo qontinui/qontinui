@@ -6,31 +6,27 @@ command pattern executors via the registry pattern.
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 from pydantic import ValidationError
 
-from ..actions.control_flow import BreakLoop, ContinueLoop, inside_loop
+from ..actions.control_flow import (
+    BreakLoop,
+    ContinueLoop,
+    describe_failures,
+    inside_loop,
+)
 from ..config import Action, get_typed_config
 from ..exceptions import ActionExecutionError
 from ..wrappers import Keyboard, Mouse, Screen, TimeWrapper
-from .base import ExecutionContext
+from .base import ActionOutcome, ExecutionContext, failure_reason
 from .registry import create_executor, get_registered_action_types
 
 logger = logging.getLogger(__name__)
 
 _CONTROL_FLOW_TYPES = {"LOOP", "IF", "SWITCH", "TRY_CATCH", "BREAK", "CONTINUE"}
-
-
-@dataclass(frozen=True)
-class ActionOutcome:
-    """How one action ended."""
-
-    success: bool
-    error: Exception | None = None
-    """What the last attempt raised, or None if it raised nothing."""
 
 
 def _cause(error: Exception) -> Exception:
@@ -88,6 +84,8 @@ class DelegatingActionExecutor:
         self.config = config
         self.state_executor = state_executor
         self.workflow_executor = workflow_executor
+        # By action ID, the error of the last failure event that was emitted
+        self._reported_errors: dict[str | None, str] = {}
 
         # Get action defaults configuration
         self.defaults = self._create_defaults()
@@ -122,7 +120,7 @@ class DelegatingActionExecutor:
             data_operations_executor=self.data_operations_executor,
             # Workflow execution
             workflow_executor=self.workflow_executor,
-            execute_action=self.execute_action,
+            run_action=self.run_action,
             # Event emission functions
             emit_event=self._emit_event,
             emit_action_event=self._emit_action_event,
@@ -185,7 +183,7 @@ class DelegatingActionExecutor:
 
         Returns:
             Whether the action succeeded within its retry attempts, and if not,
-            the last attempt's exception
+            why the last attempt failed
 
         Raises:
             BreakLoop, ContinueLoop: For the loop that encloses the action
@@ -201,8 +199,12 @@ class DelegatingActionExecutor:
         """
         import time
 
-        if self.context.is_past_deadline():
-            return self._not_started()
+        if halted := self.context.halt_reason():
+            return ActionOutcome(
+                success=False,
+                error=type(halted)(f"not started: {halted}"),
+                started=False,
+            )
 
         action_start_time = time.time()
         logger.debug(
@@ -231,7 +233,7 @@ class DelegatingActionExecutor:
             typed_config = None
 
         # Extract action details for logging
-        action_details = {"config": action.config}
+        action_details: dict[str, Any] = {"config": action.config}
 
         # Get pause settings from base config
         pause_before = 0
@@ -261,7 +263,6 @@ class DelegatingActionExecutor:
             self.time_wrapper.wait(pause_before / 1000.0)
 
         # Get retry count from execution settings
-        # Note: Model-based GUI automation always continues on error - no stop-on-failure option
         retry_count = 0
         if action.execution:
             retry_count = action.execution.retry_count or 0
@@ -272,9 +273,11 @@ class DelegatingActionExecutor:
         total_attempts = 1 + retry_count
         logger.debug(f"Starting retry loop: total_attempts={total_attempts}")
 
+        outcome = ActionOutcome(success=False)
         for attempt in range(total_attempts):
-            if self.context.is_past_deadline():
-                return self._not_started()
+            if attempt > 0 and (halted := self.context.halt_reason()):
+                return replace(outcome, error=outcome.error or halted, started=False)
+            self._reported_errors.pop(action.id, None)
             logger.debug(f"Retry attempt {attempt + 1}/{total_attempts}")
             try:
                 # Delegate to specialized executor via registry
@@ -289,13 +292,13 @@ class DelegatingActionExecutor:
                     type(result),
                     bool(result),
                 )
+                outcome = self._outcome_of(action, result)
 
-                if result:
+                if outcome.success:
                     # Add execution details if available
                     if isinstance(result, dict):
                         action_details.update(result)
                         logger.debug(f"Action returned details: {result}")
-                        result = True
 
                     # Emit success event
                     event_data = {**action_details, "attempts": attempt + 1}
@@ -331,7 +334,7 @@ class DelegatingActionExecutor:
                         f"[TIMING] Action {action.type} (ID: {action.id}) took {action_duration:.3f} seconds ({action_duration * 1000:.1f}ms)"
                     )
 
-                    return ActionOutcome(success=True)
+                    return outcome
 
                 # Action failed, retry if attempts remain
                 if attempt < total_attempts - 1:
@@ -340,12 +343,14 @@ class DelegatingActionExecutor:
                     )
                     self.time_wrapper.wait(1)
 
-            except (BreakLoop, ContinueLoop):
+            except (BreakLoop, ContinueLoop) as signal:
                 # The action did its part; the enclosing loop does the rest
+                if signal.errors:
+                    action_details["error"] = describe_failures(signal.errors)
                 self._emit_action_event(
                     action.type,
                     action.id,
-                    True,
+                    not signal.errors,
                     {**action_details, "attempts": attempt + 1},
                 )
                 raise
@@ -363,12 +368,12 @@ class DelegatingActionExecutor:
                     {"error": error_msg, "attempts": attempt + 1},
                 )
 
-                # If this was the last attempt or we shouldn't continue on error, fail
+                outcome = ActionOutcome(success=False, error=_cause(e))
                 if attempt >= total_attempts - 1:
                     logger.error(
                         f"All {total_attempts} attempts failed for action {action.id}"
                     )
-                    return ActionOutcome(success=False, error=_cause(e))
+                    return outcome
 
                 # Otherwise, retry
                 logger.info(
@@ -382,18 +387,39 @@ class DelegatingActionExecutor:
             action.type,
             action.id,
             False,
-            {"error": "All retry attempts exhausted", "attempts": total_attempts},
+            {
+                "error": (
+                    failure_reason(outcome.error)
+                    if outcome.error
+                    else "All retry attempts exhausted"
+                ),
+                "attempts": total_attempts,
+            },
         )
-        return ActionOutcome(success=False)
+        return outcome
 
-    @staticmethod
-    def _not_started() -> ActionOutcome:
+    def _outcome_of(self, action: Action, result: Any) -> ActionOutcome:
+        """The outcome that an executor's answer means.
+
+        Args:
+            action: The action that was executed
+            result: ActionOutcome, or something true if the action succeeded
+        """
+        if isinstance(result, ActionOutcome):
+            return result
+        reported = self._reported_errors.get(action.id)
+        if result or reported is None:
+            return ActionOutcome(success=bool(result))
         return ActionOutcome(
             success=False,
-            error=TimeoutError("not started: the time limit was reached"),
+            error=ActionExecutionError(
+                action_type=action.type, reason=reported, action_id=action.id
+            ),
         )
 
-    async def _delegate_to_executor(self, action: Action, typed_config: Any) -> bool:
+    async def _delegate_to_executor(
+        self, action: Action, typed_config: Any
+    ) -> bool | ActionOutcome:
         """Delegate action execution to the appropriate specialized executor.
 
         This is the core delegation method that:
@@ -406,7 +432,7 @@ class DelegatingActionExecutor:
             typed_config: Validated configuration object for the action
 
         Returns:
-            bool: True if action succeeded, False otherwise
+            What the executor answered
 
         Raises:
             ActionExecutionError: If no executor is registered for the action type
@@ -477,6 +503,11 @@ class DelegatingActionExecutor:
             data: Optional additional event details (new parameter from base class)
             **kwargs: Additional keyword arguments for compatibility
         """
+        if success is False:
+            error = (details or {}).get("error") or (data or {}).get("error")
+            if error:
+                self._reported_errors[action_id] = str(error)
+
         # Support both 'details' and 'data' parameter names for compatibility
         event_data = {
             "action_type": action_type,

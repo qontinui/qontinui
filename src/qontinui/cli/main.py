@@ -189,23 +189,9 @@ def execute_workflow(
     hook: ExecutionHook | None = None,
     timeout: float | None = None,
 ) -> dict[str, Any]:
-    """Run a workflow from its initial states and return its execution summary.
-
-    It sees no variables of a workflow run before it. After `timeout` seconds
-    every action that has not started fails.
-    """
-    # Actions print their events on stdout
+    """JSONRunner.execute_workflow, with what the actions print on stderr."""
     with redirect_stdout(sys.stderr):
-        from ..execution import GraphExecutor
-
-        action_executor = runner.reset(workflow.initial_state_ids).action_executor
-        if timeout is not None:
-            action_executor.context.deadline = time.monotonic() + timeout
-        graph_executor = GraphExecutor(workflow, action_executor)
-        if hook:
-            graph_executor.add_hook(hook)
-        summary: dict[str, Any] = graph_executor.execute()["summary"]
-    return summary
+        return runner.execute_workflow(workflow, timeout=timeout, hook=hook)
 
 
 class ExecutionLogHook(ExecutionHook):
@@ -382,7 +368,9 @@ def run(
         if summary["timed_out"]:
             click.echo(f"Workflow timed out after {timeout}s")
             sys.exit(EXIT_EXECUTION_FAILED)
-        if summary.get("failed", 0) > 0:
+        for failure in summary["tolerated_errors"]:
+            click.echo(f"  tolerated: {failure['action_id']}: {failure['error']}")
+        if not summary["success"]:
             click.echo(f"Workflow completed with {summary['failed']} failures")
             for failure in summary["errors"]:
                 click.echo(f"  {failure['action_id']}: {failure['error']}")
@@ -444,10 +432,12 @@ def test(
             for wf in select_workflows(runner, workflow):
                 click.echo(f"Testing workflow: {wf.name}", err=True)
                 wf_start = time.time()
+                tolerated: list[dict[str, str]] = []
 
                 try:
                     summary = execute_workflow(runner, wf)
-                    success = summary["failed"] == 0
+                    success = summary["success"]
+                    tolerated = summary["tolerated_errors"]
                     error = "; ".join(f["error"] for f in summary["errors"]) or None
                 except Exception as e:
                     success = False
@@ -460,6 +450,7 @@ def test(
                         "success": success,
                         "duration": time.time() - wf_start,
                         "error": error,
+                        "tolerated_errors": tolerated,
                         "start_time": wf_start,
                     }
                 )
@@ -581,12 +572,13 @@ def integration_test(
         summary: dict[str, Any] = {
             "workflow_id": target_workflow.id,
             "workflow_name": target_workflow.name,
-            "success": exec_summary.get("failed", 0) == 0,
+            "success": exec_summary["success"],
             "duration_ms": duration_ms,
             "total_steps": len(execution_log),
             "actions_executed": len(exec_summary["execution_order"]),
             "state_transitions": transition_count,
             "active_states": active_states,
+            "tolerated_errors": exec_summary["tolerated_errors"],
             "insights": [],
         }
 

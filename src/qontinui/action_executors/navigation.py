@@ -9,7 +9,9 @@ from typing import Any
 
 from ..config.schema import Action, GoToStateActionConfig, RunWorkflowActionConfig
 from ..exceptions import ActionExecutionError, StateNotFoundException
-from .base import ActionExecutorBase
+from ..execution.failure_rules import FailureRules, active_rules
+from ..execution.graph_traverser import GraphTraverser
+from .base import ActionExecutorBase, ActionOutcome, failure_reason
 from .registry import register_executor
 
 logger = logging.getLogger(__name__)
@@ -52,7 +54,7 @@ class NavigationActionExecutor(ActionExecutorBase):
         """
         return ["GO_TO_STATE", "RUN_WORKFLOW"]
 
-    async def execute(self, action: Action, typed_config: Any) -> bool:
+    async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute navigation action with validated configuration.
 
         Args:
@@ -194,7 +196,7 @@ class NavigationActionExecutor(ActionExecutorBase):
 
     async def _execute_run_workflow(
         self, action: Action, typed_config: RunWorkflowActionConfig
-    ) -> bool:
+    ) -> ActionOutcome:
         """Execute RUN_WORKFLOW action - run nested workflow with optional repetition.
 
         This method executes a nested workflow by looking it up in the config's
@@ -208,11 +210,12 @@ class NavigationActionExecutor(ActionExecutorBase):
             typed_config: Pre-validated RunWorkflowActionConfig
 
         Returns:
-            bool: True if workflow execution succeeded, False otherwise
+            How the action ended. Without untilSuccess it succeeds if every run does;
+            a failed run ends the repetition unless the run goes on after such a
+            failure. With untilSuccess the failures before the success are tolerated.
 
         Raises:
-            InvalidActionParametersException: If workflow_id is missing or invalid
-            ActionExecutionError: If workflow execution fails
+            ActionExecutionError: If workflow_id is missing or unknown
         """
         logger.debug("Executing RUN_WORKFLOW action")
 
@@ -257,61 +260,61 @@ class NavigationActionExecutor(ActionExecutorBase):
             f"delay={delay_ms}ms, until_success={until_success}"
         )
 
-        if until_success:
-            # Mode: Repeat until success or max repeats
-            for run_num in range(1, total_runs + 1):
-                success = await self._execute_workflow_once(
-                    workflow, workflow_id, run_num, total_runs
-                )
+        tolerated: list[dict[str, str]] = []
+        failed_runs: list[tuple[int, ActionOutcome]] = []
+        run_num = 0
+        while run_num < total_runs:
+            run_num += 1
+            outcome = await self._execute_workflow_once(
+                workflow, workflow_id, run_num, total_runs
+            )
+            tolerated.extend(outcome.tolerated)
+            if not outcome.success:
+                failed_runs.append((run_num, outcome))
+                if not until_success and not self._goes_on_after(action, outcome):
+                    break
+            elif until_success:
+                break
 
-                if success:
-                    logger.info(
-                        f"Workflow succeeded on run {run_num}/{total_runs}, stopping early"
-                    )
-                    return True
-
-                if self.context.is_past_deadline():
-                    return False
-
-                # Delay before next attempt (if not the last run)
-                if run_num < total_runs and delay_seconds > 0:
-                    logger.debug(f"Waiting {delay_ms}ms before next attempt")
-                    self.context.time.wait(delay_seconds)
-
-            # Reached max repeats without success
-            logger.warning(f"Workflow failed after {total_runs} attempts")
-            return False
-        else:
-            # Mode: Run fixed count, aggregate results
-            results = []
-            for run_num in range(1, total_runs + 1):
-                success = await self._execute_workflow_once(
-                    workflow, workflow_id, run_num, total_runs
-                )
-                results.append(success)
-
-                if run_num < total_runs and self.context.is_past_deadline():
-                    logger.error(f"Time limit reached after {run_num}/{total_runs} runs")
-                    return False
-
-                # Delay before next run (if not the last run)
-                if run_num < total_runs and delay_seconds > 0:
+            if run_num < total_runs:
+                if halted := self.context.halt_reason():
+                    failed_runs.append((run_num + 1, ActionOutcome(False, halted)))
+                    break
+                if delay_seconds > 0:
                     logger.debug(f"Waiting {delay_ms}ms before next run")
                     self.context.time.wait(delay_seconds)
 
-            # Success if at least one run succeeded
-            success_count = sum(1 for r in results if r)
-            overall_success = success_count > 0
-            logger.info(f"Completed {total_runs} runs, {success_count} succeeded")
-            return overall_success
+        logger.info(f"Completed {run_num}/{total_runs} runs, {len(failed_runs)} failed")
+        reasons = [
+            f"run {number} of {total_runs}: {_reason_of(outcome)}"
+            for number, outcome in failed_runs
+        ]
+        if until_success and outcome.success:
+            tolerated += [{"action_id": action.id, "error": r} for r in reasons]
+            reasons = []
+        if not reasons:
+            return ActionOutcome(success=True, tolerated=tuple(tolerated))
+
+        # The last run is the one that untilSuccess gave up after
+        reason = reasons[-1 if until_success else 0]
+        if len(reasons) > 1:
+            reason += f" ({len(reasons)} runs failed)"
+        return ActionOutcome(
+            success=False,
+            error=ActionExecutionError(
+                action_type=action.type, reason=reason, action_id=action.id
+            ),
+            tolerated=tuple(tolerated),
+        )
+
+    def _goes_on_after(self, action: Action, outcome: ActionOutcome) -> bool:
+        rules = active_rules.get() or FailureRules.of(self.context.config)
+        return rules.goes_on_after(action, outcome)
 
     async def _execute_workflow_once(
         self, workflow: Any, workflow_id: str, run_num: int, total_runs: int
-    ) -> bool:
+    ) -> ActionOutcome:
         """Execute a workflow once and emit events.
-
-        This method handles the actual execution of a workflow's actions and
-        emits start/completion events for monitoring.
 
         Args:
             workflow: Workflow object to execute
@@ -320,93 +323,80 @@ class NavigationActionExecutor(ActionExecutorBase):
             total_runs: Total number of runs planned
 
         Returns:
-            bool: True if workflow execution succeeded
+            Whether every action that ran succeeded, else the first failure
         """
         logger.info(
             f"Executing workflow '{workflow.name}' (run {run_num}/{total_runs})"
         )
 
-        # Emit workflow started event
         self.context.emit_event(
             "workflow_started",
             {
                 "workflow_id": workflow_id,
                 "workflow_name": workflow.name,
-                "workflow_format": workflow.format,  # Always "graph" now
+                "workflow_format": workflow.format,
                 "action_count": len(workflow.actions),
                 "run_number": run_num,
                 "total_runs": total_runs,
             },
         )
 
-        success = True
+        failures: list[str] = []
+        tolerated: list[dict[str, str]] = []
         executed_count = 0
 
+        async def run_nested(nested_action: Action) -> ActionOutcome:
+            nonlocal executed_count
+            outcome = await self.context.run_action(nested_action)
+            executed_count += outcome.started
+            tolerated.extend(outcome.tolerated)
+            if not outcome.success:
+                failures.append(
+                    f"action '{nested_action.id}' failed: {_reason_of(outcome)}"
+                )
+            return outcome
+
         try:
-            # Execute the nested workflow using workflow_executor
-            # All workflows are now graph-based, so we delegate to the executor
-            if workflow.format == "graph":
-                # Graph execution - use GraphTraverser to get proper execution order
-                # The actions array order may not match the connection graph order
-                from ..execution.graph_traverser import GraphTraverser
-
-                async def run_nested(nested_action: Action) -> bool:
-                    nonlocal success, executed_count
-                    action_success = await self.context.execute_action(nested_action)
-                    executed_count += 1
-                    if not action_success:
-                        logger.warning(
-                            f"Nested action failed in workflow '{workflow.name}': "
-                            f"{nested_action.type} (id: {nested_action.id}), continuing execution"
-                        )
-                        success = False
-                    return bool(action_success)
-
-                await GraphTraverser(workflow).walk(run_nested)
-
-            elif workflow.type == "parallel":
-                # For now, execute sequentially (parallel execution would need threading)
-                # In future, this could use concurrent.futures or similar
-                logger.debug(
-                    "Executing 'parallel' workflow sequentially (threading not implemented)"
-                )
-                for nested_action in workflow.actions:
-                    await self.context.execute_action(nested_action)
-                    executed_count += 1
-
+            traverser = GraphTraverser(workflow)
+            is_valid, errors = traverser.validate_workflow()
+            if is_valid:
+                await traverser.walk(run_nested, self.context.config)
             else:
-                logger.warning(
-                    f"Unknown workflow type: {workflow.type}, executing sequentially"
-                )
-                for nested_action in workflow.actions:
-                    # Model-based GUI automation principle: always continue, never stop on failure
-                    action_success = await self.context.execute_action(nested_action)
-                    if not action_success:
-                        success = False
-                    executed_count += 1
-
+                failures.append(f"it is not valid: {'; '.join(errors)}")
         except Exception as e:
             logger.error(f"Exception during workflow execution: {e}", exc_info=True)
-            success = False
+            failures.append(failure_reason(e))
 
-        # Emit workflow completed event
-        self.context.emit_event(
-            "workflow_completed",
-            {
-                "workflow_id": workflow_id,
-                "workflow_name": workflow.name,
-                "success": success,
-                "run_number": run_num,
-                "total_runs": total_runs,
-                "actions_executed": executed_count,
-                "total_actions": len(workflow.actions),
-            },
-        )
+        event: dict[str, Any] = {
+            "workflow_id": workflow_id,
+            "workflow_name": workflow.name,
+            "success": not failures,
+            "run_number": run_num,
+            "total_runs": total_runs,
+            "actions_executed": executed_count,
+            "total_actions": len(workflow.actions),
+        }
+        if failures:
+            event["errors"] = failures
+        self.context.emit_event("workflow_completed", event)
 
-        status = "SUCCESS" if success else "FAILED"
+        status = "FAILED" if failures else "SUCCESS"
         logger.info(
             f"Completed workflow '{workflow.name}' (run {run_num}/{total_runs}): {status} "
             f"({executed_count}/{len(workflow.actions)} actions)"
         )
 
-        return success
+        error = None
+        if failures:
+            more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
+            error = ActionExecutionError(
+                action_type="RUN_WORKFLOW",
+                reason=f"workflow '{workflow.name}': {failures[0]}{more}",
+            )
+        return ActionOutcome(
+            success=not failures, error=error, tolerated=tuple(tolerated)
+        )
+
+
+def _reason_of(outcome: ActionOutcome) -> str:
+    return failure_reason(outcome.error) if outcome.error else "it did not succeed"

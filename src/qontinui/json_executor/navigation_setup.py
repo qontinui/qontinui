@@ -8,7 +8,9 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from .. import navigation_api, registry
+from ..action_executors.base import failure_reason
 from ..config import Action, Workflow
+from ..config.models.nesting import refuse_child_cycles
 from ..execution.coroutine_runner import run_coroutine_sync
 from ..model.element import Image
 
@@ -33,8 +35,10 @@ class TransitionWorkflowExecutor:
             type="RUN_WORKFLOW",
             config={"workflowId": workflow_id},
         )
+        outcome = run_coroutine_sync(self.action_executor.run_action(action))
         return {
-            "success": run_coroutine_sync(self.action_executor.execute_action(action))
+            "success": outcome.success,
+            "error": failure_reason(outcome.error) if outcome.error else None,
         }
 
 
@@ -102,3 +106,4 @@ class NavigationSetup:
         )
         config.workflow_map[workflow_id] = workflow
         config.action_map.update({action.id: action for action in workflow.actions})
+        refuse_child_cycles(config.action_map.values())

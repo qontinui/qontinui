@@ -260,7 +260,8 @@ def test_a_slow_miss_ends_after_the_look_at_the_timeout(
 
 
 def test_the_deadline_of_the_run_ends_the_wait(rig: Rig, clock: Clock, scene: Scene):
-    rig.context.is_past_deadline = lambda: clock.elapsed >= 1.0
+    over = TimeoutError("the time limit was reached")
+    rig.context.halt_reason = lambda: over if clock.elapsed >= 1.0 else None
     clock.at(1.5, scene.show)
     assert rig.fails("CLICK", target=scene.target(timeout=60_000))
     assert (scene.looks, clock.elapsed) == (3, 1.0)
@@ -352,7 +353,8 @@ def test_a_condition_looks_once(
         id="if", type="IF", config={"condition": condition, "thenActions": []}
     )
     executor = ControlFlowExecutorAdapter(rig.context)
-    assert asyncio.run(executor.execute(action, get_typed_config(action))) is True
+    outcome = asyncio.run(executor.execute(action, get_typed_config(action)))
+    assert outcome.success
     assert (len(rig.searches) + len(screen.captured), clock.waits) == (1, [])
 
 

@@ -7,10 +7,11 @@ variables, settings, and metadata.
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, RootModel
+from pydantic import BaseModel, Field, RootModel, model_validator
 
 from .action import Action
 from .base_types import WorkflowVisibility
+from .nesting import refuse_child_cycles
 
 
 class Connection(BaseModel):
@@ -38,11 +39,12 @@ class Connections(RootModel):
         }
 
     Connection types:
-        - main: Normal execution flow
-        - error: Error handling flow
-        - success: Success-specific flow
-        - true/false: Conditional branches (IF action)
-        - case_N: Switch case branches
+        - main: Followed when the action succeeded, and when it failed but the run
+          goes on and it has no error connection
+        - error: Followed instead of all others when the action failed
+        - success: Followed beside main when the action succeeded
+        - true/false: Followed beside main, by the condition of an IF
+        - case_N/default: Followed beside main, by the case a SWITCH matched
     """
 
     root: dict[str, dict[str, list[list[Connection]]]]
@@ -93,9 +95,9 @@ class WorkflowSettings(BaseModel):
 
     These settings apply to the entire workflow execution.
 
-    Note: Model-based GUI automation is resilient by design - workflows always
-    continue executing even if individual actions fail. There is no option to
-    stop workflow execution on action failure.
+    What happens after a failed action is not set here but by, in this order: the
+    action's error connections, its own continueOnError, and the failure strategy
+    of the configuration's execution settings.
     """
 
     timeout: int | None = None
@@ -143,3 +145,8 @@ class Workflow(BaseModel):
     )
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def _refuse_child_cycles(self) -> "Workflow":
+        refuse_child_cycles(self.actions)
+        return self

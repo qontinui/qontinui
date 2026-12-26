@@ -22,13 +22,16 @@ SIGNALS = pytest.mark.parametrize("signal", ["BREAK", "CONTINUE"])
 class Run:
     """One action of a configuration, run through DelegatingActionExecutor."""
 
-    def __init__(self, actions: dict[str, Action], start: str, *called: Workflow) -> None:
+    def __init__(
+        self, actions: dict[str, Action], start: str, *called: Workflow, strategy: str = "stop"
+    ) -> None:
         workflows = [SimpleNamespace(actions=list(actions.values())), *called]
         executor = DelegatingActionExecutor(
             SimpleNamespace(
                 workflows=workflows,
                 action_map={a.id: a for w in workflows for a in w.actions},
                 workflow_map={w.id: w for w in called},
+                execution_settings=SimpleNamespace(failure_strategy=strategy),
             )
         )
         self.events: list[dict[str, Any]] = []
@@ -233,6 +236,7 @@ def test_a_called_workflow_cannot_end_its_caller_s_loop(signal: str):
         ),
         "loop",
         called,
+        strategy="continue",
     )
     assert run.iterations("loop") == [2]
     assert run.steps == ["called-step", "after"] * 2
@@ -273,6 +277,7 @@ def test_a_failure_before_the_signal_is_caught(signal: str):
             signal=(signal, {}),
         ),
         "loop",
+        strategy="continue",
     )
 
     assert run.steps == ["fails", "handler"] * (1 if signal == "BREAK" else 3)
@@ -305,11 +310,13 @@ def test_a_failure_before_the_signal_reaches_the_loop(
     monkeypatch.setattr(LoopExecutor, "execute_loop", record)
     outer = loop("nest")
     outer[1]["breakOnError"] = True
-    run = Run(actions(loop=outer, nest=nest, fails=FAILS, signal=(signal, {})), "loop")
+    built = actions(loop=outer, nest=nest, fails=FAILS, signal=(signal, {}))
+    run = Run(built, "loop", strategy="continue")
 
     # breakOnError ends the loop for a CONTINUE as well
     assert run.iterations("loop") == [1]
     assert len(results[0]["errors"]) == failures
+    assert not run.outcome.success
 
 
 @pytest.mark.parametrize("until_success", [True, False])
@@ -333,11 +340,11 @@ def test_no_repetition_starts_after_the_time_limit(
     )
     runs, waits = [], []
 
-    async def once(*_: Any) -> bool:
+    async def once(*_: Any) -> ActionOutcome:
         runs.append(1)
         if len(runs) == 2:
             executor.context.deadline = 0.0
-        return not until_success
+        return ActionOutcome(success=not until_success)
 
     monkeypatch.setattr(NavigationActionExecutor, "_execute_workflow_once", once)
     monkeypatch.setattr(executor.context.time, "wait", waits.append)

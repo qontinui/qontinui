@@ -7,7 +7,7 @@ along with utilities for type-safe configuration access.
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from .code_actions import CodeBlockActionConfig, CustomFunctionActionConfig
 from .control_flow import (
@@ -56,6 +56,13 @@ from .mouse_actions import (
 from .shell_actions import AIPromptActionConfig, ShellActionConfig, ShellScriptActionConfig
 from .state_actions import GoToStateActionConfig, RunWorkflowActionConfig, ScreenshotActionConfig
 
+# Exported name of each execution setting -> its field in ExecutionSettings
+_EXECUTION_FIELDS = {
+    "timeout": "timeout",
+    "retryCount": "retry_count",
+    "continueOnError": "continue_on_error",
+}
+
 
 class Action(BaseModel):
     """
@@ -72,6 +79,25 @@ class Action(BaseModel):
     base: BaseActionSettings | None = None
     execution: ExecutionSettings | None = None
     position: tuple[int, int] | None = None  # Optional: only for graph format
+
+    @model_validator(mode="before")
+    @classmethod
+    def _collect_execution_settings(cls, data: Any) -> Any:
+        """Accept execution settings beside the config, where the web app puts them.
+
+        Those under "execution" win.
+        """
+        if not isinstance(data, dict):
+            return data
+        execution = data.get("execution") or {}
+        if not isinstance(execution, dict):
+            return data
+        beside = {
+            name: data[alias]
+            for alias, name in _EXECUTION_FIELDS.items()
+            if data.get(alias) is not None and alias not in execution
+        }
+        return {**data, "execution": {**beside, **execution}} if beside else data
 
 
 # Mapping of action types to their config models

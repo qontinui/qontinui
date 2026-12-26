@@ -69,7 +69,9 @@ class LoopExecutor:
 
         Returns:
             Dictionary containing:
-                - success: Whether loop completed successfully
+                - success: False if the loop could not run to its end, was ended by
+                    an error or cut short by a limit, or if an action in it failed
+                    and break_on_error is not False
                 - iterations_completed: Number of iterations executed
                 - stopped_early: Whether loop was broken early
                 - errors: List of errors encountered (if any)
@@ -116,6 +118,8 @@ class LoopExecutor:
             # raised before result.update() could run).
             result["iterations_completed"] = e.iterations_completed
             errors_list.extend(e.errors)
+            if e.errors and config.break_on_error is not False:
+                result["success"] = False
 
         except Exception as e:
             logger.error("Loop could not run: %s", e, exc_info=True)
@@ -136,15 +140,27 @@ class LoopExecutor:
 
         return result
 
-    def _is_past_deadline(self, result: dict[str, Any]) -> bool:
-        """Whether the run's time is up; the loop has then failed."""
-        if self.action_context is None or not self.action_context.is_past_deadline():
-            return False
+    @staticmethod
+    def _fail(result: dict[str, Any], error_type: str, message: str) -> None:
+        """Record a failure of the loop itself, not of an action in it."""
         result["success"] = False
-        result["errors"].append(
-            {"type": "TimeoutError", "message": "the time limit was reached"}
-        )
+        result["errors"].append({"type": error_type, "message": message})
+
+    def _is_halted(self, result: dict[str, Any]) -> bool:
+        """Whether the run is over; the loop has then failed."""
+        halted = self.action_context and self.action_context.halt_reason()
+        if not halted:
+            return False
+        self._fail(result, type(halted).__name__, str(halted))
         return True
+
+    def _fail_at_limit(self, result: dict[str, Any], max_iterations: int) -> None:
+        logger.warning("Loop cut short at max_iterations (%d)", max_iterations)
+        self._fail(
+            result,
+            "MaxIterationsExceeded",
+            f"cut short after {max_iterations} iterations (maxIterations)",
+        )
 
     async def _run_iteration(
         self, config: LoopActionConfig, result: dict[str, Any]
@@ -170,10 +186,14 @@ class LoopExecutor:
 
         result["iterations_completed"] += 1
         result["errors"].extend(errors)
-        if errors and config.break_on_error:
-            logger.warning("Breaking loop due to error (break_on_error=True)")
-            return False
-        return True
+        if not errors:
+            return True
+        ended = config.break_on_error or not all(e["goes_on"] for e in errors)
+        if ended or config.break_on_error is None:
+            result["success"] = False
+        if ended:
+            logger.warning("Loop ended by an error")
+        return not ended
 
     async def _execute_for_loop(self, config: LoopActionConfig) -> dict[str, Any]:
         """Execute a FOR loop (fixed iteration count).
@@ -193,19 +213,11 @@ class LoopExecutor:
         iterations = config.iterations
         max_iterations = config.max_iterations or 10000  # Safety limit
 
-        if iterations > max_iterations:
-            logger.warning(
-                "FOR loop iterations (%d) exceeds max_iterations (%d), capping",
-                iterations,
-                max_iterations,
-            )
-            iterations = max_iterations
-
         errors_list: list[dict[str, Any]] = []
         result: dict[str, Any] = {"iterations_completed": 0, "errors": errors_list}
 
-        for i in range(iterations):
-            if self._is_past_deadline(result):
+        for i in range(min(iterations, max_iterations)):
+            if self._is_halted(result):
                 break
             logger.debug("FOR loop iteration %d/%d", i + 1, iterations)
 
@@ -216,6 +228,9 @@ class LoopExecutor:
 
             if not await self._run_iteration(config, result):
                 break
+        else:
+            if iterations > max_iterations:
+                self._fail_at_limit(result, max_iterations)
 
         return result
 
@@ -239,8 +254,8 @@ class LoopExecutor:
         result: dict[str, Any] = {"iterations_completed": 0, "errors": errors_list}
 
         iteration = 0
-        while iteration < max_iterations:
-            if self._is_past_deadline(result):
+        while True:
+            if self._is_halted(result):
                 break
 
             # Evaluate condition
@@ -251,13 +266,10 @@ class LoopExecutor:
             except Exception as e:
                 # Not a false condition: the loop did not end as configured
                 logger.error("Failed to evaluate WHILE condition: %s", str(e))
-                result["success"] = False
-                errors_list.append(
-                    {
-                        "type": "ConditionEvaluationError",
-                        "message": str(e),
-                        "iteration": iteration,
-                    }
+                self._fail(
+                    result,
+                    "ConditionEvaluationError",
+                    f"condition of iteration {iteration + 1}: {e}",
                 )
                 break
 
@@ -265,6 +277,10 @@ class LoopExecutor:
                 logger.debug(
                     "WHILE condition false, exiting loop after %d iterations", iteration
                 )
+                break
+
+            if iteration >= max_iterations:
+                self._fail_at_limit(result, max_iterations)
                 break
 
             logger.debug("WHILE loop iteration %d", iteration)
@@ -277,17 +293,6 @@ class LoopExecutor:
                 break
 
             iteration += 1
-
-        if iteration >= max_iterations:
-            logger.warning(
-                "WHILE loop hit max_iterations (%d), stopping", max_iterations
-            )
-            errors_list.append(
-                {
-                    "type": "MaxIterationsExceeded",
-                    "message": f"Hit max_iterations: {max_iterations}",
-                }
-            )
 
         return result
 
@@ -314,19 +319,11 @@ class LoopExecutor:
             return {"iterations_completed": 0, "errors": []}
 
         max_iterations = config.max_iterations or len(items)
-        if len(items) > max_iterations:
-            logger.warning(
-                "FOREACH collection size (%d) exceeds max_iterations (%d), truncating",
-                len(items),
-                max_iterations,
-            )
-            items = items[:max_iterations]
-
         errors_list: list[dict[str, Any]] = []
         result: dict[str, Any] = {"iterations_completed": 0, "errors": errors_list}
 
-        for index, item in enumerate(items):
-            if self._is_past_deadline(result):
+        for index, item in enumerate(items[:max_iterations]):
+            if self._is_halted(result):
                 break
             logger.debug(
                 "FOREACH iteration %d/%d, item=%s", index + 1, len(items), item
@@ -342,6 +339,9 @@ class LoopExecutor:
 
             if not await self._run_iteration(config, result):
                 break
+        else:
+            if len(items) > max_iterations:
+                self._fail_at_limit(result, max_iterations)
 
         return result
 
@@ -446,15 +446,16 @@ class LoopExecutor:
             result: Result that holds only this match
 
         Returns:
-            The match as plain data for the iterator variable: its target point,
-            size and score, in the coordinates of the search
+            The match as plain data for the iterator variable: its target point in
+            the screen coordinates that a click takes, its size and its score
         """
         self.action_context.update_last_action_result(result)  # type: ignore[union-attr]
         [match] = result.matches
+        point = result.to_screen(match)
         region = match.region
         return {
-            "x": match.x,
-            "y": match.y,
+            "x": point.x,
+            "y": point.y,
             "width": region.width if region else 0,
             "height": region.height if region else 0,
             "score": float(match.score),

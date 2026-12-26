@@ -23,11 +23,16 @@ class LoopSignal(Exception):
         message: Why it was raised
         errors: Failures of the actions that ran before it. What unwinds adds its
             own, because its result is never returned.
+        branch: Output that the action it unwinds through chose: "true" or "false",
+            "case_N" or "default"
+        outcome: ActionOutcome of the action it came out of last
     """
 
     def __init__(self, message: str) -> None:
         self.message = message
         self.errors: list[dict[str, Any]] = []
+        self.branch: str | None = None
+        self.outcome: Any | None = None
         super().__init__(message)
 
 

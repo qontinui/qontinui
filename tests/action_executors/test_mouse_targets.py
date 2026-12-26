@@ -161,7 +161,7 @@ class Rig:
             hal_container=None,
             monitor_index=None,
             last_action_result=None,
-            is_past_deadline=lambda: False,
+            halt_reason=lambda: None,
             emit_action_event=lambda *_args, **_kwargs: None,
             emit_image_recognition_event=lambda *_args, **_kwargs: None,
         )

@@ -1,0 +1,408 @@
+"""What a run of JSONRunner reports, where it starts, and how it is stopped."""
+
+import json
+import logging
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from qontinui import navigation_api
+from qontinui.action_executors import DelegatingActionExecutor
+from qontinui.exceptions import ActionExecutionError
+from qontinui.json_executor import JSONRunner
+
+from .test_entry_points_agree import (
+    TRUE,
+    _clean_registry,
+    fails,
+    fails_when,
+    if_,
+    loop,
+    ok,
+    ran,
+    switch,
+    try_,
+)
+
+__all__ = ["_clean_registry", "ran"]
+
+Spec = dict[str, Any]
+
+
+def workflow(
+    workflow_id: str, connections: Spec | None = None, **actions: Spec
+) -> Spec:
+    routes = {
+        source: {kind: [[{"action": target, "type": "main", "index": 0}]]}
+        for (source, kind), target in (connections or {}).items()
+    }
+    return {
+        "id": workflow_id,
+        "name": workflow_id,
+        "version": "1.0.0",
+        "actions": [{"id": i.rstrip("_"), **spec} for i, spec in actions.items()],
+        "connections": routes,
+    }
+
+
+def call(workflow_id: str, **repetition: Any) -> Spec:
+    config: Spec = {"workflowId": workflow_id}
+    if repetition:
+        config["workflowRepetition"] = {"enabled": True, **repetition}
+    return {"type": "RUN_WORKFLOW", "config": config}
+
+
+Load = Callable[..., JSONRunner]
+
+
+@pytest.fixture
+def load(tmp_path: Path) -> Load:
+    def load(*workflows: Spec, loads: bool = True, **config: Any) -> JSONRunner:
+        data = {
+            "version": "2.0.0",
+            "metadata": {"name": "runs"},
+            "states": [
+                {"id": "s1", "name": "Start", "isInitial": True},
+                {"id": "s2", "name": "Other"},
+            ],
+            "workflows": list(workflows),
+            **config,
+        }
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps(data))
+        runner = JSONRunner(str(path))
+        assert runner.load_configuration() is loads
+        return runner
+
+    return load
+
+
+def summary_of(runner: JSONRunner, workflow_id: str = "wf") -> Spec:
+    assert runner.config is not None
+    return runner.execute_workflow(runner.config.workflow_map[workflow_id])
+
+
+# Why a run failed
+
+DIVISION = "division by zero"
+
+
+@pytest.mark.parametrize(
+    "actions",
+    [
+        {"if_": if_(TRUE, "c", ""), "c": fails()},
+        {
+            "s": {
+                **switch("9"),
+                "config": {
+                    **switch("9")["config"],
+                    "cases": [],
+                    "defaultActions": ["c"],
+                },
+            },
+            "c": fails(),
+        },
+        {"l": loop("c"), "c": fails()},
+        {"l": loop("c", breakOnError=True), "c": fails()},
+        {"try_": try_("c"), "c": fails()},
+        {"try_": try_("d", catchActions=["c"]), "c": fails(), "d": fails()},
+        {"l": loop("if"), "if_": if_(TRUE, "c", ""), "c": fails()},
+        {"call": call("called")},
+        {"call": call("called", maxRepeats=1)},
+        {"call": call("called", maxRepeats=1, untilSuccess=True)},
+        {"l": loop("call"), "call": call("called")},
+    ],
+    ids=["if", "switch", "loop", "break-on-error", "try", "catch", "nested", "call"]
+    + ["repeated-call", "call-until-success", "call-in-a-loop"],
+)
+def test_a_failure_names_the_action_that_caused_it(
+    load: Load, actions: dict[str, Spec]
+):
+    runner = load(workflow("wf", **actions), workflow("called", c=fails()))
+
+    [error] = summary_of(runner)["errors"]
+
+    assert "action 'c' failed" in error["error"]
+    assert DIVISION in error["error"]
+
+
+async def test_the_reason_an_executor_only_reports_is_the_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from qontinui.action_executors import delegating_executor
+    from qontinui.config import Action
+
+    executor = DelegatingActionExecutor(SimpleNamespace(workflows=[]))
+
+    async def execute(action: Any, _config: Any) -> bool:
+        executor.context.emit_action_event(
+            action.type, action.id, False, {"error": "too slow"}
+        )
+        return False
+
+    monkeypatch.setattr(
+        delegating_executor,
+        "create_executor",
+        lambda *_: SimpleNamespace(execute=execute),
+    )
+
+    outcome = await executor.run_action(Action(id="w", type="WAIT", config={}))
+
+    assert isinstance(outcome.error, ActionExecutionError)
+    assert outcome.error.context["reason"] == "too slow"
+
+
+def test_a_missing_child_is_named(load: Load):
+    [error] = summary_of(load(workflow("wf", l=loop("gone"))))["errors"]
+
+    assert "action 'gone' failed: there is no such action" in error["error"]
+
+
+def test_tolerated_failures_are_listed_apart(load: Load):
+    runner = load(
+        workflow("wf", l=loop("c", breakOnError=False), c=fails_when("i == 1"))
+    )
+
+    summary = summary_of(runner)
+
+    assert (summary["success"], summary["errors"]) == (True, [])
+    [tolerated] = summary["tolerated_errors"]
+    assert tolerated["action_id"] == "c"
+    assert DIVISION in tolerated["error"]
+
+
+def test_a_called_workflow_that_cannot_be_walked_fails(load: Load, ran: list[str]):
+    broken = workflow("called", {("a", "main"): "nowhere"}, a=ok())
+
+    [error] = summary_of(load(workflow("wf", call=call("called")), broken))["errors"]
+
+    assert "nowhere" in error["error"]
+    assert "a" not in ran
+
+
+def test_a_connection_that_is_never_followed_is_reported(
+    load: Load, caplog: pytest.LogCaptureFixture
+):
+    runner = load(workflow("wf", {("a", "true"): "b"}, a=ok(), b=ok()))
+    with caplog.at_level(logging.WARNING):
+        summary_of(runner)
+    assert "'true' connections of 'a' are never followed" in caplog.text
+
+
+# Repetition
+
+
+def count_up(name: str = "n") -> Spec:
+    source = {"type": "expression", "expression": f"{name} + 1"}
+    return {
+        "type": "SET_VARIABLE",
+        "config": {"variableName": name, "valueSource": source, "scope": "global"},
+    }
+
+
+def counted(expression: str) -> Spec:
+    """Workflow "called", which fails when the expression holds for its run number."""
+    return workflow(
+        "called", {("count", "main"): "c"}, count=count_up(), c=fails_when(expression)
+    )
+
+
+START: Spec = {
+    "type": "SET_VARIABLE",
+    "config": {"variableName": "n", "value": 0, "scope": "global"},
+}
+
+
+@pytest.mark.parametrize(
+    "expression, repetition, strategy, runs, success, tolerated",
+    [
+        ("False", {}, "stop", 3, True, 0),
+        ("n == 2", {}, "stop", 2, False, 0),
+        ("n == 2", {}, "continue", 3, False, 0),
+        ("n < 3", {"untilSuccess": True}, "stop", 3, True, 2),
+        ("True", {"untilSuccess": True}, "stop", 3, False, 0),
+        ("False", {"untilSuccess": True}, "stop", 1, True, 0),
+    ],
+)
+def test_a_repeated_workflow_succeeds_only_if_its_runs_did(
+    load: Load,
+    ran: list[str],
+    expression: str,
+    repetition: Spec,
+    strategy: str,
+    runs: int,
+    success: bool,
+    tolerated: int,
+):
+    runner = load(
+        workflow(
+            "wf",
+            {("start", "main"): "rep"},
+            start=START,
+            rep=call("called", maxRepeats=2, **repetition),
+        ),
+        counted(expression),
+        settings={"execution": {"failureStrategy": strategy}},
+    )
+
+    summary = summary_of(runner)
+
+    assert ran.count("c") == runs
+    assert summary["success"] is success
+    assert len(summary["tolerated_errors"]) == tolerated
+
+
+# Stopping
+
+
+@pytest.mark.parametrize(
+    "actions",
+    [
+        {"stop": ok(), "after": ok()},
+        {"l": loop("stop after", 5, breakOnError=False), "stop": ok(), "after": ok()},
+        {"l": loop("stop", 5, breakOnError=False), "stop": ok()},
+        {"try_": try_("stop c", catchActions=["d"], finallyActions=["e"])}
+        | {i: ok() for i in ("stop", "c", "d", "e")},
+        {"call": call("called"), "after": ok()},
+        {"call": call("stopping", maxRepeats=4), "after": ok()},
+        {"call": call("stopping", maxRepeats=4, untilSuccess=True), "after": ok()},
+    ],
+    ids=[
+        "sequence",
+        "loop",
+        "iterations",
+        "try",
+        "called",
+        "repeated",
+        "until-success",
+    ],
+)
+def test_a_stop_request_ends_the_run_before_the_next_action(
+    load: Load,
+    monkeypatch: pytest.MonkeyPatch,
+    ran: list[str],
+    actions: dict[str, Spec],
+):
+    route = {("stop", "main"): "after"} if list(actions) == ["stop", "after"] else {}
+    if "call" in actions:
+        route = {("call", "main"): "after"}
+    runner = load(
+        workflow("wf", route, **actions),
+        workflow("called", {("stop", "main"): "x"}, stop=ok(), x=ok()),
+        workflow("stopping", {("stop", "main"): "x"}, stop=ok(), x=ok()),
+        # Goes on after any failure, but not after a stop
+        settings={"execution": {"failureStrategy": "continue"}},
+    )
+    delegate = DelegatingActionExecutor._delegate_to_executor
+
+    async def stop(self: Any, action: Any, config: Any) -> Any:
+        if action.id == "stop":
+            runner.request_stop()
+        return await delegate(self, action, config)
+
+    monkeypatch.setattr(DelegatingActionExecutor, "_delegate_to_executor", stop)
+
+    summary = summary_of(runner)
+
+    assert ran[-1] == "stop"
+    assert ran.count("stop") == 1
+    assert not summary["success"]
+    assert "a stop was requested" in str(summary["errors"])
+
+
+def test_a_stopped_runner_can_run_again(load: Load, ran: list[str]):
+    runner = load(workflow("wf", a=ok()))
+    runner.request_stop()
+
+    assert runner.run("wf")
+    assert ran == ["a"]
+
+
+# Where a run starts
+
+
+def test_a_run_starts_in_the_workflow_s_initial_states_without_variables(load: Load):
+    first = {**workflow("first", a=ok()), "initialStateIds": ["s2"]}
+    # x is what the first workflow set
+    second = workflow("second", a=fails_when("x == 1"), b=ok())
+    runner = load(first, second)
+
+    assert runner.run("first")
+    assert navigation_api.get_active_states() == ["Other"]
+    assert not runner.run("second")
+    assert navigation_api.get_active_states() == ["Start"]
+    assert runner.state_executor is not None
+    assert not runner.state_executor.action_executor.variable_context.exists("x")
+
+
+def test_the_monitor_is_that_of_the_run(load: Load, monkeypatch: pytest.MonkeyPatch):
+    runner = load(workflow("wf", a=ok()))
+    info = SimpleNamespace(width=8, height=6, x=-8, y=0)
+    monkeypatch.setattr(runner.monitor_manager, "get_monitor_info", lambda _i: info)
+    capture = SimpleNamespace(get_monitors=lambda: [info], close=lambda: None)
+    monkeypatch.setattr(
+        "qontinui.hal.implementations.mss_capture.MSSScreenCapture", lambda: capture
+    )
+    before = runner.state_executor
+
+    with pytest.warns(DeprecationWarning):
+        assert runner.run("wf", monitor_index=1)
+
+    assert runner.state_executor is not None
+    assert runner.state_executor is not before
+    assert runner.state_executor.action_executor.context.monitor_index == 1
+
+
+# Loading
+
+
+@pytest.mark.parametrize(
+    "workflows, cycle",
+    [
+        ([workflow("wf", l=loop("l"))], "l -> l"),
+        ([workflow("wf", l=loop("if"), if_=if_(TRUE, "l", ""))], "l -> if -> l"),
+        (
+            [
+                workflow(
+                    "wf",
+                    a=ok(),
+                    l=loop("a m"),
+                    m=try_("a", catchActions=["n"]),
+                    n=loop("l"),
+                )
+            ],
+            "l -> m -> n -> l",
+        ),
+        ([workflow("wf", l=loop("m")), workflow("other", m=loop("l"))], "l -> m -> l"),
+    ],
+    ids=["itself", "two", "three", "two workflows"],
+)
+def test_control_flow_actions_that_run_each_other_are_refused(
+    load: Load, capsys: pytest.CaptureFixture[str], workflows: list[Spec], cycle: str
+):
+    load(*workflows, loads=False)
+    assert cycle in capsys.readouterr().out
+
+
+def test_an_inline_workflow_is_refused_too(
+    load: Load, capsys: pytest.CaptureFixture[str]
+):
+    transition = {
+        "id": "t1",
+        "type": "OutgoingTransition",
+        "fromState": "s1",
+        "toState": "s2",
+        "workflows": [],
+        "inlineWorkflows": [workflow("inline", m=loop("l"))],
+    }
+    load(workflow("wf", l=loop("m")), transitions=[transition], loads=False)
+    assert "l -> m -> l" in capsys.readouterr().out
+
+
+def test_a_shared_child_is_no_cycle(load: Load, ran: list[str]):
+    runner = load(workflow("wf", l=loop("a b", 1), a=try_("c"), b=try_("c"), c=ok()))
+    assert runner.run("wf")
+    assert ran == ["l", "a", "c", "b", "c"]

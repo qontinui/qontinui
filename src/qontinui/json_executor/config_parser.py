@@ -3,14 +3,18 @@
 import base64
 import hashlib
 import json
+import logging
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from qontinui_schemas.config.models import Category
 
+from ..config.models.nesting import refuse_child_cycles
 from ..config.schema import Workflow
 from .constants import DEFAULT_SIMILARITY_THRESHOLD
+
+logger = logging.getLogger(__name__)
 
 _IMAGE_SUFFIXES = {"png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff"}
 
@@ -759,10 +763,12 @@ class ExecutionSettings(BaseModel):
             and transitions (default: 3). Retries happen automatically with exponential backoff.
         action_delay: Milliseconds to wait between consecutive actions (default: 100).
             Helps ensure UI has time to respond between actions.
-        failure_strategy: How to handle action failures (default: "stop"). Options:
-            - "stop": Stop execution immediately on first failure
-            - "continue": Log error but continue with next action
-            - "retry": Retry failed action up to retry_count times, then stop
+        failure_strategy: What a run does after an action failed that has neither
+            error connections nor a continueOnError of its own (default: "stop"). The
+            run has failed either way.
+            - "stop": End the run
+            - "continue": Go on with the actions that the main connections lead to
+            - "retry", "pause": Accepted with a warning, and act as "stop"
         headless: If True, run without displaying GUI (default: False).
             Note: Most GUI automation requires visible windows, headless is experimental.
 
@@ -789,10 +795,19 @@ class ExecutionSettings(BaseModel):
     default_timeout: int = Field(default=10000, alias="defaultTimeout")
     default_retry_count: int = Field(default=3, alias="defaultRetryCount")
     action_delay: int = Field(default=100, alias="actionDelay")
-    failure_strategy: str = Field(default="stop", alias="failureStrategy")
+    failure_strategy: Literal["stop", "continue", "retry", "pause"] = Field(
+        default="stop", alias="failureStrategy"
+    )
     headless: bool = False
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("failure_strategy")
+    @classmethod
+    def _warn_of_strategies_that_stop(cls, v: str) -> str:
+        if v in ("retry", "pause"):
+            logger.warning('The failure strategy "%s" acts as "stop"', v)
+        return v
 
 
 class RecognitionSettings(BaseModel):
@@ -844,19 +859,34 @@ class RecognitionSettings(BaseModel):
     default_threshold: float = Field(
         default=DEFAULT_SIMILARITY_THRESHOLD, alias="defaultThreshold"
     )
-    search_algorithm: str = Field(default="template_matching", alias="searchAlgorithm")
+    search_algorithm: Literal["template_matching", "feature_matching", "ai"] = Field(
+        default="template_matching", alias="searchAlgorithm"
+    )
     multi_scale_search: bool = Field(default=True, alias="multiScaleSearch")
-    color_space: str = Field(default="rgb", alias="colorSpace")
+    color_space: Literal["rgb", "grayscale", "hsv"] = Field(
+        default="rgb", alias="colorSpace"
+    )
     edge_detection: bool = Field(default=False, alias="edgeDetection")
     ocr_enabled: bool = Field(default=False, alias="ocrEnabled")
 
     model_config = {"populate_by_name": True}
 
 
+def _by_field_name(model: type[BaseModel], values: dict[str, Any]) -> dict[str, Any]:
+    """Key values by field name instead of alias, without those that are null."""
+    names = {field.alias or name: name for name, field in model.model_fields.items()}
+    return {names.get(k, k): v for k, v in values.items() if v is not None}
+
+
 class QontinuiConfig(BaseModel):
     """Complete Qontinui configuration.
 
     Requires v2.0.0 configuration format with workflows (not processes).
+
+    The web app exports the execution and recognition settings under "settings". They
+    are read from there too, setting by setting; one under "execution_settings" or
+    "recognition_settings" wins. model_fields_set of either tells which settings the
+    file has.
     """
 
     version: str = "1.0.0"
@@ -928,6 +958,34 @@ class QontinuiConfig(BaseModel):
             validator.validate(data)
 
         return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def _collect_settings(cls, data: Any) -> Any:
+        """Take over the settings that the web app exports under "settings"."""
+        if not isinstance(data, dict) or not isinstance(data.get("settings"), dict):
+            return data
+        models: dict[str, type[BaseModel]] = {
+            "execution": ExecutionSettings,
+            "recognition": RecognitionSettings,
+        }
+        collected = dict(data)
+        for section, model in models.items():
+            exported = data["settings"].get(section)
+            field = f"{section}_settings"
+            explicit = data.get(field) or {}
+            if isinstance(explicit, dict) and isinstance(exported, dict):
+                collected[field] = {
+                    **_by_field_name(model, exported),
+                    **_by_field_name(model, explicit),
+                }
+        return collected
+
+    @model_validator(mode="after")
+    def _refuse_child_cycles(self) -> "QontinuiConfig":
+        """A control-flow action finds its children in every workflow."""
+        refuse_child_cycles(self.action_map.values())
+        return self
 
     def model_post_init(self, __context: Any) -> None:
         """Build lookup maps for efficient access."""
