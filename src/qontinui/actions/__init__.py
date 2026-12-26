@@ -6,7 +6,7 @@ Core action system including ObjectCollection.
 from .action import Action
 from .action_config import ActionConfig, ActionConfigBuilder, Illustrate, LoggingOptions
 from .action_interface import ActionInterface
-from .action_options import FindOptions, KeyModifier
+from .action_options import FindOptions, KeyModifier, KeyUpOptions
 from .action_result import ActionResult
 from .action_type import ActionType
 
@@ -33,7 +33,6 @@ from .basic.mouse import (
                             ScrollOptionsBuilder,
 )
 from .basic.type import TypeOptions, TypeOptionsBuilder
-from .basic.type.key_up_options import KeyUpOptions, KeyUpOptionsBuilder
 
 # Import wait options
 from .basic.wait.wait import WaitOptions
@@ -90,7 +89,6 @@ __all__ = [
     "TypeOptions",
     "TypeOptionsBuilder",
     "KeyUpOptions",
-    "KeyUpOptionsBuilder",
     "KeyModifier",
     "Key",
     "KeyCombo",
