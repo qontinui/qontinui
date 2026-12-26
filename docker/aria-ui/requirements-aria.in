@@ -2,15 +2,25 @@
 #   uv pip compile requirements-aria.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 \
 #     --generate-hashes --index-strategy unsafe-best-match \
 #     --extra-index-url https://download.pytorch.org/whl/cu128 --emit-index-url \
-#     --exclude-newer <run date minus 14 days>T00:00:00Z --exclude-newer-package cuda-toolkit=false \
-#     -o requirements-aria.txt
-# cuda-toolkit is exempt from the cut only because the PyTorch index serves it with no upload
-# time, so uv cannot date it; torch pins it with ==, so the exemption widens nothing.
+#     --exclude-newer <run date minus 14 days>T00:00:00Z \
+#     $(printf -- '--exclude-newer-package %s=false ' $UNDATED) -o requirements-aria.txt
+# where UNDATED is every package the PyTorch index serves with no upload time, which uv cannot
+# date and otherwise refuses:
+#     cuda-bindings cuda-pathfinder cuda-toolkit filelock fsspec idna jinja2 markupsafe mpmath
+#     networkx numpy nvidia-cublas-cu12 nvidia-cuda-cupti-cu12 nvidia-cuda-nvrtc-cu12
+#     nvidia-cuda-runtime-cu12 nvidia-cudnn-cu12 nvidia-cufft-cu12 nvidia-cufile-cu12
+#     nvidia-curand-cu12 nvidia-cusolver-cu12 nvidia-cusparse-cu12 nvidia-cusparselt-cu12
+#     nvidia-nccl-cu12 nvidia-nvjitlink-cu12 nvidia-nvshmem-cu12 nvidia-nvtx-cu12 packaging pillow
+#     setuptools sympy tqdm triton typing-extensions
+# The exemption lifts the 14-day cut for these names, so after a relock check by hand that any
+# of them that moved is at least 14 days old. Exempting fewer of them downgrades others.
+# The 2026-12-26 relock also passed -P transformers==5.25.1 -P kernels==0.19.1: the latest patch of
+# the first fixed minor release. Without them uv takes the newest release inside the cut.
 # serve.py loads transformers' native Aria (AriaForConditionalGeneration) and runs no Hub model
-# code. The >=5.10.0 floor is the plan's (2026-12-07 llama-swap Aria venv, Phase 3): it keeps
-# the 4.x line and its advisories out. The native Aria model itself dates from 4.48.0. The parity
-# checks ran on the resolved 5.24.1. protobuf lets the tokenizer convert from tokenizer.model.
-transformers>=5.10.0
+# code. The >=5.25.0 floor is the release that fixes GHSA-p9cj-vqc4-6qf6 (CVE-2026-145808).
+# The native Aria model itself dates from 4.48.0. The parity checks ran on 5.24.1. protobuf
+# lets the tokenizer convert from tokenizer.model.
+transformers>=5.25.0
 accelerate==1.15.0
 bitsandbytes
 sentencepiece

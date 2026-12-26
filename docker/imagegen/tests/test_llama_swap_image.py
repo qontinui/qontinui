@@ -85,9 +85,17 @@ def test_aria_lock_is_hash_locked_with_lifted_floors():
 
 
 def test_aria_lock_lifts_transformers():
-    """Phase 3: the Aria backend runs transformers' native Aria, at or above the plan's 5.10.0
-    floor, off the 4.45.0 line and its advisories."""
-    assert _version(_lock_requirements(LOCK), "transformers") >= (5, 10, 0)
+    """The Aria backend runs transformers' native Aria, at or above 5.25.0, the release that
+    fixes GHSA-p9cj-vqc4-6qf6 (and off the 4.45.0 line and its advisories)."""
+    assert _version(_lock_requirements(LOCK), "transformers") >= (5, 25, 0)
+
+
+def test_runtime_lock_holds_the_transitive_advisory_floors():
+    """filelock and opentelemetry-api reach the facade runtime only transitively, so nothing
+    but the floors in requirements-runtime.in keeps a relock off their vulnerable releases."""
+    reqs = _lock_requirements(RUNTIME_LOCK)
+    assert _version(reqs, "filelock") >= (4, 3, 0)
+    assert _version(reqs, "opentelemetry-api") >= (1, 45, 2)
 
 
 def test_aria_backend_files_are_copied():

@@ -31,6 +31,9 @@ tzdata = "*"
 # Advisory floor (GHSA-6q48-6c7w-9gw2, fixed in 2026.10.18) on a package httpx pulls in;
 # requirements-runtime.in carries the same floor for the image.
 certifi = ">=2026.10.18"
+# Advisory floor (GHSA-mf5v-w3w3-f6cg / CVE-2026-126360, fixed in 1.45.2) on a package
+# fastapi pulls in; requirements-runtime.in carries the same floor.
+opentelemetry-api = ">=1.45.2"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
