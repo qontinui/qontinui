@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Union
 
 from ..config import Workflow
 from ..config.models.nesting import child_ids
+from .connection_resolver import LOOP_EXIT, ConnectionResolver
 from .failure_rules import FailureRules, active_rules
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ WorkflowType = Union[Workflow, "SchemaWorkflow"]
 
 logger = logging.getLogger(__name__)
 
+
 class TraversalState(StrEnum):
     """State of action during traversal."""
 
@@ -34,15 +36,12 @@ class TraversalState(StrEnum):
     FAILED = "failed"
 
 
-def _outputs_of(action: Any) -> set[str]:
-    """The connection types that the walk can follow from an action."""
-    outputs = {"main", "success", "error"}
-    if action.type == "IF":
-        outputs |= {"true", "false"}
-    elif action.type == "SWITCH":
-        cases = action.config.get("cases") or []
-        outputs |= {"default", *(f"case_{i}" for i in range(len(cases)))}
-    return outputs
+def _children_run(outcome: "ActionOutcome") -> set[str]:
+    """IDs of the actions that ran inside one, however deeply nested."""
+    ran = set(outcome.children)
+    for child in outcome.children.values():
+        ran |= _children_run(child.outcome)
+    return ran
 
 
 class GraphTraverser:
@@ -63,6 +62,7 @@ class GraphTraverser:
         self.workflow = workflow
         self.connections = workflow.connections
         self.action_map = {action.id: action for action in workflow.actions}
+        self._resolver = ConnectionResolver(workflow)
 
         logger.info(
             f"Initialized GraphTraverser for workflow '{workflow.name}' "
@@ -127,7 +127,8 @@ class GraphTraverser:
 
         A control-flow action is also followed by what the actions it ran lead to,
         each by how its last run ended. An action that such a parent runs is never a
-        step of its own. Each action is a step at most once, so a cycle ends.
+        step of its own; a connection that leads to one its parent did not run goes on
+        to what that one leads to. Each action is a step at most once, so a cycle ends.
 
         Args:
             run_action: Runs one action and tells how it ended
@@ -141,9 +142,10 @@ class GraphTraverser:
         token = active_rules.set(rules)
         try:
             reached = set(children)
-            if await self._walk_from(start_ids, reached, rules, run_action):
+            unrun = set(children)
+            if await self._walk_from(start_ids, reached, unrun, rules, run_action):
                 cycle_starts = self._find_cycle_starts(children | led_to)
-                await self._walk_from(cycle_starts, reached, rules, run_action)
+                await self._walk_from(cycle_starts, reached, unrun, rules, run_action)
         finally:
             active_rules.reset(token)
 
@@ -164,9 +166,8 @@ class GraphTraverser:
         starts: list[str] = []
         for action_id, onward in reachable.items():
             leading_here = [i for i, found in reachable.items() if action_id in found]
-            if (
-                onward.issuperset(leading_here)
-                and not any(i in leading_here for i in starts)
+            if onward.issuperset(leading_here) and not any(
+                i in leading_here for i in starts
             ):
                 starts.append(action_id)
         return starts
@@ -179,7 +180,7 @@ class GraphTraverser:
             action_id = stack.pop()
             if action_id not in found:
                 found.add(action_id)
-                stack.extend(self.get_all_next_actions(action_id))
+                stack.extend(self._resolver.all_targets(action_id))
                 stack.extend(
                     i
                     for i in child_ids(self.action_map[action_id])
@@ -191,10 +192,18 @@ class GraphTraverser:
         self,
         start_ids: list[str],
         reached: set[str],
+        unrun: set[str],
         rules: FailureRules,
         run_action: Callable[[Any], Awaitable["ActionOutcome"]],
     ) -> bool:
         """Walk from these actions, leaving out and adding to those reached.
+
+        Args:
+            start_ids: Where to start
+            reached: Actions that are no step any more
+            unrun: Children that their parents have not run
+            rules: Whether the run goes on after a failure
+            run_action: Runs one action and tells how it ended
 
         Returns:
             Whether the run goes on
@@ -202,6 +211,9 @@ class GraphTraverser:
         queue = deque(start_ids)
         while queue:
             action_id = queue.popleft()
+            if action_id in unrun:
+                unrun.remove(action_id)
+                queue.extend(self._resolver.targets(action_id, "main"))
             if action_id in reached:
                 continue
             reached.add(action_id)
@@ -211,6 +223,7 @@ class GraphTraverser:
             if not outcome.success and not rules.goes_on_after(action, outcome):
                 logger.info(f"The run ends after action '{action_id}' failed")
                 return False
+            unrun -= _children_run(outcome)
             queue.extend(self._followers(action_id, outcome, goes_on=True))
         return True
 
@@ -225,14 +238,16 @@ class GraphTraverser:
             goes_on: Whether the run went on if it failed
         """
         if not outcome.success:
-            handlers = self.get_next_actions(action_id, "error")
+            handlers = self._resolver.targets(action_id, "error")
             if handlers or not goes_on:
                 return handlers
 
         outputs = ["main", "success"] if outcome.success else ["main"]
         if outcome.branch:
             outputs.append(outcome.branch)
-        followers = [i for o in outputs for i in self.get_next_actions(action_id, o)]
+        elif self.action_map[action_id].type == "LOOP":
+            outputs.append(LOOP_EXIT)
+        followers = [i for o in outputs for i in self._resolver.targets(action_id, o)]
 
         for child_id, run in outcome.children.items():
             if child_id in self.action_map:
@@ -260,27 +275,6 @@ class GraphTraverser:
 
         logger.info(f"Found {len(exit_points)} exit points: {exit_points}")
         return exit_points
-
-    def get_next_actions(self, action_id: str, connection_type: str) -> list[str]:
-        """The actions that connections of one type lead to from an action."""
-        next_ids = []
-        for conn_list in self.connections.get_connections(action_id, connection_type):
-            for connection in conn_list:
-                if connection.action in self.action_map:
-                    next_ids.append(connection.action)
-                else:
-                    logger.warning(
-                        f"Target action '{connection.action}' not found in workflow"
-                    )
-        return next_ids
-
-    def get_all_next_actions(self, action_id: str) -> list[str]:
-        """The actions that any connection leads to from an action."""
-        return [
-            next_id
-            for connection_type in self.connections.get_all_connections(action_id)
-            for next_id in self.get_next_actions(action_id, connection_type)
-        ]
 
     def find_orphaned_actions(self) -> list[str]:
         """Find actions with no connections (neither incoming nor outgoing).
@@ -318,6 +312,7 @@ class GraphTraverser:
         Checks for:
         - At least one action
         - All referenced actions exist
+        - The body output of a loop leads to actions of the loop
 
         An unconnected action is valid: it is an entry point or belongs to a
         control-flow action. So is a cycle, because each action runs at most once.
@@ -336,13 +331,8 @@ class GraphTraverser:
                 errors.append(f"Connection source '{source_id}' does not exist")
                 continue
 
-            outputs = _outputs_of(self.action_map[source_id])
-            for conn_type, conn_lists in conn_types.items():
-                if any(conn_lists) and conn_type not in outputs:
-                    logger.warning(
-                        f"The '{conn_type}' connections of '{source_id}' are never "
-                        f"followed: {self.action_map[source_id].type} has no such output"
-                    )
+            errors.extend(self._resolver.check(source_id))
+            for conn_lists in conn_types.values():
                 for conn_list in conn_lists:
                     for connection in conn_list:
                         if connection.action not in self.action_map:

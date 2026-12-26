@@ -45,6 +45,9 @@ class Connections(RootModel):
         - success: Followed beside main when the action succeeded
         - true/false: Followed beside main, by the condition of an IF
         - case_N/default: Followed beside main, by the case a SWITCH matched
+
+    The web app's canvas stores the branches of an IF, SWITCH or LOOP as the lists
+    under main instead; execution/connection_resolver.py tells which list is which.
     """
 
     root: dict[str, dict[str, list[list[Connection]]]]
@@ -68,6 +71,11 @@ class WorkflowMetadata(BaseModel):
     author: str | None = None
     description: str | None = None
     version: str | None = None
+    view_mode: Literal["sequential", "graph"] | None = Field(
+        None,
+        alias="viewMode",
+        description="Whether the web app shows the workflow as a list or on a canvas",
+    )
 
     model_config = {"populate_by_name": True}
 

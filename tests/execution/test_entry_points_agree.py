@@ -81,14 +81,129 @@ def code(continue_on_error: bool) -> Spec:
 class Case(NamedTuple):
     actions: dict[str, Spec]
     routes: dict[str, str]
-    """"source" or "source.type" to the IDs it leads to."""
+    """"source" or "source.type" to the IDs it leads to; "|" starts the next list."""
     ran: str
     succeeds: bool
     strategy: str | None = None
     tolerated: int = 0
+    view: str | None = None
+    """How the web app shows the workflow: "graph" or "sequential"."""
 
 
-CASES = {
+def drawn(case: Case) -> Case:
+    """The case as the canvas of the web app exports it."""
+    return case._replace(view="graph")
+
+
+def oks(ids: str) -> dict[str, Spec]:
+    return {i: ok() for i in ids.split()}
+
+
+LOOP_ACTIONS = {"l": loop("c", 2), "c": ok(), "z": ok()}
+
+EXPORTED_CASES = {
+    "drawn IF, true": drawn(
+        Case({"if": if_(TRUE), **oks("t f y n")}, {"if": "y|n"}, "if t y", True)
+    ),
+    "drawn IF, false": drawn(
+        Case({"if": if_(FALSE), **oks("t f y n")}, {"if": "y|n"}, "if f n", True)
+    ),
+    "drawn IF without a view, true": Case(
+        {"if": if_(TRUE), **oks("t f y n")}, {"if": "y|n"}, "if t y", True
+    ),
+    "drawn IF with only true connected, false": drawn(
+        Case({"if": if_(FALSE), **oks("t f y")}, {"if": "y"}, "if f", True)
+    ),
+    "drawn IF with only false connected, true": drawn(
+        Case({"if": if_(TRUE), **oks("t f n")}, {"if": "|n"}, "if t", True)
+    ),
+    "drawn IF with only false connected, false": drawn(
+        Case({"if": if_(FALSE), **oks("t f n")}, {"if": "|n"}, "if f n", True)
+    ),
+    "drawn IF whose outputs lead to its children": drawn(
+        Case(
+            {"if": if_(TRUE), "t": ok(), "f": ok(), "z": ok()},
+            {"if": "t|f", "t": "z", "f": "z"},
+            "if t z",
+            True,
+        )
+    ),
+    "drawn IF that failed": drawn(
+        Case(
+            {"if": if_(TRUE, "c"), "c": fails(), "y": ok(), "n": ok(), "h": ok()},
+            {"if": "y|n", "if.error": "h"},
+            "if c h",
+            False,
+        )
+    ),
+    "drawn SWITCH, a case": drawn(
+        Case(
+            {"s": switch("2"), **oks("t u d zero one none")},
+            {"s": "zero|one|none"},
+            "s u one",
+            True,
+        )
+    ),
+    "drawn SWITCH, the default": drawn(
+        Case(
+            {"s": switch("3"), **oks("t u d zero one none")},
+            {"s": "zero|one|none"},
+            "s d none",
+            True,
+        )
+    ),
+    "drawn SWITCH, a case that is not connected": drawn(
+        Case(
+            {"s": switch("2"), **oks("t u d zero none")},
+            {"s": "zero||none"},
+            "s u",
+            True,
+        )
+    ),
+    "drawn LOOP": drawn(Case(LOOP_ACTIONS, {"l": "c|z"}, "l c c z", True)),
+    "drawn LOOP with only its exit connected": drawn(
+        Case(LOOP_ACTIONS, {"l": "|z"}, "l c c z", True)
+    ),
+    "drawn LOOP with only its body connected": drawn(
+        Case({"l": loop("c", 2), "c": ok()}, {"l": "c"}, "l c c", True)
+    ),
+    "drawn TRY_CATCH that succeeds": drawn(
+        Case(
+            {"try": try_("c"), "c": ok(), "z": ok(), "h": ok()},
+            {"try": "z", "try.error": "h"},
+            "try c z",
+            True,
+        )
+    ),
+    "drawn TRY_CATCH that fails": drawn(
+        Case(
+            {"try": try_("c"), "c": fails(), "z": ok(), "h": ok()},
+            {"try": "z", "try.error": "h"},
+            "try c h",
+            False,
+        )
+    ),
+    # A sequence is exported as one chain through all actions, children included
+    "listed IF, true": Case(
+        {"if": if_(TRUE), "t": ok(), "f": ok(), "z": ok()},
+        {"if": "t", "t": "f", "f": "z"},
+        "if t z",
+        True,
+        view="sequential",
+    ),
+    "listed IF, false": Case(
+        {"if": if_(FALSE), "t": ok(), "f": ok(), "z": ok()},
+        {"if": "t", "t": "f", "f": "z"},
+        "if f z",
+        True,
+        view="sequential",
+    ),
+    "listed LOOP": Case(
+        LOOP_ACTIONS, {"l": "c", "c": "z"}, "l c c z", True, view="sequential"
+    ),
+}
+
+CASES = EXPORTED_CASES | {
     "connection order": Case({"b": ok(), "a": ok()}, {"a": "b"}, "a b", True),
     "no failure strategy ends the run": Case(
         {"a": fails(), "b": ok(), "other": ok()}, {"a": "b"}, "a", False
@@ -377,7 +492,8 @@ def _config(case: Case) -> Spec:
         action_id, _, kind = source.partition(".")
         kind = kind or "main"
         connections.setdefault(action_id, {})[kind] = [
-            [{"action": t, "type": "main", "index": 0} for t in targets.split()]
+            [{"action": t, "type": kind, "index": 0} for t in output.split()]
+            for output in targets.split("|")
         ]
     call = {"id": "call", "type": "RUN_WORKFLOW", "config": {"workflowId": "wf"}}
     workflows = [
@@ -393,6 +509,11 @@ def _config(case: Case) -> Spec:
             for i, a, c in workflows
         ],
     }
+    if case.view:
+        workflow = config["workflows"][0]
+        workflow |= {"format": "graph", "metadata": {"viewMode": case.view}}
+        for action_id in case.actions:
+            workflow["connections"].setdefault(action_id, {"main": []})
     if case.strategy:
         config["settings"] = {"execution": {"failureStrategy": case.strategy}}
     return config

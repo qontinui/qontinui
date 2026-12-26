@@ -192,6 +192,16 @@ def test_a_connection_that_is_never_followed_is_reported(
     assert "'true' connections of 'a' are never followed" in caplog.text
 
 
+def test_a_loop_body_drawn_to_another_action_is_refused(load: Load, ran: list[str]):
+    called = workflow("called", {("l", "main"): "z"}, l=loop("c"), c=ok(), z=ok())
+    called["metadata"] = {"viewMode": "graph"}
+
+    [error] = summary_of(load(workflow("wf", call=call("called")), called))["errors"]
+
+    assert "body output of loop 'l' leads to 'z'" in error["error"]
+    assert not {"l", "z"} & set(ran)
+
+
 # Repetition
 
 
@@ -253,6 +263,79 @@ def test_a_repeated_workflow_succeeds_only_if_its_runs_did(
     assert ran.count("c") == runs
     assert summary["success"] is success
     assert len(summary["tolerated_errors"]) == tolerated
+
+
+# Workflows that call themselves
+
+
+@pytest.mark.parametrize(
+    "workflows, names",
+    [
+        ([workflow("wf", c=call("wf"))], "'wf' -> 'wf'"),
+        (
+            [workflow("wf", c=call("other")), workflow("other", c=call("wf"))],
+            "'wf' -> 'other' -> 'wf'",
+        ),
+        (
+            [
+                workflow(
+                    "wf",
+                    i=if_(TRUE, "l", ""),
+                    l=loop("t", 1),
+                    t=try_("c"),
+                    c=call("wf"),
+                )
+            ],
+            "'wf' -> 'wf'",
+        ),
+        # Would call the workflow again at every level
+        ([workflow("wf", c=call("wf", maxRepeats=3, untilSuccess=True))], "'wf'"),
+        (
+            [
+                workflow(
+                    "wf", l=loop("c", 3, breakOnError=False), c=call("wf"), after=ok()
+                )
+            ],
+            "'wf' -> 'wf'",
+        ),
+        (
+            [workflow("wf", c={**call("wf"), "execution": {"retryCount": 2}})],
+            "'wf' -> 'wf'",
+        ),
+    ],
+    ids=["itself", "each other", "control flow", "repeated", "loop", "retried"],
+)
+def test_endless_recursion_ends_the_run_and_names_the_workflows(
+    load: Load, ran: list[str], workflows: list[Spec], names: str
+):
+    summary = summary_of(load(*workflows))
+
+    assert not summary["success"]
+    reason = summary["errors"][0]["error"]
+    assert "workflows are nested more than 50 deep" in reason
+    assert names in reason
+    assert len(reason) < 5000
+    assert ran.count("after") == 0
+
+
+def test_recursion_that_a_condition_ends_is_no_failure(load: Load, ran: list[str]):
+    recursive = workflow(
+        "called",
+        {("count", "main"): "if"},
+        count=count_up(),
+        if_=if_({"type": "expression", "expression": "n < 40"}, "again", ""),
+        again=call("called"),
+    )
+    runner = load(
+        workflow("wf", {("start", "main"): "go"}, start=START, go=call("called")),
+        recursive,
+    )
+
+    # The depth is counted anew in the second run
+    for _ in range(2):
+        ran.clear()
+        assert summary_of(runner)["success"]
+        assert ran.count("count") == 40
 
 
 # Stopping

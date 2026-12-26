@@ -9,7 +9,8 @@ from __future__ import annotations
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,6 +21,9 @@ from ..exceptions import ActionExecutionError
 
 if TYPE_CHECKING:
     from ..actions.action_result import ActionResult
+
+MAX_NESTED_WORKFLOWS = 50
+"""How many workflows may be under way at once, each called by the one before."""
 
 
 @dataclass(frozen=True)
@@ -130,8 +134,39 @@ class ExecutionContext:
     # Once set, by any thread, no action starts, however deeply nested
     stop_event: threading.Event = field(default_factory=threading.Event)
 
+    # Names of the workflows under way, each called by the one before
+    workflow_calls: list[str] = field(default_factory=list)
+
+    # Set once workflows are nested too deeply, which no error handling undoes:
+    # going on would call them again at every level
+    nesting_error: ExecutionStoppedException | None = field(default=None)
+
+    @contextmanager
+    def inside_workflow(self, workflow: Any) -> Iterator[None]:
+        """Run a workflow in the body of the with statement.
+
+        Raises:
+            ExecutionStoppedException: If too many workflows call each other
+        """
+        name = workflow.name
+        calls = self.workflow_calls
+        if len(calls) >= MAX_NESTED_WORKFLOWS:
+            last_call = len(calls) - 1 - calls[::-1].index(name) if name in calls else 0
+            self.nesting_error = ExecutionStoppedException(
+                f"workflows are nested more than {MAX_NESTED_WORKFLOWS} deep: "
+                + " -> ".join(f"'{call}'" for call in [*calls[last_call:], name])
+            )
+            raise self.nesting_error
+        calls.append(name)
+        try:
+            yield
+        finally:
+            calls.pop()
+
     def halt_reason(self) -> Exception | None:
         """Why no action may start any more, or None if one may."""
+        if self.nesting_error is not None:
+            return self.nesting_error
         if self.stop_event.is_set():
             return ExecutionStoppedException("a stop was requested")
         if self.deadline is not None and time.monotonic() >= self.deadline:

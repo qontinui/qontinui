@@ -4,6 +4,7 @@ This module provides specialized executors for navigation-related actions that
 change the application state or execute nested workflows.
 """
 
+import asyncio
 import logging
 from typing import Any
 
@@ -360,7 +361,11 @@ class NavigationActionExecutor(ActionExecutorBase):
             traverser = GraphTraverser(workflow)
             is_valid, errors = traverser.validate_workflow()
             if is_valid:
-                await traverser.walk(run_nested, self.context.config)
+                with self.context.inside_workflow(workflow):
+                    # A task of its own, so that the stack does not grow with each call
+                    await asyncio.create_task(
+                        traverser.walk(run_nested, self.context.config)
+                    )
             else:
                 failures.append(f"it is not valid: {'; '.join(errors)}")
         except Exception as e:
@@ -391,7 +396,7 @@ class NavigationActionExecutor(ActionExecutorBase):
             more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
             error = ActionExecutionError(
                 action_type="RUN_WORKFLOW",
-                reason=f"workflow '{workflow.name}': {failures[0]}{more}",
+                reason=_shortened(f"workflow '{workflow.name}': {failures[0]}{more}"),
             )
         return ActionOutcome(
             success=not failures, error=error, tolerated=tuple(tolerated)
@@ -400,3 +405,14 @@ class NavigationActionExecutor(ActionExecutorBase):
 
 def _reason_of(outcome: ActionOutcome) -> str:
     return failure_reason(outcome.error) if outcome.error else "it did not succeed"
+
+
+def _shortened(reason: str) -> str:
+    """The reason without its middle if it is long.
+
+    A failure names every workflow and action it passed through. The start tells
+    where it happened and the end what went wrong.
+    """
+    if len(reason) <= 2000:
+        return reason
+    return f"{reason[:500]} ... {reason[-1000:]}"
