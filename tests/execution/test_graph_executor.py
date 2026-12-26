@@ -1,5 +1,6 @@
 """GraphExecutor and RUN_WORKFLOW walk a workflow's graph in the same way."""
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -162,7 +163,10 @@ async def test_run_workflow_walk(name: str):
     workflow, failing, expected = WALKS[name]
     recorder = Recorder(failing)
     context: Any = SimpleNamespace(
-        config=None, run_action=recorder.run_action, emit_event=lambda *_: None
+        config=None,
+        run_action=recorder.run_action,
+        emit_event=lambda *_: None,
+        inside_workflow=lambda _workflow: nullcontext(),
     )
 
     outcome = await NavigationActionExecutor(context)._execute_workflow_once(

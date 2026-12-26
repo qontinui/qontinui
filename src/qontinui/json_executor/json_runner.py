@@ -344,7 +344,8 @@ class JSONRunner:
         graph_executor = GraphExecutor(workflow, action_executor)
         if hook:
             graph_executor.add_hook(hook)
-        summary: dict[str, Any] = graph_executor.execute()["summary"]
+        with action_executor.context.inside_workflow(workflow):
+            summary: dict[str, Any] = graph_executor.execute()["summary"]
         return summary
 
     def _configure_monitor(self, monitor_index: int):
