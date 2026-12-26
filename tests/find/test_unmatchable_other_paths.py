@@ -5,6 +5,7 @@ OpenCV swaps an image that is larger than the screen in both directions.
 """
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -30,6 +31,12 @@ from qontinui.vision.verification.dsl import ElementsVerifier, ElementVerifier
 from qontinui.vision.verification.errors import UnsearchableTemplateError
 from qontinui.vision.verification.expect import VisionExpect
 from qontinui.vision.verification.locators.image import ImageLocator
+
+
+@pytest.fixture(autouse=True)
+def _write_diffs_to_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failed screenshot assertions save a diff under the current directory."""
+    monkeypatch.chdir(tmp_path)
 
 
 def _noise(height: int, width: int) -> np.ndarray:

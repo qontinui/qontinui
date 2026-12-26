@@ -41,9 +41,12 @@ class ScreenshotManager:
 
         Args:
             config: Vision configuration.
-            save_directory: Directory for saving screenshots.
+            save_directory: Directory for saving screenshots. Defaults to the
+                configuration's.
         """
         self._config = config
+        if not save_directory and config is not None:
+            save_directory = config.screenshot.save_directory
         self._save_directory = Path(save_directory or ".dev-logs/screenshots")
 
         # Screenshot cache
@@ -414,26 +417,6 @@ class ScreenshotManager:
         return removed
 
 
-# Global screenshot manager instance
-_screenshot_manager: ScreenshotManager | None = None
-
-
-def get_screenshot_manager(config: "VisionConfig | None" = None) -> ScreenshotManager:
-    """Get the global screenshot manager.
-
-    Args:
-        config: Optional configuration.
-
-    Returns:
-        ScreenshotManager instance.
-    """
-    global _screenshot_manager
-    if _screenshot_manager is None:
-        _screenshot_manager = ScreenshotManager(config=config)
-    return _screenshot_manager
-
-
 __all__ = [
     "ScreenshotManager",
-    "get_screenshot_manager",
 ]

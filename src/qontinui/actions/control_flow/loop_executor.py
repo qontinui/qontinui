@@ -13,7 +13,7 @@ from qontinui.config import LoopActionConfig, LoopCollection
 from qontinui.orchestration.execution_context import ExecutionContext
 
 from .condition_evaluator import ConditionEvaluator
-from .exceptions import BreakLoop, ContinueLoop
+from .exceptions import BreakLoop, ContinueLoop, inside_loop
 
 logger = logging.getLogger(__name__)
 
@@ -42,14 +42,19 @@ class LoopExecutor:
         >>> result = executor.execute_loop(config)
     """
 
-    def __init__(self, context: ExecutionContext) -> None:
+    def __init__(
+        self, context: ExecutionContext, action_context: Any | None = None
+    ) -> None:
         """Initialize the loop executor.
 
         Args:
             context: ExecutionContext providing variable management and execution callback
+            action_context: Execution context of the action executors, for image
+                conditions
         """
         self.context = context
-        self.condition_evaluator = ConditionEvaluator(context)
+        self.action_context = action_context
+        self.condition_evaluator = ConditionEvaluator(context, action_context)
         logger.debug("LoopExecutor initialized with context")
 
     async def execute_loop(
@@ -92,6 +97,7 @@ class LoopExecutor:
         }
 
         start_time = time.time()
+        token = inside_loop.set(True)
 
         try:
             if config.loop_type == "FOR":
@@ -111,6 +117,7 @@ class LoopExecutor:
             # break — its partial result dict was never merged (the await
             # raised before result.update() could run).
             result["iterations_completed"] = e.iterations_completed
+            errors_list.extend(e.errors)
 
         except ValueError as e:
             logger.error("Loop configuration error: %s", str(e))
@@ -131,6 +138,7 @@ class LoopExecutor:
                 errors_list.append({"type": "RuntimeError", "message": str(e)})
 
         finally:
+            inside_loop.reset(token)
             end_time = time.time()
             result["duration_ms"] = (end_time - start_time) * 1000
 
@@ -142,6 +150,45 @@ class LoopExecutor:
             )
 
         return result
+
+    def _is_past_deadline(self, result: dict[str, Any]) -> bool:
+        """Whether the run's time is up; the loop has then failed."""
+        if self.action_context is None or not self.action_context.is_past_deadline():
+            return False
+        result["success"] = False
+        result["errors"].append(
+            {"type": "TimeoutError", "message": "the time limit was reached"}
+        )
+        return True
+
+    async def _run_iteration(
+        self, config: LoopActionConfig, result: dict[str, Any]
+    ) -> bool:
+        """Run the loop's body once and count it, with its failures, in result.
+
+        Returns:
+            Whether the loop goes on
+
+        Raises:
+            BreakLoop: With the count and the failures of every iteration, because
+                execute_loop never gets result then
+        """
+        try:
+            errors = (await self._execute_action_sequence(config.actions))["errors"]
+        except ContinueLoop as e:
+            logger.debug("Continue to next iteration: %s", e.message)
+            errors = e.errors
+        except BreakLoop as e:
+            e.iterations_completed = result["iterations_completed"] + 1
+            e.errors = [*result["errors"], *e.errors]
+            raise
+
+        result["iterations_completed"] += 1
+        result["errors"].extend(errors)
+        if errors and config.break_on_error:
+            logger.warning("Breaking loop due to error (break_on_error=True)")
+            return False
+        return True
 
     async def _execute_for_loop(self, config: LoopActionConfig) -> dict[str, Any]:
         """Execute a FOR loop (fixed iteration count).
@@ -173,6 +220,8 @@ class LoopExecutor:
         result: dict[str, Any] = {"iterations_completed": 0, "errors": errors_list}
 
         for i in range(iterations):
+            if self._is_past_deadline(result):
+                break
             logger.debug("FOR loop iteration %d/%d", i + 1, iterations)
 
             # Set iterator variable if specified
@@ -180,29 +229,8 @@ class LoopExecutor:
                 self.context.set_variable(config.iterator_variable, i)
                 logger.debug("Set %s = %d", config.iterator_variable, i)
 
-            try:
-                # Execute actions in this iteration
-                exec_result = await self._execute_action_sequence(config.actions)
-                errors_list.extend(exec_result["errors"])
-                result["iterations_completed"] = result["iterations_completed"] + 1  # type: ignore[assignment]
-
-                # Check if we should break on error
-                if exec_result["errors"] and config.break_on_error:
-                    logger.warning("Breaking loop due to error (break_on_error=True)")
-                    break
-
-            except ContinueLoop as e:
-                logger.debug("Continue to next iteration: %s", e.message)
-                result["iterations_completed"] = result["iterations_completed"] + 1  # type: ignore[assignment]
-                continue
-
-            except BreakLoop as exc:
-                # Count this iteration, then thread the running total onto the
-                # exception. execute_loop never gets to merge this result dict
-                # on the raise path, so it recovers the count from exc instead.
-                result["iterations_completed"] = result["iterations_completed"] + 1  # type: ignore[assignment]
-                exc.iterations_completed = result["iterations_completed"]  # type: ignore[assignment]
-                raise
+            if not await self._run_iteration(config, result):
+                break
 
         return result
 
@@ -227,13 +255,18 @@ class LoopExecutor:
 
         iteration = 0
         while iteration < max_iterations:
+            if self._is_past_deadline(result):
+                break
+
             # Evaluate condition
             try:
                 condition_result = await self.condition_evaluator.evaluate_condition(
                     config.condition
                 )
-            except ValueError as e:
+            except Exception as e:
+                # Not a false condition: the loop did not end as configured
                 logger.error("Failed to evaluate WHILE condition: %s", str(e))
+                result["success"] = False
                 errors_list.append(
                     {
                         "type": "ConditionEvaluationError",
@@ -255,30 +288,8 @@ class LoopExecutor:
             if config.iterator_variable:
                 self.context.set_variable(config.iterator_variable, iteration)
 
-            try:
-                # Execute actions in this iteration
-                exec_result = await self._execute_action_sequence(config.actions)
-                errors_list.extend(exec_result["errors"])
-                result["iterations_completed"] = result["iterations_completed"] + 1  # type: ignore[assignment]
-
-                # Check if we should break on error
-                if exec_result["errors"] and config.break_on_error:
-                    logger.warning("Breaking loop due to error (break_on_error=True)")
-                    break
-
-            except ContinueLoop as e:
-                logger.debug("Continue to next iteration: %s", e.message)
-                result["iterations_completed"] = result["iterations_completed"] + 1  # type: ignore[assignment]
-                iteration += 1
-                continue
-
-            except BreakLoop as exc:
-                # Count this iteration, then thread the running total onto the
-                # exception. execute_loop never gets to merge this result dict
-                # on the raise path, so it recovers the count from exc instead.
-                result["iterations_completed"] = result["iterations_completed"] + 1  # type: ignore[assignment]
-                exc.iterations_completed = result["iterations_completed"]  # type: ignore[assignment]
-                raise
+            if not await self._run_iteration(config, result):
+                break
 
             iteration += 1
 
@@ -332,6 +343,8 @@ class LoopExecutor:
         result: dict[str, Any] = {"iterations_completed": 0, "errors": errors_list}
 
         for index, item in enumerate(items):
+            if self._is_past_deadline(result):
+                break
             logger.debug(
                 "FOREACH iteration %d/%d, item=%s", index + 1, len(items), item
             )
@@ -341,29 +354,8 @@ class LoopExecutor:
                 self.context.set_variable(config.iterator_variable, item)
                 logger.debug("Set %s = %s", config.iterator_variable, item)
 
-            try:
-                # Execute actions in this iteration
-                exec_result = await self._execute_action_sequence(config.actions)
-                errors_list.extend(exec_result["errors"])
-                result["iterations_completed"] = result["iterations_completed"] + 1  # type: ignore[assignment]
-
-                # Check if we should break on error
-                if exec_result["errors"] and config.break_on_error:
-                    logger.warning("Breaking loop due to error (break_on_error=True)")
-                    break
-
-            except ContinueLoop as e:
-                logger.debug("Continue to next iteration: %s", e.message)
-                result["iterations_completed"] = result["iterations_completed"] + 1  # type: ignore[assignment]
-                continue
-
-            except BreakLoop as exc:
-                # Count this iteration, then thread the running total onto the
-                # exception. execute_loop never gets to merge this result dict
-                # on the raise path, so it recovers the count from exc instead.
-                result["iterations_completed"] = result["iterations_completed"] + 1  # type: ignore[assignment]
-                exc.iterations_completed = result["iterations_completed"]  # type: ignore[assignment]
-                raise
+            if not await self._run_iteration(config, result):
+                break
 
         return result
 
@@ -475,9 +467,9 @@ class LoopExecutor:
 
                 result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
 
-            except (BreakLoop, ContinueLoop):
+            except (BreakLoop, ContinueLoop) as e:
                 # Let control flow exceptions propagate to loop handler
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
+                e.errors = [*errors_list, *e.errors]
                 raise
 
             except ValueError as e:

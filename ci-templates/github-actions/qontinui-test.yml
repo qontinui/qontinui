@@ -49,7 +49,7 @@ jobs:
           # Run Qontinui with the test configuration
           # Adjust the path to your test configuration file
           poetry run python -m qontinui.cli run \
-            --config ./tests/ci-test-config.json \
+            ./tests/ci-test-config.json \
             --headless \
             --timeout 600 \
             --output-dir .qontinui/test-results \
@@ -64,8 +64,8 @@ jobs:
           # Check if results file exists
           if [ -f .qontinui/test-results/results.json ]; then
             # Extract test summary
-            TOTAL=$(jq '.summary.total' .qontinui/test-results/results.json)
-            PASSED=$(jq '.summary.passed' .qontinui/test-results/results.json)
+            TOTAL=$(jq '.summary.total_actions' .qontinui/test-results/results.json)
+            PASSED=$(jq '.summary.completed' .qontinui/test-results/results.json)
             FAILED=$(jq '.summary.failed' .qontinui/test-results/results.json)
 
             echo "total=$TOTAL" >> $GITHUB_OUTPUT
@@ -127,7 +127,7 @@ jobs:
             }
 
             const results = JSON.parse(fs.readFileSync(resultsPath, 'utf8'));
-            const { total, passed, failed } = results.summary;
+            const { total_actions: total, completed: passed, failed, errors } = results.summary;
 
             const icon = failed === 0 ? '✅' : '❌';
             const status = failed === 0 ? 'All tests passed!' : `${failed} test(s) failed`;
@@ -140,10 +140,10 @@ jobs:
             comment += `| Passed | ✅ ${passed} |\n`;
             comment += `| Failed | ❌ ${failed} |\n\n`;
 
-            if (failed > 0 && results.failures) {
-              comment += `### Failed Tests\n\n`;
-              results.failures.forEach(failure => {
-                comment += `- **${failure.name}**: ${failure.error}\n`;
+            if (failed > 0) {
+              comment += `### Failed Actions\n\n`;
+              errors.forEach(failure => {
+                comment += `- **${failure.action_id}**: ${failure.error}\n`;
               });
             }
 

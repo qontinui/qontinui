@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from ..model.state.state_memory import StateMemory
+    from ..model.transition.state_transition import StateTransition
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +60,8 @@ def build_aria_ui_context(
     context: list[tuple[bytes, str]] = []
 
     for transition in transitions:
-        from_name = transition.from_state.name if transition.from_state else None
-        to_name = transition.to_state.name if transition.to_state else None
+        from_name = transition.from_state
+        to_name = transition.to_state
 
         if not from_name:
             continue
@@ -121,7 +122,7 @@ def build_aria_ui_context_from_records(
 def _describe_transition(
     from_name: str,
     to_name: str | None,
-    transition: Any,
+    transition: StateTransition,
 ) -> str:
     """Build a natural language description of a transition.
 
@@ -133,9 +134,7 @@ def _describe_transition(
     Returns:
         Human-readable description string.
     """
-    # Try to get the transition type for a richer description
-    t_type = getattr(transition, "transition_type", None)
-    type_str = t_type.value if t_type else "action"
+    type_str = transition.transition_type or "action"
 
     to_part = f" to '{to_name}'" if to_name else ""
     return f"Transitioned from '{from_name}'{to_part} via {type_str}"

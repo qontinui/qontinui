@@ -28,6 +28,18 @@ if TYPE_CHECKING:
     from qontinui.model.state.state_object_metadata import StateObjectMetadata
 
 
+def _aim_at_region(target: Location, region: Region) -> None:
+    """Attach target to region and point it at its place there, the centre by default.
+
+    Actions read x and y, so a region alone would send them to (0, 0).
+    """
+    target.region = region
+    if target.fixed:
+        return
+    point = target.get_final_location() if target.position else region.center
+    target.x, target.y = point.x, point.y
+
+
 @dataclass
 class MatchMetadata:
     """Metadata associated with a match.
@@ -166,7 +178,9 @@ class Match:
         Returns:
             Match instance
         """
-        return cls(target=Location(region=region))
+        target = Location()
+        _aim_at_region(target, region)
+        return cls(target=target)
 
     def get_region(self) -> Region | None:
         """Get the region of this match.
@@ -183,7 +197,7 @@ class Match:
             return self.target.region
 
     def set_region(self, region: Region) -> None:
-        """Set the region of this match.
+        """Set the region of this match and move its target into it.
 
         Args:
             region: New region
@@ -193,9 +207,8 @@ class Match:
         """
         with self._lock:
             if self.target is None:
-                self.target = Location(region=region)
-            else:
-                self.target.region = region
+                self.target = Location()
+            _aim_at_region(self.target, region)
 
     def increment_times_acted_on(self) -> None:
         """Increment the times acted on counter.
@@ -657,11 +670,11 @@ class MatchBuilder:
             Constructed Match instance
         """
         # Configure target location
-        if self.region:
-            self.target.region = self.region
         self.target.position = self.position
         self.target.offset_x = self.offset_x
         self.target.offset_y = self.offset_y
+        if self.region:
+            _aim_at_region(self.target, self.region)
 
         # Create metadata
         metadata = MatchMetadata(

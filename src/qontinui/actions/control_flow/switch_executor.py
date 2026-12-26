@@ -48,15 +48,19 @@ class SwitchExecutor:
         >>> print(result['matched_case'])  # 'ready'
     """
 
-    def __init__(self, context: ExecutionContext) -> None:
+    def __init__(
+        self, context: ExecutionContext, action_context: Any | None = None
+    ) -> None:
         """Initialize the switch executor.
 
         Args:
             context: ExecutionContext providing variable access, action execution,
                     and state management
+            action_context: Execution context of the action executors, for image
+                conditions
         """
         self.context = context
-        self.condition_evaluator = ConditionEvaluator(context)
+        self.condition_evaluator = ConditionEvaluator(context, action_context)
         logger.debug("SwitchExecutor initialized with context")
 
     async def execute_switch(
@@ -142,6 +146,10 @@ class SwitchExecutor:
             # Mark as failed if any errors occurred
             if exec_result["errors"]:
                 result["success"] = False
+
+        except (BreakLoop, ContinueLoop):
+            # For the enclosing loop, not an error
+            raise
 
         except ValueError as e:
             # Expression evaluation error
@@ -265,8 +273,8 @@ class SwitchExecutor:
                         }
                     )
                 result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
-            except (BreakLoop, ContinueLoop):
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
+            except (BreakLoop, ContinueLoop) as e:
+                e.errors = [*errors_list, *e.errors]
                 raise
             except Exception as e:
                 logger.error("Action %s raised: %s", action_id, e, exc_info=True)

@@ -194,7 +194,6 @@ executor/
 ├── flow_control.py           # Flow control exceptions
 ├── statement_executor.py     # Main execution engine
 ├── example_usage.py          # Comprehensive examples
-├── test_executor.py          # Test suite
 └── README.md                 # This file
 ```
 
@@ -287,7 +286,7 @@ Potential improvements:
 
 ## Testing
 
-The executor includes comprehensive tests in `test_executor.py`:
+The executor includes tests in `tests/runner/dsl/test_statement_executor.py`:
 
 - Basic variable operations
 - If statement evaluation
@@ -303,7 +302,7 @@ When adding new statement types:
 
 1. Create the statement class in `statements/`
 2. Add execution logic to `StatementExecutor._execute_<type>()`
-3. Add tests to `test_executor.py`
+3. Add tests to `tests/runner/dsl/test_statement_executor.py`
 4. Update this README with usage examples
 
 ## License

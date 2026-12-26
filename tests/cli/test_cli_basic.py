@@ -130,123 +130,19 @@ def test_validate_verbose(cli_runner, sample_config):
     assert "Initial State" in result.output
 
 
-def test_run_command_stream_validation(cli_runner, sample_config):
-    """Test that run command validates streaming options."""
-    # Test missing cloud-url
-    result = cli_runner.invoke(
-        main,
-        [
-            "run",
-            str(sample_config),
-            "--stream",
-            "--api-token",
-            "test-token",
-            "--project-id",
-            "test-project",
-        ],
-    )
-    assert result.exit_code == 2  # CONFIG_ERROR
-    assert "--cloud-url is required" in result.output
+@pytest.mark.parametrize(
+    "command, option",
+    [
+        (command, option)
+        for command in ("run", "test")
+        for option in ("--stream", "--cloud-url", "--api-token", "--project-id")
+    ]
+    + [("run", "--history"), ("integration-test", "--history")],
+)
+def test_options_that_did_nothing_are_gone(cli_runner, sample_config, command, option):
+    value = [] if option == "--stream" else ["x"]
+    result = cli_runner.invoke(main, [command, str(sample_config), option, *value])
 
-    # Test missing api-token
-    result = cli_runner.invoke(
-        main,
-        [
-            "run",
-            str(sample_config),
-            "--stream",
-            "--cloud-url",
-            "http://localhost:8000",
-            "--project-id",
-            "test-project",
-        ],
-    )
-    assert result.exit_code == 2  # CONFIG_ERROR
-    assert "--api-token is required" in result.output
-
-    # Test missing project-id
-    result = cli_runner.invoke(
-        main,
-        [
-            "run",
-            str(sample_config),
-            "--stream",
-            "--cloud-url",
-            "http://localhost:8000",
-            "--api-token",
-            "test-token",
-        ],
-    )
-    assert result.exit_code == 2  # CONFIG_ERROR
-    assert "--project-id is required" in result.output
-
-
-def test_test_command_stream_validation(cli_runner, sample_config):
-    """Test that test command validates streaming options."""
-    # Test missing cloud-url
-    result = cli_runner.invoke(
-        main,
-        [
-            "test",
-            str(sample_config),
-            "--stream",
-            "--api-token",
-            "test-token",
-            "--project-id",
-            "test-project",
-        ],
-    )
-    assert result.exit_code == 2  # CONFIG_ERROR
-    assert "--cloud-url is required" in result.output
-
-    # Test missing api-token
-    result = cli_runner.invoke(
-        main,
-        [
-            "test",
-            str(sample_config),
-            "--stream",
-            "--cloud-url",
-            "http://localhost:8000",
-            "--project-id",
-            "test-project",
-        ],
-    )
-    assert result.exit_code == 2  # CONFIG_ERROR
-    assert "--api-token is required" in result.output
-
-    # Test missing project-id
-    result = cli_runner.invoke(
-        main,
-        [
-            "test",
-            str(sample_config),
-            "--stream",
-            "--cloud-url",
-            "http://localhost:8000",
-            "--api-token",
-            "test-token",
-        ],
-    )
-    assert result.exit_code == 2  # CONFIG_ERROR
-    assert "--project-id is required" in result.output
-
-
-def test_run_command_help_shows_streaming_options(cli_runner):
-    """Test that run command help shows streaming options."""
-    result = cli_runner.invoke(main, ["run", "--help"])
-    assert result.exit_code == 0
-    assert "--stream" in result.output
-    assert "--cloud-url" in result.output
-    assert "--api-token" in result.output
-    assert "--project-id" in result.output
-
-
-def test_test_command_help_shows_streaming_options(cli_runner):
-    """Test that test command help shows streaming options."""
-    result = cli_runner.invoke(main, ["test", "--help"])
-    assert result.exit_code == 0
-    assert "--stream" in result.output
-    assert "--cloud-url" in result.output
-    assert "--api-token" in result.output
-    assert "--project-id" in result.output
+    assert result.exit_code == 2
+    assert "No such option" in result.output
+    assert option in result.output

@@ -443,7 +443,7 @@ def test_search_timeout_bounds_sync_open_states(
 @pytest.mark.parametrize(
     "threshold, similarity, expected",
     [
-        (None, None, 0.7),
+        (None, None, 0.85),
         (0.93, None, 0.93),
         (0.93, 0.6, 0.6),
         (0.93, 0.0, 0.0),
@@ -528,6 +528,19 @@ def test_similarity_that_is_no_number_is_refused(screen: _Screen):
 
     with pytest.raises(Exception, match="similarity of image 'b' is not a number"):
         _load([state], [])
+
+
+@pytest.mark.parametrize("similarity", [None, 0.9])
+def test_a_registered_value_that_is_no_image_is_reported_by_the_search(
+    screen: _Screen, similarity: float | None
+):
+    state = _state("B", ["b"])
+    state["stateImages"][0]["patterns"][0]["similarity"] = similarity
+    registry.register_image("b", "b.png")  # type: ignore[arg-type]
+    _load([state], [])
+
+    with pytest.raises(Exception, match="could not build a pattern"):
+        navigation_api.open_state("B")
 
 
 def test_unknown_image_key_is_refused(screen: _Screen):
@@ -1020,3 +1033,113 @@ def test_search_error_names_each_image(screen: _Screen):
 
     with pytest.raises(navigation_visibility.VisualSearchError, match="b-light.*b-dark"):
         navigation_api.open_state("B")
+
+
+def _warning(caplog: pytest.LogCaptureFixture) -> str:
+    """The one warning about a target seen only by a shared image."""
+    (message,) = [m for m in caplog.messages if "may not be on screen" in m]
+    return message
+
+
+@pytest.mark.parametrize("d_shows", [{"d"}, {"d", "d-title"}], ids=["one", "two"])
+def test_target_seen_by_a_shared_image_beside_another_state_is_named(
+    screen: _Screen, caplog: pytest.LogCaptureFixture, d_shows: set[str]
+):
+    """The two states may be shown together, so B is kept and nothing runs."""
+    screen.visible = {"bar", *d_shows}
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _shared_bar(_state("B", ["bar"])),
+            _state("D", ["d"], ["d-title"]),
+        ],
+        [_transition("a-b", "A", "B")],
+    )
+
+    assert navigation_api.open_state("B")
+
+    message = _warning(caplog)
+    assert "'B'" in message and "(bar)" in message and "'D'" in message
+    assert workflows.ran == []
+    assert "B" in _active()
+
+
+def test_shared_image_of_only_another_visible_state_is_named(
+    screen: _Screen, caplog: pytest.LogCaptureFixture
+):
+    """D alone is shown: its bar is found, and the rest of B is not."""
+    screen.visible = {"bar", "d"}
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _shared_bar(_shared_bar(_state("B", ["bar"], ["b-footer"]), 0)),
+            _shared_bar(_state("D", ["d"], ["bar"])),
+        ],
+        [_transition("d-b", "D", "B")],
+    )
+
+    assert navigation_api.open_states(["B"])
+
+    message = _warning(caplog)
+    assert "'B'" in message and "(bar)" in message and "'D'" in message
+    assert workflows.ran == []
+
+
+def test_confirmed_memory_beside_a_target_seen_by_a_shared_image_is_named(
+    screen: _Screen, caplog: pytest.LogCaptureFixture
+):
+    """The other states are not searched here, as the memory is confirmed."""
+    screen.visible = {"bar", "h"}
+    workflows = _load(
+        [
+            _state("H", ["h"], initial=True),
+            _shared_bar(_state("B", ["bar"])),
+            _state("C", ["c"]),
+        ],
+        [_transition("h-b", "H", "B")],
+    )
+
+    assert navigation_api.open_state("B")
+
+    message = _warning(caplog)
+    assert "'B'" in message and "(bar)" in message and "'H'" in message
+    assert "c" not in screen.searched
+    assert workflows.ran == []
+
+
+@pytest.mark.parametrize("b_images", [(["bar"],), (["b"], ["bar"])], ids=["alone", "own"])
+def test_target_that_is_not_in_doubt_is_not_warned_about(
+    screen: _Screen, caplog: pytest.LogCaptureFixture, b_images: tuple[list[str], ...]
+):
+    """Nothing else is on screen, or B was found by an image of its own."""
+    screen.visible = {"bar"} if len(b_images) == 1 else {"b", "bar", "h"}
+    _load(
+        [_state("H", ["h"], initial=True), _shared_bar(_state("B", *b_images))],
+        [_transition("h-b", "H", "B")],
+    )
+
+    assert navigation_api.open_state("B")
+
+    assert "may not be on screen" not in caplog.text
+
+
+def test_registered_value_that_is_no_image_is_that_images_error(screen: _Screen):
+    state = _state("B", ["b"])
+    registry.register_image("b", "b.png")  # type: ignore[arg-type]
+    workflows = _load([_state("A", initial=True), state], [_transition("a-b", "A", "B")])
+
+    with pytest.raises(
+        navigation_visibility.VisualSearchError,
+        match="state 'B' image 'si-B-0'.*Invalid image type",
+    ):
+        navigation_api.open_state("B")
+
+    assert workflows.ran == []
+
+
+async def test_find_state_error_names_the_state_and_the_image(screen: _Screen):
+    _register("b")
+    screen.errors = {"b": "raise"}
+
+    with pytest.raises(ActionExecutionError, match=r"state 'B' image 'si-B-0' \(b\): "):
+        await _run(FindStateExecutor, "FIND_STATE", _context())

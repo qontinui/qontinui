@@ -13,6 +13,7 @@ import tempfile
 from typing import Any
 
 from ..ai_providers import AIProviderRegistry, AnalysisRequest
+from ..config.execution_mode import get_execution_mode
 from ..config.models.shell_actions import (
     AIPromptActionConfig,
     ShellActionConfig,
@@ -81,6 +82,15 @@ class ShellActionExecutor(ActionExecutorBase):
             ActionExecutionError: If action execution fails critically
         """
         action_type = action.type
+
+        if get_execution_mode().is_mock():
+            logger.info(f"MOCK: not running {action_type} (ID: {action.id})")
+            # A command that succeeds, for a condition on its exit code
+            exit_code_variable = getattr(typed_config, "exit_code_variable", None)
+            if exit_code_variable:
+                self._store_variable(exit_code_variable, 0)
+            self._emit_action_success(action, {"mock": True})
+            return True
 
         try:
             if action_type == "SHELL":

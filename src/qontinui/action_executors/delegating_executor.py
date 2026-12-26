@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from ..actions.control_flow import BreakLoop, ContinueLoop, inside_loop
 from ..config import Action, get_typed_config
 from ..exceptions import ActionExecutionError
 from ..wrappers import Keyboard, Mouse, Screen, TimeWrapper
@@ -19,6 +20,8 @@ from .base import ExecutionContext
 from .registry import create_executor, get_registered_action_types
 
 logger = logging.getLogger(__name__)
+
+_CONTROL_FLOW_TYPES = {"LOOP", "IF", "SWITCH", "TRY_CATCH", "BREAK", "CONTINUE"}
 
 
 @dataclass(frozen=True)
@@ -64,35 +67,27 @@ class DelegatingActionExecutor:
         >>> config = ConfigParser().parse_file("automation.json")
         >>> executor = DelegatingActionExecutor(config)
         >>> action = Action(type="CLICK", config={"x": 100, "y": 200})
-        >>> success = executor.execute_action(action)
+        >>> success = await executor.execute_action(action)
     """
 
     def __init__(
         self,
         config: Any,  # QontinuiConfig
         state_executor: Any | None = None,
-        use_graph_execution: bool = False,
         workflow_executor: Any | None = None,
         hal_container: Any | None = None,
-        # Legacy alias accepted by state_execution_api.py
-        hal: Any | None = None,
     ) -> None:
         """Initialize DelegatingActionExecutor.
 
         Args:
             config: Parsed automation configuration
             state_executor: Optional state executor for GO_TO_STATE navigation
-            use_graph_execution: Whether to use graph-based execution
             workflow_executor: Optional reference to workflow executor for RUN_WORKFLOW
             hal_container: Optional HALContainer for accessibility-aware action dispatch.
-            hal: Alias for hal_container (legacy, kept for backwards compatibility).
         """
         self.config = config
         self.state_executor = state_executor
-        self.use_graph_execution = use_graph_execution
         self.workflow_executor = workflow_executor
-        # Accept both hal_container and the legacy hal= kwarg
-        self._hal_container: Any | None = hal_container or hal
 
         # Get action defaults configuration
         self.defaults = self._create_defaults()
@@ -128,14 +123,6 @@ class DelegatingActionExecutor:
             logger.warning(f"Action ID '{action_id}' not found in config")
             return {"success": False, "error": f"Action ID '{action_id}' not found"}
 
-        self.control_flow_executor = ControlFlowExecutor(
-            action_executor=action_executor_callback,
-            variables=self.variable_context.get_all_variables(),
-        )
-
-        # Resolve HALContainer — use the one passed at construction time if any.
-        _hal_container: Any | None = self._hal_container
-
         # Create execution context for specialized executors
         self.context = ExecutionContext(
             # Configuration access
@@ -151,7 +138,7 @@ class DelegatingActionExecutor:
             variable_context=self.variable_context,
             state_executor=self.state_executor,
             # Sub-executors for control flow and data operations
-            control_flow_executor=self.control_flow_executor,
+            control_flow_executor=None,  # Set below: it needs this context
             data_operations_executor=self.data_operations_executor,
             # Workflow execution
             workflow_executor=self.workflow_executor,
@@ -161,12 +148,19 @@ class DelegatingActionExecutor:
             emit_action_event=self._emit_action_event,
             emit_image_recognition_event=self._emit_image_recognition_event,
             # HAL container for accessibility-aware action dispatch
-            hal_container=_hal_container,
+            hal_container=hal_container,
         )
 
+        self.control_flow_executor = ControlFlowExecutor(
+            action_executor=action_executor_callback,
+            variables=self.variable_context.get_all_variables(),
+            action_context=self.context,
+        )
+        self.context.control_flow_executor = self.control_flow_executor
+
         logger.info(
-            f"DelegatingActionExecutor initialized with {len(get_registered_action_types())} "
-            f"registered action types (graph_execution={'enabled' if use_graph_execution else 'disabled'})"
+            f"DelegatingActionExecutor initialized with "
+            f"{len(get_registered_action_types())} registered action types"
         )
 
     def _create_defaults(self) -> SimpleNamespace:
@@ -220,6 +214,9 @@ class DelegatingActionExecutor:
             Whether the action succeeded within its retry attempts, and if not,
             the last attempt's exception
 
+        Raises:
+            BreakLoop, ContinueLoop: For the loop that encloses the action
+
         Example:
             >>> action = Action(
             ...     id="click_1",
@@ -230,6 +227,9 @@ class DelegatingActionExecutor:
             >>> outcome = await executor.run_action(action)
         """
         import time
+
+        if self.context.is_past_deadline():
+            return self._not_started()
 
         action_start_time = time.time()
         logger.debug(
@@ -300,6 +300,8 @@ class DelegatingActionExecutor:
         logger.debug(f"Starting retry loop: total_attempts={total_attempts}")
 
         for attempt in range(total_attempts):
+            if self.context.is_past_deadline():
+                return self._not_started()
             logger.debug(f"Retry attempt {attempt + 1}/{total_attempts}")
             try:
                 # Delegate to specialized executor via registry
@@ -365,6 +367,16 @@ class DelegatingActionExecutor:
                     )
                     self.time_wrapper.wait(1)
 
+            except (BreakLoop, ContinueLoop):
+                # The action did its part; the enclosing loop does the rest
+                self._emit_action_event(
+                    action.type,
+                    action.id,
+                    True,
+                    {**action_details, "attempts": attempt + 1},
+                )
+                raise
+
             except Exception as e:
                 # Sanitize error message to remove unicode characters
                 error_msg = str(e).encode("ascii", "replace").decode("ascii")
@@ -401,6 +413,13 @@ class DelegatingActionExecutor:
         )
         return ActionOutcome(success=False)
 
+    @staticmethod
+    def _not_started() -> ActionOutcome:
+        return ActionOutcome(
+            success=False,
+            error=TimeoutError("not started: the time limit was reached"),
+        )
+
     async def _delegate_to_executor(self, action: Action, typed_config: Any) -> bool:
         """Delegate action execution to the appropriate specialized executor.
 
@@ -425,9 +444,16 @@ class DelegatingActionExecutor:
 
         # Delegate execution to specialized executor
         logger.debug(f"Delegating to {executor.__class__.__name__}")
-        result = await executor.execute(action, typed_config)
+        if action.type in _CONTROL_FLOW_TYPES:
+            return await executor.execute(action, typed_config)
 
-        return result
+        # Any other action, such as RUN_WORKFLOW, may run a workflow of its own,
+        # whose BREAK must not end a loop of the workflow that called it
+        token = inside_loop.set(False)
+        try:
+            return await executor.execute(action, typed_config)
+        finally:
+            inside_loop.reset(token)
 
     # Event emission methods (cross-cutting concern kept in delegating executor)
 
@@ -490,119 +516,3 @@ class DelegatingActionExecutor:
         if data:
             event_data.update(data)
         self._emit_event("action_execution", event_data)
-
-    # Workflow execution methods (delegated from old executor)
-
-    def execute_workflow(
-        self, workflow_id: str, initial_context: dict | None = None
-    ) -> dict:
-        """Execute a workflow by ID, using graph or sequential execution.
-
-        Args:
-            workflow_id: ID of the workflow to execute
-            initial_context: Optional initial context variables
-
-        Returns:
-            Dictionary with execution results
-
-        Raises:
-            ValueError: If workflow not found or has invalid structure
-        """
-        workflow = self.config.workflow_map.get(workflow_id)
-        if not workflow:
-            raise ValueError(f"Workflow '{workflow_id}' not found")
-
-        logger.info(f"Executing workflow '{workflow.name}' (id={workflow_id})")
-
-        # Check if workflow has connections (graph format)
-        has_connections = hasattr(workflow, "connections") and workflow.connections
-
-        if self.use_graph_execution and has_connections:
-            # Use graph execution
-            logger.info(f"Using GRAPH EXECUTION for workflow '{workflow.name}'")
-            return self._execute_workflow_graph(workflow, initial_context)
-        else:
-            # Use sequential execution
-            if self.use_graph_execution and not has_connections:
-                logger.warning(
-                    f"Graph execution requested but workflow '{workflow.name}' has no connections. "
-                    f"Falling back to sequential execution."
-                )
-            logger.info(f"Using SEQUENTIAL EXECUTION for workflow '{workflow.name}'")
-            return self._execute_workflow_sequential(workflow)
-
-    def _execute_workflow_graph(
-        self, workflow: Any, initial_context: dict | None = None
-    ) -> dict:
-        """Execute workflow using graph-based execution.
-
-        Args:
-            workflow: Workflow object with connections
-            initial_context: Optional initial context variables
-
-        Returns:
-            Dictionary with execution results
-        """
-        from ..execution.graph_executor import GraphExecutor
-
-        logger.info(f"Initializing GraphExecutor for workflow '{workflow.name}'")
-
-        # Create graph executor
-        graph_executor = GraphExecutor(workflow, self)
-
-        # Execute with initial context
-        result = graph_executor.execute(initial_context)
-
-        logger.info(
-            f"Graph execution completed for '{workflow.name}': "
-            f"success={result.get('success')}, "
-            f"actions_executed={len(result.get('summary', {}).get('execution_order', []))}"
-        )
-
-        return result
-
-    def _execute_workflow_sequential(self, workflow: Any) -> dict:
-        """Execute workflow using sequential execution.
-
-        Args:
-            workflow: Workflow object
-
-        Returns:
-            Dictionary with execution results
-        """
-        logger.info(f"Executing workflow '{workflow.name}' sequentially")
-
-        results: dict[str, Any] = {
-            "success": True,
-            "actions_executed": 0,
-            "actions_failed": 0,
-            "errors": [],
-        }
-
-        for action in workflow.actions:
-            try:
-                success = self.execute_action(action)
-                if success:
-                    results["actions_executed"] += 1
-                else:
-                    results["actions_failed"] += 1
-                    results["success"] = False
-                    # Model-based GUI automation principle: always continue, never stop on failure
-                    logger.debug(f"Action '{action.id}' failed, continuing execution")
-            except Exception as e:
-                results["actions_failed"] += 1
-                results["success"] = False
-                results["errors"].append({"action_id": action.id, "error": str(e)})
-                # Model-based GUI automation principle: always continue, never stop on error
-                logger.debug(
-                    f"Action '{action.id}' raised exception, continuing execution: {e}"
-                )
-
-        logger.info(
-            f"Sequential execution completed for '{workflow.name}': "
-            f"success={results['success']}, "
-            f"executed={results['actions_executed']}, "
-            f"failed={results['actions_failed']}"
-        )
-
-        return results

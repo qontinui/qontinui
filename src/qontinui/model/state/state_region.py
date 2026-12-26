@@ -12,7 +12,6 @@ from ..element import Location, Region
 from .action_history import ActionHistory
 
 if TYPE_CHECKING:
-    from qontinui.actions.action_result import ActionResult
     from qontinui.model.state.state import State
 
 
@@ -104,40 +103,6 @@ class StateRegion:
         center = self.region.center
         global_x, global_y = self._get_global_coordinates(center.x, center.y)
         return Location(global_x, global_y)
-
-    def click(self) -> ActionResult:
-        """Click in the center of this region.
-
-        Coordinates are translated to global screen coordinates based on
-        the associated monitor.
-
-        Returns:
-            ActionResult from click
-        """
-        from ..actions import Action
-        from ..actions.basic.click.click_options import ClickOptionsBuilder
-
-        center = self.get_center()
-        click_options = ClickOptionsBuilder().build()
-        action = Action(click_options)
-        result: ActionResult = action.click(center.x, center.y)
-        return result
-
-    def hover(self) -> ActionResult:
-        """Move mouse to center of region.
-
-        Coordinates are translated to global screen coordinates based on
-        the associated monitor.
-
-        Returns:
-            ActionResult from move
-        """
-        from ..actions import Action
-
-        center = self.get_center()
-        action = Action()
-        result: ActionResult = action.move(center.x, center.y)
-        return result
 
     def set_fixed(self, fixed: bool = True) -> StateRegion:
         """Set whether region is fixed (fluent).

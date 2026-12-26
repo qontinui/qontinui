@@ -263,7 +263,7 @@ class RealFindImplementation:
         When batch matching is enabled and multiple patterns are provided,
         uses BatchTemplateMatcher to search all templates against a single
         screenshot capture, each as if searched for alone. A pattern it does
-        not find gets a single find.
+        not find gets a single find, unless options.any_match makes it needless.
 
         Args:
             patterns: List of patterns to find
@@ -485,6 +485,13 @@ class RealFindImplementation:
                 )
 
                 final_results.append(result)
+
+            if (
+                options.any_match
+                and not options.find_all
+                and any(result.found for result in final_results)
+            ):
+                missed = []
 
             singles = await self._execute_singles(
                 [patterns[i] for i in missed], options, max_concurrent

@@ -5,12 +5,26 @@ Provides various ways to construct Region instances.
 
 from __future__ import annotations
 
+import logging
 import os
+import threading
+import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .location import Location
     from .region import Region
+
+logger = logging.getLogger(__name__)
+
+FALLBACK_SCREEN_SIZE = (1920, 1080)
+# Opening a window can take seconds, but the resolution of a long-lived process
+# may change
+MEASUREMENT_LIFETIME_SECONDS = 60.0
+
+_measure_lock = threading.Lock()
+_measured: tuple[float, tuple[int, int]] | None = None
+"""When the screen was last measured, and its size. The fallback is never kept."""
 
 
 class RegionFactory:
@@ -71,30 +85,42 @@ class RegionFactory:
     def get_screen_dimensions() -> tuple[int, int]:
         """Get screen dimensions.
 
+        SCREEN_WIDTH and SCREEN_HEIGHT win when both are set. Otherwise the
+        display is measured, at most once a minute.
+
         Returns:
             (width, height) tuple
         """
-        # Try environment variables first
+        global _measured
+
         width = int(os.environ.get("SCREEN_WIDTH", 0))
         height = int(os.environ.get("SCREEN_HEIGHT", 0))
-
         if width > 0 and height > 0:
             return width, height
 
-        # Try tkinter
+        # Held while measuring, so threads that arrive together open one window
+        with _measure_lock:
+            now = time.monotonic()
+            if _measured and now - _measured[0] < MEASUREMENT_LIFETIME_SECONDS:
+                return _measured[1]
+            size = _measure_screen()
+            if size:
+                _measured = (now, size)
+        return size or FALLBACK_SCREEN_SIZE
+
+
+def _measure_screen() -> tuple[int, int] | None:
+    """Ask the display for its size through a Tk window, or None if it has none."""
+    try:
+        import tkinter as tk
+
+        root = tk.Tk()
         try:
-            import tkinter as tk
-
-            root = tk.Tk()
             root.withdraw()
-            width = root.winfo_screenwidth()
-            height = root.winfo_screenheight()
+            width, height = root.winfo_screenwidth(), root.winfo_screenheight()
+        finally:
             root.destroy()
-            if width > 0 and height > 0:
-                return width, height
-        except (OSError, RuntimeError, ValueError, ImportError, Exception):
-            # OK to fallback to default resolution (includes TclError and other display errors)
-            pass
-
-        # Default fallback
-        return 1920, 1080
+    except Exception as e:  # Without tkinter or a display there is no size
+        logger.debug(f"Could not measure the screen: {e}")
+        return None
+    return (width, height) if width > 0 and height > 0 else None

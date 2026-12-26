@@ -176,8 +176,8 @@ def _register_inline_workflows(
             # single FIND action
             actions = _optimize_helper_workflow(actions, name)
             registry.register_workflow(workflow_id, actions, name)
-            # Graph execution needs the full definition as well
-            if definition.get("format") == "graph":
+            # Its connections are only in the full definition
+            if definition.get("format") == "graph" or definition.get("connections"):
                 registry.register_workflow_definition(workflow_id, definition)
         except Exception as e:
             errors.append(f"{label} ('{workflow_id}'): {type(e).__name__}: {e}")

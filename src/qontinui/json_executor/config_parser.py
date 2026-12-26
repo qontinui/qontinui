@@ -12,6 +12,8 @@ from qontinui_schemas.config.models import Category
 from ..config.schema import Workflow
 from .constants import DEFAULT_SIMILARITY_THRESHOLD
 
+_IMAGE_SUFFIXES = {"png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff"}
+
 
 class ImageAsset(BaseModel):
     """Represents an image asset from the configuration with storage and verification.
@@ -75,8 +77,9 @@ class ImageAsset(BaseModel):
     def save_to_file(self, directory: Path) -> str:
         """Save base64 image data to a file on disk.
 
-        Decodes the base64 image data and writes it to a file in the specified
-        directory. Updates the file_path attribute with the saved file location.
+        The file is named by a hash of the image ID: names are not unique, and
+        neither they nor IDs are safe path parts. Updates the file_path attribute
+        with the saved file location.
 
         Args:
             directory: Target directory path where image should be saved.
@@ -86,10 +89,14 @@ class ImageAsset(BaseModel):
 
         Example:
             >>> image.save_to_file(Path("/tmp/qontinui_images"))
-            '/tmp/qontinui_images/login_button.png'
+            '/tmp/qontinui_images/9f86d081....png'
         """
         image_data = base64.b64decode(self.data)
-        file_path = directory / self.name
+        suffix = self.format.lower()
+        if suffix not in _IMAGE_SUFFIXES:
+            suffix = "png"
+        stem = hashlib.sha256(self.id.encode()).hexdigest()
+        file_path = directory / f"{stem}.{suffix}"
         file_path.write_bytes(image_data)
         self.file_path = str(file_path)
         return self.file_path
@@ -330,7 +337,8 @@ class StateImage(BaseModel):
         patterns: List of Pattern objects containing actual image data and masks.
             Multiple patterns allow matching different variations of the same element.
         threshold: Similarity threshold for template matching (0.0-1.0).
-            Higher values require closer matches. Default is defined by DEFAULT_SIMILARITY_THRESHOLD.
+            Higher values require closer matches. None if not set: the project's
+            similarity is used then.
         required: If True, this image must be visible for the state to be considered active.
             If False, image is optional and used only when explicitly targeted by actions.
         shared: If True, this image can appear in multiple states (e.g., common toolbar).
@@ -362,7 +370,7 @@ class StateImage(BaseModel):
     id: str = ""
     name: str = ""
     patterns: list[Pattern] = Field(default_factory=list)
-    threshold: float = DEFAULT_SIMILARITY_THRESHOLD
+    threshold: float | None = None
     required: bool = True
     shared: bool = False
     source: str = ""
@@ -916,7 +924,6 @@ class QontinuiConfig(BaseModel):
 
     def model_post_init(self, __context: Any) -> None:
         """Build lookup maps for efficient access."""
-        from .image_extractor import ImageExtractor
         from .parsers import WorkflowParser
 
         parser = WorkflowParser()
@@ -930,10 +937,23 @@ class QontinuiConfig(BaseModel):
         }
         self.state_map = {s.id: s for s in self.states}
         self.schedule_map = {s.id: s for s in self.schedules}
+        # Images only: a StateImage has several, one per pattern, so no single
+        # image can stand for its ID.
+        self.image_map = {image.id: image for image in self.images}
 
-        # Extract images using ImageExtractor
-        extractor = ImageExtractor()
-        self.image_map = extractor.extract_images(self)
+
+def read_config_file(file_path: str) -> dict[str, Any]:
+    """Read a configuration file; .yaml and .yml are YAML, all else is JSON."""
+    with open(file_path) as f:
+        if Path(file_path).suffix in (".yaml", ".yml"):
+            import yaml
+
+            data = yaml.safe_load(f)
+        else:
+            data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"{file_path} holds no configuration object")
+    return data
 
 
 class ConfigParser:
@@ -963,17 +983,15 @@ class ConfigParser:
         self.image_manager = ImageAssetManager()
 
     def parse_file(self, file_path: str) -> QontinuiConfig:
-        """Parse a JSON configuration file.
+        """Parse a JSON or YAML configuration file.
 
         Args:
-            file_path: Path to JSON configuration file.
+            file_path: Path to the configuration file; .yaml and .yml are YAML.
 
         Returns:
             Parsed and validated QontinuiConfig object.
         """
-        with open(file_path) as f:
-            data = json.load(f)
-        return self.parse_config(data)
+        return self.parse_config(read_config_file(file_path))
 
     def parse_json(self, json_str: str) -> QontinuiConfig:
         """Parse JSON configuration from string.

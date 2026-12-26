@@ -138,7 +138,8 @@ def _format_tap(results: list[dict[str, Any]], summary: dict[str, Any]) -> str:
         lines.append(f"  workflow_id: {result.get('workflow_id', 'unknown')}")
         lines.append(f"  duration_ms: {result.get('duration', 0) * 1000:.2f}")
         if not success and result.get("error"):
-            lines.append(f"  error: {result.get('error')}")
+            # A JSON string is a YAML one, on one line whatever the error holds
+            lines.append(f"  error: {json.dumps(result['error'])}")
         lines.append("  ...")
 
     # Summary
@@ -178,7 +179,7 @@ def format_integration_test_results(
 
     # Summary
     lines.append(f"Workflow: {summary.get('workflow_name', 'Unknown')}")
-    lines.append("Mode: MOCK (historical data playback)")
+    lines.append("Mode: MOCK (no screen or input used)")
     lines.append(f"Duration: {summary.get('duration_ms', 0):.0f}ms (virtual)")
     lines.append("")
 

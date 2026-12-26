@@ -28,7 +28,7 @@ class BaseFindOptions(ActionConfig, ABC):
     It extends ActionConfig to inherit general action configuration while adding
     find-specific settings.
 
-    Specialized find configurations (e.g., PatternFindOptions, ColorFindOptions)
+    Specialized find configurations (e.g., PatternFindOptions, TextFindOptions)
     should extend this class to add their specific parameters while inheriting the common
     find functionality.
 
@@ -59,7 +59,7 @@ class BaseFindOptions(ActionConfig, ABC):
 
         Subclasses should override this method to return their specific strategy.
         For example, PatternFindOptions would map its Strategy enum to FindStrategy,
-        while ColorFindOptions would return FindStrategy.COLOR.
+        while TextFindOptions would return FindStrategy.TEXT.
 
         Returns:
             The find strategy to use for this find operation

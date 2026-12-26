@@ -13,7 +13,7 @@ The adapter wraps the existing ControlFlowExecutor and translates between:
 import logging
 from typing import Any
 
-from ..actions.control_flow import BreakLoop, ContinueLoop
+from ..actions.control_flow import BreakLoop, ContinueLoop, inside_loop
 from ..actions.control_flow import ControlFlowExecutor as LegacyControlFlowExecutor
 from ..config import (
     Action,
@@ -96,7 +96,9 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
         # Create wrapped executor with translated dependencies
         self._wrapped_executor = LegacyControlFlowExecutor(
-            action_executor=action_executor_callback, variables=initial_variables
+            action_executor=action_executor_callback,
+            variables=initial_variables,
+            action_context=context,
         )
 
         logger.debug("ControlFlowExecutorAdapter initialized")
@@ -219,12 +221,6 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
                 )
                 return False
 
-        except BreakLoop:
-            # BreakLoop is normal control flow, not an error
-            logger.debug("Loop terminated with BREAK")
-            self._emit_action_success(action, {"terminated_by": "break"})
-            raise  # Re-raise to propagate break
-
         except Exception as e:
             logger.error(f"Loop execution failed: {e}")
             self._emit_action_failure(action, str(e))
@@ -266,6 +262,9 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
                     },
                 )
                 return False
+
+        except (BreakLoop, ContinueLoop):
+            raise
 
         except Exception as e:
             logger.error(f"IF execution failed: {e}")
@@ -311,6 +310,9 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
                     },
                 )
                 return False
+
+        except (BreakLoop, ContinueLoop):
+            raise
 
         except Exception as e:
             logger.error(f"SWITCH execution failed: {e}")
@@ -363,6 +365,9 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
                 )
                 return False
 
+        except (BreakLoop, ContinueLoop):
+            raise
+
         except Exception as e:
             logger.error(f"TRY_CATCH execution failed: {e}")
             self._emit_action_failure(action, str(e))
@@ -378,10 +383,11 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             typed_config: Validated BreakActionConfig
 
         Returns:
-            Never returns normally - always raises BreakLoop
+            True if the action has a condition that is not met
 
         Raises:
-            BreakLoop: Always raises to signal loop break
+            BreakLoop: To signal loop break
+            ActionExecutionError: If there is no loop to signal
         """
         logger.info("Executing BREAK action")
 
@@ -394,6 +400,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
         except BreakLoop:
             # Expected exception - re-raise to propagate
+            self._require_loop(action)
             self._emit_action_success(
                 action,
                 {
@@ -414,10 +421,11 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             typed_config: Validated ContinueActionConfig
 
         Returns:
-            Never returns normally - always raises ContinueLoop
+            True if the action has a condition that is not met
 
         Raises:
-            ContinueLoop: Always raises to signal iteration skip
+            ContinueLoop: To signal iteration skip
+            ActionExecutionError: If there is no loop to signal
         """
         logger.info("Executing CONTINUE action")
 
@@ -430,6 +438,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
         except ContinueLoop:
             # Expected exception - re-raise to propagate
+            self._require_loop(action)
             self._emit_action_success(
                 action,
                 {
@@ -439,6 +448,16 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
                 },
             )
             raise
+
+    def _require_loop(self, action: Action) -> None:
+        """Fail a BREAK or CONTINUE that no loop of its workflow encloses."""
+        if not inside_loop.get():
+            # Without the signal as cause, which would be reported in its place
+            raise ActionExecutionError(
+                action_type=action.type,
+                reason=f"{action.type} is not inside a loop of its workflow",
+                action_id=action.id,
+            ) from None
 
     # ========================================================================
     # Dependency Translation

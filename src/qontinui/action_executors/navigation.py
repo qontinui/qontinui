@@ -270,6 +270,9 @@ class NavigationActionExecutor(ActionExecutorBase):
                     )
                     return True
 
+                if self.context.is_past_deadline():
+                    return False
+
                 # Delay before next attempt (if not the last run)
                 if run_num < total_runs and delay_seconds > 0:
                     logger.debug(f"Waiting {delay_ms}ms before next attempt")
@@ -286,6 +289,10 @@ class NavigationActionExecutor(ActionExecutorBase):
                     workflow, workflow_id, run_num, total_runs
                 )
                 results.append(success)
+
+                if run_num < total_runs and self.context.is_past_deadline():
+                    logger.error(f"Time limit reached after {run_num}/{total_runs} runs")
+                    return False
 
                 # Delay before next run (if not the last run)
                 if run_num < total_runs and delay_seconds > 0:
@@ -343,63 +350,19 @@ class NavigationActionExecutor(ActionExecutorBase):
                 # The actions array order may not match the connection graph order
                 from ..execution.graph_traverser import GraphTraverser
 
-                traverser = GraphTraverser(workflow)
-                action_map = {action.id: action for action in workflow.actions}
-
-                # Find entry points and execute in graph order
-                entry_points = traverser.find_entry_points()
-                if not entry_points:
-                    logger.warning(
-                        f"No entry points found in workflow '{workflow.name}'"
-                    )
-                    # Fallback to array order if no entry points
-                    for nested_action in workflow.actions:
-                        action_success = await self.context.execute_action(
-                            nested_action
+                async def run_nested(nested_action: Action) -> bool:
+                    nonlocal success, executed_count
+                    action_success = await self.context.execute_action(nested_action)
+                    executed_count += 1
+                    if not action_success:
+                        logger.warning(
+                            f"Nested action failed in workflow '{workflow.name}': "
+                            f"{nested_action.type} (id: {nested_action.id}), continuing execution"
                         )
-                        if not action_success:
-                            logger.warning(
-                                f"Nested action failed in workflow '{workflow.name}': "
-                                f"{nested_action.type} (id: {nested_action.id}), continuing execution"
-                            )
-                            success = False
-                        executed_count += 1
-                else:
-                    # Execute following the graph connections
-                    executed_set: set[str] = set()
-                    execution_queue = list(entry_points)
+                        success = False
+                    return bool(action_success)
 
-                    while execution_queue:
-                        action_id = execution_queue.pop(0)
-                        if action_id in executed_set:
-                            continue
-
-                        nested_action = action_map.get(action_id)
-                        if not nested_action:
-                            logger.warning(
-                                f"Action '{action_id}' not found in workflow"
-                            )
-                            continue
-
-                        # Execute the action
-                        action_success = await self.context.execute_action(
-                            nested_action
-                        )
-                        executed_set.add(action_id)
-                        executed_count += 1
-
-                        if not action_success:
-                            logger.warning(
-                                f"Nested action failed in workflow '{workflow.name}': "
-                                f"{nested_action.type} (id: {nested_action.id}), continuing execution"
-                            )
-                            success = False
-
-                        # Get next actions from connections
-                        next_actions = traverser.get_next_actions(action_id, "main")
-                        for next_id, _ in next_actions:
-                            if next_id not in executed_set:
-                                execution_queue.append(next_id)
+                await GraphTraverser(workflow).walk(run_nested)
 
             elif workflow.type == "parallel":
                 # For now, execute sequentially (parallel execution would need threading)

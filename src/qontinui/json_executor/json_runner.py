@@ -1,43 +1,19 @@
 """Main runner for executing Qontinui JSON configurations."""
 
-import asyncio
-from collections.abc import Coroutine
+import logging
 from typing import Any
 
+from .. import navigation_api
+from ..config_exceptions import NavigationConfigurationError
+from ..execution.coroutine_runner import run_coroutine_sync
+from ..execution.graph_traverser import GraphTraverser
 from ..monitor.monitor_manager import MonitorManager
 from ..scheduling import SchedulerExecutor
-from .config_parser import ConfigParser, QontinuiConfig
+from .config_parser import ConfigParser, QontinuiConfig, read_config_file
+from .navigation_setup import NavigationSetup, TransitionWorkflowExecutor
 from .state_executor import StateExecutor
 
-
-def _run_coroutine_sync(coro: Coroutine[Any, Any, Any]) -> Any:
-    """Drive a coroutine to completion from synchronous code.
-
-    The action-execution pipeline is async (control-flow executors await
-    condition evaluation). The runner's public API is synchronous, so this
-    bridges the two. If a loop is already running on this thread the
-    coroutine is executed on a dedicated loop in a worker thread to avoid
-    re-entrancy errors.
-
-    Args:
-        coro: The coroutine to run.
-
-    Returns:
-        The coroutine's result.
-    """
-    try:
-        running_loop = asyncio.get_running_loop()
-    except RuntimeError:
-        running_loop = None
-
-    if running_loop is None:
-        return asyncio.run(coro)
-
-    # A loop is already running on this thread; execute on a separate thread.
-    import concurrent.futures
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+logger = logging.getLogger(__name__)
 
 
 class JSONRunner:
@@ -80,6 +56,7 @@ class JSONRunner:
         self.scheduler_executor: SchedulerExecutor | None = (
             None  # State-aware scheduler
         )
+        self._navigation = NavigationSetup()
         self.monitor_index: int = 0  # Default to primary monitor
         self.monitor_manager = MonitorManager()
         self._should_stop = False  # Flag to request execution stop
@@ -118,50 +95,30 @@ class JSONRunner:
             return False
 
         try:
-            # Cleanup old temp directory asynchronously to avoid blocking
-            # Save references to old objects that need cleanup
-            old_scheduler = None
-            old_parser = None
-            if self.config:
-                old_scheduler = self.scheduler_executor
-                old_parser = self.parser
-                print("Scheduling cleanup of previous configuration in background")
-
-                # Define cleanup task for old resources
-                def cleanup_old_config():
-                    try:
-                        if old_scheduler:
-                            try:
-                                old_scheduler.shutdown()
-                                print("Old scheduler shutdown complete")
-                            except (RuntimeError, OSError) as e:
-                                print(f"Error shutting down old scheduler: {e}")
-
-                        if old_parser:
-                            old_parser.cleanup()
-                            print("Cleaned up old temporary files")
-                    except Exception as e:
-                        print(f"Error during background cleanup: {e}")
-
-                import threading
-
-                cleanup_thread = threading.Thread(
-                    target=cleanup_old_config, daemon=True
-                )
-                cleanup_thread.start()
-
             print(f"Loading configuration from: {path}")
-            self.config = self.parser.parse_file(path)
+            data = read_config_file(path)
+            parser = ConfigParser()
+            config = parser.parse_config(data)
 
-            # Validate configuration
-            if not self._validate_configuration():
-                return False
+            # Only now, so a file that cannot be parsed leaves the old one usable
+            self.cleanup()
+            self.parser = parser
+            self.config = config
+            self.scheduler_executor = None
 
-            # Initialize executors
-            self.state_executor = StateExecutor(self.config)
-            # Pass monitor manager to state executor
-            if hasattr(self.state_executor, "set_monitor_manager"):
-                self.state_executor.set_monitor_manager(self.monitor_manager)
+            loaded = False
+            try:
+                if not self._validate_configuration():
+                    return False
+                self._navigation.load(config, data)
+                self.reset()
+                loaded = True
+            finally:
+                if not loaded:
+                    # The refused configuration must not run, and the old one is gone
+                    self._navigation.unload()
+                    self.config = None
+                    self.state_executor = None
 
             # Skip HAL pre-initialization to avoid blocking on Windows
             # HAL backends will be lazily initialized on first use during execution
@@ -169,40 +126,61 @@ class JSONRunner:
             print("HAL backends will be initialized on first use")
 
             # Initialize scheduler if schedules exist
-            if self.config.schedules:
+            if config.schedules:
                 print(
-                    f"Initializing scheduler with {len(self.config.schedules)} schedules..."
+                    f"Initializing scheduler with {len(config.schedules)} schedules..."
                 )
                 self.scheduler_executor = SchedulerExecutor(
                     runner=self,
                     state_executor=self.state_executor,
-                    schedules=self.config.schedules,
+                    schedules=config.schedules,
                 )
                 print("Scheduler initialized")
 
             print("Configuration loaded successfully:")
-            print(f"  Version: {self.config.version}")
-            print(f"  Name: {self.config.metadata.get('name', 'Unnamed')}")
-            print(f"  States: {len(self.config.states)}")
+            print(f"  Version: {config.version}")
+            print(f"  Name: {config.metadata.get('name', 'Unnamed')}")
+            print(f"  States: {len(config.states)}")
             # v2.0.0: workflows, v1.0.0: processes (property alias maintains compatibility)
-            print(f"  Workflows: {len(self.config.workflows)}")
+            print(f"  Workflows: {len(config.workflows)}")
             # Count transitions from all states
             transition_count = sum(
                 len(s.outgoing_transitions) + len(s.incoming_transitions)
-                for s in self.config.states
+                for s in config.states
             )
             print(f"  Transitions: {transition_count}")
-            print(f"  Images: {len(self.config.images)}")
-            print(f"  Schedules: {len(self.config.schedules)}")
+            print(f"  Images: {len(config.images)}")
+            print(f"  Schedules: {len(config.schedules)}")
 
             return True
 
         except (FileNotFoundError, OSError) as e:
             print(f"Failed to load configuration file: {e}")
             return False
-        except (ValueError, KeyError) as e:
+        except (ValueError, KeyError, NavigationConfigurationError) as e:
             print(f"Invalid configuration format: {e}")
             return False
+
+    def reset(self, initial_state_ids: list[str] | None = None) -> StateExecutor:
+        """Start over: without variables, and with only the initial states active.
+
+        Args:
+            initial_state_ids: States to start in, or None for those the
+                configuration marks as initial
+
+        Returns:
+            The new state executor
+        """
+        if not self.config:
+            raise RuntimeError("No configuration loaded")
+        self.state_executor = StateExecutor(self.config)
+        self.state_executor.set_monitor_manager(self.monitor_manager)
+        self.state_executor.initialize(initial_state_ids)
+        navigation_api.set_active_states(list(self.state_executor.active_states))
+        navigation_api.set_workflow_executor(
+            TransitionWorkflowExecutor(self.state_executor.action_executor)
+        )
+        return self.state_executor
 
     def _validate_configuration(self) -> bool:
         """Validate the loaded configuration."""
@@ -347,14 +325,10 @@ class JSONRunner:
         workflow = self.config.workflow_map[process_id]
         print(f"Running workflow: {workflow.name}")
 
-        # Initialize state machine if needed
-        if not self.state_executor.current_state:
-            self.state_executor.initialize()
-
         # Actions referenced as children of control-flow actions
         # (then/else branches, loop/try bodies, switch cases) must only
         # execute through their parent, not as standalone top-level actions.
-        child_action_ids = self._collect_child_action_ids(workflow)
+        child_action_ids = GraphTraverser(workflow).find_control_flow_children()
 
         # Execute the workflow through state executor's action executor.
         # execute_action is a coroutine (async cascade for control-flow
@@ -369,7 +343,7 @@ class JSONRunner:
             if action.id in child_action_ids:
                 continue
 
-            success = _run_coroutine_sync(
+            success = run_coroutine_sync(
                 self.state_executor.action_executor.execute_action(action)
             )
             if not success:
@@ -381,52 +355,9 @@ class JSONRunner:
                     return False
 
         print("\n=== Execution Complete ===")
-        print(f"Active states: {self.state_executor.get_active_states()}")
-        print(f"State history: {self.state_executor.get_state_history()}")
+        print(f"Active states: {navigation_api.get_active_states()}")
 
         return True
-
-    @staticmethod
-    def _collect_child_action_ids(workflow: Any) -> set[str]:
-        """Collect IDs of actions owned by control-flow parents.
-
-        Control-flow actions (IF, LOOP, SWITCH, TRY_CATCH, ...) reference
-        their child actions by ID inside their config (``thenActions``,
-        ``elseActions``, ``actions``, switch cases, etc.). Those children
-        must run only through their parent, never as standalone top-level
-        actions. This walks every action config and treats any string that
-        matches another action's ID as an owned child reference.
-
-        Args:
-            workflow: The workflow whose actions to analyze.
-
-        Returns:
-            Set of action IDs that are owned by a control-flow parent.
-        """
-        all_ids = {a.id for a in workflow.actions}
-
-        def collect_ids(node: Any, found: set[str]) -> None:
-            if isinstance(node, dict):
-                for value in node.values():
-                    collect_ids(value, found)
-            elif isinstance(node, list):
-                for item in node:
-                    collect_ids(item, found)
-            elif isinstance(node, str) and node in all_ids:
-                found.add(node)
-
-        child_ids: set[str] = set()
-        for action in workflow.actions:
-            config = getattr(action, "config", None)
-            if config is None:
-                continue
-            referenced: set[str] = set()
-            collect_ids(config, referenced)
-            # An action never owns itself.
-            referenced.discard(action.id)
-            child_ids |= referenced
-
-        return child_ids
 
     def _configure_monitor(self, monitor_index: int):
         """Configure the monitor manager to use specified monitor.
@@ -534,14 +465,11 @@ class JSONRunner:
         if self.scheduler_executor:
             try:
                 self.scheduler_executor.shutdown()
-                print("Scheduler shutdown complete")
             except (RuntimeError, OSError) as e:
-                print(f"Error shutting down scheduler: {e}")
+                logger.error(f"Error shutting down scheduler: {e}")
 
-        # Clean up temporary files
-        if self.parser:
-            self.parser.cleanup()
-            print("Cleaned up temporary files")
+        self._navigation.unload()
+        self.parser.cleanup()
 
     def __del__(self):
         """Destructor to ensure cleanup on object destruction."""

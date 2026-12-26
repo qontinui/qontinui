@@ -5,6 +5,8 @@ branching, looping, and parallel execution paths.
 """
 
 import logging
+from collections import deque
+from collections.abc import Awaitable, Callable, Iterator
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Union
 
@@ -17,6 +19,37 @@ if TYPE_CHECKING:
 WorkflowType = Union[Workflow, "SchemaWorkflow"]
 
 logger = logging.getLogger(__name__)
+
+_CONTROL_FLOW_TYPES = {"IF", "LOOP", "SWITCH", "TRY_CATCH"}
+
+# Config fields in which a control-flow action lists the actions it runs itself
+_CHILD_FIELDS = {
+    "actions",
+    "then_actions",
+    "thenActions",
+    "else_actions",
+    "elseActions",
+    "default_actions",
+    "defaultActions",
+    "try_actions",
+    "tryActions",
+    "catch_actions",
+    "catchActions",
+    "finally_actions",
+    "finallyActions",
+}
+
+
+def _child_ids(config: Any) -> Iterator[str]:
+    if isinstance(config, list):
+        for item in config:
+            yield from _child_ids(item)
+    elif isinstance(config, dict):
+        for field, value in config.items():
+            if field in _CHILD_FIELDS and isinstance(value, list):
+                yield from (item for item in value if isinstance(item, str))
+            else:
+                yield from _child_ids(value)
 
 
 class TraversalState(StrEnum):
@@ -91,14 +124,7 @@ class GraphTraverser:
         Returns:
             List of action IDs that are entry points
         """
-        # Get all action IDs that have incoming connections
-        target_actions: set[str] = set()
-
-        for _source_id, conn_types in self.connections.root.items():
-            for _conn_type, conn_lists in conn_types.items():
-                for conn_list in conn_lists:
-                    for connection in conn_list:
-                        target_actions.add(connection.action)
+        target_actions = self._connection_targets()
 
         # Entry points are actions NOT in the target set
         entry_points = [
@@ -109,6 +135,122 @@ class GraphTraverser:
 
         logger.info(f"Found {len(entry_points)} entry points: {entry_points}")
         return entry_points
+
+    def _connection_targets(self) -> set[str]:
+        """IDs of the actions that a connection leads to."""
+        return {
+            connection.action
+            for conn_types in self.connections.root.values()
+            for conn_lists in conn_types.values()
+            for conn_list in conn_lists
+            for connection in conn_list
+        }
+
+    def find_control_flow_children(self) -> set[str]:
+        """Find the actions that a control-flow action runs itself.
+
+        They must run only through that parent (once per loop iteration, only in
+        the branch taken), never as steps of the workflow.
+        """
+        return {
+            child_id
+            for action_id in self.action_map
+            for child_id in self._children_of(action_id)
+        }
+
+    def _children_of(self, action_id: str) -> list[str]:
+        """The actions that this one runs itself, if it is a control-flow action."""
+        action = self.action_map[action_id]
+        if action.type not in _CONTROL_FLOW_TYPES:
+            return []
+        return [
+            child_id
+            for child_id in _child_ids(action.config)
+            if child_id != action_id and child_id in self.action_map
+        ]
+
+    async def walk(self, run_action: Callable[[Any], Awaitable[bool]]) -> None:
+        """Run the workflow's actions in connection order.
+
+        A failed action is followed by its "error" connections if it has any, else
+        by its "main" ones, because a workflow goes on after a failure. Each action
+        runs at most once, so a cycle ends.
+
+        Args:
+            run_action: Runs one action and says whether it succeeded
+        """
+        children = self.find_control_flow_children()
+        start_ids = [i for i in self.find_entry_points() if i not in children]
+        led_to = self._reachable_from(start_ids)
+
+        reached: set[str] = set()
+        await self._walk_from(start_ids, children, reached, run_action)
+        await self._walk_from(
+            self._find_cycle_starts(children | led_to), children, reached, run_action
+        )
+
+    def _find_cycle_starts(self, left_out: set[str]) -> list[str]:
+        """Where to start on the actions that no entry point leads to.
+
+        That is one action, the first in array order, of each cycle that nothing
+        outside it leads to. An action behind a cycle or an error handler is not a
+        start: it runs when the walk comes to it, or not at all. An error route back
+        to the first action, to try again, does not make that one a handler.
+
+        Args:
+            left_out: Actions that are no start and lead to none
+        """
+        reachable = {
+            i: self._reachable_from([i]) for i in self.action_map if i not in left_out
+        }
+        starts: list[str] = []
+        for action_id, onward in reachable.items():
+            leading_here = [i for i, found in reachable.items() if action_id in found]
+            if (
+                onward.issuperset(leading_here)
+                and not any(i in leading_here for i in starts)
+            ):
+                starts.append(action_id)
+        return starts
+
+    def _reachable_from(self, action_ids: list[str]) -> set[str]:
+        """The actions and all that they lead to, by any connection or as children."""
+        found: set[str] = set()
+        stack = list(action_ids)
+        while stack:
+            action_id = stack.pop()
+            if action_id not in found:
+                found.add(action_id)
+                for next_actions in self.get_all_next_actions(action_id).values():
+                    stack.extend(next_id for next_id, _ in next_actions)
+                stack.extend(self._children_of(action_id))
+        return found
+
+    async def _walk_from(
+        self,
+        start_ids: list[str],
+        children: set[str],
+        reached: set[str],
+        run_action: Callable[[Any], Awaitable[bool]],
+    ) -> None:
+        """Walk from these actions, leaving out and adding to those reached."""
+        queue = deque(start_ids)
+        while queue:
+            action_id = queue.popleft()
+            if action_id in reached:
+                continue
+            reached.add(action_id)
+
+            next_actions: list[tuple[str, int]] = []
+            # A child on the path was run by its parent; only pass through it
+            if action_id not in children and not await run_action(
+                self.action_map[action_id]
+            ):
+                next_actions = self.get_next_actions(action_id, "error")
+            if not next_actions:
+                next_actions = self.get_next_actions(action_id, "main")
+            queue.extend(next_id for next_id, _ in next_actions)
+            queue.extend(self._children_of(action_id))  # For what they lead to
 
     def find_exit_points(self) -> list[str]:
         """Find all exit point actions (no outgoing connections).
@@ -378,25 +520,19 @@ class GraphTraverser:
         """Validate workflow structure.
 
         Checks for:
-        - At least one entry point
-        - No orphaned actions
+        - At least one action
         - All referenced actions exist
-        - No cycles (warning only)
+
+        An unconnected action is valid: it is an entry point or belongs to a
+        control-flow action. So is a cycle, because each action runs at most once.
 
         Returns:
             Tuple of (is_valid, list of error messages)
         """
         errors = []
 
-        # Check for entry points
-        entry_points = self.find_entry_points()
-        if not entry_points:
-            errors.append("No entry points found - workflow has no starting actions")
-
-        # Check for orphaned actions
-        orphaned = self.find_orphaned_actions()
-        if orphaned:
-            errors.append(f"Found {len(orphaned)} orphaned actions: {orphaned}")
+        if not self.action_map:
+            errors.append("Workflow has no actions")
 
         # Check for invalid connections
         for source_id, conn_types in self.connections.root.items():
@@ -412,13 +548,6 @@ class GraphTraverser:
                                 f"Connection from '{source_id}' references non-existent "
                                 f"action '{connection.action}'"
                             )
-
-        # Check for cycles (warning only)
-        cycles = self.detect_cycles()
-        if cycles:
-            logger.warning(
-                f"Workflow contains {len(cycles)} cycle(s) - may cause infinite loops"
-            )
 
         is_valid = len(errors) == 0
         if is_valid:

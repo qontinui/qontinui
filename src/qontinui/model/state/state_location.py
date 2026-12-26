@@ -12,7 +12,6 @@ from ..element import Location
 from .action_history import ActionHistory
 
 if TYPE_CHECKING:
-    from qontinui.actions.action_result import ActionResult
     from qontinui.model.state.state import State
 
 
@@ -46,67 +45,6 @@ class StateLocation:
         """Initialize location name."""
         if self.name is None:
             self.name = f"Location_{self.location.x}_{self.location.y}"
-
-    def _get_global_coordinates(self) -> tuple[int, int]:
-        """Convert location coordinates to global screen coordinates.
-
-        If the location has monitor associations, the coordinates are assumed
-        to be relative to that monitor and are translated to global coordinates.
-
-        Returns:
-            (x, y) tuple in global screen coordinates
-        """
-        x, y = self.location.x, self.location.y
-
-        if self.monitors and self.monitors[0] >= 0:
-            try:
-                from qontinui.monitor.monitor_manager import MonitorManager
-
-                manager = MonitorManager()
-                monitor_idx = self.monitors[0]
-
-                # Always translate coordinates - monitor 0 may not be at (0,0)
-                # This handles cases where monitor 0 is positioned to the right or below other monitors
-                x, y = manager.to_global_coordinates(x, y, monitor_idx)
-            except Exception:
-                # Fall back to using coordinates as-is
-                pass
-
-        return (x, y)
-
-    def click(self) -> ActionResult:
-        """Click at this location.
-
-        Coordinates are translated to global screen coordinates based on
-        the associated monitor.
-
-        Returns:
-            ActionResult from click
-        """
-        from ..actions import Action
-        from ..actions.basic.click.click_options import ClickOptionsBuilder
-
-        x, y = self._get_global_coordinates()
-        click_options = ClickOptionsBuilder().build()
-        action = Action(click_options)
-        result: ActionResult = action.click(x, y)
-        return result
-
-    def hover(self) -> ActionResult:
-        """Move mouse to this location.
-
-        Coordinates are translated to global screen coordinates based on
-        the associated monitor.
-
-        Returns:
-            ActionResult from move
-        """
-        from ..actions import Action
-
-        x, y = self._get_global_coordinates()
-        action = Action()
-        result: ActionResult = action.move(x, y)
-        return result
 
     def distance_to(self, other: StateLocation) -> float:
         """Calculate distance to another location.

@@ -45,7 +45,8 @@ class HALContainer:
         screen_capture: Screen capture implementation
         pattern_matcher: Image pattern matching implementation
         ocr_engine: OCR text recognition implementation
-        platform_specific: Platform-specific utilities implementation
+        platform_specific: Platform-specific utilities, None where there are none (only
+            Linux has them)
         accessibility_capture: Optional accessibility tree capture implementation
         config: HAL configuration used to create these components
 
@@ -63,7 +64,7 @@ class HALContainer:
     screen_capture: IScreenCapture
     pattern_matcher: IPatternMatcher
     ocr_engine: IOCREngine
-    platform_specific: IPlatformSpecific
+    platform_specific: IPlatformSpecific | None
     config: HALConfig
     accessibility_capture: IAccessibilityCapture | None = field(default=None)
     action_dispatch: "ActionDispatchRegistry | None" = field(default=None)
