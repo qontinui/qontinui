@@ -8,8 +8,10 @@ which space that is: ``in_screen_coordinates`` for absolute screen points,
 otherwise relative to ``monitor_index`` (None = the virtual desktop).
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..actions.action_result import ActionResult, ActionResultBuilder
 from ..config import (
@@ -22,8 +24,11 @@ from ..config import (
     StateRegionTarget,
 )
 from ..find.match import Match as FindMatch
-from ..model.element import Location, Region
+from ..model.element import Location, Pattern, Region
 from ..model.match import Match as ModelMatch
+
+if TYPE_CHECKING:
+    from ..json_executor.config_parser import StateImage
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +46,31 @@ def first_monitor(monitors: list[int] | None) -> int | None:
     if not monitors or monitors[0] < 0:
         return None
     return monitors[0]
+
+
+def _configured_similarity(
+    state_image: StateImage | None, image_id: str
+) -> float | None:
+    """Get the similarity a StateImage is configured to search an image at.
+
+    Args:
+        state_image: Configured StateImage the image belongs to, if any
+        image_id: ID of the image; the first pattern that names it decides
+
+    Returns:
+        The pattern's similarity, else the StateImage's threshold, limited to
+        0-1, or None when the configuration sets neither
+    """
+    if state_image is None:
+        return None
+    pattern = next((p for p in state_image.patterns if p.image_id == image_id), None)
+    if pattern is not None and pattern.similarity is not None:
+        similarity = pattern.similarity
+    elif "threshold" in state_image.model_fields_set:
+        similarity = state_image.threshold
+    else:
+        return None
+    return max(0.0, min(1.0, similarity))
 
 
 class TargetResolver:
@@ -127,11 +157,11 @@ class TargetResolver:
     async def _resolve_image_target(
         self, target: ImageTarget, owner_state_name: str | None = None
     ) -> ActionResult | None:
-        """Resolve ImageTarget using registry with full options cascade.
+        """Resolve ImageTarget with full options cascade.
 
         Uses the builder pattern to properly cascade all options from:
         1. SearchOptions (JSON config)
-        2. Pattern-level overrides
+        2. The pattern's own similarity, else its StateImage's threshold
         3. Project config
         4. Library defaults
 
@@ -142,9 +172,7 @@ class TargetResolver:
         Returns:
             ActionResult with found matches or None
         """
-        logger.debug("_resolve_image_target() called - USING REGISTRY WITH CASCADE")
-
-        from qontinui import registry
+        logger.debug("_resolve_image_target() called")
 
         from ..actions.find import FindAction
         from ..actions.find.find_options_builder import (
@@ -152,7 +180,6 @@ class TargetResolver:
             build_find_options,
         )
         from ..config.settings import QontinuiSettings
-        from ..model.element import Pattern
 
         image_ids = target.image_ids
         logger.debug(f"  image_ids: {image_ids}")
@@ -176,87 +203,9 @@ class TargetResolver:
             )
         logger.debug(f"  Resolved strategy: {strategy}")
 
-        # Expand StateImage IDs to their pattern image IDs
-        # This enables multi-pattern StateImages to be searched properly
-        expanded_image_ids: list[str] = []
-        # Track monitors from StateImages (first one wins) - get it BEFORE expansion
-        state_image_monitors: list[int] | None = None
-        for image_id in image_ids:
-            # Check if this is a StateImage with multi-pattern mapping
-            pattern_ids = registry.get_state_image_pattern_ids(image_id)
-            if pattern_ids:
-                logger.debug(
-                    f"  Expanding StateImage {image_id} to patterns: {pattern_ids}"
-                )
-                expanded_image_ids.extend(pattern_ids)
-                # Get monitors from StateImage metadata (monitors are registered on StateImage ID)
-                if state_image_monitors is None:
-                    state_image_meta = registry.get_image_metadata(image_id)
-                    logger.debug(
-                        "[TARGET_RESOLVER] StateImage %s metadata: %s",
-                        image_id,
-                        state_image_meta,
-                    )
-                    if state_image_meta and state_image_meta.get("monitors"):
-                        state_image_monitors = state_image_meta.get("monitors")
-                        logger.debug(
-                            f"    Got monitors from StateImage config: {state_image_monitors}"
-                        )
-                        logger.debug(
-                            "[TARGET_RESOLVER] Using monitors from StateImage: %s",
-                            state_image_monitors,
-                        )
-                    else:
-                        logger.warning(
-                            "[TARGET_RESOLVER] No monitors in StateImage metadata!"
-                        )
-            else:
-                # Not a StateImage, use as-is
-                expanded_image_ids.append(image_id)
-
-        logger.debug(
-            f"Resolving ImageTarget: {len(expanded_image_ids)} image(s) after expansion, strategy={strategy}"
+        patterns, state_image_monitors = self._load_patterns(
+            image_ids, owner_state_name
         )
-
-        # Use registry to load patterns (same as IF actions)
-        patterns = []
-        for image_id in expanded_image_ids:
-            logger.debug(f"  Loading pattern for image_id: {image_id}")
-
-            # Get image from registry
-            image = registry.get_image(image_id)
-            if image is None:
-                logger.debug(f"    Image not found in registry: {image_id}")
-                continue
-
-            metadata = registry.get_image_metadata(image_id)
-            if metadata is None:
-                logger.debug(f"    Metadata not found for image: {image_id}")
-                continue
-
-            # Get monitors from metadata (set by StateImage config)
-            monitors_from_meta = metadata.get("monitors")
-            if state_image_monitors is None and monitors_from_meta:
-                state_image_monitors = monitors_from_meta  # type: ignore[assignment]
-                logger.debug(
-                    f"    Got monitors from StateImage config: {state_image_monitors}"
-                )
-
-            file_path = metadata.get("file_path")
-            if not file_path:
-                logger.debug(f"    No file_path in metadata for image: {image_id}")
-                continue
-
-            logger.debug(f"    Creating pattern from: {file_path}")
-            # Create pattern WITHOUT setting similarity - let cascade handle it
-            pattern = Pattern.from_file(
-                img_path=file_path,
-                name=metadata.get("name", image_id),
-            )
-            pattern.owner_state_name = owner_state_name
-            patterns.append(pattern)
-            logger.debug("    Pattern created successfully")
-
         if not patterns:
             raise ValueError(f"No registered image to search for in {image_ids}")
 
@@ -413,6 +362,81 @@ class TargetResolver:
         else:
             logger.debug("  Returning None (no result)")
             return None
+
+    def _load_patterns(
+        self, image_ids: list[str], owner_state_name: str | None
+    ) -> tuple[list[Pattern], list[int] | None]:
+        """Load the patterns to search for, in the order they are configured.
+
+        A StateImage ID stands for all patterns of that StateImage, each at the
+        similarity configured for it. Images come from the registry, else from
+        the configuration, since not every executor registers them.
+
+        Args:
+            image_ids: Image or StateImage IDs of the target
+            owner_state_name: Name of the state the images identify, if any
+
+        Returns:
+            The patterns, and the configured monitors: those of the first
+            StateImage that has any, else of the first image that has any
+        """
+        from qontinui import registry
+
+        image_map = self._config_map("image_map")
+        patterns: list[Pattern] = []
+        state_image_monitors: list[int] | None = None
+        image_monitors: list[int] | None = None
+
+        for image_id in image_ids:
+            configured = self._configured_state_image(image_id)
+            pattern_ids = registry.get_state_image_pattern_ids(image_id) or [
+                p.image_id
+                for p in (configured.patterns if configured else [])
+                if p.image_id
+            ]
+            if pattern_ids or configured:
+                metadata = registry.get_image_metadata(image_id) or {}
+                state_image_monitors = (
+                    state_image_monitors
+                    or metadata.get("monitors")
+                    or (configured.monitors if configured else None)
+                )
+
+            for pattern_id in dict.fromkeys(pattern_ids or [image_id]):
+                metadata = registry.get_image_metadata(pattern_id) or {}
+                asset = image_map.get(pattern_id)
+                file_path = metadata.get("file_path") or getattr(
+                    asset, "file_path", None
+                )
+                if not file_path:
+                    logger.warning(f"No image file for '{pattern_id}', skipping it")
+                    continue
+                image_monitors = image_monitors or metadata.get("monitors")
+
+                name = metadata.get("name") or getattr(asset, "name", None)
+                pattern = Pattern.from_file(
+                    img_path=str(file_path), name=name or pattern_id
+                )
+                pattern.owner_state_name = owner_state_name
+                similarity = _configured_similarity(configured, pattern_id)
+                if similarity is not None:
+                    pattern = pattern.with_similarity(similarity)
+                patterns.append(pattern)
+
+        return patterns, state_image_monitors or image_monitors
+
+    def _config_map(self, name: str) -> dict[str, Any]:
+        """Get a lookup map of the configuration, empty if there is none."""
+        config = getattr(self.context, "config", None)
+        return getattr(config, name, None) or {}
+
+    def _configured_state_image(self, state_image_id: str) -> StateImage | None:
+        """Get a StateImage from the configured states, if it is one."""
+        for state in self._config_map("state_map").values():
+            for state_image in state.identifying_images:
+                if state_image.id == state_image_id:
+                    return state_image  # type: ignore[no-any-return]
+        return None
 
     def _resolve_coordinates_target(self, target: CoordinatesTarget) -> ActionResult:
         """Resolve CoordinatesTarget to ActionResult with single match.

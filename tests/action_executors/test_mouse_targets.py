@@ -6,7 +6,7 @@ Every test drives recording fakes; no real mouse, screen or overlay is used.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +29,7 @@ from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find.match import Match as FindMatch
+from qontinui.json_executor.config_parser import State
 from qontinui.model.element import Location, Region
 from qontinui.model.match import Match as ModelMatch
 from qontinui.model.match import MatchMetadata
@@ -52,6 +53,13 @@ def location(location_id: str) -> dict[str, Any]:
 
 def image(*image_ids: str) -> dict[str, Any]:
     return {"type": "stateImage", "stateId": "s", "imageIds": list(image_ids)}
+
+
+def plain_image(*image_ids: str, **search_options: Any) -> dict[str, Any]:
+    target: dict[str, Any] = {"type": "image", "imageIds": list(image_ids)}
+    if search_options:
+        target["searchOptions"] = search_options
+    return target
 
 
 LAST: dict[str, Any] = {"type": "lastFindResult"}
@@ -105,8 +113,8 @@ class FakeMouse:
         self.log.append(("click", *point))
         return True
 
-    def scroll(self, clicks: int) -> bool:
-        self.log.append(("scroll", clicks))
+    def scroll(self, clicks: int, *, horizontal_clicks: int = 0) -> bool:
+        self.log.append(("scroll", clicks, horizontal_clicks))
         return True
 
     @property
@@ -119,6 +127,8 @@ class Rig:
         self.mouse = FakeMouse()
         self.typed: list[str] = []
         self.searched_monitors: list[int | None] = []
+        self.searches: list[tuple[str, float]] = []
+        self.on_screen: dict[str, ModelMatch] | None = None
         self.a11y_clicks: list[Any] = []
         self.highlights: list[tuple[int, int]] = []
         self.context: Any = SimpleNamespace(
@@ -159,12 +169,14 @@ class Rig:
             return True
 
 
-def match_at(x: int, y: int, ref: str | None = None) -> ModelMatch:
+def match_at(
+    x: int, y: int, ref: str | None = None, score: float = 0.9
+) -> ModelMatch:
     metadata = MatchMetadata()
     if ref is not None:
         metadata.backend_metadata = {"ref": ref, "role": "button"}
     return ModelMatch(
-        score=0.9,
+        score=score,
         target=Location(x=x, y=y, region=Region(x=x - 5, y=y - 5, width=10, height=10)),
         metadata=metadata,
     )
@@ -214,8 +226,14 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Rig:
 
     async def find(_self: Any, pattern: Any, options: Any) -> Any:
         rig.searched_monitors.append(options.monitor_index)
-        found = pattern.name != "off-screen"
-        return SimpleNamespace(found=found, matches=[match_at(65, 72)] if found else [])
+        rig.searches.append((pattern.name, options.similarity))
+        if rig.on_screen is not None:
+            match = rig.on_screen.get(pattern.name)
+        else:
+            match = None if pattern.name == "off-screen" else match_at(65, 72)
+        return SimpleNamespace(
+            found=match is not None, matches=[] if match is None else [match]
+        )
 
     async def a11y_click(result: Any, _hal: Any) -> Any:
         rig.a11y_clicks.append(result)
@@ -317,22 +335,207 @@ def test_a_state_image_is_searched_where_it_is_configured(
 
 @pytest.mark.parametrize("image_id, monitor", [("on-left", 0), ("anywhere", None)])
 def test_an_image_target_is_searched_where_it_is_configured(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch, image_id: str, monitor: int | None
+    rig: Rig, image_id: str, monitor: int | None
 ):
-    async def find(_self: Any, _pattern: Any, options: Any) -> Any:
-        rig.searched_monitors.append(options.monitor_index)
-        center = SimpleNamespace(x=65, y=72)
-        return SimpleNamespace(found=True, best_match=SimpleNamespace(center=center))
-
-    monkeypatch.setattr(FindAction, "find", find)
     rig.context.monitor_index = 1
-    file_path = registry.get_image_metadata(image_id)["file_path"]  # type: ignore[index]
-    rig.context.config = SimpleNamespace(
-        image_map={image_id: SimpleNamespace(file_path=file_path)}
-    )
-    assert rig.run("CLICK", target={"type": "image", "imageIds": [image_id]}) is True
+    assert rig.run("CLICK", target=plain_image(image_id)) is True
     assert rig.searched_monitors == [monitor]
     assert rig.mouse.moves == [(-1855, 772 if monitor == 0 else 72)]
+
+
+@pytest.fixture
+def files(tmp_path: Path) -> dict[str, str]:
+    """Image files known to the configuration only, not to the registry."""
+    paths = {}
+    for name in ("light", "dark"):
+        paths[name] = str(tmp_path / f"{name}.png")
+        PILImage.new("RGB", (10, 10), "blue").save(paths[name])
+    return paths
+
+
+@pytest.fixture
+def configure(rig: Rig, files: dict[str, str]) -> Callable[..., None]:
+    """Configure the StateImages of one state, and register them if asked to."""
+
+    def configure(*state_images: dict[str, Any], registered: bool = True) -> None:
+        state = State.model_validate(
+            {"id": "s", "name": "S", "stateImages": list(state_images)}
+        )
+        rig.context.config = SimpleNamespace(
+            state_map={"s": state},
+            image_map={
+                name: SimpleNamespace(name=name, file_path=path)
+                for name, path in files.items()
+            },
+        )
+        if not registered:
+            return
+        for name, path in files.items():
+            registry.register_image(
+                name,
+                SimpleNamespace(name=name),  # type: ignore[arg-type]
+                file_path=path,
+                name=name,
+            )
+        for state_image in state.identifying_images:
+            registry.register_state_image_patterns(
+                state_image.id, [p.image_id for p in state_image.patterns if p.image_id]
+            )
+
+    return configure
+
+
+def state_image(
+    state_image_id: str, *patterns: dict[str, Any] | str, **settings: Any
+) -> dict[str, Any]:
+    listed = [{"imageId": p} if isinstance(p, str) else p for p in patterns]
+    return {"id": state_image_id, "name": state_image_id, "patterns": listed} | settings
+
+
+FIND_AND_CLICK = pytest.mark.parametrize("action_type", ["FIND", "CLICK"])
+EITHER_TARGET = pytest.mark.parametrize("target", [image, plain_image])
+REGISTERED = pytest.mark.parametrize("registered", [True, False])
+
+
+def clicked(point: tuple[int, int]) -> tuple[int, int]:
+    return (point[0] - 1920, point[1])
+
+
+def test_click_lands_on_the_second_image_when_only_it_is_on_screen(rig: Rig):
+    rig.on_screen = {"desktop": match_at(300, 400)}
+    assert rig.run("CLICK", target=plain_image("off-screen", "desktop")) is True
+    assert [name for name, _ in rig.searches] == ["off-screen", "desktop"]
+    assert rig.mouse.moves == [clicked((300, 400))]
+
+
+@pytest.mark.parametrize("strategy, name", [("FIRST", "desktop"), ("BEST", "anywhere")])
+def test_click_follows_the_strategy_when_both_images_are_on_screen(
+    rig: Rig, strategy: str, name: str
+):
+    rig.on_screen = {
+        "desktop": match_at(300, 400, score=0.9),
+        "anywhere": match_at(500, 600, score=0.95),
+    }
+    target = plain_image("desktop", "anywhere", strategy=strategy)
+    assert rig.run("CLICK", target=target) is True
+    point = {"desktop": (300, 400), "anywhere": (500, 600)}[name]
+    assert rig.mouse.moves == [clicked(point)]
+
+
+@REGISTERED
+@EITHER_TARGET
+def test_click_lands_on_the_second_pattern_when_only_it_is_on_screen(
+    rig: Rig, configure: Any, target: Any, registered: bool
+):
+    configure(state_image("button", "light", "dark"), registered=registered)
+    rig.on_screen = {"dark": match_at(300, 400)}
+    assert rig.run("CLICK", target=target("button")) is True
+    assert rig.mouse.moves == [clicked((300, 400))]
+
+
+@pytest.mark.parametrize(
+    "pattern, settings, similarity",
+    [
+        pytest.param({"similarity": 0.55}, {"threshold": 0.6}, 0.55, id="pattern"),
+        pytest.param({"similarity": 0.0}, {"threshold": 0.6}, 0.0, id="pattern-zero"),
+        pytest.param({"similarity": 7}, {}, 1.0, id="pattern-above-one"),
+        pytest.param({}, {"threshold": 0.6}, 0.6, id="threshold"),
+        pytest.param({}, {"threshold": -1}, 0.0, id="threshold-below-zero"),
+        pytest.param({}, {}, 0.85, id="threshold-not-set"),
+    ],
+)
+@REGISTERED
+@EITHER_TARGET
+@FIND_AND_CLICK
+def test_an_image_is_searched_at_its_configured_similarity(
+    rig: Rig,
+    configure: Any,
+    action_type: str,
+    target: Any,
+    registered: bool,
+    pattern: dict[str, Any],
+    settings: dict[str, Any],
+    similarity: float,
+):
+    configure(
+        state_image("button", {"imageId": "light"} | pattern, **settings),
+        registered=registered,
+    )
+    assert rig.run(action_type, target=target("button")) is True
+    assert rig.searches == [("light", similarity)]
+
+
+@FIND_AND_CLICK
+def test_the_similarity_of_the_target_wins(rig: Rig, configure: Any, action_type: str):
+    configure(
+        state_image("button", {"imageId": "light", "similarity": 0.55}, threshold=0.6)
+    )
+    assert rig.run(action_type, target=plain_image("button", similarity=0.5)) is True
+    assert rig.searches == [("light", 0.5)]
+
+
+@REGISTERED
+@FIND_AND_CLICK
+def test_a_plain_image_has_no_configured_similarity(
+    rig: Rig, configure: Any, action_type: str, registered: bool
+):
+    configure(state_image("button", "light", threshold=0.6), registered=registered)
+    assert rig.run(action_type, target=plain_image("light")) is True
+    assert rig.searches == [("light", 0.85)]
+
+
+@REGISTERED
+@FIND_AND_CLICK
+def test_state_images_sharing_an_image_keep_their_own_threshold(
+    rig: Rig, configure: Any, action_type: str, registered: bool
+):
+    configure(
+        state_image("strict", "light", threshold=0.95),
+        state_image("loose", "light", threshold=0.6),
+        registered=registered,
+    )
+    rig.on_screen = {}
+    assert rig.fails(action_type, target=plain_image("strict", "loose"))
+    assert rig.searches == [("light", 0.95), ("light", 0.6)]
+
+
+def test_the_first_of_two_patterns_naming_one_image_decides(rig: Rig, configure: Any):
+    patterns = [
+        {"imageId": "light", "similarity": 0.55},
+        {"imageId": "light", "similarity": 0.9},
+    ]
+    configure(state_image("button", *patterns))
+    rig.run("CLICK", target=image("button"))
+    assert rig.searches == [("light", 0.55)]
+
+
+@pytest.mark.parametrize("monitors, monitor", [([0], 0), ([-1], None), ([], 1)])
+def test_an_unregistered_state_image_is_searched_on_its_configured_monitor(
+    rig: Rig, configure: Any, monitors: list[int], monitor: int | None
+):
+    configure(state_image("button", "light", monitors=monitors), registered=False)
+    rig.context.monitor_index = 1
+    assert rig.run("CLICK", target=image("button")) is True
+    assert rig.searched_monitors == [monitor]
+
+
+def test_vanish_uses_the_configured_similarity(rig: Rig, configure: Any):
+    configure(state_image("button", "light", threshold=0.6))
+    rig.on_screen = {}
+    assert rig.run("VANISH", target=image("button"), maxWaitTime=1) is True
+    assert set(rig.searches) == {("light", 0.6)}
+
+
+@pytest.mark.parametrize("action_type", ["SCROLL", "MOUSE_SCROLL"])
+@pytest.mark.parametrize(
+    "direction, clicks, horizontal",
+    [("up", 2, 0), ("down", -2, 0), ("right", 0, 2), ("left", 0, -2)],
+)
+def test_scroll_goes_in_the_configured_direction(
+    rig: Rig, action_type: str, direction: str, clicks: int, horizontal: int
+):
+    assert rig.run(action_type, direction=direction, clicks=2) is True
+    assert rig.mouse.log == [("scroll", clicks, horizontal)]
 
 
 @pytest.mark.parametrize("target", UNRESOLVED)
@@ -376,7 +579,7 @@ def test_no_target_and_current_position_act_in_place(rig: Rig, config: dict[str,
     assert rig.run("MOUSE_DOWN", **config) is True
     assert rig.run("MOUSE_UP", **config) is True
     assert rig.run("SCROLL", direction="down", **config) is True
-    assert rig.mouse.log == [("down", HERE), ("up", HERE), ("scroll", -3)]
+    assert rig.mouse.log == [("down", HERE), ("up", HERE), ("scroll", -3, 0)]
 
 
 @pytest.mark.parametrize(
