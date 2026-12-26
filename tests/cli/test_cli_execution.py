@@ -540,8 +540,8 @@ def test_the_environment_can_ask_for_mock_mode(
     assert mouse.clicks == []
 
 
-@pytest.mark.parametrize("command, made", [("integration-test", False), ("run", True)])
-def test_mock_mode_runs_no_shell_command(tmp_path: Path, command: str, made: bool):
+@pytest.mark.parametrize("args, made", [(("run", "--mock"), False), (("run",), True)])
+def test_mock_mode_runs_no_shell_command(tmp_path: Path, args: tuple[str, ...], made: bool):
     path = tmp_path / "made"
     touch = {
         "id": "a",
@@ -565,7 +565,7 @@ def test_mock_mode_runs_no_shell_command(tmp_path: Path, command: str, made: boo
     }
     steps = workflow(touch, check, fails, a={"main": to("if")})
 
-    result = invoke(tmp_path, command, workflows=[steps])
+    result = invoke(tmp_path, *args, workflows=[steps])
 
     assert result.exit_code == 0, result.output
     assert path.exists() is made
