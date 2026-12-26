@@ -6,6 +6,7 @@ action executors, replacing the monolithic ActionExecutor god class.
 
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -76,6 +77,12 @@ class ExecutionContext:
         default=0
     )  # Monitor's left position in virtual screen
     monitor_offset_y: int = field(default=0)  # Monitor's top position in virtual screen
+
+    # time.monotonic() after which no action starts, however deeply nested
+    deadline: float | None = field(default=None)
+
+    def is_past_deadline(self) -> bool:
+        return self.deadline is not None and time.monotonic() >= self.deadline
 
     def update_last_action_result(self, result: ActionResult | None) -> None:
         """Store complete action result for subsequent actions to reference.

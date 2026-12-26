@@ -72,6 +72,7 @@ class NavigationSetup:
         for workflow_id in registry.get_all_workflow_ids():
             if workflow_id not in config.workflow_map:
                 self._add_inline_workflow(config, workflow_id)
+                self._workflows[workflow_id] = registry.get_workflow(workflow_id)
 
     def unload(self) -> None:
         """Take out of the registry what load() put there."""

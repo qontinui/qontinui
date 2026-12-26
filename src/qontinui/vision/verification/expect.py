@@ -39,7 +39,7 @@ from qontinui.vision.verification.locators.image import ImageLocator
 from qontinui.vision.verification.locators.region import RegionLocator
 from qontinui.vision.verification.locators.text import TextLocator
 from qontinui.vision.verification.results import ResultBuilder
-from qontinui.vision.verification.screenshot import ScreenshotManager, get_screenshot_manager
+from qontinui.vision.verification.screenshot import ScreenshotManager
 
 if TYPE_CHECKING:
     pass
@@ -80,9 +80,7 @@ class VisionExpect:
         self._locator = locator
         self._config = config or get_default_config()
         self._environment = environment
-        self._screenshot_manager = screenshot_manager or get_screenshot_manager(
-            self._config
-        )
+        self._screenshot_manager = screenshot_manager or ScreenshotManager(self._config)
         self._assertion_id = assertion_id or str(uuid.uuid4())[:8]
 
         # Options

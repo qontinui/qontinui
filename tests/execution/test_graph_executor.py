@@ -74,6 +74,11 @@ WALKS = {
     "a merge runs once": (_workflow("a b c d", {"a": "b c", "b": "d", "c": "d"}), "", "a b c d"),
     "a loop back ends": (_workflow("a b c", {"a": "b", "b": "c", "c": "b"}), "", "a b c"),
     "a full cycle ends": (_workflow("a b h", {"a": "b", "b": "a", "a.error": "h"}), "", "a b"),
+    "a cycle beside the path runs last": (
+        _workflow("b c h a d", {"b": "c", "c": "b", "b.error": "h", "a": "d"}),
+        "",
+        "a d b c",
+    ),
     "IF children": (_workflow("if yes no z", {"if": "z"}, **{"if": IF}), "", "if z"),
     "SWITCH children": (_workflow("s yes", {}, s=SWITCH), "", "s"),
     "a path through a child": (_workflow("if yes z", {"if": "yes", "yes": "z"}, **{"if": IF}), "", "if z"),
@@ -114,7 +119,8 @@ def test_the_summary_counts_every_action_once():
     summary = GraphExecutor(workflow, Recorder(raising="b")).execute()["summary"]
 
     counts = {k: summary[k] for k in ("completed", "failed", "skipped", "pending")}
-    assert counts == {"completed": 2, "failed": 1, "skipped": 2, "pending": 0}
+    assert counts == {"completed": 2, "failed": 1, "skipped": 1, "pending": 0}
+    assert summary["total_actions"] == 4  # "yes" is part of "if"
     assert [(e["action_id"], e["error"]) for e in summary["errors"]] == [("b", "boom")]
 
 

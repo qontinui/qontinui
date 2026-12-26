@@ -5,12 +5,28 @@ including breaking out of loops and continuing to the next iteration.
 """
 
 from contextvars import ContextVar
+from typing import Any
 
 inside_loop: ContextVar[bool] = ContextVar("inside_loop", default=False)
 """Whether the running action is in the body of a loop that these can reach."""
 
 
-class BreakLoop(Exception):
+class LoopSignal(Exception):
+    """Ends an iteration of the enclosing loop from within its body.
+
+    Attributes:
+        message: Why it was raised
+        errors: Failures of the actions that ran before it. What unwinds adds its
+            own, because its result is never returned.
+    """
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        self.errors: list[dict[str, Any]] = []
+        super().__init__(message)
+
+
+class BreakLoop(LoopSignal):
     """Exception raised to break out of a loop.
 
     This exception is used to signal that a loop should be terminated early,
@@ -37,12 +53,11 @@ class BreakLoop(Exception):
             message: A descriptive message explaining the break reason.
                     Defaults to "Loop break triggered".
         """
-        self.message = message
+        super().__init__(message)
         self.iterations_completed: int = 0
-        super().__init__(self.message)
 
 
-class ContinueLoop(Exception):
+class ContinueLoop(LoopSignal):
     """Exception raised to continue to the next loop iteration.
 
     This exception is used to signal that the current loop iteration should
@@ -65,5 +80,4 @@ class ContinueLoop(Exception):
             message: A descriptive message explaining the continue reason.
                     Defaults to "Loop continue triggered".
         """
-        self.message = message
-        super().__init__(self.message)
+        super().__init__(message)

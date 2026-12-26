@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -24,6 +25,7 @@ from click.testing import CliRunner, Result
 from PIL import Image
 
 from qontinui import navigation_api, registry
+from qontinui.action_executors import DelegatingActionExecutor
 from qontinui.cli.main import main
 from qontinui.config import framework_settings
 from qontinui.config.execution_mode import reset_execution_mode
@@ -494,3 +496,93 @@ def test_reloading_keeps_the_images_of_the_new_configuration_only(tmp_path: Path
     runner.cleanup()
     assert not new.exists()
     assert registry.get_image("button") is None
+
+
+@pytest.mark.parametrize("command", ["run", "test"])
+def test_an_error_without_a_message_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+):
+    async def fails(*_: Any) -> bool:
+        raise TimeoutError()
+
+    monkeypatch.setattr(DelegatingActionExecutor, "_delegate_to_executor", fails)
+
+    result = invoke(tmp_path, command, workflows=[workflow(click("a", 1))])
+
+    assert result.exit_code == 1, result.output
+    assert "TimeoutError" in result.output
+
+
+def test_a_tap_report_keeps_an_error_on_its_line(tmp_path: Path):
+    bad = {"id": "a", "type": "CLICK", "config": {"target": {"type": "coordinates"}}}
+
+    result = invoke(tmp_path, "test", "-f", "tap", workflows=[workflow(bad)])
+
+    report = result.stdout[result.stdout.index("TAP version") :]
+    block = report[report.index("  ---\n") : report.index("  ...\n")]
+    assert "\n" in yaml.safe_load(textwrap.dedent(block))["error"]
+
+
+@pytest.mark.parametrize("value", ["true", "mock"])
+@pytest.mark.parametrize("command", ["run", "test"])
+def test_the_environment_can_ask_for_mock_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mouse: FakeInput, command: str, value: str
+):
+    monkeypatch.setattr(MockModeManager, "_initialized", False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    monkeypatch.setenv("QONTINUI_MOCK_MODE", value)
+
+    result = invoke(tmp_path, command, workflows=[workflow(click("a", 1))])
+
+    assert "MOCK mode" in result.output
+    assert result.exit_code == 0, result.output
+    assert mouse.clicks == []
+
+
+@pytest.mark.parametrize("command, made", [("integration-test", False), ("run", True)])
+def test_mock_mode_runs_no_shell_command(tmp_path: Path, command: str, made: bool):
+    path = tmp_path / "made"
+    touch = {"id": "a", "type": "SHELL", "config": {"command": f"touch {path}"}}
+
+    result = invoke(tmp_path, command, workflows=[workflow(touch)])
+
+    assert result.exit_code == 0, result.output
+    assert path.exists() is made
+
+
+def test_an_inline_workflow_keeps_its_connections(tmp_path: Path, mouse: FakeInput):
+    config = menu_config(click("c", 3), click("h", 2), click("a", 1), inline=True)
+    opener = config["transitions"][0]["inlineWorkflows"][0]
+    opener["connections"] = {
+        "a": {"main": to("c"), "error": [[{"action": "h", "type": "error", "index": 0}]]}
+    }
+
+    result = invoke(tmp_path, "run", **config)
+
+    assert result.exit_code == 0, result.output
+    assert mouse.clicks == [(1, 1), (3, 3)]
+
+
+def test_nothing_runs_after_a_refused_configuration(tmp_path: Path, mouse: FakeInput):
+    good = write_config(tmp_path / "good.json", [workflow(click("a", 1))])
+    refused = write_config(tmp_path / "refused.json", [workflow(click("a", 7))], states=[])
+    runner = JSONRunner()
+
+    assert runner.load_configuration(good)
+    assert not runner.load_configuration(refused)
+
+    assert not runner.run("wf")
+    assert mouse.clicks == []
+    assert registry.get_all_workflow_ids() == []
+    runner.cleanup()
+
+
+def test_cleanup_removes_inline_workflows(tmp_path: Path):
+    config = menu_config(click("open", 1), inline=True)
+    runner = JSONRunner(write_config(tmp_path / "c.json", **config))
+
+    assert runner.load_configuration()
+    assert "opener" in registry.get_all_workflow_ids()
+    runner.cleanup()
+
+    assert registry.get_all_workflow_ids() == []

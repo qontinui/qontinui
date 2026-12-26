@@ -273,8 +273,8 @@ class SwitchExecutor:
                         }
                     )
                 result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
-            except (BreakLoop, ContinueLoop):
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
+            except (BreakLoop, ContinueLoop) as e:
+                e.errors = [*errors_list, *e.errors]
                 raise
             except Exception as e:
                 logger.error("Action %s raised: %s", action_id, e, exc_info=True)

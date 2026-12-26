@@ -417,26 +417,6 @@ class ScreenshotManager:
         return removed
 
 
-# Global screenshot manager instance
-_screenshot_manager: ScreenshotManager | None = None
-
-
-def get_screenshot_manager(config: "VisionConfig | None" = None) -> ScreenshotManager:
-    """Get the global screenshot manager.
-
-    Args:
-        config: Optional configuration.
-
-    Returns:
-        ScreenshotManager instance.
-    """
-    global _screenshot_manager
-    if _screenshot_manager is None:
-        _screenshot_manager = ScreenshotManager(config=config)
-    return _screenshot_manager
-
-
 __all__ = [
     "ScreenshotManager",
-    "get_screenshot_manager",
 ]

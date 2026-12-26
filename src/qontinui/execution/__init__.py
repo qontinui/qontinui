@@ -2,8 +2,6 @@
 Workflow execution infrastructure for qontinui.
 
 This module provides graph-based workflow execution with support for:
-- Connection routing based on action results
-- Output resolution for different action types
 - Execution tracking and debugging
 - Sequential execution (appropriate for GUI automation)
 - Graph traversal and execution
@@ -14,7 +12,6 @@ This module provides graph-based workflow execution with support for:
 """
 
 from .connection_resolver import ConnectionResolver
-from .connection_router import ConnectionRouter
 from .enhanced_variable_context import EnhancedVariableContext
 from .execution_controller import ExecutionController
 from .execution_state import ExecutionState
@@ -27,8 +24,6 @@ from .graph_traversal import (
                               InfiniteLoopError,
                               OrphanedActionsError,
 )
-from .output_resolver import OutputResolver, OutputTypeValidator
-from .routing_context import PathSegment, RouteRecord, RoutingContext
 from .success_criteria import (
                               SuccessCriteria,
                               SuccessCriteriaEvaluator,
@@ -55,14 +50,6 @@ from .variable_utils import (
 __all__ = [
     # Graph execution
     "GraphExecutor",
-    # Connection routing
-    "ConnectionRouter",
-    "OutputResolver",
-    "OutputTypeValidator",
-    # Execution tracking
-    "RoutingContext",
-    "RouteRecord",
-    "PathSegment",
     # Connection resolution
     "ConnectionResolver",
     # Execution state
