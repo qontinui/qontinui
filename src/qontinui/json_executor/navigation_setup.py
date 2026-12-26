@@ -1,0 +1,100 @@
+"""Makes a parsed configuration navigable through navigation_api.
+
+Navigation finds its images and workflows in the shared registry, and hands the
+workflows of a transition to an executor.
+"""
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+from .. import navigation_api, registry
+from ..config import Action, Workflow
+from ..execution.coroutine_runner import run_coroutine_sync
+from ..model.element import Image
+
+if TYPE_CHECKING:
+    from ..action_executors import DelegatingActionExecutor
+    from .config_parser import QontinuiConfig
+
+logger = logging.getLogger(__name__)
+
+
+class TransitionWorkflowExecutor:
+    """Runs a transition's workflows as RUN_WORKFLOW runs a nested one."""
+
+    def __init__(self, action_executor: "DelegatingActionExecutor") -> None:
+        self.action_executor = action_executor
+
+    def execute_workflow(
+        self, workflow_id: str, transition_context: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        action = Action(
+            id=(transition_context or {}).get("transition_id", workflow_id),
+            type="RUN_WORKFLOW",
+            config={"workflowId": workflow_id},
+        )
+        return {
+            "success": run_coroutine_sync(self.action_executor.execute_action(action))
+        }
+
+
+class NavigationSetup:
+    """What one configuration put in the shared registry, so it can be removed."""
+
+    def __init__(self) -> None:
+        self._images: dict[str, Image] = {}
+        self._workflows: dict[str, Any] = {}
+
+    def load(self, config: "QontinuiConfig", data: dict[str, Any]) -> None:
+        """Register the images and workflows, then load states and transitions.
+
+        Args:
+            config: Parsed configuration, with its images saved to files. Gets the
+                workflows that transitions define inline.
+            data: The same configuration as read from its file
+
+        Raises:
+            NavigationConfigurationError: A state or transition cannot be loaded
+        """
+        for asset in config.images:
+            if not asset.file_path:
+                continue  # Saving it failed; navigation reports it as missing
+            image = Image.from_file(asset.file_path)
+            registry.register_image(asset.id, image, asset.file_path, asset.name)
+            self._images[asset.id] = image
+
+        for workflow in config.workflows:
+            registry.register_workflow(workflow.id, workflow, workflow.name)
+            self._workflows[workflow.id] = workflow
+
+        navigation_api.load_configuration(data)
+
+        for workflow_id in registry.get_all_workflow_ids():
+            if workflow_id not in config.workflow_map:
+                self._add_inline_workflow(config, workflow_id)
+
+    def unload(self) -> None:
+        """Take out of the registry what load() put there."""
+        registry.unregister_images(self._images)
+        registry.unregister_workflows(self._workflows)
+        self._images = {}
+        self._workflows = {}
+
+    @staticmethod
+    def _add_inline_workflow(config: "QontinuiConfig", workflow_id: str) -> None:
+        actions = registry.get_workflow(workflow_id)
+        definition = registry.get_workflow_definition(workflow_id)
+        if not definition and not isinstance(actions, list):
+            return  # Registered by something else than this configuration
+        workflow = Workflow.model_validate(
+            {
+                "version": "1.0.0",
+                "connections": {},
+                "actions": actions,
+                **(definition or {}),
+                "id": workflow_id,
+                "name": registry.get_workflow_name(workflow_id) or workflow_id,
+            }
+        )
+        config.workflow_map[workflow_id] = workflow
+        config.action_map.update({action.id: action for action in workflow.actions})

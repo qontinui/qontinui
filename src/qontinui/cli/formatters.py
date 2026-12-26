@@ -178,7 +178,7 @@ def format_integration_test_results(
 
     # Summary
     lines.append(f"Workflow: {summary.get('workflow_name', 'Unknown')}")
-    lines.append("Mode: MOCK (historical data playback)")
+    lines.append("Mode: MOCK (no screen or input used)")
     lines.append(f"Duration: {summary.get('duration_ms', 0):.0f}ms (virtual)")
     lines.append("")
 

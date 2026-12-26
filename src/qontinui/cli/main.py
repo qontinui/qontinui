@@ -15,12 +15,19 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import click
 
+from ..execution.hooks import ExecutionHook
 from .formatters import format_integration_test_results, format_results
+
+if TYPE_CHECKING:
+    from ..config import Action, Workflow
+    from ..json_executor import JSONRunner
 
 # Exit codes
 EXIT_SUCCESS = 0
@@ -87,27 +94,133 @@ def load_config_file(config_path: str) -> dict[str, Any] | None:
         return None
 
 
-def load_history_file(history_path: str) -> dict[str, Any] | None:
-    """Load historical data file for mock mode.
+def use_headless_mode() -> None:
+    """Open no windows of our own."""
+    from ..config.framework_settings import get_settings
 
-    Args:
-        history_path: Path to history JSON file
+    get_settings().core.headless = True
 
-    Returns:
-        Parsed history data, or None if loading fails
+
+def use_mock_mode() -> None:
+    """Keep every action off the real screen, mouse and keyboard.
+
+    Waits, input and image finding each read their own switch.
     """
-    path = Path(history_path)
+    # Importing the drivers can print, as calling them does
+    with redirect_stdout(sys.stderr):
+        from ..config.execution_mode import (
+            ExecutionModeConfig,
+            MockMode,
+            set_execution_mode,
+        )
+        from ..config.framework_settings import enable_mock_mode
+        from ..mock import MockModeManager
 
-    if not path.exists():
-        click.echo(f"Warning: History file not found: {history_path}", err=True)
-        return None
+        set_execution_mode(ExecutionModeConfig(mode=MockMode.MOCK))
+        enable_mock_mode()
+        use_headless_mode()
+        MockModeManager.set_mock_mode(True)
 
+
+@contextmanager
+def loaded_runner(config_path: str) -> Iterator["JSONRunner"]:
+    """Load a configuration for running, and remove its image files afterwards.
+
+    Exits with EXIT_CONFIG_ERROR when it cannot be loaded. The runner reports on
+    stdout, which belongs to the command's own result, so that goes to stderr.
+    """
+    with redirect_stdout(sys.stderr):
+        from ..json_executor import JSONRunner
+
+        runner = JSONRunner(config_path)
     try:
-        with open(path) as f:
-            return cast(dict[str, Any] | None, json.load(f))
-    except Exception as e:
-        click.echo(f"Error loading history file: {e}", err=True)
-        return None
+        with redirect_stdout(sys.stderr):
+            try:
+                loaded = runner.load_configuration()
+            except Exception as e:
+                click.echo(f"Error loading config: {e}", err=True)
+                loaded = False
+        if not loaded:
+            click.echo(f"Error: Could not load {config_path}", err=True)
+            sys.exit(EXIT_CONFIG_ERROR)
+        yield runner
+    finally:
+        with redirect_stdout(sys.stderr):
+            runner.cleanup()
+
+
+def select_workflows(runner: "JSONRunner", name_or_id: str | None) -> list["Workflow"]:
+    """Get the workflows with this name or ID, or all of them for None.
+
+    Exits with EXIT_CONFIG_ERROR when there is none.
+    """
+    workflows = runner.config.workflows if runner.config else []
+    selected = [w for w in workflows if name_or_id is None or name_or_id in (w.name, w.id)]
+    if not selected:
+        if name_or_id:
+            click.echo(f"Error: Workflow '{name_or_id}' not found", err=True)
+        else:
+            click.echo("Error: No workflows found in configuration", err=True)
+        sys.exit(EXIT_CONFIG_ERROR)
+    return selected
+
+
+def execute_workflow(
+    runner: "JSONRunner",
+    workflow: "Workflow",
+    hook: ExecutionHook | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Run a workflow from its initial states and return its execution summary.
+
+    It sees no variables of a workflow run before it. After `timeout` seconds
+    every action that has not started fails.
+    """
+    # Actions print their events on stdout
+    with redirect_stdout(sys.stderr):
+        from ..execution import GraphExecutor
+
+        action_executor = runner.reset(workflow.initial_state_ids).action_executor
+        if timeout is not None:
+            action_executor.deadline = time.monotonic() + timeout
+        graph_executor = GraphExecutor(workflow, action_executor)
+        if hook:
+            graph_executor.add_hook(hook)
+        summary: dict[str, Any] = graph_executor.execute()["summary"]
+    return summary
+
+
+class ExecutionLogHook(ExecutionHook):
+    """Records each action the way the integration-test report shows it."""
+
+    def __init__(self) -> None:
+        self.steps: list[dict[str, Any]] = []
+
+    def before_action(self, action: "Action", context: dict[str, Any]) -> None:
+        pass
+
+    def after_action(
+        self, action: "Action", context: dict[str, Any], result: dict[str, Any]
+    ) -> None:
+        self._record(action, {"success": True})
+
+    def on_error(
+        self, action: "Action", context: dict[str, Any], error: Exception
+    ) -> None:
+        self._record(action, {"success": False, "error": str(error)})
+
+    def _record(self, action: "Action", result: dict[str, Any]) -> None:
+        self.steps.append(
+            {
+                "type": "action",
+                "action": {
+                    "id": action.id,
+                    "type": action.type,
+                    "name": action.name or action.id,
+                },
+                "result": result,
+            }
+        )
 
 
 @click.group()
@@ -176,18 +289,22 @@ def validate(config_path: str, verbose: bool) -> None:
 @main.command()
 @click.argument("config_path", type=click.Path(exists=True))
 @click.option("--workflow", "-w", help="Workflow name or ID to run")
-@click.option("--headless", is_flag=True, help="Run in headless mode (no GUI)")
-@click.option("--timeout", default=600, help="Execution timeout in seconds")
+@click.option(
+    "--headless", is_flag=True, help="Open no windows of our own, such as highlights"
+)
+@click.option(
+    "--timeout",
+    type=click.IntRange(min=1),
+    default=600,
+    show_default=True,
+    help="Seconds the workflow may take. No action starts after that and the "
+    "command fails, but a running action is not interrupted",
+)
 @click.option(
     "--output-dir", "-o", type=click.Path(), help="Output directory for results"
 )
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
-@click.option("--stream", is_flag=True, help="Stream results to cloud")
-@click.option("--cloud-url", help="Cloud backend URL for streaming")
-@click.option("--api-token", help="API token for authentication")
-@click.option("--project-id", help="Project ID for cloud streaming")
 @click.option("--mock", is_flag=True, help="Run in mock mode (integration testing)")
-@click.option("--history", type=click.Path(), help="Path to history file for mock mode")
 def run(
     config_path: str,
     workflow: str | None,
@@ -195,12 +312,7 @@ def run(
     timeout: int,
     output_dir: str | None,
     verbose: bool,
-    stream: bool,
-    cloud_url: str | None,
-    api_token: str | None,
-    project_id: str | None,
     mock: bool,
-    history: str | None,
 ) -> None:
     """Run a workflow from a configuration file.
 
@@ -208,76 +320,33 @@ def run(
     """
     setup_logging(verbose)
 
-    # Validate streaming options
-    if stream:
-        if not cloud_url:
-            click.echo("Error: --cloud-url is required when using --stream", err=True)
-            sys.exit(EXIT_CONFIG_ERROR)
-        if not api_token:
-            click.echo("Error: --api-token is required when using --stream", err=True)
-            sys.exit(EXIT_CONFIG_ERROR)
-        if not project_id:
-            click.echo("Error: --project-id is required when using --stream", err=True)
-            sys.exit(EXIT_CONFIG_ERROR)
-
-    config = load_config_file(config_path)
-    if config is None:
-        sys.exit(EXIT_CONFIG_ERROR)
-
     # Set up output directory
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
 
     try:
+        if headless:
+            use_headless_mode()
+
         # Set execution mode
         if mock:
-            from ..config.execution_mode import ExecutionModeConfig, MockMode, set_execution_mode
-
-            set_execution_mode(ExecutionModeConfig(mode=MockMode.MOCK))
-
-            # Configure historical data source
-            if history:
-                os.environ["QONTINUI_HISTORY_FILE"] = history
+            use_mock_mode()
 
             click.echo("Running in MOCK mode (integration testing)")
         else:
             click.echo("Running in REAL mode (GUI automation)")
 
-        # Load and execute workflow
-        from qontinui_schemas import QontinuiConfig
+        with loaded_runner(config_path) as runner:
+            target_workflow = select_workflows(runner, workflow)[0]
+            click.echo(f"Executing workflow: {target_workflow.name}")
 
-        validated_config = QontinuiConfig.model_validate(config)
-
-        # Find workflow to run
-        target_workflow = None
-        for wf in validated_config.workflows:
-            if workflow is None or wf.name == workflow or wf.id == workflow:
-                target_workflow = wf
-                break
-
-        if target_workflow is None:
-            if workflow:
-                click.echo(f"Error: Workflow '{workflow}' not found", err=True)
-            else:
-                click.echo("Error: No workflows found in configuration", err=True)
-            sys.exit(EXIT_CONFIG_ERROR)
-
-        click.echo(f"Executing workflow: {target_workflow.name}")
-
-        # Execute workflow
-        from ..action_executors import DelegatingActionExecutor
-        from ..execution import GraphExecutor
-
-        executor = DelegatingActionExecutor(validated_config)
-        graph_executor = GraphExecutor(target_workflow, executor)
-
-        start_time = time.time()
-        result = graph_executor.execute()
-        duration = time.time() - start_time
+            start_time = time.time()
+            summary = execute_workflow(runner, target_workflow, timeout=timeout)
+            duration = time.time() - start_time
 
         # Format and output results
-        summary = result["summary"]
         summary["duration"] = duration
+        summary["timed_out"] = duration >= timeout
 
         if output_dir:
             results_path = Path(output_dir) / "results.json"
@@ -287,8 +356,13 @@ def run(
                 )
             click.echo(f"Results saved to: {results_path}")
 
+        if summary["timed_out"]:
+            click.echo(f"Workflow timed out after {timeout}s")
+            sys.exit(EXIT_EXECUTION_FAILED)
         if summary.get("failed", 0) > 0:
             click.echo(f"Workflow completed with {summary['failed']} failures")
+            for failure in summary["errors"]:
+                click.echo(f"  {failure['action_id']}: {failure['error']}")
             sys.exit(EXIT_EXECUTION_FAILED)
         else:
             click.echo(f"Workflow completed successfully in {duration:.2f}s")
@@ -316,20 +390,12 @@ def run(
     "--output-format", "-f", type=click.Choice(["json", "junit", "tap"]), default="json"
 )
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
-@click.option("--stream", is_flag=True, help="Stream results to cloud")
-@click.option("--cloud-url", help="Cloud backend URL for streaming")
-@click.option("--api-token", help="API token for authentication")
-@click.option("--project-id", help="Project ID for cloud streaming")
 def test(
     config_path: str,
     workflow: str | None,
     output_dir: str | None,
     output_format: str,
     verbose: bool,
-    stream: bool,
-    cloud_url: str | None,
-    api_token: str | None,
-    project_id: str | None,
 ) -> None:
     """Run workflows in test mode.
 
@@ -339,77 +405,33 @@ def test(
     """
     setup_logging(verbose)
 
-    # Validate streaming options
-    if stream:
-        if not cloud_url:
-            click.echo("Error: --cloud-url is required when using --stream", err=True)
-            sys.exit(EXIT_CONFIG_ERROR)
-        if not api_token:
-            click.echo("Error: --api-token is required when using --stream", err=True)
-            sys.exit(EXIT_CONFIG_ERROR)
-        if not project_id:
-            click.echo("Error: --project-id is required when using --stream", err=True)
-            sys.exit(EXIT_CONFIG_ERROR)
-
-    config = load_config_file(config_path)
-    if config is None:
-        sys.exit(EXIT_CONFIG_ERROR)
-
     # Set up output directory
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
 
     try:
-        from qontinui_schemas import QontinuiConfig
-
-        validated_config = QontinuiConfig.model_validate(config)
-
         results: list[dict[str, Any]] = []
         start_time = time.time()
 
-        # Run each workflow
-        workflows_to_run = validated_config.workflows
-        if workflow:
-            workflows_to_run = [
-                wf
-                for wf in workflows_to_run
-                if wf.name == workflow or wf.id == workflow
-            ]
+        with loaded_runner(config_path) as runner:
+            for wf in select_workflows(runner, workflow):
+                click.echo(f"Testing workflow: {wf.name}", err=True)
+                wf_start = time.time()
 
-        for wf in workflows_to_run:
-            click.echo(f"Testing workflow: {wf.name}")
-            wf_start = time.time()
-
-            try:
-                from ..action_executors import DelegatingActionExecutor
-                from ..execution import GraphExecutor
-
-                executor = DelegatingActionExecutor(validated_config)
-                graph_executor = GraphExecutor(wf, executor)
-
-                result = graph_executor.execute()
-                summary = result["summary"]
+                try:
+                    summary = execute_workflow(runner, wf)
+                    failures = summary["errors"]
+                    error = "; ".join(f["error"] for f in failures) or None
+                except Exception as e:
+                    error = str(e)
 
                 results.append(
                     {
                         "workflow_id": wf.id,
                         "workflow_name": wf.name,
-                        "success": summary.get("failed", 0) == 0,
+                        "success": error is None,
                         "duration": time.time() - wf_start,
-                        "error": (
-                            None if summary.get("failed", 0) == 0 else "Actions failed"
-                        ),
-                        "start_time": wf_start,
-                    }
-                )
-            except Exception as e:
-                results.append(
-                    {
-                        "workflow_id": wf.id,
-                        "workflow_name": wf.name,
-                        "success": False,
-                        "duration": time.time() - wf_start,
-                        "error": str(e),
+                        "error": error,
                         "start_time": wf_start,
                     }
                 )
@@ -459,12 +481,13 @@ def test(
 @click.argument("config_path", type=click.Path(exists=True))
 @click.option("--workflow", "-w", help="Workflow name or ID to test")
 @click.option(
-    "--history", type=click.Path(), help="Path to history JSON file (optional)"
-)
-@click.option(
     "--expect-success", is_flag=True, help="Exit with error if any step fails"
 )
-@click.option("--expect-states", help="Comma-separated list of expected final states")
+@click.option(
+    "--expect-states",
+    help="Comma-separated names or IDs of the states active at the end; "
+    "exit with error unless exactly these are",
+)
 @click.option(
     "--output-dir", "-o", type=click.Path(), help="Output directory for results"
 )
@@ -475,7 +498,6 @@ def test(
 def integration_test(
     config_path: str,
     workflow: str | None,
-    history: str | None,
     expect_success: bool,
     expect_states: str | None,
     output_dir: str | None,
@@ -486,115 +508,74 @@ def integration_test(
 
     CONFIG_PATH: Path to the workflow configuration file (JSON or YAML)
 
-    Integration tests execute workflows using historical data instead of
-    real GUI automation. This tests the automation logic (state transitions,
-    path traversal, action sequences) without needing a live GUI.
-
-    --history names a local JSON history file, which is loaded and validated.
-    Mock find takes matches from each pattern's own history or generates them;
-    it makes no network call.
+    Integration tests execute workflows without real GUI automation. This tests
+    the automation logic (state transitions, path traversal, action sequences)
+    without needing a live GUI. An image is found while the state that owns it
+    is active.
 
     Example:
-        # Using local history file
-        qontinui integration-test workflow.json --history baselines/history.json
-
-        # With CI assertions
         qontinui integration-test workflow.json --expect-success --expect-states Dashboard
     """
     setup_logging(verbose)
-
-    config = load_config_file(config_path)
-    if config is None:
-        sys.exit(EXIT_CONFIG_ERROR)
 
     # Set up output directory
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
 
     try:
-        # Configure mock mode
-        from ..config.execution_mode import ExecutionModeConfig, MockMode, set_execution_mode
+        use_mock_mode()
+        from .. import navigation_api
 
-        set_execution_mode(ExecutionModeConfig(mode=MockMode.MOCK))
+        # A JSON report has stdout to itself
+        report_only = output_format == "json"
+        click.echo("Running integration test in MOCK mode", err=report_only)
+        click.echo(f"Configuration: {config_path}", err=report_only)
+        click.echo(err=report_only)
 
-        # Configure historical data source
-        if history:
-            # Load from local file
-            history_data = load_history_file(history)
-            if history_data is None:
-                click.echo("Warning: Could not load history file, using empty history")
-            os.environ["QONTINUI_HISTORY_FILE"] = history
+        with loaded_runner(config_path) as runner:
+            target_workflow = select_workflows(runner, workflow)[0]
+            click.echo(f"Testing workflow: {target_workflow.name}", err=report_only)
+            click.echo(f"Actions: {len(target_workflow.actions)}", err=report_only)
+            click.echo(err=report_only)
 
-        click.echo("Running integration test in MOCK mode")
-        click.echo(f"Configuration: {config_path}")
-        if history:
-            click.echo(f"History source: {history}")
-        else:
-            click.echo("History source: none (generated matches)")
-        click.echo()
+            log_hook = ExecutionLogHook()
+            start_time = time.time()
+            exec_summary = execute_workflow(runner, target_workflow, log_hook)
+            duration_ms = (time.time() - start_time) * 1000
+            active_states = sorted(navigation_api.get_active_states())
+            transition_count = navigation_api.get_transition_count()
+            assert runner.config is not None
+            state_names = {s.id: s.name for s in runner.config.states}
 
-        # Load and validate configuration
-        from qontinui_schemas import QontinuiConfig
-
-        validated_config = QontinuiConfig.model_validate(config)
-
-        # Find workflow to test
-        target_workflow = None
-        for wf in validated_config.workflows:
-            if workflow is None or wf.name == workflow or wf.id == workflow:
-                target_workflow = wf
-                break
-
-        if target_workflow is None:
-            if workflow:
-                click.echo(f"Error: Workflow '{workflow}' not found", err=True)
-            else:
-                click.echo("Error: No workflows found in configuration", err=True)
-            sys.exit(EXIT_CONFIG_ERROR)
-
-        click.echo(f"Testing workflow: {target_workflow.name}")
-        click.echo(f"Actions: {len(target_workflow.actions)}")
-        click.echo()
-
-        # Execute workflow in mock mode
-        from ..action_executors import DelegatingActionExecutor
-        from ..execution import GraphExecutor
-
-        executor = DelegatingActionExecutor(validated_config)
-        graph_executor = GraphExecutor(target_workflow, executor)
-
-        # Add execution hook to collect detailed logs
-        execution_log: list[dict[str, Any]] = []
-
-        start_time = time.time()
-        result = graph_executor.execute()
-        duration_ms = (time.time() - start_time) * 1000
+        execution_log = log_hook.steps
 
         # Build summary
-        exec_summary = result["summary"]
         summary: dict[str, Any] = {
             "workflow_id": target_workflow.id,
             "workflow_name": target_workflow.name,
             "success": exec_summary.get("failed", 0) == 0,
             "duration_ms": duration_ms,
             "total_steps": len(execution_log),
-            "actions_executed": exec_summary.get("completed", 0),
-            "state_transitions": 0,  # Would need hook to count these
+            "actions_executed": len(exec_summary["execution_order"]),
+            "state_transitions": transition_count,
+            "active_states": active_states,
             "insights": [],
         }
 
-        # Check expected states if specified
-        if expect_states:
-            expected = [s.strip() for s in expect_states.split(",")]
-            # In a full implementation, we'd track active states here
+        reasons = []
+        if expect_success and not summary["success"]:
+            reasons.append("Workflow execution failed (--expect-success was set)")
+        if expect_states is not None:
+            named = [s.strip() for s in expect_states.split(",") if s.strip()]
+            expected = sorted({state_names.get(s, s) for s in named})
             summary["expected_states"] = expected
-
-        # Check success expectation
-        test_passed = summary["success"]
-        if expect_success and not test_passed:
-            summary["failure_reason"] = (
-                "Workflow execution failed (--expect-success was set)"
-            )
+            if expected != active_states:
+                summary["success"] = False
+                reasons.append(
+                    f"Expected active states {expected}, but they are {active_states}"
+                )
+        if reasons:
+            summary["failure_reason"] = "; ".join(reasons)
 
         # Format and output results
         if output_format == "json":
@@ -614,20 +595,19 @@ def integration_test(
             results_path = Path(output_dir) / f"integration-test-results{ext}"
             with open(results_path, "w") as f:
                 f.write(output)
-            click.echo(f"Results saved to: {results_path}")
+            click.echo(f"Results saved to: {results_path}", err=report_only)
 
         click.echo(output)
 
         # Exit with appropriate code
-        if expect_success and not test_passed:
+        if reasons:
             sys.exit(EXIT_EXECUTION_FAILED)
-        elif not test_passed:
+        if not summary["success"]:
             click.echo(
-                "\nNote: Test completed with failures. Use --expect-success to fail CI."
+                "\nNote: Test completed with failures. Use --expect-success to fail CI.",
+                err=report_only,
             )
-            sys.exit(EXIT_SUCCESS)
-        else:
-            sys.exit(EXIT_SUCCESS)
+        sys.exit(EXIT_SUCCESS)
 
     except ImportError as e:
         click.echo(f"Error: Missing dependency: {e}", err=True)

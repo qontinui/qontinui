@@ -67,12 +67,10 @@ jobs:
         run: |
           # Run Qontinui visual tests
           poetry run python -m qontinui.cli run \
-            --config ./tests/visual-regression-config.json \
+            ./tests/visual-regression-config.json \
             --headless \
             --timeout 600 \
             --output-dir .qontinui/visual-regression-results \
-            --screenshot-dir .qontinui/screenshots/current \
-            --enable-visual-comparison \
             --verbose
         env:
           DISPLAY: :99
