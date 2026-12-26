@@ -188,7 +188,7 @@ class LoopExecutor:
         result["errors"].extend(errors)
         if not errors:
             return True
-        ended = config.break_on_error or not all(e["goes_on"] for e in errors)
+        ended = config.break_on_error or not all(e.get("goes_on") for e in errors)
         if ended or config.break_on_error is None:
             result["success"] = False
         if ended:

@@ -224,6 +224,8 @@ class TryCatchExecutor:
 
         if loop_signal is not None:
             # Every failure that no CATCH handled, whichever block sent the signal
-            loop_signal.errors = result["errors"]
+            loop_signal.errors = [
+                {"action_id": action.id, **e} for e in result["errors"]
+            ]
             raise loop_signal
         return result
