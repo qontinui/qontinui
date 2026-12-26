@@ -14,6 +14,7 @@ import asyncio
 import base64
 import importlib.util
 import io
+import os
 import socket
 import sys
 import types
@@ -135,6 +136,7 @@ def _record_transformers(monkeypatch) -> dict:
     def recorder(name):
         def from_pretrained(*args, **kwargs):
             calls[name] = (args, kwargs)
+            calls[f"{name}_hub_kernels"] = os.environ["USE_HUB_KERNELS"]
             return types.SimpleNamespace(eval=lambda: None)
 
         return types.SimpleNamespace(from_pretrained=from_pretrained)
@@ -148,7 +150,15 @@ def _record_transformers(monkeypatch) -> dict:
         BitsAndBytesConfig=lambda **kw: ("bnb", kw),
     )
     monkeypatch.setitem(sys.modules, "transformers", fake)
+    monkeypatch.setenv("USE_HUB_KERNELS", "inherited")  # serve.py overwrites it; undone after
     return calls
+
+
+def test_the_model_loads_with_hub_kernels_off(serve, monkeypatch):
+    """transformers >= 5.25 swaps in unpinned Hub kernels unless USE_HUB_KERNELS is false."""
+    calls = _record_transformers(monkeypatch)
+    serve.load_model_bnb("Aria-UI/Aria-UI-base", SHA)
+    assert calls["model_hub_kernels"] == "0"
 
 
 def test_startup_loads_native_aria_with_no_hub_code(serve, monkeypatch):

@@ -58,6 +58,9 @@ model_config_path = DEFAULT_CONFIG
 
 def load_model_bnb(name: str, revision: str | None = None, config_path: str = DEFAULT_CONFIG):
     """Load Aria-UI into transformers' native Aria with bitsandbytes 4-bit NF4 quantization."""
+    # transformers >= 5.25 replaces model layers with code from kernels-community repositories
+    # by default, by version number and with no hash; only pinned code runs here.
+    os.environ["USE_HUB_KERNELS"] = "0"
     from transformers import (
         AriaConfig,
         AriaForConditionalGeneration,
