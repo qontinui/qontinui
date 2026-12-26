@@ -145,6 +145,8 @@ def test_easyocr_loads_one_reader_per_language(monkeypatch):
     loaded = []
 
     class Reader:
+        model_lang = "english"
+
         def __init__(self, languages, verbose):
             loaded.append(languages)
             self.text = f"text-{languages[0]}"
@@ -210,6 +212,8 @@ def test_easyocr_receives_the_character_lists(
     lists = []
 
     class Reader:
+        model_lang = "english"
+
         def __init__(self, languages, verbose):
             pass
 
@@ -416,3 +420,13 @@ def test_preprocessor_takes_the_find_options():
         image
     )
     assert result.shape == (40, 60)
+
+
+@pytest.mark.parametrize("step", ["DENOISE", "ENHANCE"])
+def test_a_step_works_on_a_colour_image(step):
+    noise = np.random.default_rng(0).integers(100, 130, (40, 60, 3), dtype=np.uint8)
+    result = ImagePreprocessor([TextPreprocessing[step]]).preprocess(noise)
+    assert result.shape == noise.shape
+    # Denoising evens the image out, enhancing gives it more contrast
+    assert (result.std() < noise.std()) == (step == "DENOISE")
+    assert abs(result.std() - noise.std()) > 1

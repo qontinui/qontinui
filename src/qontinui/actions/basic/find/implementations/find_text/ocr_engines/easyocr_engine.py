@@ -7,9 +7,12 @@ import numpy as np
 
 from .......exceptions import OCRError
 from .......model.element.region import Region
+from ..writing_direction import read_drawn
 from .base_ocr_engine import BaseOCREngine, OCRResult, allowed_characters
 
 logger = logging.getLogger(__name__)
+
+_ARABIC_AS_DRAWN = "arabic, characters from left to right"
 
 
 class EasyOCREngine(BaseOCREngine):
@@ -18,12 +21,18 @@ class EasyOCREngine(BaseOCREngine):
     Modern neural network-based OCR with support for 80+ languages.
     """
 
-    def __init__(self, whitelist_chars: str = "", blacklist_chars: str = "") -> None:
+    def __init__(
+        self,
+        whitelist_chars: str = "",
+        blacklist_chars: str = "",
+        readers: dict[str, Any] | None = None,
+    ) -> None:
         """Initialize EasyOCR engine.
 
         Args:
             whitelist_chars: Characters to recognize (empty = all)
             blacklist_chars: Characters to ignore
+            readers: Loaded models by language, to share them between engines
 
         Raises:
             ValueError: If the blacklist forbids the whole whitelist
@@ -31,7 +40,7 @@ class EasyOCREngine(BaseOCREngine):
         # EasyOCR ignores the blacklist when it gets a whitelist
         self._allowlist = allowed_characters(whitelist_chars, blacklist_chars)
         self._blocklist = "" if self._allowlist else blacklist_chars
-        self._readers: dict[str, Any] = {}
+        self._readers = {} if readers is None else readers
 
     def is_available(self) -> bool:
         """Check if EasyOCR is available.
@@ -80,9 +89,15 @@ class EasyOCREngine(BaseOCREngine):
         try:
             # Loading a reader is slow, so keep one per language
             if language not in self._readers:
-                self._readers[language] = easyocr.Reader([language], verbose=False)
+                reader = easyocr.Reader([language], verbose=False)
+                if reader.model_lang == "arabic":
+                    # EasyOCR would put the characters in reading order, and
+                    # their places on the screen could not be told from that
+                    reader.model_lang = _ARABIC_AS_DRAWN
+                self._readers[language] = reader
 
-            lines = self._readers[language].readtext(
+            reader = self._readers[language]
+            lines = reader.readtext(
                 image,
                 allowlist=self._allowlist or None,
                 blocklist=self._blocklist or None,
@@ -101,9 +116,18 @@ class EasyOCREngine(BaseOCREngine):
             w = max(bbox[1][0], bbox[2][0]) - min(bbox[0][0], bbox[3][0])
             h = max(bbox[2][1], bbox[3][1]) - min(bbox[0][1], bbox[1][1])
 
+            columns = None
+            if reader.model_lang == _ARABIC_AS_DRAWN:
+                text, columns = read_drawn(text)
+
             text_region = Region(int(x), int(y), int(w), int(h))
             ocr_results.append(
-                OCRResult(text=text, confidence=confidence, region=text_region)
+                OCRResult(
+                    text=text,
+                    confidence=confidence,
+                    region=text_region,
+                    columns=columns,
+                )
             )
 
         return ocr_results

@@ -10,10 +10,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import cache
+from itertools import groupby
 from typing import TYPE_CHECKING, Any
 
 import cv2
@@ -33,6 +33,9 @@ from ..actions.basic.find.implementations.find_text import (
     RegexMatcher,
     StartsWithMatcher,
     TesseractEngine,
+)
+from ..actions.basic.find.implementations.find_text.writing_direction import (
+    columns,
 )
 from ..actions.basic.find.options.text_find_options import TextPreprocessing
 from ..actions.find.find_options import FindOptions
@@ -71,8 +74,14 @@ def _tesseract(psm: int, oem: int, whitelist: str, blacklist: str) -> BaseOCREng
 
 
 @cache
+def _easyocr_readers() -> dict[str, Any]:
+    """The EasyOCR model of each language, whatever the character lists are."""
+    return {}
+
+
+@cache
 def _easyocr(whitelist: str, blacklist: str) -> BaseOCREngine:
-    return EasyOCREngine(whitelist, blacklist)
+    return EasyOCREngine(whitelist, blacklist, _easyocr_readers())
 
 
 @cache
@@ -180,39 +189,47 @@ class _Found:
         )
 
 
-def _is_right_to_left(text: str) -> bool:
-    """Whether the first letter belongs to a right-to-left script."""
-    directions = (unicodedata.bidirectional(char) for char in text)
-    return next((d for d in directions if d in ("L", "R", "AL")), "L") != "L"
+def _pieces(places: list[int]) -> list[list[int]]:
+    """Split places into those that are next to each other."""
+    groups = groupby(enumerate(sorted(places)), lambda place: place[1] - place[0])
+    return [[place for _, place in group] for _, group in groups]
 
 
 def _region_of(line: OCRResult, start: int, end: int) -> Region:
     """Get the region of some characters of a recognised line.
 
     Without word boxes, and inside a word, the place is estimated from the
-    position of the characters.
+    position of the characters. Where writing directions tear the characters
+    apart, their longest piece counts, so that nothing between them is covered.
     """
-    parts: list[Region] = []
+    boxes = line.word_boxes or [(line.text, line.region)]
+    parts: dict[int, Region] = {}
     word_start = 0
-    for word, box in line.word_boxes or [(line.text, line.region)]:
+    for index, (word, box) in enumerate(boxes):
         first = max(start - word_start, 0)
         last = min(end - word_start, len(word))
         if first < last:
-            if _is_right_to_left(word):
-                first, last = len(word) - last, len(word) - first
-            left = box.x + box.width * first // len(word)
-            right = box.x + box.width * last // len(word)
-            parts.append(Region(left, box.y, max(1, right - left), box.height))
+            places = (not line.word_boxes and line.columns) or columns(word)
+            piece = max(_pieces(places[first:last]), key=len)
+            left = box.x + box.width * piece[0] // len(word)
+            right = box.x + box.width * (piece[-1] + 1) // len(word)
+            parts[index] = Region(left, box.y, max(1, right - left), box.height)
         word_start += len(word) + 1  # and the space after it
 
     if not parts:
         # Only a space between two words, which has no box of its own
         return _region_of(replace(line, word_boxes=None), start, end)
 
-    top = min(part.top for part in parts)
-    left = min(part.left for part in parts)
-    right = max(part.right for part in parts)
-    bottom = max(part.bottom for part in parts)
+    order = sorted(range(len(boxes)), key=lambda index: boxes[index][1].x)
+    groups = [
+        [parts[order[place]] for place in piece]
+        for piece in _pieces([order.index(index) for index in parts])
+    ]
+    group = max(groups, key=lambda group: sum(part.width for part in group))
+    top = min(part.top for part in group)
+    left = min(part.left for part in group)
+    right = max(part.right for part in group)
+    bottom = max(part.bottom for part in group)
     return Region(left, top, right - left, bottom - top)
 
 
@@ -236,6 +253,10 @@ class TextSearch:
         """
         options = target.text_options
         given = options.model_dump(exclude_none=True) if options else {}
+        if given.get("match_type") != "FUZZY":
+            for name in ("fuzzy_threshold", "edit_distance"):
+                if name in given:
+                    raise ValueError(f"{name} is for the match type FUZZY only")
         english = "eng" if given.get("ocr_engine") == "TESSERACT" else "en"
         self._settings = _Settings(**({"language": english} | given))
         self._text = target.text
@@ -256,10 +277,12 @@ class TextSearch:
             logger.warning(
                 f"Search options without effect on a text: {', '.join(unused)}"
             )
-        return [
-            Region(region.x, region.y, region.width, region.height)
-            for region in target.search_options.search_regions or []
-        ]
+        regions = target.search_options.search_regions or []
+        for region in regions:
+            # Region would take the size of the screen instead
+            if region.width <= 0 or region.height <= 0:
+                raise ValueError(f"The search region {region} has no area")
+        return [Region(r.x, r.y, r.width, r.height) for r in regions]
 
     async def find(
         self, monitor: int | None, readings: dict[int | None, _Reading] | None = None
@@ -339,6 +362,7 @@ class TextSearch:
                 confidence=line.confidence,
                 region=on_frame(line.region),
                 word_boxes=[(w, on_frame(r)) for w, r in line.word_boxes or []],
+                columns=line.columns,
             )
             for line in lines
         ]

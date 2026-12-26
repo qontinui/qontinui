@@ -315,11 +315,9 @@ class VisualRecordingSession:
         result = await self._capture.capture(monitor=self._config.monitor)
 
         # Content hash deduplication — skip if identical to last capture
-        if self._last_content_hash and result.content_hash == self._last_content_hash:
-            # Return the previous capture ID since nothing changed
-            if self._snapshots:
-                return self._snapshots[-1].id
-            # Fallback: still record it
+        # (or if neither could be read: both have an empty hash and tell nothing)
+        if self._snapshots and result.content_hash == self._last_content_hash:
+            return self._snapshots[-1].id
         self._last_content_hash = result.content_hash
 
         capture_id = f"cap-{uuid.uuid4().hex[:8]}"

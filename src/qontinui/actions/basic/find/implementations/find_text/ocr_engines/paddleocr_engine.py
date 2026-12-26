@@ -17,6 +17,9 @@ class PaddleOCREngine(BaseOCREngine):
     """PaddleOCR engine implementation.
 
     High-performance OCR based on PaddlePaddle framework.
+
+    The text of a line is taken to be in reading order. Whether that holds for
+    Arabic lines that contain Latin words has not been checked with a real model.
     """
 
     def __init__(self, use_gpu: bool = False) -> None:

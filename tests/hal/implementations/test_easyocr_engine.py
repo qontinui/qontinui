@@ -1,13 +1,16 @@
 """EasyOCREngine never reports a failed read as an image without text."""
 
+import asyncio
 import sys
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from PIL import Image
 
 from qontinui.exceptions import OCRError
 from qontinui.hal.implementations.easyocr_engine import EasyOCREngine
+from qontinui.hal.services import PairedCaptureService
 
 IMAGE = Image.new("RGB", (200, 100))
 BOX = [[10, 20], [60, 20], [60, 40], [10, 40]]
@@ -124,3 +127,16 @@ def test_every_listed_language_is_one_easyocr_has():
 
     assert set(languages) <= EASYOCR_LANGUAGES
     assert {"en", "ch_sim"} <= set(languages)
+
+
+def test_a_capture_says_that_its_text_could_not_be_read(reader):
+    reader.read_error = RuntimeError("out of memory")
+    screen = MagicMock()
+    screen.capture_screen.return_value = IMAGE
+    hal = SimpleNamespace(
+        screen_capture=screen, accessibility_capture=None, ocr_engine=EasyOCREngine()
+    )
+
+    capture = asyncio.run(PairedCaptureService(hal).capture())
+
+    assert "out of memory" in capture.metadata["ocr_error"]
