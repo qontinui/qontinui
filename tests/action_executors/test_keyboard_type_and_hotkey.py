@@ -182,3 +182,21 @@ class TestType:
 
         assert rig.run("TYPE", text="", clearBefore=True) is True
         assert ("press", "delete") in rig.log
+
+
+@pytest.mark.parametrize("use_all, typed", [(False, "foo"), (True, "barfoo")])
+def test_type_takes_one_or_every_named_state_string(
+    rig: Rig, use_all: bool, typed: str
+):
+    strings = [
+        SimpleNamespace(id="a", value="foo"),
+        SimpleNamespace(id="b", value="bar"),
+        SimpleNamespace(id="c", value="not named"),
+    ]
+    state = SimpleNamespace(state_strings=strings)
+    rig.executor.context.config = SimpleNamespace(state_map={"s": state})
+
+    source = {"stateId": "s", "stringIds": ["b", "a"], "useAll": use_all}
+
+    assert rig.run("TYPE", textSource=source) is True
+    assert [entry[1] for entry in rig.log if entry[0] == "type"] == [typed]
