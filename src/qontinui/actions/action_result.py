@@ -83,6 +83,9 @@ class ActionResult:
     monitor_index: int | None = None
     """Monitor index that was captured for this action (0-based). None = virtual desktop."""
 
+    in_screen_coordinates: bool = False
+    """True when the matches are absolute screen points and need no translation."""
+
     @property
     def is_success(self) -> bool:
         """Check if action was successful.
@@ -155,6 +158,7 @@ class ActionResultBuilder:
         self._start_time: datetime | None = None
         self._end_time: datetime | None = None
         self._monitor_index: int | None = None
+        self._in_screen_coordinates = False
 
     @property
     def action_config(self) -> ActionConfig | None:
@@ -370,6 +374,16 @@ class ActionResultBuilder:
             self._monitor_index = monitor_index
         return self
 
+    def with_screen_coordinates(self) -> ActionResultBuilder:
+        """Mark the matches as absolute screen points, not capture-relative ones.
+
+        Returns:
+            Self for method chaining
+        """
+        with self._lock:
+            self._in_screen_coordinates = True
+        return self
+
     def build(self) -> ActionResult:
         """Build immutable ActionResult.
 
@@ -402,6 +416,7 @@ class ActionResultBuilder:
                 end_time=self._end_time,
                 action_config=self._action_config,
                 monitor_index=self._monitor_index,
+                in_screen_coordinates=self._in_screen_coordinates,
             )
 
 

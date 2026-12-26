@@ -85,11 +85,14 @@ ACTION_CONFIG_MAP = {
     "WAIT": WaitActionConfig,
     # Mouse actions
     "CLICK": ClickActionConfig,
+    "DOUBLE_CLICK": ClickActionConfig,
+    "RIGHT_CLICK": ClickActionConfig,
     "MOUSE_MOVE": MouseMoveActionConfig,
     "MOUSE_DOWN": MouseDownActionConfig,
     "MOUSE_UP": MouseUpActionConfig,
     "DRAG": DragActionConfig,
     "SCROLL": ScrollActionConfig,
+    "MOUSE_SCROLL": ScrollActionConfig,
     "HIGHLIGHT": HighlightActionConfig,
     # Keyboard actions
     "TYPE": TypeActionConfig,
