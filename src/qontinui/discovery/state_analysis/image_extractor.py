@@ -162,7 +162,11 @@ class StateImageExtractor:
                 occurrences = self._find_occurrences(state_image, state_frames)
                 is_fixed = self.determine_position_type(state_image, occurrences)
                 state_image.position_type = "fixed" if is_fixed else "dynamic"  # type: ignore[attr-defined]
-                if is_unscorable(state_image.image):  # type: ignore[arg-type]
+                # Matching is in grayscale, so judge the image the same way
+                pixels = state_image.image
+                if len(pixels.shape) == 3:  # type: ignore[union-attr]
+                    pixels = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)  # type: ignore[call-overload]
+                if is_unscorable(pixels):  # type: ignore[arg-type]
                     # It cannot be searched for, so nothing is known
                     state_image.position_type = "unknown"  # type: ignore[attr-defined]
                 state_image.metadata["occurrences_count"] = len(occurrences)
