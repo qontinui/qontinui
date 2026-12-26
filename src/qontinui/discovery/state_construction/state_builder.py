@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 
+from ...util.common.template_checks import flat_similarity, is_unscorable
+
 if TYPE_CHECKING:
     from qontinui.model.state.state import State
     from qontinui.model.state.state_image import StateImage
@@ -464,8 +466,13 @@ class StateBuilder:
             region_gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
 
             # Compute similarity using normalized cross-correlation
-            result = cv2.matchTemplate(region_gray, template_gray, cv2.TM_CCOEFF_NORMED)
-            _, max_val, _, _ = cv2.minMaxLoc(result)
+            if is_unscorable(template_gray):
+                max_val = flat_similarity(region_gray, template_gray)
+            else:
+                result = cv2.matchTemplate(
+                    region_gray, template_gray, cv2.TM_CCOEFF_NORMED
+                )
+                _, max_val, _, _ = cv2.minMaxLoc(result)
 
             similarities.append(max_val)
 

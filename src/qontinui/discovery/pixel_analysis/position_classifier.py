@@ -24,6 +24,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from ...util.common.template_checks import is_unscorable, unmatchable_reason
+
 logger = logging.getLogger(__name__)
 
 
@@ -79,6 +81,10 @@ class PositionClassifier:
         Returns:
             True if position is fixed (same location across frames), False otherwise.
         """
+        # A single colour cannot be searched for, so do not claim a fixed position
+        if is_unscorable(image):
+            return False
+
         occurrences = self.find_occurrences(image, frames)
 
         if len(occurrences) < 2:
@@ -134,6 +140,10 @@ class PositionClassifier:
                 else:
                     frame_gray = frame
 
+                # OpenCV would report such a template as found where it is not
+                if unmatchable_reason(frame_gray, template_gray) is not None:
+                    continue
+
                 # Perform template matching
                 result = cv2.matchTemplate(
                     frame_gray,
@@ -167,8 +177,12 @@ class PositionClassifier:
             frames: List of frames to analyze.
 
         Returns:
-            "fixed" if position is fixed, "dynamic" otherwise.
+            "fixed" if position is fixed, "unknown" if the image cannot be
+            searched for, "dynamic" otherwise.
         """
+        if is_unscorable(image):
+            return "unknown"
+
         is_fixed = self.is_position_fixed(image, frames)
         return "fixed" if is_fixed else "dynamic"
 
