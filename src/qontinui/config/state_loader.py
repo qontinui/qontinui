@@ -17,6 +17,7 @@ import logging
 from typing import Any
 
 from qontinui import registry
+from qontinui.model.element import Pattern
 from qontinui.model.state.state import StateBuilder
 from qontinui.model.state.state_image import StateImage
 from qontinui.model.state.state_service import StateService
@@ -140,7 +141,7 @@ def _load_single_state(
 
     # Try new stateImages format first (v2.x)
     state_images_list = state_def.get("stateImages", [])
-    if state_images_list and isinstance(state_images_list, list):
+    if state_images_list:
         logger.debug(
             f"State '{state_id}': processing {len(state_images_list)} stateImages"
         )
@@ -171,7 +172,22 @@ def _load_single_state(
                     )
                 continue
 
-            images = [image for _, image in registered]
+            similarities = registry.resolve_pattern_similarities(
+                None if si_id is None else str(si_id),
+                registered,
+                [
+                    (None if i is None else str(i), p.get("similarity"))
+                    for i, p in zip(image_ids, patterns, strict=True)
+                ],
+            )
+            images = [
+                (
+                    image
+                    if similarity is None
+                    else Pattern.from_image(image).with_similarity(similarity)
+                )
+                for (_, image), similarity in zip(registered, similarities, strict=True)
+            ]
             state_image = StateImage(
                 image=images[0],
                 name=si_name or registered[0][0],
@@ -302,6 +318,19 @@ def _validate_state_definition(state_def: dict[str, Any], index: int) -> str | N
     # 'name' is optional but recommended (defaults to id if not present)
     if "name" not in state_def:
         logger.debug(f"State '{state_id}': no 'name' field, using id as name")
+
+    # An unread image key would leave the state with no images and no error
+    if "identifying_images" in state_def:
+        return (
+            f"State '{state_id}': unknown field 'identifying_images', "
+            "list the images in 'stateImages'"
+        )
+
+    if "stateImages" in state_def and not isinstance(state_def["stateImages"], list):
+        return (
+            f"State '{state_id}': stateImages must be a list, "
+            f"got {type(state_def['stateImages'])}"
+        )
 
     # Validate identifyingImages if present
     if "identifyingImages" in state_def:

@@ -64,6 +64,7 @@ if workflow:
 from __future__ import annotations
 
 import logging
+import math
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -642,6 +643,54 @@ def resolve_state_image(
     elif not found and not missing and pattern_image_ids:
         missing = [state_image_id or "<unnamed>"]
     return found, missing
+
+
+def resolve_pattern_similarities(
+    state_image_id: str | None,
+    found: list[tuple[str, Image]],
+    patterns: list[tuple[str | None, Any]],
+) -> list[float | None]:
+    """Find the similarity configured for each image a StateImage is searched by.
+
+    Of two patterns naming one image the first decides. The image registered
+    under the StateImage ID itself, when it stands in for the patterns, takes
+    the first pattern's similarity.
+
+    Args:
+        state_image_id: Unique identifier of the StateImage, if it has one
+        found: The (image ID, image) pairs from resolve_state_image()
+        patterns: The (image ID, similarity) of each configured pattern
+
+    Returns:
+        For each found image its similarity limited to 0.0-1.0, or None if its
+        pattern sets none
+
+    Raises:
+        ValueError: A similarity is not a number
+    """
+    configured: dict[str, Any] = {}
+    for image_id, similarity in patterns:
+        if image_id:
+            configured.setdefault(image_id, similarity)
+    if patterns and state_image_id and [i for i, _ in found] == [state_image_id]:
+        configured.setdefault(state_image_id, patterns[0][1])
+
+    similarities: list[float | None] = []
+    for image_id, _ in found:
+        similarity = configured.get(image_id)
+        if similarity is not None:
+            try:
+                similarity = float(similarity)
+            except (TypeError, ValueError):
+                similarity = math.nan
+            if math.isnan(similarity):
+                raise ValueError(
+                    f"similarity of image '{image_id}' is not a number: "
+                    f"{configured[image_id]!r}"
+                )
+            similarity = max(0.0, min(1.0, similarity))
+        similarities.append(similarity)
+    return similarities
 
 
 def clear_state_image_patterns() -> None:

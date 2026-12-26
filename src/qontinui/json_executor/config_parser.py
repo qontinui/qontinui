@@ -188,7 +188,8 @@ class Pattern(BaseModel):
     1. Pattern image is compared against screen regions using OpenCV
     2. If mask is provided, only non-transparent mask pixels are compared
     3. Similarity score (0.0-1.0) is calculated based on pixel correlation
-    4. Match succeeds if score exceeds the StateImage's threshold
+    4. Match succeeds if score exceeds the pattern's similarity, or without one
+       the StateImage's threshold
 
     Design Decision - Optional Mask Field:
     ----------------------------------------
@@ -214,6 +215,8 @@ class Pattern(BaseModel):
         id: Unique identifier for this pattern.
         name: Human-readable name (e.g., "button_normal", "button_hover").
         image_id: Reference to an ImageAsset ID in the config.images array.
+        similarity: Minimum similarity (0.0-1.0) for navigation and FIND_STATE to see
+            this pattern. When None, the StateImage's threshold applies.
         mask: Optional base64-encoded mask image. White pixels (255) indicate areas
             to match, black pixels (0) are ignored. Useful for matching partial elements
             or ignoring dynamic text within buttons. When None, the entire image is matched.
@@ -256,6 +259,7 @@ class Pattern(BaseModel):
         validation_alias=AliasChoices("imageId", "image"),
         serialization_alias="imageId",
     )  # Reference to image in images array
+    similarity: float | None = None  # Overrides the StateImage's threshold
     mask: str | None = None  # Optional mask data (None = match entire image)
     search_regions: list[SearchRegion] = Field(
         default_factory=list, alias="searchRegions"
