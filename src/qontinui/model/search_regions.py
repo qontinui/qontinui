@@ -44,7 +44,7 @@ class SearchRegions:
         """
         if other:
             if isinstance(other, list):
-                self.regions = list(other)
+                self.regions = [r for r in other if r is not None]
                 self.fixed_region = None
             elif isinstance(other, SearchRegions):
                 self.regions = [
@@ -118,9 +118,10 @@ class SearchRegions:
         """Set the search regions.
 
         Args:
-            regions: List of regions to use for searching
+            regions: List of regions to use for searching. None entries are
+                dropped, as in add_search_regions.
         """
-        self.regions = list(regions)
+        self.regions = [r for r in regions if r is not None]
 
     def get_regions(self, fixed: bool) -> list[Region]:
         """Get the search regions based on whether the pattern has a fixed location.
