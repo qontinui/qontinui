@@ -1,19 +1,40 @@
 """Tesseract OCR engine implementation."""
 
 import logging
+import shlex
+import sys
 
 import numpy as np
 
+from .......exceptions import OCRError
 from .......model.element.region import Region
-from .base_ocr_engine import BaseOCREngine, OCRResult
+from .base_ocr_engine import BaseOCREngine, OCRResult, allowed_characters
 
 logger = logging.getLogger(__name__)
+
+
+def _character_option(name: str, characters: str) -> str:
+    """Build the option that gives Tesseract a list of characters.
+
+    pytesseract splits its options like a shell, except on Windows, where it
+    takes quotes as they are and has no way to pass a space.
+    """
+    option = f"{name}={characters}"
+    if sys.platform != "win32":
+        return f" -c {shlex.quote(option)}"
+    if any(char.isspace() for char in characters):
+        raise ValueError(
+            "Tesseract cannot be given a character list with a space on Windows: "
+            f"{characters!r}"
+        )
+    return f" -c {option}"
 
 
 class TesseractEngine(BaseOCREngine):
     """Tesseract OCR engine implementation.
 
-    Traditional open-source OCR engine with broad language support.
+    Traditional open-source OCR engine with broad language support. It takes
+    grayscale and RGB images.
     """
 
     def __init__(
@@ -23,6 +44,7 @@ class TesseractEngine(BaseOCREngine):
         whitelist_chars: str = "",
         blacklist_chars: str = "",
         return_word_boxes: bool = False,
+        return_lines: bool = False,
     ) -> None:
         """Initialize Tesseract engine.
 
@@ -31,14 +53,27 @@ class TesseractEngine(BaseOCREngine):
             oem_mode: OCR Engine Mode (default: 3 - default)
             whitelist_chars: Characters to recognize (empty = all)
             blacklist_chars: Characters to ignore
-            return_word_boxes: Return individual word bounding boxes
+            return_word_boxes: Return one result per word
+            return_lines: Return one result per line of text. Without either,
+                the whole image is one result.
+
+        Raises:
+            ValueError: If the options exclude each other or cannot be passed on
         """
-        self.psm_mode = psm_mode
-        self.oem_mode = oem_mode
-        self.whitelist_chars = whitelist_chars
-        self.blacklist_chars = blacklist_chars
+        if return_word_boxes and return_lines:
+            raise ValueError("Tesseract returns either words or lines, not both")
+
         self.return_word_boxes = return_word_boxes
-        self._tesseract = None
+        self.return_lines = return_lines
+
+        whitelist = allowed_characters(whitelist_chars, blacklist_chars)
+        self._config = f"--psm {psm_mode} --oem {oem_mode}"
+        if whitelist:
+            self._config += _character_option("tessedit_char_whitelist", whitelist)
+        elif blacklist_chars:
+            self._config += _character_option(
+                "tessedit_char_blacklist", blacklist_chars
+            )
 
     def is_available(self) -> bool:
         """Check if Tesseract is available.
@@ -64,71 +99,82 @@ class TesseractEngine(BaseOCREngine):
         """Extract text using Tesseract.
 
         Args:
-            image: Preprocessed image
+            image: Preprocessed image, grayscale or RGB
             region: Source region coordinates
             language: Language code (e.g., 'eng', 'fra')
-            confidence_threshold: Minimum confidence (0.0-1.0)
+            confidence_threshold: Minimum confidence (0.0-1.0) of a word, or of
+                a line on average when lines are returned
 
         Returns:
             List of OCR results
-        """
-        if not self.is_available():
-            logger.error("Tesseract not available")
-            return []
 
+        Raises:
+            OCRError: If pytesseract or Tesseract is not installed, the language
+                is not, or Tesseract fails
+        """
         try:
             import pytesseract
+        except ImportError as e:
+            raise OCRError(
+                f"Tesseract is not available ({e}). Install the tesseract program, "
+                "and its Python package with: pip install pytesseract"
+            ) from e
 
-            # Build configuration
-            config = f"--psm {self.psm_mode} --oem {self.oem_mode}"
-            if self.whitelist_chars:
-                config += f" -c tessedit_char_whitelist={self.whitelist_chars}"
-            if self.blacklist_chars:
-                config += f" -c tessedit_char_blacklist={self.blacklist_chars}"
-
-            # Perform OCR with detailed output
+        try:
             data = pytesseract.image_to_data(
-                image, lang=language, config=config, output_type=pytesseract.Output.DICT
+                image,
+                lang=language,
+                config=self._config,
+                output_type=pytesseract.Output.DICT,
             )
-
-            # Parse results
-            results = []
-            n_boxes = len(data["text"])
-
-            for i in range(n_boxes):
-                text = data["text"][i].strip()
-                if not text:
-                    continue
-
-                # Convert confidence to 0-1 range
-                confidence = float(data["conf"][i]) / 100.0
-                if confidence < confidence_threshold:
-                    continue
-
-                # Calculate absolute region coordinates
-                x = region.x + data["left"][i]
-                y = region.y + data["top"][i]
-                w = data["width"][i]
-                h = data["height"][i]
-                text_region = Region(x, y, w, h)
-
-                result = OCRResult(text=text, confidence=confidence, region=text_region)
-                results.append(result)
-
-            # Merge word-level results if not returning word boxes
-            if not self.return_word_boxes and results:
-                merged_text = " ".join(r.text for r in results)
-                avg_confidence = sum(r.confidence for r in results) / len(results)
-                merged_result = OCRResult(
-                    text=merged_text,
-                    confidence=avg_confidence,
-                    region=region,
-                    word_boxes=[(r.text, r.region) for r in results],
-                )
-                return [merged_result]
-
-            return results
-
         except Exception as e:
-            self._log_ocr_error("Tesseract", e)
-            return []
+            raise OCRError(f"Tesseract failed with language '{language}': {e}") from e
+
+        words: list[OCRResult] = []
+        lines: dict[tuple[int, int, int], list[OCRResult]] = {}
+        for i, raw_text in enumerate(data["text"]):
+            text = raw_text.strip()
+            if not text:
+                continue
+            word = OCRResult(
+                text=text,
+                confidence=float(data["conf"][i]) / 100.0,
+                region=Region(
+                    region.x + data["left"][i],
+                    region.y + data["top"][i],
+                    data["width"][i],
+                    data["height"][i],
+                ),
+            )
+            words.append(word)
+            line = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+            lines.setdefault(line, []).append(word)
+
+        if self.return_lines:
+            # Filtered as a whole, so that a weak word does not drop out of it
+            merged = [_merge(line, _bounds(line)) for line in lines.values()]
+            return [r for r in merged if r.confidence >= confidence_threshold]
+
+        words = [word for word in words if word.confidence >= confidence_threshold]
+        if self.return_word_boxes or not words:
+            return words
+        return [_merge(words, region)]
+
+
+def _bounds(words: list[OCRResult]) -> Region:
+    """Get the region that encloses the words."""
+    left = min(word.region.left for word in words)
+    top = min(word.region.top for word in words)
+    right = max(word.region.right for word in words)
+    bottom = max(word.region.bottom for word in words)
+    return Region(left, top, right - left, bottom - top)
+
+
+def _merge(words: list[OCRResult], region: Region) -> OCRResult:
+    """Join words to one result that covers a region."""
+    return OCRResult(
+        text=" ".join(word.text for word in words),
+        confidence=sum(word.confidence for word in words) / len(words),
+        region=region,
+        word_boxes=[(word.text, word.region) for word in words],
+    )

@@ -1,91 +1,40 @@
-"""Exact text matching implementation."""
+"""Matchers that look for the text as it is written."""
+
+from collections.abc import Iterable
 
 from .base_matcher import BaseMatcher
 
 
 class ExactMatcher(BaseMatcher):
-    """Exact string matching.
+    """Matches a line that is the search text."""
 
-    Returns 1.0 for perfect match, 0.0 otherwise.
-    """
-
-    def match(self, search_text: str, found_text: str) -> float:
-        """Check for exact match.
-
-        Args:
-            search_text: Text to search for
-            found_text: Text found by OCR
-
-        Returns:
-            1.0 if exact match, 0.0 otherwise
-        """
-        search = self.preprocess_text(search_text)
-        found = self.preprocess_text(found_text)
-
-        return 1.0 if search == found else 0.0
+    def _search(self, search: str, found: str) -> Iterable[tuple[int, int, float]]:
+        if found == search:
+            yield 0, len(found), 1.0
 
 
 class ContainsMatcher(BaseMatcher):
-    """Contains matching.
+    """Matches every place where the search text occurs in a line."""
 
-    Returns 1.0 if found text contains search text, 0.0 otherwise.
-    """
-
-    def match(self, search_text: str, found_text: str) -> float:
-        """Check if found text contains search text.
-
-        Args:
-            search_text: Text to search for
-            found_text: Text found by OCR
-
-        Returns:
-            1.0 if contains, 0.0 otherwise
-        """
-        search = self.preprocess_text(search_text)
-        found = self.preprocess_text(found_text)
-
-        return 1.0 if search in found else 0.0
+    def _search(self, search: str, found: str) -> Iterable[tuple[int, int, float]]:
+        start = found.find(search)
+        while start >= 0:
+            end = start + len(search)
+            yield start, end, 1.0
+            start = found.find(search, end)
 
 
 class StartsWithMatcher(BaseMatcher):
-    """Starts-with matching.
+    """Matches the search text at the start of a line."""
 
-    Returns 1.0 if found text starts with search text, 0.0 otherwise.
-    """
-
-    def match(self, search_text: str, found_text: str) -> float:
-        """Check if found text starts with search text.
-
-        Args:
-            search_text: Text to search for
-            found_text: Text found by OCR
-
-        Returns:
-            1.0 if starts with, 0.0 otherwise
-        """
-        search = self.preprocess_text(search_text)
-        found = self.preprocess_text(found_text)
-
-        return 1.0 if found.startswith(search) else 0.0
+    def _search(self, search: str, found: str) -> Iterable[tuple[int, int, float]]:
+        if found.startswith(search):
+            yield 0, len(search), 1.0
 
 
 class EndsWithMatcher(BaseMatcher):
-    """Ends-with matching.
+    """Matches the search text at the end of a line."""
 
-    Returns 1.0 if found text ends with search text, 0.0 otherwise.
-    """
-
-    def match(self, search_text: str, found_text: str) -> float:
-        """Check if found text ends with search text.
-
-        Args:
-            search_text: Text to search for
-            found_text: Text found by OCR
-
-        Returns:
-            1.0 if ends with, 0.0 otherwise
-        """
-        search = self.preprocess_text(search_text)
-        found = self.preprocess_text(found_text)
-
-        return 1.0 if found.endswith(search) else 0.0
+    def _search(self, search: str, found: str) -> Iterable[tuple[int, int, float]]:
+        if found.endswith(search):
+            yield len(found) - len(search), len(found), 1.0

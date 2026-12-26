@@ -197,10 +197,11 @@ class MouseActionExecutor(ActionExecutorBase):
         - LastFindResultTarget: Use first match from last action result
         - ResultIndexTarget: Use specific match from last action result by index
         - ResultByImageTarget: Use match from specific image in last action result
-        - ImageTarget, StateImageTarget, StateRegionTarget, StateLocationTarget:
-          Locate through TargetResolver, leaving the last action result unchanged
-        - TextTarget, StateStringTarget: Not supported by any action yet; logs an
-          error and returns None
+        - ImageTarget, StateImageTarget, StateRegionTarget, StateLocationTarget,
+          TextTarget: Locate through TargetResolver, leaving the last action
+          result unchanged
+        - StateStringTarget: Not supported by any action yet; logs an error and
+          returns None
         - None: Return None (no target specified)
 
         Args:
@@ -440,7 +441,13 @@ class MouseActionExecutor(ActionExecutorBase):
 
         elif isinstance(
             target,
-            (ImageTarget, StateImageTarget, StateRegionTarget, StateLocationTarget),
+            (
+                ImageTarget,
+                StateImageTarget,
+                StateRegionTarget,
+                StateLocationTarget,
+                TextTarget,
+            ),
         ):
             located = await TargetResolver(self.context).locate(target)
             if located is None or not located.matches:
@@ -449,10 +456,10 @@ class MouseActionExecutor(ActionExecutorBase):
             screen_point = self._match_to_screen_point(located, located.matches[0])
             return (screen_point.x, screen_point.y)
 
-        elif isinstance(target, (TextTarget, StateStringTarget)):
+        elif isinstance(target, StateStringTarget):
             logger.error(
                 f"No action can locate a '{target.type}' target yet; "
-                "use an image, region or location target"
+                "use an image, text, region or location target"
             )
             return None
 

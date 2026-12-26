@@ -80,6 +80,26 @@ class MockFindImplementation:
         ]
         return await asyncio.gather(*tasks)
 
+    def find_text(
+        self, text: str, owner_state_name: str | None, options: FindOptions
+    ) -> list[Match]:
+        """Execute mock find for a text.
+
+        Args:
+            text: Text to find
+            owner_state_name: Name of the state that owns the text, if any
+            options: Find configuration
+
+        Returns:
+            One generated match, or none if the owner state is not shown
+        """
+        if not self._is_shown(owner_state_name, self._get_active_states()):
+            return []
+        matches = self._generate_mock_matches(options)
+        for match in matches:
+            match.ocr_text = text
+        return matches
+
     def _execute_single(
         self,
         pattern: Pattern,
@@ -97,7 +117,7 @@ class MockFindImplementation:
             FindResult with historical or generated matches
         """
         # Before the history, which would otherwise match an unshown state
-        if not self._is_shown(pattern, active_states):
+        if not self._is_shown(pattern.owner_state_name, active_states):
             return self._create_result(pattern, [], options)
 
         # 1. Try to get matches from local ActionHistory
@@ -179,24 +199,23 @@ class MockFindImplementation:
 
         return []
 
-    def _is_shown(self, pattern: Pattern, active_states: set[str]) -> bool:
-        """Whether the mock screen shows the pattern this time.
+    def _is_shown(self, owner: str | None, active_states: set[str]) -> bool:
+        """Whether the mock screen shows a pattern or text this time.
 
         Args:
-            pattern: Pattern searched for
+            owner: Name of the state that owns what is searched for, if any
             active_states: Currently active states
 
         Returns:
-            True for a pattern with no owner state. Otherwise the owner must
+            True if there is no owner state. Otherwise the owner must
             pass its mock probability and, once the active states are known, be
             one of them.
         """
-        owner = pattern.owner_state_name
         if not owner or owner == "NULL":
             return True
 
         if self.state_management.restricts_by_owner and owner not in active_states:
-            logger.debug(f"Pattern's state '{owner}' not active")
+            logger.debug(f"Owner state '{owner}' not active")
             return False
 
         probability = self.state_management.get_state_probability(owner) / 100.0
