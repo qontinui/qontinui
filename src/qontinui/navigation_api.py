@@ -355,6 +355,7 @@ async def _search_screen(
         and not missing
         and (target_ids <= confirmed or (believed and believed <= confirmed))
     ):
+        _warn_of_uncertain_targets(targets, seen)
         return seen
 
     others = await _search_states(
@@ -381,12 +382,43 @@ async def _search_screen(
         if missing:
             # Memory is proven stale, so what it cannot confirm is dropped too
             dropped |= believed - seen.found
-    return Visibility(
-        found=(seen.found - dropped) | others.found,
+    visibility = Visibility(
+        found_by={
+            key: label for key, label in seen.found_by.items() if key not in dropped
+        }
+        | others.found_by,
         not_found=seen.not_found | others.not_found | dropped,
         undecided=others.undecided,
         patterns_searched=seen.patterns_searched + others.patterns_searched,
     )
+    _warn_of_uncertain_targets(targets, visibility)
+    return visibility
+
+
+def _warn_of_uncertain_targets(
+    targets: list[State], visibility: Visibility[int]
+) -> None:
+    """Name the targets that may only look as if they were on screen.
+
+    A shared image may belong to another state that was found by an image of its
+    own. The target still counts as found, because both may be shown together
+    and a needless transition is real input.
+    """
+    assert _state_service
+    identified = [
+        f"'{s.name}' ({visibility.found_by[s.id]})"
+        for s in _state_service.get_all_states()
+        if s.id in visibility.found_by and _has_own_images(s)
+    ]
+    if not identified:
+        return
+    for target in targets:
+        if target.id in visibility.found_by and not _has_own_images(target):
+            logger.warning(
+                f"Target state '{target.name}' may not be on screen: it was found "
+                f"only by a shared image ({visibility.found_by[target.id]}), while "
+                f"an image of its own identified {', '.join(identified)}"
+            )
 
 
 def _has_own_images(state: State) -> bool:
@@ -404,6 +436,7 @@ async def _search_states(
     A state with images of its own is identified by those only. A state with
     only shared images is identified by them if `shared`, else not searched.
     """
+    from qontinui.model.state.state_image import image_name
     from qontinui.navigation_visibility import (
         ImageSearch,
         find_visible_states,
@@ -422,7 +455,7 @@ async def _search_states(
             images = []
         searches[cast(int, state.id)] = [
             ImageSearch(
-                label=f"state '{state.name}' image '{state_image.name}' ({image.name})",
+                label=f"state '{state.name}' image '{state_image.name}' ({image_name(image)})",
                 patterns=partial(_patterns_of, state_image, image),
                 state_image=state_image,
             )
@@ -537,6 +570,14 @@ def get_active_states() -> list[str]:
         return []
 
     return _state_memory.get_active_state_names()
+
+
+def get_transition_count() -> int:
+    """Count the transitions completed since the configuration was loaded."""
+    if not _navigator:
+        return 0
+    statistics = _navigator.transition_executor.get_execution_statistics()
+    return cast(int, statistics["successful"])
 
 
 def is_state_active(state_name: str) -> bool:

@@ -15,10 +15,12 @@ from qontinui.actions.find import FindAction
 from qontinui.actions.find.find_options import FindOptions
 from qontinui.actions.find.find_result import FindResult
 from qontinui.actions.find.matches import Matches
+from qontinui.actions.find.state_image_find import find_state_images
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.find import Find, FindImage
 from qontinui.model.element import Pattern, Region
 from qontinui.model.search_regions import SearchRegions
+from qontinui.model.state.state_image import StateImage
 from qontinui.reporting.events import EventCollector, EventType
 
 from .test_search_region_applied_once import (
@@ -184,6 +186,38 @@ class TestBatch:
         assert singles == ["b"]
         assert [r.pattern_name for r in results] == ["a", "b"]
         assert [r.found for r in results] == [True, False]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "visible, find_all, expected",
+        [(True, False, []), (True, True, ["b"]), (False, False, ["a", "b"])],
+        ids=["one-found", "all-wanted", "none-found"],
+    )
+    async def test_missing_variation_of_a_found_image_gets_no_single_find(
+        self, make_find, monkeypatch, visible, find_all, expected
+    ):
+        monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", False)
+        find = make_find(_screen(*([(RED_BLUE, 600, 550)] if visible else [])))
+        singles = []
+        single = find._execute_single
+
+        def spy(pattern, options):
+            singles.append(pattern.name)
+            return single(pattern, options)
+
+        monkeypatch.setattr(find, "_execute_single", spy)
+        find_action = FindAction()
+        find_action._wrapper._real_impl = find
+        state_image = StateImage(
+            image=_pattern(RED_BLUE, "a"), additional_images=[_pattern(OTHER, "b")]
+        )
+
+        (result,) = await find_state_images(
+            find_action, [state_image], FindOptions(find_all=find_all)
+        )
+
+        assert sorted(singles) == expected
+        assert result.found is visible
 
     @pytest.mark.asyncio
     async def test_match_event_is_like_a_single_finds(self, make_find):

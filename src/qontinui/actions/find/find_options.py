@@ -78,6 +78,9 @@ class FindOptions:
     # Core options
     similarity: float = field(default_factory=_get_default_similarity)
     find_all: bool = False
+    any_match: bool = False
+    """The patterns are variations of one target, so one match is enough: unless
+    find_all is set, the others get no second search once a batch found one."""
     search_region: Region | None = None
     """Relative to the monitor if monitor_index is given, else absolute,
     unless search_region_is_absolute is set."""
