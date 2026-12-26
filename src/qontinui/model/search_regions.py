@@ -50,6 +50,7 @@ class SearchRegions:
                 self.regions = [
                     Region(x=r.x, y=r.y, width=r.width, height=r.height)
                     for r in other.regions
+                    if r is not None
                 ]
                 self.fixed_region = (
                     Region(
@@ -200,7 +201,7 @@ class SearchRegions:
             return True
         if fixed:
             return False  # Should be fixed but the region is not defined
-        return len(self.regions) > 0
+        return not self.is_empty()
 
     def get_fixed_region(self) -> Region | None:
         """Get the fixed region if defined.

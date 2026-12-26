@@ -379,3 +379,19 @@ class TestSearchRegions:
         await finder.search_region(regions).execute()
 
         assert searched == [regions.regions[0]]
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_a_list_of_missing_regions_is_not_defined(fixed):
+    regions = SearchRegions()
+    regions.set_regions([None])  # type: ignore[list-item]
+
+    assert regions.is_empty()
+    assert not regions.is_defined(fixed)
+
+
+def test_a_copy_drops_missing_regions():
+    regions = SearchRegions()
+    regions.set_regions([None, Region(1, 2, 3, 4)])  # type: ignore[list-item]
+
+    assert SearchRegions(regions).regions == [Region(1, 2, 3, 4)]
