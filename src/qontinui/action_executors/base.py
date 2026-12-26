@@ -6,17 +6,64 @@ action executors, replacing the monolithic ActionExecutor god class.
 
 from __future__ import annotations
 
+import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..config.schema import Action
+from ..control import ExecutionStoppedException
+from ..exceptions import ActionExecutionError
 
 if TYPE_CHECKING:
     from ..actions.action_result import ActionResult
+
+
+@dataclass(frozen=True)
+class ChildRun:
+    """How an action ended that a control-flow action ran itself."""
+
+    outcome: ActionOutcome
+    goes_on: bool
+    """Whether the run went on after it. True if it succeeded."""
+
+
+@dataclass(frozen=True)
+class ActionOutcome:
+    """How one action ended."""
+
+    success: bool
+    error: Exception | None = None
+    """Why the last attempt failed, or None if it did not or gave no reason."""
+
+    branch: str | None = None
+    """Output that the action chose: "true" or "false", "case_N" or "default"."""
+
+    children: Mapping[str, ChildRun] = field(default_factory=dict)
+    """By ID, the last run of each action that this one ran itself."""
+
+    tolerated: tuple[dict[str, str], ...] = ()
+    """Failures inside the action that do not make it fail: "action_id", "error"."""
+
+    goes_on: bool = False
+    """Whether it failed only by failures inside it after which the run went on."""
+
+    started: bool = True
+    """False if the run was over before the action, or an attempt of it, began."""
+
+    def __bool__(self) -> bool:
+        """True if it succeeded, as the plain answer of an executor is."""
+        return self.success
+
+
+def failure_reason(error: Exception) -> str:
+    """What went wrong, without the wording that says which action it was."""
+    if isinstance(error, ActionExecutionError):
+        return str(error.context["reason"])
+    return str(error) or type(error).__name__
 
 
 @dataclass
@@ -51,9 +98,9 @@ class ExecutionContext:
 
     # Workflow execution (for RUN_WORKFLOW action and navigation)
     workflow_executor: Any | None  # Reference to main workflow executor
-    execute_action: Callable[
-        [Action], Awaitable[bool]
-    ]  # Callback to execute nested actions
+    run_action: Callable[
+        [Action], Awaitable[ActionOutcome]
+    ]  # Callback to run nested actions
 
     # Event emission functions
     emit_event: Callable[[str, dict], None]
@@ -80,8 +127,16 @@ class ExecutionContext:
     # time.monotonic() after which no action starts, however deeply nested
     deadline: float | None = field(default=None)
 
-    def is_past_deadline(self) -> bool:
-        return self.deadline is not None and time.monotonic() >= self.deadline
+    # Once set, by any thread, no action starts, however deeply nested
+    stop_event: threading.Event = field(default_factory=threading.Event)
+
+    def halt_reason(self) -> Exception | None:
+        """Why no action may start any more, or None if one may."""
+        if self.stop_event.is_set():
+            return ExecutionStoppedException("a stop was requested")
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            return TimeoutError("the time limit was reached")
+        return None
 
     def update_last_action_result(self, result: ActionResult | None) -> None:
         """Store complete action result for subsequent actions to reference.
@@ -137,7 +192,7 @@ class ActionExecutorBase(ABC):
         self.context = context
 
     @abstractmethod
-    async def execute(self, action: Action, typed_config: Any) -> bool:
+    async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute the action with validated configuration.
 
         This method contains the core logic for executing a specific action type.
@@ -148,7 +203,8 @@ class ActionExecutorBase(ABC):
             typed_config: Type-specific validated configuration object
 
         Returns:
-            bool: True if action succeeded, False otherwise
+            Whether the action succeeded, or an ActionOutcome if there is more to
+            tell. The error of an emitted failure is the reason for a plain False.
 
         Raises:
             ActionExecutionError: If action execution fails critically

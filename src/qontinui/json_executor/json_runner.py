@@ -1,12 +1,15 @@
 """Main runner for executing Qontinui JSON configurations."""
 
 import logging
+import threading
+import time
 from typing import Any
 
 from .. import navigation_api
+from ..config import Workflow
 from ..config_exceptions import NavigationConfigurationError
-from ..execution.coroutine_runner import run_coroutine_sync
-from ..execution.graph_traverser import GraphTraverser
+from ..execution.graph_executor import GraphExecutor
+from ..execution.hooks import ExecutionHook
 from ..monitor.monitor_manager import MonitorManager
 from ..scheduling import SchedulerExecutor
 from .config_parser import ConfigParser, QontinuiConfig, read_config_file
@@ -24,8 +27,8 @@ class JSONRunner:
     of automation including configuration loading, state management, and execution control.
 
     The runner supports:
-        - State machine execution with automatic state transitions
-        - Workflow-based execution for sequential actions (v2.0.0+)
+        - Workflows run along their connections, each from its initial states
+        - State machine navigation with automatic state transitions
         - Multi-monitor support for targeting specific displays
         - Graceful stopping and cleanup
 
@@ -59,7 +62,7 @@ class JSONRunner:
         self._navigation = NavigationSetup()
         self.monitor_index: int = 0  # Default to primary monitor
         self.monitor_manager = MonitorManager()
-        self._should_stop = False  # Flag to request execution stop
+        self._stop_event = threading.Event()
 
     def load_configuration(self, config_path: str | None = None) -> bool:
         """Load and validate an automation configuration from a JSON file.
@@ -246,54 +249,45 @@ class JSONRunner:
 
         return True
 
-    def request_stop(self):
-        """Request execution to stop gracefully."""
-        print("Stop requested - execution will stop at next opportunity")
-        self._should_stop = True
+    def request_stop(self) -> None:
+        """End the current run before its next action. Any thread may call this.
+
+        The action that is running finishes. The next one, however deeply nested, does
+        not start, and the run has failed.
+        """
+        print("Stop requested - execution will stop before the next action")
+        self._stop_event.set()
 
     def run(
         self,
         process_id: str,
         monitor_index: int | None = None,
     ) -> bool:
-        """Run model-based automation starting with a specific workflow.
-
-        Qontinui is a model-based framework that uses state traversal and pathfinding.
-        Execution starts by running a specified workflow (v2.0.0) / process (v1.0.0),
-        and the framework automatically handles state navigation through the state graph.
+        """Run a workflow, and tell whether every action that ran succeeded.
 
         Args:
-            process_id: ID of the workflow/process to execute (required entry point).
+            process_id: ID of the workflow/process to execute.
                 Named 'process_id' for backward compatibility with v1.0.0.
             monitor_index: Index of monitor to run automation on (0-based)
+
+        Returns:
+            False if an action failed, also when an error connection or the failure
+            strategy let the run go on, and if the workflow could not run or
+            request_stop ended it
         """
         if not self.config:
             print("No configuration loaded")
             return False
 
         # Validate workflow exists (using process_map property alias for backward compatibility)
-        if process_id not in self.config.workflow_map:
+        workflow = self.config.workflow_map.get(process_id)
+        if workflow is None:
             print(f"Workflow '{process_id}' not found in configuration")
             return False
 
-        # Set monitor index if provided
-        if monitor_index is not None:
-            self.monitor_index = monitor_index
-            print(f"[PYTHON_RUNNER] run() received monitor_index={monitor_index}")
-            print(f"[PYTHON_RUNNER] Using monitor {monitor_index} for automation")
-            # Configure monitor manager to use specified monitor
-            self._configure_monitor(monitor_index)
-        else:
-            print(
-                "[PYTHON_RUNNER] run() received monitor_index=None, using default monitor 0"
-            )
-
-        # Reset stop flag before starting
-        self._should_stop = False
-
+        print(f"\n=== Running workflow: {workflow.name} ===\n")
         try:
-            return self._run_process_with_state_machine(process_id)
-
+            summary = self.execute_workflow(workflow, monitor_index=monitor_index)
         except KeyboardInterrupt:
             print("\n\nAutomation interrupted by user")
             return False
@@ -306,58 +300,52 @@ class JSONRunner:
         # Note: Don't cleanup here - temp images need to persist across multiple runs
         # Cleanup happens when new config is loaded or runner is destroyed
 
-    def _run_process_with_state_machine(self, process_id: str) -> bool:
-        """Run a workflow with full state machine support.
-
-        This executes the specified workflow (v2.0.0) / process (v1.0.0) while using
-        state traversal for navigation. All GO_TO_STATE actions automatically use
-        pathfinding through the state graph.
-
-        Args:
-            process_id: Workflow/process ID to execute
-        """
-        print("\n=== Starting Model-Based Execution ===\n")
-
-        if not self.state_executor or not self.config:
-            print("State executor or config not initialized")
-            return False
-
-        workflow = self.config.workflow_map[process_id]
-        print(f"Running workflow: {workflow.name}")
-
-        # Actions referenced as children of control-flow actions
-        # (then/else branches, loop/try bodies, switch cases) must only
-        # execute through their parent, not as standalone top-level actions.
-        child_action_ids = GraphTraverser(workflow).find_control_flow_children()
-
-        # Execute the workflow through state executor's action executor.
-        # execute_action is a coroutine (async cascade for control-flow
-        # condition evaluation), so drive it to completion synchronously here.
-        for action in workflow.actions:
-            # Check stop flag before each action
-            if self._should_stop:
-                print("\n=== Execution Stopped by User ===")
-                return False
-
-            # Skip actions owned by a control-flow parent
-            if action.id in child_action_ids:
-                continue
-
-            success = run_coroutine_sync(
-                self.state_executor.action_executor.execute_action(action)
-            )
-            if not success:
-                print(f"Action {action.id} failed in workflow {workflow.name}")
-                if (
-                    self.config.execution_settings is not None
-                    and self.config.execution_settings.failure_strategy == "stop"
-                ):
-                    return False
-
+        for failure in summary["errors"]:
+            print(f"Action {failure['action_id']} failed: {failure['error']}")
+        for failure in summary["tolerated_errors"]:
+            print(f"Tolerated: {failure['action_id']} failed: {failure['error']}")
         print("\n=== Execution Complete ===")
         print(f"Active states: {navigation_api.get_active_states()}")
+        return bool(summary["success"])
 
-        return True
+    def execute_workflow(
+        self,
+        workflow: Workflow,
+        monitor_index: int | None = None,
+        timeout: float | None = None,
+        hook: ExecutionHook | None = None,
+    ) -> dict[str, Any]:
+        """Run a workflow from its initial states and return its execution summary.
+
+        It sees no variables of a workflow run before it.
+
+        Args:
+            workflow: Workflow of the loaded configuration
+            monitor_index: Index of monitor to run automation on (0-based)
+            timeout: Seconds after which no action starts any more
+            hook: Is told of every action of the workflow
+
+        Returns:
+            Summary of GraphExecutor.execute()
+
+        Raises:
+            ValueError: If the workflow cannot be walked
+        """
+        self._stop_event.clear()
+        action_executor = self.reset(workflow.initial_state_ids).action_executor
+        if monitor_index is not None:
+            # Of the new state executor, so not before the reset
+            self.monitor_index = monitor_index
+            self._configure_monitor(monitor_index)
+        action_executor.context.stop_event = self._stop_event
+        if timeout is not None:
+            action_executor.context.deadline = time.monotonic() + timeout
+
+        graph_executor = GraphExecutor(workflow, action_executor)
+        if hook:
+            graph_executor.add_hook(hook)
+        summary: dict[str, Any] = graph_executor.execute()["summary"]
+        return summary
 
     def _configure_monitor(self, monitor_index: int):
         """Configure the monitor manager to use specified monitor.

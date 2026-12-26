@@ -574,7 +574,7 @@ class CodeExecutor(ActionExecutorBase):
 
         else:  # "fail" or default
             self._emit_action_failure(action, error)
-            return error_handling.continue_on_error or False
+            return False
 
     def _build_execution_context(self, config: CodeBlockActionConfig) -> dict[str, Any]:
         """Build execution context for code.
@@ -1092,7 +1092,7 @@ class CodeExecutor(ActionExecutorBase):
 
         else:  # "fail" or default
             self._emit_action_failure(action, error)
-            return error_handling.continue_on_error or False
+            return False
 
     def _sync_workflow_state_changes(self, execution_context: dict[str, Any]) -> None:
         """Sync workflow state changes back to variable context.

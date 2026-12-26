@@ -16,6 +16,11 @@ from .exceptions import BreakLoop, ContinueLoop
 logger = logging.getLogger(__name__)
 
 
+def case_output(case_index: int) -> str:
+    """Name of the output for a matched case, or for no match (-1)."""
+    return "default" if case_index < 0 else f"case_{case_index}"
+
+
 class SwitchExecutor:
     """Executor for SWITCH/CASE conditional operations.
 
@@ -141,8 +146,9 @@ class SwitchExecutor:
             if exec_result["errors"]:
                 result["success"] = False
 
-        except (BreakLoop, ContinueLoop):
+        except (BreakLoop, ContinueLoop) as signal:
             # For the enclosing loop, not an error
+            signal.branch = case_output(result["case_index"])
             raise
 
         except ValueError as e:

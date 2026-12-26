@@ -248,6 +248,12 @@ def format_integration_test_results(
 
             lines.append("")
 
+    if summary.get("tolerated_errors"):
+        lines.append("--- Tolerated Failures ---")
+        for failure in summary["tolerated_errors"]:
+            lines.append(f"{failure['action_id']}: {failure['error']}")
+        lines.append("")
+
     # Insights
     if summary.get("insights"):
         lines.append("--- Insights ---")

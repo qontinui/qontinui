@@ -12,7 +12,22 @@ from .exceptions import BreakLoop, ContinueLoop
 logger = logging.getLogger(__name__)
 
 ActionRunner = Callable[[str], Awaitable[dict[str, Any]]]
-"""Runs the action with an ID: {"success": bool}, with an "error" if it failed."""
+"""Runs the action with an ID and returns a dictionary.
+
+It has "success", and if the action failed can have "error", why it did, and "goes_on",
+whether the actions listed after it still run. Without that they do.
+"""
+
+
+def describe_failures(errors: list[dict[str, Any]]) -> str:
+    """Say in one line what the first of these failures is, and how many there are."""
+    if not errors:
+        return "it gave no reason"
+    first = errors[0]
+    text = str(first["message"])
+    if "action_id" in first:
+        text = f"action '{first['action_id']}' failed: {text}"
+    return f"{text} (and {len(errors) - 1} more)" if len(errors) > 1 else text
 
 
 @dataclass(frozen=True)
@@ -32,7 +47,7 @@ class ControlFlowContext:
     action_context: Any | None = None
 
     async def run_actions(self, action_ids: list[str]) -> dict[str, Any]:
-        """Run actions in sequence; a failed one does not keep the next from running.
+        """Run actions in sequence, up to a failure after which the run does not go on.
 
         Args:
             action_ids: IDs of the actions
@@ -40,15 +55,17 @@ class ControlFlowContext:
         Returns:
             Dictionary containing:
                 - actions_executed: Number of actions executed
-                - errors: One entry for each action that failed
+                - errors: One entry for each action that failed, with "goes_on"
 
         Raises:
             BreakLoop, ContinueLoop: From an action, with the failures before it
         """
         errors: list[dict[str, Any]] = []
+        executed = 0
 
         for action_id in action_ids:
             logger.debug("Executing action: %s", action_id)
+            executed += 1
             try:
                 result = await self.execute_action(action_id)
             except (BreakLoop, ContinueLoop) as e:
@@ -60,17 +77,22 @@ class ControlFlowContext:
                     {
                         "action_id": action_id,
                         "type": type(e).__name__,
-                        "message": str(e),
+                        "message": str(e) or type(e).__name__,
+                        "goes_on": True,
                     }
                 )
             else:
                 if not result["success"]:
                     logger.warning("Action %s failed", action_id)
+                    goes_on = result.get("goes_on", True)
                     errors.append(
                         {
                             "action_id": action_id,
                             "message": result.get("error", "Action failed"),
+                            "goes_on": goes_on,
                         }
                     )
+                    if not goes_on:
+                        break
 
-        return {"actions_executed": len(action_ids), "errors": errors}
+        return {"actions_executed": executed, "errors": errors}

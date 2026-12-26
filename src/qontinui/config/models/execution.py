@@ -35,15 +35,17 @@ class BaseActionSettings(BaseModel):
 
 
 class ExecutionSettings(BaseModel):
-    """Execution control settings.
+    """Execution control settings of one action.
 
-    Note: Model-based GUI automation is resilient by design - workflows always
-    continue executing even if individual actions fail. There is no option to
-    stop workflow execution on action failure.
+    Attributes:
+        continue_on_error: Whether the run goes on after this action failed. It
+            wins over the failure strategy of the configuration; error connections
+            of the action win over both. The action has failed either way.
     """
 
     timeout: int | None = None
     retry_count: int | None = Field(None, alias="retryCount")
     repetition: RepetitionOptions | None = None
+    continue_on_error: bool | None = Field(None, alias="continueOnError")
 
     model_config = {"populate_by_name": True}

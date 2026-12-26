@@ -11,6 +11,8 @@ from ..actions.control_flow import (
     BreakLoop,
     ContinueLoop,
     ControlFlowExecutor,
+    case_output,
+    describe_failures,
     inside_loop,
 )
 from ..config import (
@@ -23,7 +25,14 @@ from ..config import (
     TryCatchActionConfig,
 )
 from ..exceptions import ActionExecutionError
-from .base import ActionExecutorBase, ExecutionContext
+from ..execution.failure_rules import FailureRules, active_rules
+from .base import (
+    ActionExecutorBase,
+    ActionOutcome,
+    ChildRun,
+    ExecutionContext,
+    failure_reason,
+)
 from .registry import register_executor
 
 logger = logging.getLogger(__name__)
@@ -79,6 +88,10 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             variables=context.variable_context,
             action_context=context,
         )
+        # About the one action that this executor is created for
+        self._children: dict[str, ChildRun] = {}
+        self._tolerated: list[dict[str, str]] = []
+        self._tolerant = False
         logger.debug("ControlFlowExecutorAdapter initialized")
 
     def get_supported_action_types(self) -> list[str]:
@@ -89,7 +102,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
         """
         return ["LOOP", "IF", "SWITCH", "TRY_CATCH", "BREAK", "CONTINUE"]
 
-    async def execute(self, action: Action, typed_config: Any) -> bool:
+    async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute control flow action with validated configuration.
 
         Args:
@@ -97,9 +110,10 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             typed_config: Type-specific validated configuration object
 
         Returns:
-            True if action succeeded, False otherwise
+            How the action ended
 
         Raises:
+            BreakLoop, ContinueLoop: For the loop that encloses the action
             ActionExecutionError: If action execution fails critically
         """
         action_type = action.type
@@ -125,9 +139,16 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
                     reason=f"Unsupported control flow action type: {action_type}",
                 )
 
-        except (BreakLoop, ContinueLoop):
-            # Let control flow exceptions propagate
-            # These are part of normal loop control flow
+        except (BreakLoop, ContinueLoop) as signal:
+            # On its way to the loop it tells of this action what an outcome would
+            signal.outcome = ActionOutcome(
+                success=not signal.errors,
+                branch=signal.branch,
+                children=self._children,
+                tolerated=tuple(self._tolerated),
+                goes_on=True,
+            )
+            signal.branch = None
             raise
 
         except ActionExecutionError:
@@ -149,7 +170,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
     async def _execute_loop(
         self, action: Action, typed_config: LoopActionConfig
-    ) -> bool:
+    ) -> ActionOutcome:
         """Execute LOOP action.
 
         Args:
@@ -157,44 +178,38 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             typed_config: Validated LoopActionConfig
 
         Returns:
-            True if loop completed successfully
+            How the loop ended
         """
         logger.info(
             f"Executing LOOP action: type={typed_config.loop_type}, "
             f"max_iterations={typed_config.max_iterations}"
         )
+        self._tolerant = typed_config.break_on_error is False
+        result = await self._executor.execute_loop(action)
 
-        try:
-            result = await self._executor.execute_loop(action)
+        errors = result["errors"]
+        if self._tolerant:
+            tolerated = [e for e in errors if e.get("goes_on")]
+            self._tolerated += [
+                {"action_id": e["action_id"], "error": e["message"]} for e in tolerated
+            ]
+            errors = [e for e in errors if not e.get("goes_on")]
+        return self._finish(
+            action,
+            result["success"],
+            errors,
+            {
+                "iterations_completed": result["iterations_completed"],
+                "stopped_early": result["stopped_early"],
+                "loop_type": result["loop_type"],
+            },
+            # Ending the loop is a failure of its own
+            goes_on=not typed_config.break_on_error,
+        )
 
-            # Check success
-            if result.get("success"):
-                self._emit_action_success(
-                    action,
-                    {
-                        "iterations_completed": result.get("iterations_completed", 0),
-                        "stopped_early": result.get("stopped_early", False),
-                        "loop_type": result.get("loop_type"),
-                    },
-                )
-                return True
-            else:
-                self._emit_action_failure(
-                    action,
-                    "Loop execution failed",
-                    {
-                        "iterations_completed": result.get("iterations_completed", 0),
-                        "errors": result.get("errors", []),
-                    },
-                )
-                return False
-
-        except Exception as e:
-            logger.error(f"Loop execution failed: {e}")
-            self._emit_action_failure(action, str(e))
-            return False
-
-    async def _execute_if(self, action: Action, typed_config: IfActionConfig) -> bool:
+    async def _execute_if(
+        self, action: Action, typed_config: IfActionConfig
+    ) -> ActionOutcome:
         """Execute IF action.
 
         Args:
@@ -202,46 +217,26 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             typed_config: Validated IfActionConfig
 
         Returns:
-            True if condition evaluation and branch execution succeeded
+            How the action ended, with "true" or "false" as its branch
         """
         logger.info("Executing IF action")
-
-        try:
-            result = await self._executor.execute_if(action)
-
-            # Check success
-            if result.get("success"):
-                self._emit_action_success(
-                    action,
-                    {
-                        "condition_result": result.get("condition_result"),
-                        "branch_taken": result.get("branch_taken"),
-                        "actions_executed": result.get("actions_executed", 0),
-                    },
-                )
-                return True
-            else:
-                self._emit_action_failure(
-                    action,
-                    "IF execution failed",
-                    {
-                        "condition_result": result.get("condition_result"),
-                        "errors": result.get("errors", []),
-                    },
-                )
-                return False
-
-        except (BreakLoop, ContinueLoop):
-            raise
-
-        except Exception as e:
-            logger.error(f"IF execution failed: {e}")
-            self._emit_action_failure(action, str(e))
-            return False
+        result = await self._executor.execute_if(action)
+        branches = {"then": "true", "else": "false"}
+        return self._finish(
+            action,
+            result["success"],
+            result["errors"],
+            {
+                "condition_result": result["condition_result"],
+                "branch_taken": result["branch_taken"],
+                "actions_executed": result["actions_executed"],
+            },
+            branch=branches.get(result["branch_taken"]),
+        )
 
     async def _execute_switch(
         self, action: Action, typed_config: SwitchActionConfig
-    ) -> bool:
+    ) -> ActionOutcome:
         """Execute SWITCH action.
 
         Args:
@@ -249,47 +244,28 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             typed_config: Validated SwitchActionConfig
 
         Returns:
-            True if switch evaluation and branch execution succeeded
+            How the action ended, with "case_N" or "default" as its branch
         """
         logger.info("Executing SWITCH action")
-
-        try:
-            result = await self._executor.execute_switch(action)
-
-            # Check success
-            if result.get("success"):
-                self._emit_action_success(
-                    action,
-                    {
-                        "expression_value": result.get("expression_value"),
-                        "matched_case": result.get("matched_case"),
-                        "case_index": result.get("case_index"),
-                        "actions_executed": result.get("actions_executed", 0),
-                    },
-                )
-                return True
-            else:
-                self._emit_action_failure(
-                    action,
-                    "SWITCH execution failed",
-                    {
-                        "expression_value": result.get("expression_value"),
-                        "errors": result.get("errors", []),
-                    },
-                )
-                return False
-
-        except (BreakLoop, ContinueLoop):
-            raise
-
-        except Exception as e:
-            logger.error(f"SWITCH execution failed: {e}")
-            self._emit_action_failure(action, str(e))
-            return False
+        result = await self._executor.execute_switch(action)
+        case_index = result["case_index"]
+        chosen = case_index >= 0 or result["matched_case"] == "default"
+        return self._finish(
+            action,
+            result["success"],
+            result["errors"],
+            {
+                "expression_value": result["expression_value"],
+                "matched_case": result["matched_case"],
+                "case_index": result["case_index"],
+                "actions_executed": result["actions_executed"],
+            },
+            branch=case_output(case_index) if chosen else None,
+        )
 
     async def _execute_try_catch(
         self, action: Action, typed_config: TryCatchActionConfig
-    ) -> bool:
+    ) -> ActionOutcome:
         """Execute TRY_CATCH action.
 
         Args:
@@ -297,49 +273,62 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             typed_config: Validated TryCatchActionConfig
 
         Returns:
-            True if execution succeeded overall
+            How the action ended
         """
         logger.info("Executing TRY_CATCH action")
+        result = await self._executor.execute_try_catch(action)
+        return self._finish(
+            action,
+            result["success"],
+            result["errors"],
+            {
+                "branch_taken": result["branch_taken"],
+                "try_actions_executed": result["try_actions_executed"],
+                "catch_actions_executed": result["catch_actions_executed"],
+                "finally_actions_executed": result["finally_actions_executed"],
+                "error_caught": result["error_caught"],
+            },
+        )
 
-        try:
-            result = await self._executor.execute_try_catch(action)
+    def _finish(
+        self,
+        action: Action,
+        success: bool,
+        errors: list[dict[str, Any]],
+        details: dict[str, Any],
+        branch: str | None = None,
+        goes_on: bool = True,
+    ) -> ActionOutcome:
+        """Report how the action ended, and build its outcome.
 
-            # Check success
-            if result.get("success"):
-                self._emit_action_success(
-                    action,
-                    {
-                        "branch_taken": result.get("branch_taken"),
-                        "try_actions_executed": result.get("try_actions_executed", 0),
-                        "catch_actions_executed": result.get(
-                            "catch_actions_executed", 0
-                        ),
-                        "finally_actions_executed": result.get(
-                            "finally_actions_executed", 0
-                        ),
-                        "error_caught": result.get("error_caught"),
-                    },
-                )
-                return True
-            else:
-                self._emit_action_failure(
-                    action,
-                    "TRY_CATCH execution failed",
-                    {
-                        "branch_taken": result.get("branch_taken"),
-                        "error_caught": result.get("error_caught"),
-                        "errors": result.get("errors", []),
-                    },
-                )
-                return False
-
-        except (BreakLoop, ContinueLoop):
-            raise
-
-        except Exception as e:
-            logger.error(f"TRY_CATCH execution failed: {e}")
-            self._emit_action_failure(action, str(e))
-            return False
+        Args:
+            action: Action model
+            success: Whether it succeeded
+            errors: What made it fail
+            details: What else the event tells
+            branch: Output that it chose
+            goes_on: Whether the run goes on after the action if it went on after
+                every failure inside it
+        """
+        if self._tolerated:
+            details = {**details, "tolerated_errors": self._tolerated}
+        error = None
+        if success:
+            self._emit_action_success(action, details)
+        else:
+            reason = describe_failures(errors)
+            error = ActionExecutionError(
+                action_type=action.type, reason=reason, action_id=action.id
+            )
+            self._emit_action_failure(action, reason, {**details, "errors": errors})
+        return ActionOutcome(
+            success=success,
+            error=error,
+            branch=branch,
+            children=self._children,
+            tolerated=tuple(self._tolerated),
+            goes_on=bool(goes_on and errors and all(e.get("goes_on") for e in errors)),
+        )
 
     async def _execute_break(
         self, action: Action, typed_config: BreakActionConfig
@@ -438,15 +427,44 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             action_id: Action ID to execute
 
         Returns:
-            Result dictionary with "success", and "error" if there is no such action
+            Result dictionary with "success", and if it failed "error" and "goes_on"
 
         Raises:
             BreakLoop, ContinueLoop: For the loop that encloses the action
         """
         action = self._get_action_by_id(action_id)
         if action is None:
-            return {"success": False, "error": f"Action not found: {action_id}"}
-        return {"success": await self.context.execute_action(action)}
+            return {
+                "success": False,
+                "error": "there is no such action",
+                "goes_on": self._tolerant
+                or self._rules().failure_strategy == "continue",
+            }
+        try:
+            outcome = await self.context.run_action(action)
+        except (BreakLoop, ContinueLoop) as signal:
+            assert signal.outcome is not None  # Set where it left the action
+            self._add_child(action_id, signal.outcome, goes_on=True)
+            raise
+        goes_on = outcome.success or (
+            outcome.started
+            and (self._tolerant or self._rules().goes_on_after(action, outcome))
+        )
+        self._add_child(action_id, outcome, goes_on)
+        if outcome.success:
+            return {"success": True}
+        reason = (
+            failure_reason(outcome.error) if outcome.error else "it did not succeed"
+        )
+        return {"success": False, "error": reason, "goes_on": goes_on}
+
+    def _add_child(self, action_id: str, outcome: ActionOutcome, goes_on: bool) -> None:
+        self._children[action_id] = ChildRun(outcome, goes_on)
+        self._tolerated.extend(outcome.tolerated)
+
+    def _rules(self) -> FailureRules:
+        """The rules of the walk, or without one those of the configuration."""
+        return active_rules.get() or FailureRules.of(self.context.config)
 
     def _get_action_by_id(self, action_id: str) -> Action | None:
         """Get action from config by ID.

@@ -11,11 +11,11 @@ from qontinui.config import Action, get_typed_config
 
 from .condition_evaluator import ConditionEvaluator
 from .conditional_executor import ConditionalExecutor
-from .context import ActionRunner, ControlFlowContext
+from .context import ActionRunner, ControlFlowContext, describe_failures
 from .exceptions import BreakLoop, ContinueLoop, inside_loop
 from .flow_control_executor import FlowControlExecutor
 from .loop_executor import LoopExecutor
-from .switch_executor import SwitchExecutor
+from .switch_executor import SwitchExecutor, case_output
 from .try_catch_executor import TryCatchExecutor
 
 __all__ = [
@@ -31,6 +31,8 @@ __all__ = [
     "TryCatchExecutor",
     "ConditionEvaluator",
     "SwitchExecutor",
+    "case_output",
+    "describe_failures",
 ]
 
 

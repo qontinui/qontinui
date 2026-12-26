@@ -324,7 +324,9 @@ class EnhancedTransitionExecutor:
                         workflow_id, transition_context
                     )
                     if not result.get("success", False):
-                        logger.error(f"Workflow '{workflow_id}' failed")
+                        logger.error(
+                            f"Workflow '{workflow_id}' failed: {result.get('error')}"
+                        )
                         return False
                 else:
                     # No workflow executor available - cannot proceed
@@ -490,7 +492,8 @@ class EnhancedTransitionExecutor:
 
                 if not result.get("success", False):
                     logger.error(
-                        f"Incoming workflow '{workflow_id}' failed for state '{state.name}'"
+                        f"Incoming workflow '{workflow_id}' failed for state "
+                        f"'{state.name}': {result.get('error')}"
                     )
                     return False
 

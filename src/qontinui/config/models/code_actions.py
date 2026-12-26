@@ -22,7 +22,11 @@ class SandboxOverrides(BaseModel):
 
 
 class ErrorHandling(BaseModel):
-    """Error handling configuration for code execution."""
+    """Error handling configuration for code execution.
+
+    With on_error "fail" the action fails, and continue_on_error says whether the
+    run goes on after it, as the one in the action's execution settings does.
+    """
 
     on_error: Literal["fail", "skip", "retry", "fallback"] = Field(alias="onError")
     retries: int | None = None

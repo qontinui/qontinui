@@ -222,7 +222,7 @@ class TargetResolver:
             if (
                 waited >= wait.timeout
                 or looks == wait.max_attempts
-                or self.context.is_past_deadline()
+                or self.context.halt_reason()
             ):
                 logger.debug(f"Target not found in {looks} looks")
                 if failure is not None:

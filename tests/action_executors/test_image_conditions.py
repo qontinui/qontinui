@@ -45,7 +45,7 @@ def run(rig: Rig, action: Action) -> tuple[bool, dict[str, Any]]:
     events: list[dict[str, Any]] = []
     rig.context.emit_action_event = lambda _type, _id, _ok, data: events.append(data)
     executor = ControlFlowExecutorAdapter(rig.context)
-    success = asyncio.run(executor.execute(action, get_typed_config(action)))
+    success = bool(asyncio.run(executor.execute(action, get_typed_config(action))))
     [event] = events
     return success, event
 

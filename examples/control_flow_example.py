@@ -234,7 +234,7 @@ async def main():
     print(
         f"Actual iterations: {result['iterations_completed']} (capped by maxIterations)"
     )
-    print(f"Success: {result['success']}")
+    print(f"Success: {result['success']} (the loop did not do what it was asked)")
 
     # ========================================================================
     # Example 8: Nested loops simulation

@@ -169,7 +169,7 @@ async def test_for_loop_max_iterations_limit(mock_action_executor):
 
     result = await executor.execute_loop(action)
 
-    assert result["success"] is True
+    assert result["success"] is False  # 95 iterations were not done
     assert result["iterations_completed"] == 5  # Capped at max
     assert len(mock_action_executor.executed_actions) == 5  # type: ignore
 
@@ -191,7 +191,7 @@ async def test_for_loop_break_on_error(failing_action_executor):
 
     result = await executor.execute_loop(action)
 
-    assert result["success"] is True  # Loop itself succeeded (didn't crash)
+    assert result["success"] is False
     assert result["iterations_completed"] == 1  # Only first iteration
     assert len(result["errors"]) > 0
 
@@ -347,7 +347,7 @@ async def test_while_loop_max_iterations_safety():
 
     result = await executor.execute_loop(action)
 
-    assert result["success"] is True
+    assert result["success"] is False
     assert result["iterations_completed"] == 10
     assert any(err["type"] == "MaxIterationsExceeded" for err in result["errors"])
 
@@ -478,7 +478,7 @@ async def test_foreach_loop_max_iterations_limit(mock_action_executor):
 
     result = await executor.execute_loop(action)
 
-    assert result["success"] is True
+    assert result["success"] is False
     assert result["iterations_completed"] == 10
     assert len(mock_action_executor.executed_actions) == 10  # type: ignore
 
