@@ -5,6 +5,9 @@ and monitors like a single find, and Find searches every search region. The
 screen is a drawn frame behind a fake HAL; no test here touches the real one.
 """
 
+import threading
+import time
+
 import numpy as np
 import pytest
 
@@ -219,6 +222,51 @@ class TestBatch:
 
         assert results is not None
         assert len(results[0].matches.to_list()) == count
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("use_batch_matching", [True, False])
+    @pytest.mark.parametrize("max_concurrent", [1, 2])
+    async def test_limits_concurrent_single_finds(
+        self, make_find, monkeypatch, use_batch_matching, max_concurrent
+    ):
+        find = make_find(_screen())
+        lock = threading.Lock()
+        running = 0
+        peak = 0
+
+        def single(pattern, options):
+            nonlocal running, peak
+            with lock:
+                running += 1
+                peak = max(peak, running)
+            time.sleep(0.05)
+            with lock:
+                running -= 1
+            return FindResult(
+                matches=Matches(),
+                found=False,
+                pattern_name=pattern.name,
+                duration_ms=0,
+            )
+
+        monkeypatch.setattr(find, "_execute_single", single)
+        names = ["a", "b", "c", "d"]
+
+        results = await find.execute(
+            [_pattern(OTHER, name) for name in names],
+            FindOptions(use_batch_matching=use_batch_matching),
+            max_concurrent=max_concurrent,
+        )
+
+        assert [r.pattern_name for r in results] == names
+        assert peak == max_concurrent
+
+    @pytest.mark.asyncio
+    async def test_rejects_a_limit_below_one(self, make_find):
+        find = make_find(_screen())
+
+        with pytest.raises(ValueError, match="max_concurrent"):
+            await find.execute([_pattern(OTHER, "a")], FindOptions(), max_concurrent=0)
 
 
 @pytest.mark.parametrize("find_class", [Find, FindImage])

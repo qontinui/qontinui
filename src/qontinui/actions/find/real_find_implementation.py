@@ -256,30 +256,30 @@ class RealFindImplementation:
 
         Returns:
             List of FindResults for each pattern
+
+        Raises:
+            ValueError: If max_concurrent is less than 1
         """
-        import asyncio
+        if max_concurrent < 1:
+            raise ValueError(f"max_concurrent must be at least 1, not {max_concurrent}")
 
         logger.info(f"Executing find for {len(patterns)} patterns")
 
         # Try batch matching for multi-pattern searches
         if len(patterns) > 1 and options.use_batch_matching:
-            batch_results = await self._try_batch_execute(patterns, options)
+            batch_results = await self._try_batch_execute(
+                patterns, options, max_concurrent
+            )
             if batch_results is not None:
                 return batch_results
 
         # Fallback: sequential per-pattern matching
-        tasks = [
-            asyncio.to_thread(self._execute_single, pattern, options)
-            for pattern in patterns
-        ]
-
-        # Execute all searches concurrently
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        results = await self._execute_singles(patterns, options, max_concurrent)
 
         # Convert exceptions to empty FindResults
         final_results = []
         for i, result in enumerate(results):
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 logger.error(f"Error finding pattern {patterns[i].name}: {result}")
                 final_results.append(
                     FindResult(
@@ -291,14 +291,37 @@ class RealFindImplementation:
                     )
                 )
             else:
-                final_results.append(result)  # type: ignore[arg-type]
+                final_results.append(result)
 
         return final_results
+
+    async def _execute_singles(
+        self,
+        patterns: list[Pattern],
+        options: FindOptions,
+        max_concurrent: int,
+    ) -> list[FindResult | BaseException]:
+        """Run single finds, at most max_concurrent at a time.
+
+        Returns one result or raised exception per pattern, in order.
+        """
+        import asyncio
+
+        limit = asyncio.Semaphore(max_concurrent)
+
+        async def find(pattern: Pattern) -> FindResult:
+            async with limit:
+                return await asyncio.to_thread(self._execute_single, pattern, options)
+
+        return await asyncio.gather(
+            *(find(pattern) for pattern in patterns), return_exceptions=True
+        )
 
     async def _try_batch_execute(
         self,
         patterns: list[Pattern],
         options: FindOptions,
+        max_concurrent: int = 15,
     ) -> list[FindResult] | None:
         """Attempt batch multi-template matching.
 
@@ -447,13 +470,12 @@ class RealFindImplementation:
 
                 final_results.append(result)
 
-            singles = await asyncio.gather(
-                *(
-                    asyncio.to_thread(self._execute_single, patterns[i], options)
-                    for i in missed
-                )
+            singles = await self._execute_singles(
+                [patterns[i] for i in missed], options, max_concurrent
             )
             for i, single in zip(missed, singles, strict=True):
+                if isinstance(single, BaseException):
+                    raise single
                 final_results[i] = single
 
             logger.info(
