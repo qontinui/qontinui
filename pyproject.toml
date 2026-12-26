@@ -37,6 +37,8 @@ supervision = "^0.27"
 transitions = "^0.9"
 lark = "^1.1"
 scikit-learn = "^1.3"
+scikit-image = ">=0.22"
+scipy = "^1.11"
 Multi-Template-Matching = ">=2.0.0"
 networkx = "^3.2"
 faiss-cpu = "^1.7"
@@ -49,6 +51,7 @@ numpy = "^2.0,<3.0"
 pillow = ">=13,<14"
 pydantic-settings = "^2.14.2"  # floor: GHSA-4xgf-cpjx-pc3j
 python-dotenv = "^1.0"
+pyyaml = "^6.0"
 structlog = "^25.4"
 mss = "^10.0"
 prometheus-client = "^0.24"
@@ -89,6 +92,7 @@ torchvision = [
 # (Poetry cannot handle git dependencies without proper packaging)
 accelerate = { version = "^1.15", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }  # SAM3 support (torch-carrier)
 timm = { version = ">=1.0.22", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }  # Required by SAM3 (torch-carrier)
+huggingface-hub = { version = ">=0.24", optional = true }  # downloads the OmniParser weights
 ultralytics = { version = "^8.0", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }
 easyocr = { version = "^1.7", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }
 sentence-transformers = { version = "^5.6", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }  # floor: CVE-2026-68770
@@ -98,7 +102,9 @@ bitsandbytes = { version = "^0.45", markers = "sys_platform != 'darwin' or platf
 
 # Optional: PaddleOCR as alternative OCR engine for OmniParser
 paddleocr = { version = ">=3.0", optional = true }
-paddlepaddle = { version = ">=2.5", optional = true }
+# 2.x lacks the inference API that paddleocr 3 calls. 3.3 fails on a CPU with oneDNN,
+# which paddleocr turns on: "ConvertPirAttribute2RuntimeAttribute not support".
+paddlepaddle = { version = ">=3.0,<3.3", optional = true }
 
 # Optional: Python binding of the tesseract program, which is installed separately
 pytesseract = { version = "^0.3.13", optional = true }
@@ -123,6 +129,7 @@ uitars = ["bitsandbytes", "torch", "transformers"]
 # omniparser_detector.py) — formerly core deps, now optional, so the extra
 # must carry them. Enable: poetry install -E omniparser
 omniparser = [
+    "huggingface-hub",
     "paddleocr",
     "paddlepaddle",
     "torch",
