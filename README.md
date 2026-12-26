@@ -137,7 +137,7 @@ recognised by images.
 ### Command Line
 
 ```bash
-qontinui validate automation_config.json           # refuses what run refuses
+qontinui validate automation_config.json           # refuses what run would refuse, for every workflow
 qontinui run automation_config.json -w login       # one workflow; the first without -w
 qontinui test automation_config.json               # every workflow, with a report
 qontinui integration-test automation_config.json   # without touching the screen

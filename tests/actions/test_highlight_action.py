@@ -245,7 +245,7 @@ class TestHighlightAction:
             result = await mouse_executor.execute(action, config)
 
             # Assert
-            assert result is False
+            assert not result
 
     @pytest.mark.asyncio
     async def test_highlight_overlay_exception_handling(self, mouse_executor):

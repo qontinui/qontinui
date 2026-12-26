@@ -429,9 +429,17 @@ def test_run_stops_starting_actions_after_the_timeout(tmp_path: Path, mouse: Fak
 
 
 @pytest.mark.parametrize(
-    "args, windows, exit_code", [([], 1, 0), (["--headless"], 0, 1), (["--mock"], 0, 0)]
+    "args, windows, exit_code",
+    [
+        (["run"], 1, 0),
+        (["run", "--headless"], 0, 1),
+        (["run", "--mock"], 0, 0),
+        (["test"], 1, 0),
+        (["test", "--headless"], 0, 1),
+    ],
+    ids=lambda value: " ".join(value) if isinstance(value, list) else None,
 )
-def test_run_opens_no_highlight_when_headless(
+def test_no_highlight_opens_when_headless(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     args: list[str],
@@ -448,7 +456,7 @@ def test_run_opens_no_highlight_when_headless(
     target = {"type": "coordinates", "coordinates": {"x": 5, "y": 5}}
     highlight = {"id": "h", "type": "HIGHLIGHT", "config": {"target": target}}
 
-    result = invoke(tmp_path, "run", *args, workflows=[workflow(highlight)])
+    result = invoke(tmp_path, *args, workflows=[workflow(highlight)])
 
     assert result.exit_code == exit_code, result.output
     assert len(opened) == windows
@@ -679,6 +687,42 @@ def test_validate_refuses_what_run_refuses_for_the_same_reason(
     assert messages["validate"] == messages["run"]
 
 
+NOWHERE = workflow(click("a", 1), a={"main": to("gone")})
+
+
+@pytest.mark.parametrize(
+    "workflows, reason, exit_code",
+    [
+        ([], "No workflows found in configuration", 2),
+        ([workflow()], "Workflow has no actions", 3),
+        ([NOWHERE], "Connection from 'a' references non-existent action 'gone'", 3),
+    ],
+    ids=["no-workflows", "no-actions", "no-such-action"],
+)
+def test_validate_refuses_workflows_that_cannot_run(
+    tmp_path: Path, workflows: list[dict[str, Any]], reason: str, exit_code: int
+):
+    path = write_config(tmp_path / "config.json", workflows)
+
+    run = CliRunner().invoke(main, ["run", path])
+    assert run.exit_code == exit_code
+    assert reason in run.stderr
+
+    validate = CliRunner().invoke(main, ["validate", path])
+    assert validate.exit_code == 2
+    assert reason in validate.stderr
+    assert "is valid" not in validate.stdout
+
+
+def test_validate_names_every_workflow_that_cannot_run(tmp_path: Path):
+    broken = [workflow(click("a", 1)), *(workflow(workflow_id=i) for i in ("x", "y"))]
+
+    result = invoke(tmp_path, "validate", workflows=broken)
+
+    assert result.exit_code == 2
+    assert result.stderr.count("cannot run: Workflow has no actions") == 2
+
+
 def test_validate_accepts_what_run_accepts(tmp_path: Path, mouse: FakeInput):
     # The web app would export more fields than this file has
     path = write_config(tmp_path / "config.json", [workflow(click("a", 1))])
@@ -714,11 +758,17 @@ def test_test_reports_a_workflow_that_took_too_long(tmp_path: Path, mouse: FakeI
         "test",
         "--timeout",
         "1",
-        workflows=[workflow(wait, click("a", 1)), workflow(click("b", 2), workflow_id="next")],
+        workflows=[
+            workflow(wait, click("a", 1)),
+            workflow(wait, workflow_id="last-action"),
+            workflow(click("b", 2), workflow_id="next"),
+        ],
     )
 
     assert result.exit_code == 1
-    slow, quick = json.loads(result.stdout)["tests"]
+    slow, slow_but_done, quick = json.loads(result.stdout)["tests"]
     assert "timed out after 1s" in slow["error"]
+    assert slow_but_done["error"] == "timed out after 1s"
+    assert not slow_but_done["success"]
     assert quick["success"]
     assert mouse.clicks == [(2, 2)]

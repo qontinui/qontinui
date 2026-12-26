@@ -41,6 +41,9 @@ def _cause(error: Exception) -> Exception:
 # The settings for every action hold for the actions inside these, not for these too
 _RUNS_OTHER_ACTIONS = _CONTROL_FLOW_TYPES | {"RUN_WORKFLOW", "GO_TO_STATE"}
 
+# A failed attempt of these only looked or waited, so another one repeats nothing
+_WITHOUT_EFFECT = {"FIND", "VANISH", "FIND_STATE", "WAIT", "SCREENSHOT"}
+
 
 class DelegatingActionExecutor:
     """Main action executor that delegates to specialized executors.
@@ -207,11 +210,7 @@ class DelegatingActionExecutor:
         import time
 
         if halted := self.context.halt_reason():
-            return ActionOutcome(
-                success=False,
-                error=type(halted)(f"not started: {halted}"),
-                started=False,
-            )
+            return self._not_started(halted)
 
         action_start_time = time.time()
         logger.debug(
@@ -268,34 +267,40 @@ class DelegatingActionExecutor:
         runs_others = action.type in _RUNS_OTHER_ACTIONS
         if settings and settings.action_delay and not runs_others:
             if self._has_acted:
-                self.time_wrapper.wait(settings.action_delay / 1000.0)
+                self._pause(settings.action_delay / 1000.0)
             self._has_acted = True
 
         # Pause before action if specified
         if pause_before > 0:
             logger.debug(f"Waiting {pause_before}ms before action")
-            self.time_wrapper.wait(pause_before / 1000.0)
+            self._pause(pause_before / 1000.0)
 
-        # The action's own retry count, else that of the configuration
+        if halted := self.context.halt_reason():
+            return self._not_started(halted)
+
+        # The action's own retry count, else that of the configuration, which must not
+        # repeat what a failed attempt did
         retry_count = action.execution.retry_count if action.execution else None
-        if retry_count is None and settings and not runs_others:
+        may_repeat = retry_count is not None or action.type in _WITHOUT_EFFECT
+        if retry_count is None and settings:
             retry_count = settings.default_retry_count
         retry_count = retry_count or 0
+        handling = getattr(typed_config, "error_handling", None)
+        if handling and handling.on_error == "retry":
+            retry_count = handling.retries_or(retry_count)
+            may_repeat = True
 
         logger.debug(f"Retry config: retry_count={retry_count}")
 
         # Retry logic: initial attempt + retry_count additional attempts on failure
-        handling = getattr(typed_config, "error_handling", None)
-        total_attempts = 1 + (
-            handling.retries_or(retry_count) if handling else retry_count
-        )
+        total_attempts = 1 + retry_count
         logger.debug(f"Starting retry loop: total_attempts={total_attempts}")
 
         outcome = ActionOutcome(success=False)
         for attempt in range(total_attempts):
             if attempt > 0:
                 if not self.context.halt_reason():
-                    self.time_wrapper.wait(1)
+                    self._pause(1)
                 if halted := self.context.halt_reason():
                     return replace(
                         outcome, error=outcome.error or halted, started=False
@@ -339,7 +344,7 @@ class DelegatingActionExecutor:
                             f"[PAUSE] Applying pause_after_end: {pause_after}ms ({pause_after / 1000.0}s) for action {action.type}"
                         )
                         logger.debug(f"Waiting {pause_after}ms after action")
-                        self.time_wrapper.wait(pause_after / 1000.0)
+                        self._pause(pause_after / 1000.0)
                         logger.debug(
                             "[PAUSE_DEBUG] Completed pause for %s", action.type
                         )
@@ -358,6 +363,10 @@ class DelegatingActionExecutor:
                     )
 
                     return outcome
+
+                if not (may_repeat or outcome.did_nothing):
+                    total_attempts = attempt + 1
+                    break
 
                 # Action failed, retry if attempts remain
                 if attempt < total_attempts - 1:
@@ -391,9 +400,9 @@ class DelegatingActionExecutor:
                 )
 
                 outcome = ActionOutcome(success=False, error=_cause(e))
-                if attempt >= total_attempts - 1:
+                if attempt >= total_attempts - 1 or not may_repeat:
                     logger.error(
-                        f"All {total_attempts} attempts failed for action {action.id}"
+                        f"Action {action.id} failed after {attempt + 1} attempts"
                     )
                     return outcome
 
@@ -418,6 +427,18 @@ class DelegatingActionExecutor:
             },
         )
         return outcome
+
+    @staticmethod
+    def _not_started(halted: Exception) -> ActionOutcome:
+        return ActionOutcome(
+            success=False, error=type(halted)(f"not started: {halted}"), started=False
+        )
+
+    def _pause(self, seconds: float) -> None:
+        """Wait between actions, no longer than the run may go on."""
+        if self.context.deadline is not None:
+            seconds = max(0.0, min(seconds, self.context.deadline - time.monotonic()))
+        self.time_wrapper.wait(seconds, self.context.stop_event)
 
     def _outcome_of(self, action: Action, result: Any) -> ActionOutcome:
         """The outcome that an executor's answer means.

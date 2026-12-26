@@ -841,9 +841,9 @@ class ExecutionSettings(ConfigurationSettings):
     Attributes:
         default_timeout: Accepted, without effect: no action has a time limit of its own.
         default_retry_count: How often a failed action is tried again, one second later,
-            if it has no retry count of its own. An action that runs others (control
-            flow, RUN_WORKFLOW, GO_TO_STATE) is not: those inside it are. Without this
-            setting no action is.
+            if it has no retry count of its own. Only one whose failed attempt had no
+            effect is: a search, wait or screenshot, and a mouse or TYPE action whose
+            target was not found. Without this setting no action is.
         action_delay: Milliseconds to wait between two actions. Without this setting
             there is no wait.
         failure_strategy: What a run does after an action failed that has neither

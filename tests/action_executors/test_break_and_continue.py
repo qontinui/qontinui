@@ -403,7 +403,7 @@ def test_no_retry_starts_after_the_time_limit(monkeypatch: pytest.MonkeyPatch):
         return False
 
     monkeypatch.setattr(executor, "_delegate_to_executor", attempt)
-    monkeypatch.setattr(executor.time_wrapper, "wait", lambda _seconds: None)
+    monkeypatch.setattr(executor.time_wrapper, "wait", lambda *_args: None)
 
     outcome = asyncio.run(executor.run_action(action))
 

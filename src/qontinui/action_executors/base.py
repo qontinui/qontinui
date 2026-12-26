@@ -55,12 +55,22 @@ class ActionOutcome:
     goes_on: bool = False
     """Whether it failed only by failures inside it after which the run went on."""
 
+    did_nothing: bool = False
+    """Whether it failed without any effect, so that trying again repeats nothing."""
+
     started: bool = True
     """False if the run was over before the action, or an attempt of it, began."""
 
     def __bool__(self) -> bool:
         """True if it succeeded, as the plain answer of an executor is."""
         return self.success
+
+
+class TargetNotFoundError(RuntimeError):
+    """An action did nothing, because its target is not there."""
+
+    def __init__(self, target: Any) -> None:
+        super().__init__(f"the {getattr(target, 'type', 'given')} target was not found")
 
 
 def failure_reason(error: Exception) -> str:

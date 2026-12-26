@@ -22,7 +22,7 @@ def executor(monkeypatch: pytest.MonkeyPatch) -> DelegatingActionExecutor:
         SimpleNamespace(workflows=[], state_map={"id-B": state}, states=[state]),
         state_executor=object(),
     )
-    monkeypatch.setattr(executor.time_wrapper, "wait", lambda _seconds: None)
+    monkeypatch.setattr(executor.time_wrapper, "wait", lambda *_args: None)
     return executor
 
 
