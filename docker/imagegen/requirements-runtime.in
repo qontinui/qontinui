@@ -34,10 +34,12 @@ opencv-python-headless
 numpy
 # Advisory floors on packages the runtime only gets transitively. uv keeps the existing
 # lock's pins when it regenerates, so a fixed release reaches requirements-runtime.txt only
-# through a floor here: certifi (GHSA-6q48-6c7w-9gw2, fixed in 2026.10.18) and filelock
-# (fixed in 4.2.1, which requires Python >=3.11).
+# through a floor here: certifi (GHSA-6q48-6c7w-9gw2, fixed in 2026.10.18), filelock
+# (fixed in 4.3.0) and opentelemetry-api (GHSA-mf5v-w3w3-f6cg, fixed in 1.45.2; fastapi
+# pulls it in).
 certifi>=2026.10.18
-filelock>=4.2.1
+filelock>=4.3.0
+opentelemetry-api>=1.45.2
 # The IANA zone database for the bulk window's clock (zoneinfo); the CUDA base image
 # does not install the distro tzdata package.
 tzdata

@@ -5,22 +5,25 @@
 # docker/imagegen/requirements-runtime.txt (the facade runtime),
 # docker/aria-ui/requirements-aria.txt (the Aria-UI backend venv),
 # docker/llama-swap/requirements-vllm.txt (the vLLM backend venv) and
-# docker/paddleocr/requirements-paddleocr.txt (the PaddleOCR backend venv, which needs no
-# entry: it resolved with no known advisory); the setuptools and torch entries below also
+# docker/paddleocr/requirements-paddleocr.txt (the PaddleOCR backend venv, whose only advisory
+# is the pillow one below); the setuptools and torch entries below also
 # apply to those locks. Trivy's pip analyzer matches only files named
 # requirements.txt, so the `security` job reads those locks through
 # TRIVY_FILE_PATTERNS='pip:requirements-[a-z0-9-]+\.txt'; pass the same --file-patterns to a
-# local scan. No entry covers transformers: the Aria lock carries a 5.x release with no open
-# advisory (plan 2026-12-07-the-llama-swap-images-aria-venv-pins-a-transformers-with-six-high-
-# advisories-that-no-scanner-sees, Phase 3), and any new one should fail the scan. A
-# `.trivyignore.yaml` would never be read.
+# local scan. No entry covers transformers, on purpose: CVE-2026-145808 has a fix (5.25.0), so it
+# should stay reported in code scanning until the lock moves. The root and Aria locks hold a fixed release;
+# requirements-runtime.txt (5.19.0) and requirements-vllm.txt (5.22.2) still hold affected ones,
+# and Phases 2 and 3 of plan 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-and-date-
+# the-rest clear them. A `.trivyignore.yaml` would never be read.
 # Each entry expires, so Trivy reports it again once the date passes and someone has to
 # check whether a fix exists by then. Every other advisory in the root poetry.lock had a
 # fixed release and was lifted by floors in pyproject.toml (plan
 # 2026-11-05-python-bridge-pillow-and-aiohttp-advisories-are-capped-by-qontinui-core); in
 # docker/imagegen, by moving the facade venv to CPython 3.12 and flooring pillow,
 # filelock and certifi (plan
-# 2026-11-05-dependency-advisory-followups-after-the-pillow-13-lift, Phase 5).
+# 2026-11-05-dependency-advisory-followups-after-the-pillow-13-lift, Phase 5) and
+# opentelemetry-api (plan 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-and-date-
+# the-rest, Phase 1).
 
 # setuptools: torch 2.11.0+cu128 requires setuptools<82, and the cu128 index
 # serves no newer torch; vLLM 0.34.0 requires setuptools<81.0.0 on Python >3.11 (the vLLM
@@ -28,15 +31,27 @@
 CVE-2026-59890 exp:2027-02-01
 GHSA-xmj3-9gf7-h52w exp:2027-02-01
 
-# torch: fixed in 2.13.0, but the pytorch-cu128 index serves only 2.11.0+cu128,
-# and torch must stay +cu128.
+# torch: fixed in 2.13.0. The pytorch-cu128 index ends at 2.11.0; 2.13.0 or later is on the
+# cu126, cu129, cu130 and cu132 indexes, so the cap is our choice of the cu128 line, not a
+# missing release. Phase 5 of plan 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-and-
+# date-the-rest plans the move off it.
 CVE-2025-3000 exp:2027-02-01
+
+# pillow: 13.0.0 is the newest release and is affected; no fixed release exists. The defect is a
+# crash in ImageMath integer division and modulo, and that code is not reached: no file under
+# src, docker, scripts or tests uses ImageMath, and on 2026-12-26 a search of every file up to
+# 40 MB in the wheels of the root lock and the imagegen, Aria, vLLM and PaddleOCR locks (482
+# packages, 148,922 files; pillow itself excluded) found no mention of ImageMath. A new
+# dependency that uses it voids this entry.
+CVE-2026-137940 exp:2027-02-01
 
 # orjson 3.13.0 (vLLM 0.34.0 requires orjson; docker/llama-swap/requirements-vllm.txt): four
 # advisories published 2026-12-08..10 affect every release through 3.13.0, the newest on PyPI,
-# so no relock can fix them. GitHub has not reviewed them (severity unknown, no version ranges)
-# and OSV had not imported the GHSA records on 2026-12-12. The alternative, vLLM 0.19.0, carries
-# 60 advisories including a CRITICAL auth bypass. Exposure is not narrowed by vLLM's own
+# so no relock can fix them. GitHub rates them one critical, two high and one medium. The way
+# out is vLLM 0.36.0 (first uploaded 2026-12-25), which requires meteorjson instead of orjson; it
+# is 14 days old on 2027-01-08 (plan 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-
+# and-date-the-rest, Phase 3). The older alternative, vLLM 0.19.0, carries 60 advisories
+# including a CRITICAL auth bypass. Exposure is not narrowed by vLLM's own
 # loopback port: llama-swap forwards a client's JSON body to vLLM unchanged, so anyone who can
 # reach llama-swap (127.0.0.1:8100 by default; LLAMA_SWAP_BIND can widen it) reaches orjson's
 # parser. A short expiry: re-check for a fixed orjson then (plan 2026-12-07-spaceship-

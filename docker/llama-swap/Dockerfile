@@ -108,7 +108,7 @@ RUN ln -s /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/lib
 # It runs every backend venv: the facade, Aria-UI, vLLM and PaddleOCR
 # (/opt/venvs/{imagegen,aria-ui,vllm,paddleocr}, in Stage 4). The base image's python3 (3.10)
 # builds and runs none of them. For the facade:
-# Pillow 13.0.0 and filelock 4.2.1 are the first releases that fix the advisories against the newest ones 3.10 can install
+# Pillow 13.0.0 and filelock 4.3.0 are the first releases that fix the advisories against the newest ones 3.10 can install
 # (Pillow 12.3.0, filelock 4.1.0), and both require Python >=3.11; Pillow decodes
 # caller-supplied images (plan 2026-11-05-dependency-advisory-followups-after-the-pillow-13-
 # lift, Phase 5). uv is PINNED like llama-swap in Stage 1: the tarball is checked
