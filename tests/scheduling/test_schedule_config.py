@@ -21,13 +21,13 @@ class TestScheduleConfig:
             id="test-schedule",
             name="Test Schedule",
             description="Test description",
-            process_id="test-process",
+            workflow_id="test-workflow",
         )
 
         assert config.id == "test-schedule"
         assert config.name == "Test Schedule"
         assert config.description == "Test description"
-        assert config.process_id == "test-process"
+        assert config.workflow_id == "test-workflow"
         assert config.trigger_type == TriggerType.MANUAL
         assert config.enabled is True
         assert config.priority == 10
@@ -37,7 +37,7 @@ class TestScheduleConfig:
         config = ScheduleConfig(
             id="daily-schedule",
             name="Daily Schedule",
-            process_id="daily-process",
+            workflow_id="daily-workflow",
             trigger_type=TriggerType.TIME_BASED,
             cron_expression="0 9 * * *",
             start_time=datetime(2025, 1, 13, 9, 0, 0),
@@ -54,7 +54,7 @@ class TestScheduleConfig:
         config = ScheduleConfig(
             id="interval-schedule",
             name="Interval Schedule",
-            process_id="interval-process",
+            workflow_id="interval-workflow",
             trigger_type=TriggerType.INTERVAL,
             interval_seconds=300,
             initial_delay_seconds=60,
@@ -69,7 +69,7 @@ class TestScheduleConfig:
         config = ScheduleConfig(
             id="state-schedule",
             name="State Schedule",
-            process_id="state-process",
+            workflow_id="state-workflow",
             required_states=["main-menu", "logged-in"],
             forbidden_states=["error-dialog"],
             check_mode=CheckMode.CHECK_INACTIVE_ONLY,
@@ -88,7 +88,7 @@ class TestScheduleConfig:
         config = ScheduleConfig(
             id="limited-schedule",
             name="Limited Schedule",
-            process_id="limited-process",
+            workflow_id="limited-workflow",
             max_iterations=10,
         )
 
@@ -100,7 +100,7 @@ class TestScheduleConfig:
             id="test-schedule",
             name="Test Schedule",
             description="Test description",
-            process_id="test-process",
+            workflow_id="test-workflow",
             trigger_type=TriggerType.INTERVAL,
             interval_seconds=300,
             required_states=["main-menu"],
@@ -114,8 +114,8 @@ class TestScheduleConfig:
 
         assert data["id"] == "test-schedule"
         assert data["name"] == "Test Schedule"
-        assert data["processId"] == "test-process"
-        assert data["triggerType"] == "interval"
+        assert data["workflowId"] == "test-workflow"
+        assert data["triggerType"] == "INTERVAL"
         assert data["intervalSeconds"] == 300
         assert data["requiredStates"] == ["main-menu"]
         assert data["forbiddenStates"] == ["error"]
@@ -129,9 +129,9 @@ class TestScheduleConfig:
             "id": "test-schedule",
             "name": "Test Schedule",
             "description": "Test description",
-            "processId": "test-process",
-            "triggerType": "interval",
-            "scheduleType": "fixed_rate",
+            "workflowId": "test-workflow",
+            "triggerType": "INTERVAL",
+            "scheduleType": "FIXED_RATE",
             "intervalSeconds": 300,
             "initialDelaySeconds": 60,
             "requiredStates": ["main-menu"],
@@ -148,7 +148,7 @@ class TestScheduleConfig:
 
         assert config.id == "test-schedule"
         assert config.name == "Test Schedule"
-        assert config.process_id == "test-process"
+        assert config.workflow_id == "test-workflow"
         assert config.trigger_type == TriggerType.INTERVAL
         assert config.schedule_type == ScheduleType.FIXED_RATE
         assert config.interval_seconds == 300
@@ -167,7 +167,7 @@ class TestScheduleConfig:
         original = ScheduleConfig(
             id="roundtrip-test",
             name="Roundtrip Test",
-            process_id="test-process",
+            workflow_id="test-workflow",
             trigger_type=TriggerType.TIME_BASED,
             cron_expression="0 9 * * *",
             required_states=["state1", "state2"],
@@ -181,7 +181,7 @@ class TestScheduleConfig:
 
         assert restored.id == original.id
         assert restored.name == original.name
-        assert restored.process_id == original.process_id
+        assert restored.workflow_id == original.workflow_id
         assert restored.trigger_type == original.trigger_type
         assert restored.cron_expression == original.cron_expression
         assert restored.required_states == original.required_states
@@ -199,13 +199,13 @@ class TestExecutionRecord:
         record = ExecutionRecord(
             id="exec-1",
             schedule_id="schedule-1",
-            process_id="process-1",
+            workflow_id="workflow-1",
             start_time=start,
         )
 
         assert record.id == "exec-1"
         assert record.schedule_id == "schedule-1"
-        assert record.process_id == "process-1"
+        assert record.workflow_id == "workflow-1"
         assert record.start_time == start
         assert record.status == "running"
         assert record.iteration_count == 0
@@ -218,7 +218,7 @@ class TestExecutionRecord:
         record = ExecutionRecord(
             id="exec-1",
             schedule_id="schedule-1",
-            process_id="process-1",
+            workflow_id="workflow-1",
             start_time=start,
             end_time=end,
         )
@@ -231,7 +231,7 @@ class TestExecutionRecord:
         record = ExecutionRecord(
             id="exec-1",
             schedule_id="schedule-1",
-            process_id="process-1",
+            workflow_id="workflow-1",
             start_time=datetime.now(),
         )
 
@@ -245,7 +245,7 @@ class TestExecutionRecord:
         record = ExecutionRecord(
             id="exec-1",
             schedule_id="schedule-1",
-            process_id="process-1",
+            workflow_id="workflow-1",
             start_time=start,
             end_time=end,
             status="success",
@@ -256,7 +256,7 @@ class TestExecutionRecord:
 
         assert data["id"] == "exec-1"
         assert data["scheduleId"] == "schedule-1"
-        assert data["processId"] == "process-1"
+        assert data["workflowId"] == "workflow-1"
         assert data["status"] == "success"
         assert data["iterationCount"] == 5
         assert data["durationSeconds"] == 300.0
@@ -342,17 +342,17 @@ class TestTriggerType:
 
     def test_trigger_type_values(self):
         """Test TriggerType enum values."""
-        assert TriggerType.TIME_BASED.value == "time_based"
-        assert TriggerType.INTERVAL.value == "interval"
-        assert TriggerType.STATE_BASED.value == "state_based"
-        assert TriggerType.MANUAL.value == "manual"
+        assert TriggerType.TIME_BASED.value == "TIME"
+        assert TriggerType.INTERVAL.value == "INTERVAL"
+        assert TriggerType.STATE_BASED.value == "STATE"
+        assert TriggerType.MANUAL.value == "MANUAL"
 
     def test_trigger_type_from_string(self):
         """Test creating TriggerType from string."""
-        assert TriggerType("time_based") == TriggerType.TIME_BASED
-        assert TriggerType("interval") == TriggerType.INTERVAL
-        assert TriggerType("state_based") == TriggerType.STATE_BASED
-        assert TriggerType("manual") == TriggerType.MANUAL
+        assert TriggerType("TIME") == TriggerType.TIME_BASED
+        assert TriggerType("INTERVAL") == TriggerType.INTERVAL
+        assert TriggerType("STATE") == TriggerType.STATE_BASED
+        assert TriggerType("MANUAL") == TriggerType.MANUAL
 
 
 class TestCheckMode:
@@ -374,10 +374,10 @@ class TestScheduleType:
 
     def test_schedule_type_values(self):
         """Test ScheduleType enum values."""
-        assert ScheduleType.FIXED_RATE.value == "fixed_rate"
-        assert ScheduleType.FIXED_DELAY.value == "fixed_delay"
+        assert ScheduleType.FIXED_RATE.value == "FIXED_RATE"
+        assert ScheduleType.FIXED_DELAY.value == "FIXED_DELAY"
 
     def test_schedule_type_from_string(self):
         """Test creating ScheduleType from string."""
-        assert ScheduleType("fixed_rate") == ScheduleType.FIXED_RATE
-        assert ScheduleType("fixed_delay") == ScheduleType.FIXED_DELAY
+        assert ScheduleType("FIXED_RATE") == ScheduleType.FIXED_RATE
+        assert ScheduleType("FIXED_DELAY") == ScheduleType.FIXED_DELAY

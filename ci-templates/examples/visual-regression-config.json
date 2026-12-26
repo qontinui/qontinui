@@ -1,374 +1,1089 @@
 {
-  "name": "Visual Regression Tests",
-  "description": "Capture screenshots of key pages for visual comparison",
-  "version": "1.0.0",
-  "timeout": 600,
-  "workflows": [
+  "version": "2.0.0",
+  "metadata": {
+    "name": "Visual Regression Tests",
+    "description": "Captures the key pages, to compare them with approved screenshots",
+    "author": "Qontinui",
+    "created": "2026-01-01T00:00:00Z",
+    "modified": "2026-01-01T00:00:00Z",
+    "tags": ["visual-regression"]
+  },
+  "states": [
     {
-      "name": "Capture Login Page",
-      "description": "Screenshot of login page in various states",
-      "timeout": 30,
-      "actions": [
+      "id": "closed",
+      "name": "Browser closed",
+      "description": "Nothing is open yet. Every workflow starts here",
+      "position": {"x": 100, "y": 100},
+      "isInitial": true,
+      "stateImages": []
+    },
+    {
+      "id": "login",
+      "name": "Login page",
+      "description": "Asks for the credentials",
+      "position": {"x": 350, "y": 100},
+      "stateImages": [
         {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/login",
-          "wait": 2000
+          "id": "email-field",
+          "name": "Email",
+          "patterns": [{"id": "email-field-1", "name": "Email", "imageId": "email-field.png"}]
         },
         {
-          "type": "SCREENSHOT",
-          "name": "login-page-default",
-          "full_page": true
+          "id": "password-field",
+          "name": "Password",
+          "patterns": [
+            {"id": "password-field-1", "name": "Password", "imageId": "password-field.png"}
+          ]
         },
         {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Email"}
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "login-page-email-focused",
-          "full_page": true
-        },
-        {
-          "type": "TYPE",
-          "target": {"type": "OCR", "text": "Email"},
-          "text": "invalid-email"
-        },
-        {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Sign In"}
-        },
-        {
-          "type": "WAIT",
-          "duration": 1000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "login-page-validation-error",
-          "full_page": true
+          "id": "sign-in-button",
+          "name": "Sign In",
+          "patterns": [
+            {"id": "sign-in-button-1", "name": "Sign In", "imageId": "sign-in-button.png"}
+          ]
         }
       ]
     },
     {
-      "name": "Capture Dashboard",
-      "description": "Screenshot of main dashboard",
-      "timeout": 60,
-      "actions": [
+      "id": "menu",
+      "name": "Menu bar",
+      "description": "The links at the top, shown beside every page after signing in",
+      "position": {"x": 600, "y": 100},
+      "stateImages": [
         {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/login"
+          "id": "products-link",
+          "name": "Products",
+          "patterns": [
+            {"id": "products-link-1", "name": "Products", "imageId": "products-link.png"}
+          ]
         },
         {
-          "type": "TYPE",
-          "target": {"type": "OCR", "text": "Email"},
-          "text": "test@example.com"
-        },
-        {
-          "type": "TYPE",
-          "target": {"type": "OCR", "text": "Password"},
-          "text": "testpassword123"
-        },
-        {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Sign In"}
-        },
-        {
-          "type": "WAIT_FOR",
-          "target": {"type": "OCR", "text": "Dashboard"},
-          "timeout": 5000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "dashboard-default",
-          "full_page": true
+          "id": "settings-link",
+          "name": "Settings",
+          "patterns": [
+            {"id": "settings-link-1", "name": "Settings", "imageId": "settings-link.png"}
+          ]
         }
       ]
     },
     {
-      "name": "Capture Product List",
-      "description": "Screenshot of product listing page",
-      "timeout": 45,
-      "actions": [
+      "id": "dashboard",
+      "name": "Dashboard",
+      "description": "Shown after signing in",
+      "position": {"x": 850, "y": 100},
+      "stateImages": [
         {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/products",
-          "wait": 2000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "products-list-default",
-          "full_page": true
-        },
-        {
-          "type": "SCROLL",
-          "direction": "down",
-          "amount": 500
-        },
-        {
-          "type": "WAIT",
-          "duration": 500
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "products-list-scrolled",
-          "full_page": false
+          "id": "dashboard-heading",
+          "name": "Dashboard",
+          "patterns": [
+            {"id": "dashboard-heading-1", "name": "Dashboard", "imageId": "dashboard-heading.png"}
+          ]
         }
       ]
     },
     {
-      "name": "Capture Shopping Cart",
-      "description": "Screenshot of cart with items",
-      "timeout": 60,
-      "actions": [
+      "id": "products",
+      "name": "Product list",
+      "description": "Opened from the menu bar",
+      "position": {"x": 100, "y": 250},
+      "stateImages": [
         {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/products"
+          "id": "products-heading",
+          "name": "Product List",
+          "patterns": [
+            {"id": "products-heading-1", "name": "Product List", "imageId": "products-heading.png"}
+          ]
         },
         {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Add to Cart"},
-          "nth": 1
+          "id": "add-to-cart-button",
+          "name": "Add to Cart",
+          "patterns": [
+            {
+              "id": "add-to-cart-button-1",
+              "name": "Add to Cart",
+              "imageId": "add-to-cart-button.png"
+            }
+          ]
         },
         {
-          "type": "WAIT",
-          "duration": 1000
-        },
-        {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "View Cart"}
-        },
-        {
-          "type": "WAIT_FOR",
-          "target": {"type": "OCR", "text": "Shopping Cart"},
-          "timeout": 3000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "cart-with-items",
-          "full_page": true
+          "id": "view-cart-button",
+          "name": "View Cart",
+          "patterns": [
+            {"id": "view-cart-button-1", "name": "View Cart", "imageId": "view-cart-button.png"}
+          ]
         }
       ]
     },
     {
-      "name": "Capture Checkout Page",
-      "description": "Screenshot of checkout process",
-      "timeout": 60,
-      "actions": [
+      "id": "cart",
+      "name": "Shopping cart",
+      "description": "The chosen products",
+      "position": {"x": 350, "y": 250},
+      "stateImages": [
         {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/products"
+          "id": "cart-heading",
+          "name": "Shopping Cart",
+          "patterns": [
+            {"id": "cart-heading-1", "name": "Shopping Cart", "imageId": "cart-heading.png"}
+          ]
         },
         {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Add to Cart"},
-          "nth": 1
-        },
-        {
-          "type": "WAIT",
-          "duration": 1000
-        },
-        {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Checkout"}
-        },
-        {
-          "type": "WAIT_FOR",
-          "target": {"type": "OCR", "text": "Shipping Information"},
-          "timeout": 3000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "checkout-shipping",
-          "full_page": true
-        },
-        {
-          "type": "TYPE",
-          "target": {"type": "OCR", "text": "Address"},
-          "text": "123 Test St"
-        },
-        {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Continue"}
-        },
-        {
-          "type": "WAIT_FOR",
-          "target": {"type": "OCR", "text": "Payment"},
-          "timeout": 3000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "checkout-payment",
-          "full_page": true
+          "id": "checkout-button",
+          "name": "Checkout",
+          "patterns": [
+            {"id": "checkout-button-1", "name": "Checkout", "imageId": "checkout-button.png"}
+          ]
         }
       ]
     },
     {
-      "name": "Capture User Settings",
-      "description": "Screenshot of settings page",
-      "timeout": 45,
-      "actions": [
+      "id": "shipping",
+      "name": "Shipping address",
+      "description": "First step of the checkout",
+      "position": {"x": 600, "y": 250},
+      "stateImages": [
         {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/settings",
-          "wait": 2000
+          "id": "address-field",
+          "name": "Address",
+          "patterns": [
+            {"id": "address-field-1", "name": "Address", "imageId": "address-field.png"}
+          ]
         },
         {
-          "type": "SCREENSHOT",
-          "name": "settings-profile",
-          "full_page": true
-        },
-        {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Security"}
-        },
-        {
-          "type": "WAIT",
-          "duration": 1000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "settings-security",
-          "full_page": true
-        },
-        {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Notifications"}
-        },
-        {
-          "type": "WAIT",
-          "duration": 1000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "settings-notifications",
-          "full_page": true
+          "id": "continue-button",
+          "name": "Continue",
+          "patterns": [
+            {"id": "continue-button-1", "name": "Continue", "imageId": "continue-button.png"}
+          ]
         }
       ]
     },
     {
-      "name": "Capture Modal Dialogs",
-      "description": "Screenshot of various modal states",
-      "timeout": 45,
-      "actions": [
+      "id": "payment",
+      "name": "Payment",
+      "description": "Second step of the checkout",
+      "position": {"x": 850, "y": 250},
+      "stateImages": [
         {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com/dashboard"
-        },
-        {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Create New"}
-        },
-        {
-          "type": "WAIT",
-          "duration": 500
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "modal-create-new",
-          "full_page": false
-        },
-        {
-          "type": "KEY",
-          "key": "escape"
-        },
-        {
-          "type": "WAIT",
-          "duration": 500
-        },
-        {
-          "type": "CLICK",
-          "target": {"type": "OCR", "text": "Delete"},
-          "nth": 1
-        },
-        {
-          "type": "WAIT",
-          "duration": 500
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "modal-confirm-delete",
-          "full_page": false
+          "id": "payment-heading",
+          "name": "Payment",
+          "patterns": [
+            {"id": "payment-heading-1", "name": "Payment", "imageId": "payment-heading.png"}
+          ]
         }
       ]
     },
     {
-      "name": "Capture Responsive Views",
-      "description": "Screenshot at different viewport sizes",
-      "timeout": 60,
-      "actions": [
+      "id": "settings",
+      "name": "User settings",
+      "description": "Opened from the menu bar",
+      "position": {"x": 100, "y": 400},
+      "stateImages": [
         {
-          "type": "SET_VIEWPORT",
-          "width": 1920,
-          "height": 1080
+          "id": "settings-heading",
+          "name": "User Settings",
+          "patterns": [
+            {"id": "settings-heading-1", "name": "User Settings", "imageId": "settings-heading.png"}
+          ]
         },
         {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com",
-          "wait": 2000
+          "id": "security-tab",
+          "name": "Security",
+          "patterns": [{"id": "security-tab-1", "name": "Security", "imageId": "security-tab.png"}]
         },
         {
-          "type": "SCREENSHOT",
-          "name": "home-desktop-1920",
-          "full_page": true
-        },
-        {
-          "type": "SET_VIEWPORT",
-          "width": 1366,
-          "height": 768
-        },
-        {
-          "type": "WAIT",
-          "duration": 1000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "home-laptop-1366",
-          "full_page": true
-        },
-        {
-          "type": "SET_VIEWPORT",
-          "width": 768,
-          "height": 1024
-        },
-        {
-          "type": "WAIT",
-          "duration": 1000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "home-tablet-768",
-          "full_page": true
-        },
-        {
-          "type": "SET_VIEWPORT",
-          "width": 375,
-          "height": 667
-        },
-        {
-          "type": "WAIT",
-          "duration": 1000
-        },
-        {
-          "type": "SCREENSHOT",
-          "name": "home-mobile-375",
-          "full_page": true
+          "id": "notifications-tab",
+          "name": "Notifications",
+          "patterns": [
+            {
+              "id": "notifications-tab-1",
+              "name": "Notifications",
+              "imageId": "notifications-tab.png"
+            }
+          ]
         }
       ]
     }
   ],
-  "global_config": {
-    "retry_on_failure": false,
-    "screenshot_on_error": true,
-    "screenshot_on_success": false,
-    "default_viewport": {
-      "width": 1920,
-      "height": 1080
+  "transitions": [
+    {
+      "id": "closed-to-login",
+      "type": "OutgoingTransition",
+      "fromState": "closed",
+      "toState": "login",
+      "inlineWorkflows": [
+        {
+          "id": "closed-to-login-workflow",
+          "name": "From closed to login",
+          "actions": [
+            {
+              "id": "closed-to-login-1",
+              "type": "SHELL_SCRIPT",
+              "name": "Open /login in a new browser",
+              "config": {
+                "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1920,1080 --app=https://myapp.com/login >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+                "failOnError": true
+              }
+            },
+            {
+              "id": "closed-to-login-2",
+              "type": "FIND",
+              "name": "Wait for sign-in-button",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "login",
+                  "imageIds": ["sign-in-button"]
+                }
+              },
+              "execution": {"retryCount": 30}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "login-to-dashboard",
+      "type": "OutgoingTransition",
+      "fromState": "login",
+      "toState": "dashboard",
+      "activateStates": ["menu"],
+      "inlineWorkflows": [
+        {
+          "id": "login-to-dashboard-workflow",
+          "name": "From login to dashboard",
+          "actions": [
+            {
+              "id": "login-to-dashboard-1",
+              "type": "TYPE",
+              "name": "Fill in email-field",
+              "config": {
+                "clickTarget": {
+                  "type": "stateImage",
+                  "stateId": "login",
+                  "imageIds": ["email-field"]
+                },
+                "clearBefore": true,
+                "text": "test@example.com"
+              }
+            },
+            {
+              "id": "login-to-dashboard-2",
+              "type": "TYPE",
+              "name": "Fill in password-field",
+              "config": {
+                "clickTarget": {
+                  "type": "stateImage",
+                  "stateId": "login",
+                  "imageIds": ["password-field"]
+                },
+                "clearBefore": true,
+                "text": "testpassword123"
+              }
+            },
+            {
+              "id": "login-to-dashboard-3",
+              "type": "CLICK",
+              "name": "Click sign-in-button",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "login",
+                  "imageIds": ["sign-in-button"]
+                }
+              }
+            },
+            {
+              "id": "login-to-dashboard-4",
+              "type": "FIND",
+              "name": "Wait for dashboard-heading",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "dashboard",
+                  "imageIds": ["dashboard-heading"]
+                }
+              },
+              "execution": {"retryCount": 10}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "menu-to-products",
+      "type": "OutgoingTransition",
+      "fromState": "menu",
+      "toState": "products",
+      "staysVisible": true,
+      "deactivateStates": ["dashboard", "settings"],
+      "inlineWorkflows": [
+        {
+          "id": "menu-to-products-workflow",
+          "name": "From menu to products",
+          "actions": [
+            {
+              "id": "menu-to-products-1",
+              "type": "CLICK",
+              "name": "Click products-link",
+              "config": {
+                "target": {"type": "stateImage", "stateId": "menu", "imageIds": ["products-link"]}
+              }
+            },
+            {
+              "id": "menu-to-products-2",
+              "type": "FIND",
+              "name": "Wait for products-heading",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "products",
+                  "imageIds": ["products-heading"]
+                }
+              },
+              "execution": {"retryCount": 10}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "menu-to-settings",
+      "type": "OutgoingTransition",
+      "fromState": "menu",
+      "toState": "settings",
+      "staysVisible": true,
+      "deactivateStates": ["dashboard", "products"],
+      "inlineWorkflows": [
+        {
+          "id": "menu-to-settings-workflow",
+          "name": "From menu to settings",
+          "actions": [
+            {
+              "id": "menu-to-settings-1",
+              "type": "CLICK",
+              "name": "Click settings-link",
+              "config": {
+                "target": {"type": "stateImage", "stateId": "menu", "imageIds": ["settings-link"]}
+              }
+            },
+            {
+              "id": "menu-to-settings-2",
+              "type": "FIND",
+              "name": "Wait for settings-heading",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "settings",
+                  "imageIds": ["settings-heading"]
+                }
+              },
+              "execution": {"retryCount": 10}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "products-to-cart",
+      "type": "OutgoingTransition",
+      "fromState": "products",
+      "toState": "cart",
+      "inlineWorkflows": [
+        {
+          "id": "products-to-cart-workflow",
+          "name": "From products to cart",
+          "actions": [
+            {
+              "id": "products-to-cart-1",
+              "type": "CLICK",
+              "name": "Click add-to-cart-button",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "products",
+                  "imageIds": ["add-to-cart-button"]
+                }
+              }
+            },
+            {
+              "id": "products-to-cart-2",
+              "type": "WAIT",
+              "config": {"waitFor": "time", "duration": 1000}
+            },
+            {
+              "id": "products-to-cart-3",
+              "type": "CLICK",
+              "name": "Click view-cart-button",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "products",
+                  "imageIds": ["view-cart-button"]
+                }
+              }
+            },
+            {
+              "id": "products-to-cart-4",
+              "type": "FIND",
+              "name": "Wait for cart-heading",
+              "config": {
+                "target": {"type": "stateImage", "stateId": "cart", "imageIds": ["cart-heading"]}
+              },
+              "execution": {"retryCount": 10}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cart-to-shipping",
+      "type": "OutgoingTransition",
+      "fromState": "cart",
+      "toState": "shipping",
+      "inlineWorkflows": [
+        {
+          "id": "cart-to-shipping-workflow",
+          "name": "From cart to shipping",
+          "actions": [
+            {
+              "id": "cart-to-shipping-1",
+              "type": "CLICK",
+              "name": "Click checkout-button",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "cart",
+                  "imageIds": ["checkout-button"]
+                }
+              }
+            },
+            {
+              "id": "cart-to-shipping-2",
+              "type": "FIND",
+              "name": "Wait for continue-button",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "shipping",
+                  "imageIds": ["continue-button"]
+                }
+              },
+              "execution": {"retryCount": 10}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shipping-to-payment",
+      "type": "OutgoingTransition",
+      "fromState": "shipping",
+      "toState": "payment",
+      "inlineWorkflows": [
+        {
+          "id": "shipping-to-payment-workflow",
+          "name": "From shipping to payment",
+          "actions": [
+            {
+              "id": "shipping-to-payment-1",
+              "type": "TYPE",
+              "name": "Fill in address-field",
+              "config": {
+                "clickTarget": {
+                  "type": "stateImage",
+                  "stateId": "shipping",
+                  "imageIds": ["address-field"]
+                },
+                "clearBefore": true,
+                "text": "123 Test St"
+              }
+            },
+            {
+              "id": "shipping-to-payment-2",
+              "type": "CLICK",
+              "name": "Click continue-button",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "shipping",
+                  "imageIds": ["continue-button"]
+                }
+              }
+            },
+            {
+              "id": "shipping-to-payment-3",
+              "type": "FIND",
+              "name": "Wait for payment-heading",
+              "config": {
+                "target": {
+                  "type": "stateImage",
+                  "stateId": "payment",
+                  "imageIds": ["payment-heading"]
+                }
+              },
+              "execution": {"retryCount": 10}
+            }
+          ]
+        }
+      ]
     }
-  },
-  "screenshot_options": {
-    "format": "png",
-    "quality": 100,
-    "full_page": true,
-    "capture_beyond_viewport": true,
-    "omit_background": false
-  }
+  ],
+  "workflows": [
+    {
+      "id": "capture-login",
+      "name": "Capture Login Page",
+      "description": "As it opens, with a focused field, and after a refused input",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "capture-login-1",
+          "type": "GO_TO_STATE",
+          "name": "Go to login",
+          "config": {"stateIds": ["login"]}
+        },
+        {"id": "capture-login-2", "type": "WAIT", "config": {"waitFor": "time", "duration": 500}},
+        {
+          "id": "capture-login-3",
+          "type": "SCREENSHOT",
+          "name": "Capture login-default",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "login-default.png"
+            }
+          }
+        },
+        {
+          "id": "capture-login-4",
+          "type": "CLICK",
+          "name": "Click email-field",
+          "config": {
+            "target": {"type": "stateImage", "stateId": "login", "imageIds": ["email-field"]}
+          }
+        },
+        {"id": "capture-login-5", "type": "WAIT", "config": {"waitFor": "time", "duration": 500}},
+        {
+          "id": "capture-login-6",
+          "type": "SCREENSHOT",
+          "name": "Capture login-email-focused",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "login-email-focused.png"
+            }
+          }
+        },
+        {
+          "id": "capture-login-7",
+          "type": "TYPE",
+          "name": "Fill in email-field",
+          "config": {
+            "clickTarget": {"type": "stateImage", "stateId": "login", "imageIds": ["email-field"]},
+            "clearBefore": true,
+            "text": "invalid-email"
+          }
+        },
+        {
+          "id": "capture-login-8",
+          "type": "CLICK",
+          "name": "Click sign-in-button",
+          "config": {
+            "target": {"type": "stateImage", "stateId": "login", "imageIds": ["sign-in-button"]}
+          }
+        },
+        {"id": "capture-login-9", "type": "WAIT", "config": {"waitFor": "time", "duration": 1000}},
+        {
+          "id": "capture-login-10",
+          "type": "SCREENSHOT",
+          "name": "Capture login-validation-error",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "login-validation-error.png"
+            }
+          }
+        }
+      ],
+      "connections": {}
+    },
+    {
+      "id": "capture-dashboard",
+      "name": "Capture Dashboard",
+      "description": "The first page after signing in",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "capture-dashboard-1",
+          "type": "GO_TO_STATE",
+          "name": "Go to dashboard",
+          "config": {"stateIds": ["dashboard"]}
+        },
+        {
+          "id": "capture-dashboard-2",
+          "type": "WAIT",
+          "config": {"waitFor": "time", "duration": 500}
+        },
+        {
+          "id": "capture-dashboard-3",
+          "type": "SCREENSHOT",
+          "name": "Capture dashboard",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "dashboard.png"
+            }
+          }
+        }
+      ],
+      "connections": {}
+    },
+    {
+      "id": "capture-products",
+      "name": "Capture Product List",
+      "description": "The top of the list, and further down",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "capture-products-1",
+          "type": "GO_TO_STATE",
+          "name": "Go to products",
+          "config": {"stateIds": ["products"]}
+        },
+        {"id": "capture-products-2", "type": "WAIT", "config": {"waitFor": "time", "duration": 500}},
+        {
+          "id": "capture-products-3",
+          "type": "SCREENSHOT",
+          "name": "Capture products-default",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "products-default.png"
+            }
+          }
+        },
+        {"id": "capture-products-4", "type": "SCROLL", "config": {"direction": "down", "clicks": 5}},
+        {"id": "capture-products-5", "type": "WAIT", "config": {"waitFor": "time", "duration": 500}},
+        {
+          "id": "capture-products-6",
+          "type": "SCREENSHOT",
+          "name": "Capture products-scrolled",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "products-scrolled.png"
+            }
+          }
+        }
+      ],
+      "connections": {}
+    },
+    {
+      "id": "capture-checkout",
+      "name": "Capture Checkout",
+      "description": "The cart and both steps of the checkout",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "capture-checkout-1",
+          "type": "GO_TO_STATE",
+          "name": "Go to cart",
+          "config": {"stateIds": ["cart"]}
+        },
+        {"id": "capture-checkout-2", "type": "WAIT", "config": {"waitFor": "time", "duration": 500}},
+        {
+          "id": "capture-checkout-3",
+          "type": "SCREENSHOT",
+          "name": "Capture cart-with-items",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "cart-with-items.png"
+            }
+          }
+        },
+        {
+          "id": "capture-checkout-4",
+          "type": "GO_TO_STATE",
+          "name": "Go to shipping",
+          "config": {"stateIds": ["shipping"]}
+        },
+        {"id": "capture-checkout-5", "type": "WAIT", "config": {"waitFor": "time", "duration": 500}},
+        {
+          "id": "capture-checkout-6",
+          "type": "SCREENSHOT",
+          "name": "Capture checkout-shipping",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "checkout-shipping.png"
+            }
+          }
+        },
+        {
+          "id": "capture-checkout-7",
+          "type": "GO_TO_STATE",
+          "name": "Go to payment",
+          "config": {"stateIds": ["payment"]}
+        },
+        {"id": "capture-checkout-8", "type": "WAIT", "config": {"waitFor": "time", "duration": 500}},
+        {
+          "id": "capture-checkout-9",
+          "type": "SCREENSHOT",
+          "name": "Capture checkout-payment",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "checkout-payment.png"
+            }
+          }
+        }
+      ],
+      "connections": {}
+    },
+    {
+      "id": "capture-settings",
+      "name": "Capture User Settings",
+      "description": "Each tab of the settings",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "capture-settings-1",
+          "type": "GO_TO_STATE",
+          "name": "Go to settings",
+          "config": {"stateIds": ["settings"]}
+        },
+        {"id": "capture-settings-2", "type": "WAIT", "config": {"waitFor": "time", "duration": 500}},
+        {
+          "id": "capture-settings-3",
+          "type": "SCREENSHOT",
+          "name": "Capture settings-profile",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "settings-profile.png"
+            }
+          }
+        },
+        {
+          "id": "capture-settings-4",
+          "type": "CLICK",
+          "name": "Click security-tab",
+          "config": {
+            "target": {"type": "stateImage", "stateId": "settings", "imageIds": ["security-tab"]}
+          }
+        },
+        {
+          "id": "capture-settings-5",
+          "type": "WAIT",
+          "config": {"waitFor": "time", "duration": 1000}
+        },
+        {
+          "id": "capture-settings-6",
+          "type": "SCREENSHOT",
+          "name": "Capture settings-security",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "settings-security.png"
+            }
+          }
+        },
+        {
+          "id": "capture-settings-7",
+          "type": "CLICK",
+          "name": "Click notifications-tab",
+          "config": {
+            "target": {
+              "type": "stateImage",
+              "stateId": "settings",
+              "imageIds": ["notifications-tab"]
+            }
+          }
+        },
+        {
+          "id": "capture-settings-8",
+          "type": "WAIT",
+          "config": {"waitFor": "time", "duration": 1000}
+        },
+        {
+          "id": "capture-settings-9",
+          "type": "SCREENSHOT",
+          "name": "Capture settings-notifications",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "settings-notifications.png"
+            }
+          }
+        }
+      ],
+      "connections": {}
+    },
+    {
+      "id": "capture-sizes",
+      "name": "Capture Window Sizes",
+      "description": "The home page in windows of different sizes",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "capture-sizes-1",
+          "type": "SHELL_SCRIPT",
+          "name": "Open / in a new browser",
+          "config": {
+            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1920,1080 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+            "failOnError": true
+          }
+        },
+        {"id": "capture-sizes-2", "type": "WAIT", "config": {"waitFor": "time", "duration": 5000}},
+        {
+          "id": "capture-sizes-3",
+          "type": "SCREENSHOT",
+          "name": "Capture home-desktop",
+          "config": {
+            "region": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "home-desktop.png"
+            }
+          }
+        },
+        {
+          "id": "capture-sizes-4",
+          "type": "SHELL_SCRIPT",
+          "name": "Open / in a new browser",
+          "config": {
+            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1366,768 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+            "failOnError": true
+          }
+        },
+        {"id": "capture-sizes-5", "type": "WAIT", "config": {"waitFor": "time", "duration": 5000}},
+        {
+          "id": "capture-sizes-6",
+          "type": "SCREENSHOT",
+          "name": "Capture home-laptop",
+          "config": {
+            "region": {"x": 0, "y": 0, "width": 1366, "height": 768},
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "home-laptop.png"
+            }
+          }
+        },
+        {
+          "id": "capture-sizes-7",
+          "type": "SHELL_SCRIPT",
+          "name": "Open / in a new browser",
+          "config": {
+            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=768,1024 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+            "failOnError": true
+          }
+        },
+        {"id": "capture-sizes-8", "type": "WAIT", "config": {"waitFor": "time", "duration": 5000}},
+        {
+          "id": "capture-sizes-9",
+          "type": "SCREENSHOT",
+          "name": "Capture home-tablet",
+          "config": {
+            "region": {"x": 0, "y": 0, "width": 768, "height": 1024},
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "home-tablet.png"
+            }
+          }
+        },
+        {
+          "id": "capture-sizes-10",
+          "type": "SHELL_SCRIPT",
+          "name": "Open / in a new browser",
+          "config": {
+            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=500,800 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+            "failOnError": true
+          }
+        },
+        {"id": "capture-sizes-11", "type": "WAIT", "config": {"waitFor": "time", "duration": 5000}},
+        {
+          "id": "capture-sizes-12",
+          "type": "SCREENSHOT",
+          "name": "Capture home-small-window",
+          "config": {
+            "region": {"x": 0, "y": 0, "width": 500, "height": 800},
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots/current",
+              "filename": "home-small-window.png"
+            }
+          }
+        }
+      ],
+      "connections": {}
+    }
+  ],
+  "categories": [{"name": "Main", "automationEnabled": true}],
+  "settings": {"execution": {"failureStrategy": "stop"}},
+  "images": [
+    {
+      "id": "email-field.png",
+      "name": "email-field.png",
+      "format": "png",
+      "width": 50,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAADIAAAAaBAMAAAAH7hLZAAAAGFBMVEXr6+vf39/Ly8u1tbWQkJBaWloqKioUFBQTOrANAAAAo0lEQVR42mMMZcAFAnCIszLh1DIoZUSZCxkYGBhYGBgYGJhLGBhWPoDJCL5jgMsw/OpH0nOLGUmGgYGBufDTOaNTF0Pld7PfQbOHcb3hegOW3wsMoHyIHrbyf33/3vG9E/x//50gisyvfgbmfwz/GBj+igbjcDUr3zkGFD1woHj2CQ4ZBgU2BgYGRmQXMOxhYGBgYLjroMLI8O/LYI9TRpwpEQDFXCU2TMTJ5gAAAABJRU5ErkJggg=="
+    },
+    {
+      "id": "password-field.png",
+      "name": "password-field.png",
+      "format": "png",
+      "width": 80,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAFAAAAAaBAMAAADS/MaUAAAAGFBMVEXr6+vi4uLJycmcnJxkZGRaWlo1NTUWFhZ2p9XpAAABHUlEQVR42uWUP0vDUBTFz3tJO0mSWsf+VddKyKCTEAjtLFrd1SGzre130O8gOCtYZ1EQsgmGYDYpmlfqZpp01fY917YgvL13/nHuPYfDJYeQnD05LENlBZcNpGcAoAIA7eC9J6X4c6lKrhYDrLkn2O5UFHc/aytt1NHomrTdUtzjhRutmyHdvTY3XxReIWOU1MKVA3rnPISzICnhO2GGiCMkPs/RN6Ln/TjElNU+X2fAbHcCVrf5lx18NKecGmx9ZKQYQxAxb+aih4M4wG3G/r1vgpVHuei/HOmKD7r1aG70PQw0sZqmBnRAEJAFM4SacEiqmjpYmVej2MrXABFWrXmQe+eB5rWe+zsFJJrQ0snw9AmAf1Rc4oYT2QfwB05RXeyHPjtiAAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "sign-in-button.png",
+      "name": "sign-in-button.png",
+      "format": "png",
+      "width": 59,
+      "height": 29,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAADsAAAAdBAMAAADm/gmrAAAAGFBMVEXr6+vg4ODNzc2kpKRiYmJaWlozMzMUFBTvC5B0AAAA4klEQVR42mMMZcADfjME4JMOYGLAC4aCtChuaabwFAZBJEFzARiLhYGBgUHk5jeHA1h1szAwMDAIfnisZX7zc8ofvmP/HVY9YGBgLv7yex7CboW/GxgYnHdeZmDQme/AwMDAwLzrC8LuO2ZODAyMug/OMjCceyfIwMDA8Pf+QwG49N+5ogYMjP8ZGBgYPkDs/I/isbdrDaB8bNKuDP8FGP4zMjBid/kjwycPGP5fVhDDHix3zPwPMDCcc5fFkiDgrCAG5gR0SRYE+4uC2AU8MXbOXfcCVqdBwJuZQyqtMeLPYwBwhjuyvojphwAAAABJRU5ErkJggg=="
+    },
+    {
+      "id": "products-link.png",
+      "name": "products-link.png",
+      "format": "png",
+      "width": 75,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAEsAAAAaBAMAAAANsryLAAAAGFBMVEXr6+vh4eHOzs6np6dpaWlaWlovLy8UFBTjzjF1AAABD0lEQVR42uWTv0rDUBSHv5sbnFq8mC4OSoodDYQKZpWizqXqC7RCZqn0IVx8gj6CuHeQ4ihtDdTJwURx02IGp1p7HRRa0wyZ9YyHj9/59zviiAzxQTULVjXIFH8T89RizgSQp9xfpmiUXuNfauMzM62UlSyqn2SzafoN2G4peYKnTL8mdxrSryV6My4qnTvXdNo2AJXOe77bLt3IeUysM310wr5r9UcRgHDCWwW8DeawpdaEqdBopWJiAKF5ieDhMD+blPE5Mt1B3d1ghn2PIRBxvIrSAqUFhRxs9GRyvXpY3ApGZcvWxoqth8VyhCq4ywtXuNrfDD6f64G+Pg4Y7OUID3re2o8x/4t7RbZ3/gLNpEzMtiqdhQAAAABJRU5ErkJggg=="
+    },
+    {
+      "id": "settings-link.png",
+      "name": "settings-link.png",
+      "format": "png",
+      "width": 69,
+      "height": 29,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAEUAAAAdBAMAAAAOfryAAAAAGFBMVEXr6+vh4eHPz8+lpaVpaWlaWlozMzMVFRWo8yaVAAABKUlEQVR42mMMZSAEfjMEEFQTwMRAGAwPNarY1TCFp0A4jgwqAozY1Yi8POTAwMDAwGjAIMxwC0MNCwMDA4Pgg8daDG76q8XZjB1sjtxJ+PJ7HnPKH75JKa/XIdyj8HcDC898gzO/zh6Yy8DAvOsLg/Opywwqp5gRdt0xc2IQPvdWCWr23/sPBXXPn2NgeH8OoebvXFEDgfAymP3/GRgY/zP8Z7gXwotwD8PbtTHHVz5gYIargSSKAy4X4Oa4MvwX+CDAlIjwyn9GBkYG5TOHEeY8cnzy4K330/sMjAwMAhA1lxVFGUR4+ZHcrGZ/4O9T/wv/vhrcD4YYdM5NluGMuSw0lWGPo2AG5gRYOmTBEY+fFcQeEIr3c+66B1DiAgt4M3Nop2dGIvI7AGvaV1ht3CzJAAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "dashboard-heading.png",
+      "name": "dashboard-heading.png",
+      "format": "png",
+      "width": 89,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAFkAAAAaBAMAAAAu6e1eAAAAGFBMVEXr6+vi4uLLy8uqqqp0dHRaWlozMzMVFRVzah6DAAABO0lEQVR42u2Uz0oCcRDHP79Vu4krSh0kUQJPGotSnsStqLMlvkC+QQg9Qw+hdTafIOgf3oK1X+jRagk7bq7HMt0Oemitg57rC8PA8GGY78CMKDG/hhQWoAsKi+iv0ll1Ej+r4AXwVLAa9ty9P05u9+eZxDvN3Tzh4rC2mT8noddJ6Hc33vJnVexq9RXel7UH19zOC+l6T8mdaSRPdZLVDNsXHc0TqelEOqvVmNvlQB31B6pjmbTegrSstkg9Gxr3/SBPIcMyZ3Ziy5I2ft2S2IDNQDg46shXBFO1sd10gINHSSOsT+mJfFHjt32LqOJvoaQaGgAxAo5A2HHDBGwV1UVvWAhFEzti0jUdSjnteEairgFWOvTd5dLx+vW4WZH+5pEEoFO+5GovKbvZnIBR71BO7+H/dmYlFvo+X7vrZmUL6cq2AAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "products-heading.png",
+      "name": "products-heading.png",
+      "format": "png",
+      "width": 95,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAF8AAAAaBAMAAAAj950ZAAAAGFBMVEXr6+vh4eHQ0NCurq5zc3NaWlotLS0UFBQc2obuAAABO0lEQVR42u2Uv0vDQBTHvy8XOilciY7KCboZSFXaSUgrOpeK/gFG7Kxi+zfo36DgH1BwFyzFbmJpQCeXRu0mhQy6RJtzSBuSmsHs/S7HvXef9+Med7SHVPpGOR1QVpBSUyBQgU9aViYBVq9XkqIt8wAnAFCKkQzeBUsCtNH6AgBkREuSb+zUUqsWsFPj7BgFrlYrzDwcF5k/ExsZM96Dcld6eDbUhSsBACjdfs62Lse+zWvj0WtFAFqE/6p3O4bWGTgAQHqvG20+sIZApvYDnyQkFy5cACCJDyc87veLdgzwzm9Gezf59htz5t85SAK5LgcHgUvCvAhdTG8YCcBTbt0erGnCVzQh35dyDjiAbJYDW+QG04hNuplftYf9A1veWw6a2zPo7QLYP7IwbJ/Y/leQZPri/iFK+5H9AjDWVnMxn7n5AAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "add-to-cart-button.png",
+      "name": "add-to-cart-button.png",
+      "format": "png",
+      "width": 90,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAFoAAAAaBAMAAADF3lZdAAAAGFBMVEXr6+vi4uLPz8+jo6NnZ2daWloxMTEVFRWdQN3HAAABQElEQVR42u2UzUoCYRSGn2+c2oVDA+2yMV0qDSa1aZFFriPpBtILKKjuwktw0Tq6ARdRtFX5cNxJjohbYRLapM7XZvwLIWZdZ/VyeHg554VzxCVh6jwEu6aFsv57dOQGODR+pSN3S73cVOTv7UAmjTmtNRcdxQwZlbOBNAHQAdh0LRkpjeHg+BWy63arOK7A3iOOoRdGD9foR+WZd+zd4rTqoKcqNtS+5Em1ZSNiUCNT7aM9vVTmk8RUXKTdOmZjIAFE2q3bCAUTb+B+GH53YUuRLGlCAYYXTK5Q0026ZzZ+oHUArS0TK/JSAszJRX24nKDW6fSiAoFnYASc8FA9SAw3Gj/y3vVwd5x4hkHGtAChnPi+hGbOTCM02wDmeUe7+FYjv82kfyXB/7Sf8ykJ7a1i3X+7lYBb+L+d1SVCfZ9vNPhguJ6nIoQAAAAASUVORK5CYII="
+    },
+    {
+      "id": "view-cart-button.png",
+      "name": "view-cart-button.png",
+      "format": "png",
+      "width": 77,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAE0AAAAaBAMAAAAArMzMAAAAGFBMVEXr6+vi4uLPz8+YmJhgYGBaWlo5OTkWFhadx00rAAABL0lEQVR42uXTsS8DcRTA8e/9rrFI6u50EZreVRNDiSO0k7iJ9RYzQuwG/C0WrEZ/gKaJjUTPYEPvKjZtfwaL6p2hpZcubuZNL+/3eXnJy/spGySJDm4i5wqSxZ9zwv3dlSDlavFy4WjnGywMXGAins7i3c7xldPPnYFrmViNfdYPzF3KtrqF+iofF5S1Q3OmvDxi/7jQJCtRR0/tBmOa6mH4dKvq1IlD8ebDGziDHGRum/lAy5q6RJNQiyptnUp/egogCkQaNJeOXwyN3HXvKcyUQMYdz6IGnPuk9LZIg5xAse/nq5ND+wvyEqQmtiPLv8tB20SsWpf+8J5blgfNxfF6aEiRhs+CvlRFm1YAJebCOaD7sulFb35Qh/Bib9Z7KK8A0bvdu9T/dc9Kwn/+BWxbWr87LizlAAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "cart-heading.png",
+      "name": "cart-heading.png",
+      "format": "png",
+      "width": 109,
+      "height": 29,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAG0AAAAdBAMAAABS9P+kAAAAGFBMVEXr6+vi4uLOzs6urq57e3taWlozMzMUFBQ1t5XKAAABoElEQVR42u2Vz2sTQRTHP5vN3gqZdPWU2G5/KKU0uk3A3DRRmouXQFAPudnSXmv9e6Jeeyi09xaDN4WNi/HgIchgUlBk2ykYEO1mPWSbpmmhsPTYd/y+9xnmzfsx2lOi2D/KkbhyjGh2zV3C5cWop3wpF3u+coFr+KDbaycRseIpd+Pn+8I5rPd26PSHm5/DCM0GQJ/7CmlP3vttVvdVqdL9tXF3sZFPVY32epCq7qtSZcz7E0+7P8ofnj3pTqbnU4aEuX5+lr/NwptC/FbtMfrHpk2mloNQsmBc4rvxsdc2qd2/9cE9W/cfQeMgaTpeE/+TY+N4TU4kCZaCd0HjMMm34XfxazdtFAjFEQGBQHEEoaTCUN+ogDxTB2/LHriHbCBJgVY0JpyROiwRCAAlSKChKQSJEBUIOLCITU45coT7XpyWAF7OzKBP5VyyZqbv97KmBf5sMicRMxqgnXKtO4U6wHF7eQ+/tODyZXkvTKrzwoXezmqm3so/AHrdfgFHu0l/eabpDJtSpHnP6hNR5uG486p18Ya53ktXyWkR/4f/AjaEo5BmJPYAAAAASUVORK5CYII="
+    },
+    {
+      "id": "checkout-button.png",
+      "name": "checkout-button.png",
+      "format": "png",
+      "width": 79,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAE8AAAAaBAMAAAAEWRzxAAAAGFBMVEXr6+vi4uLU1NStra1sbGxaWloyMjIVFRX1z1SdAAABHklEQVR42uXUMUvDQBTA8f+lwUnwasBJpJVSlxbTVOxo2sHVLH6AUrCzg36dzi6Co4MaV7Ex2M6aQRdp5ARdtGkcCo2VFjLrg4M3/O5473E8sU+q+MJJBx2NlPFHYU0yM5+ChXZr/lP1BGr2ec+eB4WZwMwg6FYoHufYPRofVmy93aImM4dbC+YELgdE15Q6tr7YMfXVTh123MZN3wS4/fQnMKfAw3vNGl64bnjhG/pQlO+65o8K9CRVIB2GUsWnNetKxMTyN1QSYaKAk4ANgPzL/azxPOTQNsc3tKaSosGFFQuEQoopGBWyVR8gtIzH0DLWGLwv9SpVP8hbIBI4Ojso+wDR854fPTVdcO3L7ZI/KJYZfYx7+pc/XKRdAN9PAVT3DTIsAAAAAABJRU5ErkJggg=="
+    },
+    {
+      "id": "address-field.png",
+      "name": "address-field.png",
+      "format": "png",
+      "width": 69,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAEUAAAAaBAMAAAATe4w4AAAAGFBMVEXr6+vi4uLMzMybm5tgYGBaWlozMzMWFhZZU4fwAAABDUlEQVR42t3TsUrDUBjF8f+9SedezCRom0rRxUrsUCehUnGu0u7q0slBS/QlxDcQfAFfoDgE3ERDaEa1qVQ3gxncpImLkDhIXPXMPz7OcD7RJS8ftHNNW5Kfv27kIbCkfjCanX9HDFWuMQITrbcHjWMl+329t03DNrXeTsaUHhWtgY++fG4hLzcG73L9wqreaFmTrIpacIfhhh7Tp1owNJNwzJubGlG1pUgAFQGJKJzsxi9Nb9SZAqADyHtv4dsazmCy2XSczmlqRqNCUSCIZlGQCBZfS1cHk9tMn5mIoOxX6oR1w4TEr6xELRHpVjE15TGxcrfmmT7ve4DbDePrI+dhbe5rZf9zh+IXP/gJmc9QsaqCEgoAAAAASUVORK5CYII="
+    },
+    {
+      "id": "continue-button.png",
+      "name": "continue-button.png",
+      "format": "png",
+      "width": 75,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAEsAAAAaBAMAAAANsryLAAAAGFBMVEXr6+vh4eHS0tKtra1ubm5aWlowMDAUFBQ6itkXAAABFUlEQVR42uWTPUvDUBiFn5vU2atZFSNU6ZKm0MHRL3AOlC6uFQcncfFf+A/yIxxbEYpTFrUkg+JgKi6CLURsRWg+HBrTSh0y67sc7rkP93DgvaJOjhlh5cEshVzzV7G1Gacw9ndCO7OKPfH7a8pm09vKLI2HGUwt3UNhyXmxnL3a8PWkbLr7lfjzqGy6x87GMDxYuQNKCsBil6hdWLZ3UVuDqG2D2hoAsH3xPgnVA7jVrvsekf8kgW8Vhu/qkwoAMuCNJD2kKuZOaWZYIBGVj6nrTEdnU00fdRQzkMz/aCeQiWBdZlhUXKh2+lXNSOMBiBVNT7xVM8iw+PzQ6ITPjUsA/No496rR5abeSxfzv2yvyPedvwCANVVOPms2lwAAAABJRU5ErkJggg=="
+    },
+    {
+      "id": "payment-heading.png",
+      "name": "payment-heading.png",
+      "format": "png",
+      "width": 72,
+      "height": 29,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAEgAAAAdBAMAAAD7gDcwAAAAGFBMVEXr6+vh4eHOzs6ioqJgYGBaWloxMTEUFBQF/hf6AAABCElEQVR42mMMZSACBBBWwspEjEHDWxELAwMDA3MJw631WKVV3nyAm/SriwW7GcIIkxgY/j9iEAn+vchng7oAg84VnbksSa83FXz5vdDBphfFTUarnvxXZJBj4HrM9ZjBcfcXBuZdX/4emIvkcEY5hjfvP/J+YpBjuP/x/kdB3fuXFP7efyiA7Du2sj8MD10NGB4y8UH0sJYnMPxH9R3Dr34GhqCznxgeC55n+CD+QZzhdx8D83/McGLiPcfAcF/5A8QfjAxqAtgCk5HJQOCfwgWIosuKeh8YGBgYPgigKPp3uOQCwz85KO9c6FsGBgYGhvfBWFJmEREpk/keERFcdGEEZgRGYsoCAFH7T6HsjCW8AAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "settings-heading.png",
+      "name": "settings-heading.png",
+      "format": "png",
+      "width": 101,
+      "height": 29,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAGUAAAAdBAMAAABBI79QAAAAGFBMVEXr6+vh4eHQ0NCqqqptbW1aWlozMzMVFRVWaWcwAAABjklEQVR42u1UTUsCURQ9zze1Shqxj5UwibkI1EGhNlHZ5zLBxE0LI39AbupX1KJdi2odUdTWhQwVBDJNobsQnZIWoTJCtmmYmRbmRxoxtu5s3uPddzjnwrmXRNArVIR65oQs6B3/HDOc8Z85NAGaaH+MxutnEC6WmNMZer2aAwDCw47HrjLTvNF46ZzZLF1uYdcmFyew7Dsd7Q/MTd/kYjX1iMY16368dP5dx5WmCCbfYDkDOO2CGTjmxY874RCgyRoW0hm40rTTmyIRTyHD6TJyk/OwSxXnV0ErPNk89xKgSB2c/JqV9O3EWB3QDod5Nrrd6N4AiAED+TVrRz+qsJhR90BnAFTO1m9PZNAmp/HjoaljWAAlIF4bBG4WwBIMtspaNlq+DQKCgHjd8qYXuYDM8INGdsxXBfAcdMoVv10BAdg6JzvmB8MPtvWTWvEK4pQDUqQMADn3rKC9rAr6O18I14WkZQfEKcfX1JnLWBg01phTxmQuKTci95rr1IpX6M7O7ygf/O+DdpA/7OtPGQp8MqL2u5MAAAAASUVORK5CYII="
+    },
+    {
+      "id": "security-tab.png",
+      "name": "security-tab.png",
+      "format": "png",
+      "width": 68,
+      "height": 29,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAEQAAAAdBAMAAADhvNe+AAAAGFBMVEXr6+vh4eHQ0NCenp5gYGBaWlo2NjYVFRVqPsY8AAABHElEQVR42t3Tv0tCURjG8e+913BxOOCFhiTUKBsqfww2RSXlmhgRtAmNDfUHiXND0dYqLW3XRg2xg5RTl06SFMjxNkSKLmf3TO/w4bzv4TyvdYLxlExgwTZfMh9kdZbYp+czxGJFTBG39bA3TZ5xx7Wz3oTYQKabxXJP5c96qcHwMojFfsqZSMe+egTnbxah70KRWsbZqO0DsISuV/vC7owbtYsFop6fdD3/EwAPoBG3JUAIQFcPMt8lhkIFt9sAahEYicSE4N9c3F9LUlMjj7JfrXGjQwKUsCtKWAUlrH/ST08e3c0mpZ+Lvvi56LJKJAFQgq6ekHZ+t67fjp70a6X+vrYDwMcxXWlMXThuTN2WNP10eHNe422Zd/oX5RhV2WoQmMQAAAAASUVORK5CYII="
+    },
+    {
+      "id": "notifications-tab.png",
+      "name": "notifications-tab.png",
+      "format": "png",
+      "width": 98,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAGIAAAAaBAMAAAC++pSRAAAAGFBMVEXr6+vh4eHS0tKzs7N8fHxaWlowMDAUFBRFscIXAAABX0lEQVR42u1UTUsCURQ9b94IEWEvBqJFimFRUNZYUG2KRLCgjR/Uwm2/IBf9mix/QILrIHDpIs10ExFoJW5sbIxmI76ZFjOjA9Vi9p7Vvefew3nvvg9yAreIu+z3CK4txoohlnCYdExciP+poBeg5wCARUaEtQIbViNg/3jIVirhmeh6zq4SeRTboCtPgLDrre2UYimtkw7zydW5o1Is2e6dHmv+4ES8FEtpncz6xsN2uq0C1PTgFBB92SgvXuKjX4A4fx0Rp67k+34Roi8bBb39FvZyMgCIptUbIJWVuu0sVZQvo/I5A1g8b8wyKE3HPh5lMBU9W8FUI889KStGDwagtxJVh6Ib+H1J/eVRYgC4EQ8cCr4AlWHablAZSYbLTSs2eRrKyw6FUYOyJYVgjb+7KXnVQJCAwOIBRKE6z/wVg/ezOzTMtQ9aieLL8j50TTZ5ALyeqY7foDsQ1z/cD6pgb9Eq2MEXAAAAAElFTkSuQmCC"
+    }
+  ]
 }

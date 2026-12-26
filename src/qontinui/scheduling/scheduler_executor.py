@@ -1,4 +1,4 @@
-"""Scheduler executor for managing multiple scheduled processes.
+"""Scheduler executor for managing multiple scheduled workflows.
 
 Orchestrates schedule execution with the JSONRunner and StateAwareScheduler.
 """
@@ -6,7 +6,7 @@ Orchestrates schedule execution with the JSONRunner and StateAwareScheduler.
 import logging
 import threading
 from datetime import datetime
-from typing import Any, cast
+from typing import Any
 
 from croniter import croniter  # type: ignore[import-untyped]
 from qontinui_schemas.common import utc_now
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 class SchedulerExecutor:
-    """Manages multiple scheduled processes.
+    """Manages multiple scheduled workflows.
 
     Integrates StateAwareScheduler with the JSONRunner to execute
     scheduled automation workflows.
@@ -53,35 +53,40 @@ class SchedulerExecutor:
             state_memory=state_memory,
         )
 
-        # Register initial schedules
-        if schedules:
-            for schedule in schedules:
-                if schedule.enabled:
-                    self.register_schedule(schedule)
-
         # Control
         self._running = False
-        self._scheduler_thread: threading.Thread | None = None
+        self._stopped = threading.Event()
         self._lock = threading.Lock()
+        self._run_lock = threading.Lock()
+        """All workflows use the same runner, mouse and keyboard."""
+
+        for schedule in schedules or []:
+            if schedule.enabled:
+                self.register_schedule(schedule)
 
         logger.info("SchedulerExecutor initialized")
 
     def register_schedule(self, schedule: ScheduleConfig):
-        """Register a new schedule and start execution if appropriate.
+        """Register a new schedule. It starts with start(), or now if that was called.
 
         Args:
             schedule: Schedule configuration
         """
         self.scheduler.register_schedule(schedule)
+        if self._running:
+            self._start_schedule(schedule)
+        logger.info(f"Registered schedule: {schedule.name}")
 
-        # Start execution based on trigger type
+    def _start_schedule(self, schedule: ScheduleConfig) -> None:
         if schedule.trigger_type == TriggerType.INTERVAL:
             self._start_interval_schedule(schedule)
         elif schedule.trigger_type == TriggerType.TIME_BASED:
             self._start_time_based_schedule(schedule)
-        # MANUAL and STATE_BASED schedules are started explicitly
-
-        logger.info(f"Registered and started schedule: {schedule.name}")
+        elif schedule.trigger_type == TriggerType.STATE_BASED:
+            logger.warning(
+                f"No state change starts schedule '{schedule.name}'; "
+                "it runs only through execute_schedule()"
+            )
 
     def unregister_schedule(self, schedule_id: str):
         """Remove a schedule.
@@ -110,27 +115,23 @@ class SchedulerExecutor:
             logger.warning(f"Schedule '{schedule.name}' is disabled")
             return False
 
-        # Create task function that runs the process
-        def task() -> bool:
-            try:
-                logger.info(
-                    f"Executing process '{schedule.process_id}' for schedule '{schedule.name}'"
-                )
-                result = self.runner.run(schedule.process_id)
-
-                # Update last executed time
-                schedule.last_executed = utc_now()
-
-                return cast(bool, result)
-            except Exception as e:
-                logger.error(f"Error executing schedule '{schedule.name}': {e}")
-                return False
-
         # Execute with state checking
-        self.scheduler.schedule_with_state_check(schedule, task)
+        self._submit(schedule)
         logger.info(f"Started execution for schedule: {schedule.name}")
 
         return True
+
+    def _submit(self, schedule: ScheduleConfig) -> None:
+        """Run the schedule's workflow in the background, after its state check."""
+
+        def task() -> bool:
+            logger.info(f"Running workflow '{schedule.workflow_id}' for schedule '{schedule.name}'")
+            with self._run_lock:
+                succeeded = bool(self.runner.run(schedule.workflow_id))
+            schedule.last_executed = utc_now()
+            return succeeded
+
+        self.scheduler.schedule_with_state_check(schedule, task)
 
     def _start_interval_schedule(self, schedule: ScheduleConfig):
         """Start an interval-based schedule.
@@ -144,27 +145,11 @@ class SchedulerExecutor:
             )
             return
 
-        def task() -> bool:
-            try:
-                logger.info(
-                    f"Executing process '{schedule.process_id}' for interval schedule '{schedule.name}'"
-                )
-                result = self.runner.run(schedule.process_id)
-                schedule.last_executed = utc_now()
-                return cast(bool, result)
-            except Exception as e:
-                logger.error(f"Error in interval schedule '{schedule.name}': {e}")
-                return False
+        stopped = self._stopped
 
-        # Schedule with initial delay
         def delayed_start():
-            if schedule.initial_delay_seconds > 0:
-                import time
-
-                time.sleep(schedule.initial_delay_seconds)
-
-            # Execute using state-aware scheduler
-            self.scheduler.schedule_with_state_check(schedule, task)
+            if not stopped.wait(schedule.initial_delay_seconds):
+                self._submit(schedule)
 
         # Start in background thread
         thread = threading.Thread(target=delayed_start, daemon=True)
@@ -188,22 +173,10 @@ class SchedulerExecutor:
             logger.error(f"Invalid cron expression for schedule '{schedule.name}': {e}")
             return
 
-        def task() -> bool:
-            try:
-                logger.info(
-                    f"Executing process '{schedule.process_id}' for time-based schedule '{schedule.name}'"
-                )
-                result = self.runner.run(schedule.process_id)
-                schedule.last_executed = utc_now()
-                return cast(bool, result)
-            except Exception as e:
-                logger.error(f"Error in time-based schedule '{schedule.name}': {e}")
-                return False
+        stopped = self._stopped
 
         def cron_loop():
             """Run cron loop in background."""
-            import time
-
             while schedule.enabled:
                 # Calculate next execution time
                 next_run = cron.get_next(datetime)
@@ -211,8 +184,8 @@ class SchedulerExecutor:
 
                 # Wait until next execution
                 wait_seconds = (next_run - utc_now()).total_seconds()
-                if wait_seconds > 0:
-                    time.sleep(wait_seconds)
+                if stopped.wait(max(0.0, wait_seconds)):
+                    break
 
                 # Check if still enabled
                 if not schedule.enabled:
@@ -225,8 +198,7 @@ class SchedulerExecutor:
                     )
                     break
 
-                # Execute with state checking
-                self.scheduler.schedule_with_state_check(schedule, task)
+                self._submit(schedule)
 
         # Start cron loop in background
         thread = threading.Thread(target=cron_loop, daemon=True)
@@ -235,7 +207,7 @@ class SchedulerExecutor:
     def start(self):
         """Start the scheduler executor.
 
-        This enables all registered schedules.
+        Until then no schedule runs by itself.
         """
         with self._lock:
             if self._running:
@@ -243,12 +215,16 @@ class SchedulerExecutor:
                 return
 
             self._running = True
+            self._stopped = threading.Event()
+            for schedule in self.scheduler.get_all_schedules():
+                if schedule.enabled:
+                    self._start_schedule(schedule)
             logger.info("SchedulerExecutor started")
 
     def stop(self):
         """Stop the scheduler executor.
 
-        This stops all running schedules.
+        No schedule runs a workflow again; one that is running finishes.
         """
         with self._lock:
             if not self._running:
@@ -256,6 +232,7 @@ class SchedulerExecutor:
                 return
 
             self._running = False
+            self._stopped.set()
 
             # Stop all schedules
             for schedule in self.scheduler.get_all_schedules():
@@ -268,7 +245,8 @@ class SchedulerExecutor:
 
         Stops all schedules and shuts down the underlying scheduler.
         """
-        self.stop()
+        if self._running:
+            self.stop()
         self.scheduler.shutdown()
         logger.info("SchedulerExecutor shutdown complete")
 

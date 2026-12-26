@@ -6,9 +6,13 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from pydantic import ValidationError
+
 from .. import navigation_api
-from ..config import Workflow
+from ..action_executors.registry import get_executor_class
+from ..config import Workflow, get_typed_config
 from ..config.mock_switches import use_mock_mode
+from ..config.models.action import ACTION_CONFIG_MAP
 from ..config_exceptions import NavigationConfigurationError
 from ..execution.graph_executor import GraphExecutor
 from ..execution.hooks import ExecutionHook
@@ -19,6 +23,14 @@ from .navigation_setup import NavigationSetup, TransitionWorkflowExecutor
 from .state_executor import StateExecutor
 
 logger = logging.getLogger(__name__)
+
+
+def describe_problems(error: ValidationError) -> list[str]:
+    """One line per problem, each with the place in the configuration it is at."""
+    return [
+        ": ".join(filter(None, [".".join(map(str, problem["loc"])), problem["msg"]]))
+        for problem in error.errors()
+    ]
 
 
 class JSONRunner:
@@ -119,6 +131,7 @@ class JSONRunner:
                 if config.execution_settings.execution_mode == "mock":
                     self._leave_mock_mode = use_mock_mode()
                 self._navigation.load(config, data)
+                self._warn_of_unusable_actions()
                 self.reset()
                 loaded = True
             finally:
@@ -162,6 +175,11 @@ class JSONRunner:
 
         except (FileNotFoundError, OSError) as e:
             print(f"Failed to load configuration file: {e}")
+            return False
+        except ValidationError as e:
+            print("Invalid configuration format:")
+            for problem in describe_problems(e):
+                print(f"  - {problem}")
             return False
         except (ValueError, KeyError, NavigationConfigurationError) as e:
             print(f"Invalid configuration format: {e}")
@@ -239,6 +257,12 @@ class JSONRunner:
                             f"Transition {trans.id} references unknown workflow: {workflow_id}"
                         )
 
+        for schedule in self.config.schedules:
+            if schedule.workflow_id not in workflow_ids:
+                errors.append(
+                    f"Schedule {schedule.id} references unknown workflow: {schedule.workflow_id}"
+                )
+
         if self.config.execution_settings.execution_mode == "screenshot":
             errors.append("Only the desktop runner has the execution mode 'screenshot'")
 
@@ -254,6 +278,26 @@ class JSONRunner:
             return False
 
         return True
+
+    def _warn_of_unusable_actions(self) -> None:
+        """Name the actions that are bound to fail, before any workflow runs."""
+        assert self.config is not None
+        for workflow in self.config.workflow_map.values():
+            for action in workflow.actions:
+                if get_executor_class(action.type) is None:
+                    problems = [f"unknown action type {action.type}"]
+                elif action.type not in ACTION_CONFIG_MAP:
+                    continue
+                else:
+                    try:
+                        get_typed_config(action)
+                        continue
+                    except ValidationError as e:
+                        problems = describe_problems(e)
+                print(
+                    f"Warning: action {action.id} of workflow {workflow.id} cannot run: "
+                    + "; ".join(problems)
+                )
 
     def request_stop(self) -> None:
         """End the current run before its next action. Any thread may call this.

@@ -14,10 +14,10 @@ from qontinui_schemas.common import utc_now
 class TriggerType(Enum):
     """Types of schedule triggers."""
 
-    TIME_BASED = "time_based"  # Scheduled at specific times (cron)
-    INTERVAL = "interval"  # Repeating at fixed intervals
-    STATE_BASED = "state_based"  # Triggered by state changes
-    MANUAL = "manual"  # Manual execution only
+    TIME_BASED = "TIME"  # Scheduled at specific times (cron)
+    INTERVAL = "INTERVAL"  # Repeating at fixed intervals
+    STATE_BASED = "STATE"  # Triggered by state changes
+    MANUAL = "MANUAL"  # Manual execution only
 
 
 class CheckMode(Enum):
@@ -38,13 +38,13 @@ class CheckMode(Enum):
 class ScheduleType(Enum):
     """Type of schedule execution."""
 
-    FIXED_RATE = "fixed_rate"  # Execute at fixed rate (scheduleAtFixedRate)
-    FIXED_DELAY = "fixed_delay"  # Execute with fixed delay between runs
+    FIXED_RATE = "FIXED_RATE"  # Execute at fixed rate (scheduleAtFixedRate)
+    FIXED_DELAY = "FIXED_DELAY"  # Execute with fixed delay between runs
 
 
 @dataclass
 class ScheduleConfig:
-    """Configuration for a scheduled process execution.
+    """Configuration for a scheduled workflow execution.
 
     Combines scheduling parameters with state-aware execution settings
     from Brobot's StateAwareScheduler.
@@ -53,8 +53,8 @@ class ScheduleConfig:
     # Identification (required fields first)
     id: str
     name: str
-    process_id: str
-    """ID of the process to execute on this schedule."""
+    workflow_id: str
+    """ID of the workflow to run on this schedule."""
 
     # Optional identification
     description: str = ""
@@ -139,7 +139,7 @@ class ScheduleConfig:
             "id": self.id,
             "name": self.name,
             "description": self.description,
-            "processId": self.process_id,
+            "workflowId": self.workflow_id,
             "triggerType": self.trigger_type.value,
             "scheduleType": self.schedule_type.value,
             "cronExpression": self.cron_expression,
@@ -173,14 +173,22 @@ class ScheduleConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ScheduleConfig":
-        """Create from dictionary (JSON deserialization)."""
+        """Create from a configuration file's schedule; null means not set.
+
+        Raises:
+            ValueError: If a required field is missing or a value is invalid
+        """
+        data = {key: value for key, value in data.items() if value is not None}
+        for field_name in ("id", "name", "workflowId"):
+            if field_name not in data:
+                raise ValueError(f"schedule {data.get('id', '')!r} has no {field_name!r}")
         return cls(
             id=data["id"],
             name=data["name"],
             description=data.get("description", ""),
-            process_id=data["processId"],
-            trigger_type=TriggerType(data.get("triggerType", "manual")),
-            schedule_type=ScheduleType(data.get("scheduleType", "fixed_rate")),
+            workflow_id=data["workflowId"],
+            trigger_type=TriggerType(data.get("triggerType", "MANUAL")),
+            schedule_type=ScheduleType(data.get("scheduleType", "FIXED_RATE")),
             cron_expression=data.get("cronExpression"),
             start_time=(
                 datetime.fromisoformat(data["startTime"])
@@ -238,7 +246,7 @@ class ExecutionRecord:
 
     id: str
     schedule_id: str
-    process_id: str
+    workflow_id: str
     start_time: datetime
     end_time: datetime | None = None
     status: str = "running"  # running, success, failed, cancelled, timeout
@@ -259,7 +267,7 @@ class ExecutionRecord:
         return {
             "id": self.id,
             "scheduleId": self.schedule_id,
-            "processId": self.process_id,
+            "workflowId": self.workflow_id,
             "startTime": self.start_time.isoformat(),
             "endTime": self.end_time.isoformat() if self.end_time else None,
             "status": self.status,

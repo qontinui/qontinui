@@ -50,7 +50,7 @@ def load_transitions_from_config(
         ...         {
         ...             "id": "trans-1",
         ...             "type": "OutgoingTransition",
-        ...             "processes": ["process-demo-1"],
+        ...             "workflows": ["workflow-demo-1"],
         ...             "timeout": 10000,
         ...             "retryCount": 3,
         ...             "fromState": "state-start",

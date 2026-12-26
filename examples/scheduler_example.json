@@ -1,224 +1,196 @@
 {
-  "version": "1.0",
+  "version": "2.0.0",
   "metadata": {
     "name": "Scheduler Example",
-    "description": "Example configuration showing state-aware scheduling",
+    "description": "Workflows that JSONRunner.start_scheduler() runs at set times",
     "author": "Qontinui",
-    "created": "2025-01-13"
+    "created": "2026-01-01T00:00:00Z",
+    "modified": "2026-01-01T00:00:00Z",
+    "tags": ["example", "scheduler"]
   },
-  "schedules": [
-    {
-      "id": "schedule-daily-check",
-      "name": "Daily Health Check",
-      "description": "Runs a health check process daily at 9 AM",
-      "processId": "health-check-process",
-      "triggerType": "TIME",
-      "scheduleType": "FIXED_RATE",
-      "cronExpression": "0 9 * * *",
-      "checkMode": "CHECK_INACTIVE_ONLY",
-      "maxIterations": 1,
-      "stateCheckDelaySeconds": 2.0,
-      "stateRebuildDelaySeconds": 1.0,
-      "failureThreshold": 3,
-      "enabled": true,
-      "projectName": "scheduler-example",
-      "createdAt": "2025-01-13T00:00:00Z"
-    },
-    {
-      "id": "schedule-monitor-errors",
-      "name": "Error Monitoring",
-      "description": "Checks for errors every 5 minutes",
-      "processId": "check-errors-process",
-      "triggerType": "INTERVAL",
-      "scheduleType": "FIXED_DELAY",
-      "intervalSeconds": 300,
-      "checkMode": "CHECK_ALL",
-      "maxIterations": null,
-      "stateCheckDelaySeconds": 2.0,
-      "stateRebuildDelaySeconds": 1.0,
-      "failureThreshold": 3,
-      "enabled": true,
-      "projectName": "scheduler-example",
-      "createdAt": "2025-01-13T00:00:00Z"
-    },
-    {
-      "id": "schedule-backup",
-      "name": "Periodic Backup",
-      "description": "Backs up data every hour with limited iterations",
-      "processId": "backup-process",
-      "triggerType": "INTERVAL",
-      "scheduleType": "FIXED_RATE",
-      "intervalSeconds": 3600,
-      "checkMode": "CHECK_INACTIVE_ONLY",
-      "maxIterations": 24,
-      "stateCheckDelaySeconds": 2.0,
-      "stateRebuildDelaySeconds": 1.0,
-      "failureThreshold": 5,
-      "enabled": false,
-      "projectName": "scheduler-example",
-      "createdAt": "2025-01-13T00:00:00Z"
-    },
-    {
-      "id": "schedule-state-trigger",
-      "name": "Error State Handler",
-      "description": "Automatically handles error dialog when it appears",
-      "processId": "handle-error-process",
-      "triggerType": "STATE",
-      "triggerState": "error-dialog",
-      "scheduleType": "FIXED_RATE",
-      "checkMode": "CHECK_ALL",
-      "maxIterations": 3,
-      "stateCheckDelaySeconds": 1.0,
-      "stateRebuildDelaySeconds": 0.5,
-      "failureThreshold": 3,
-      "enabled": true,
-      "projectName": "scheduler-example",
-      "createdAt": "2025-01-13T00:00:00Z"
-    },
-    {
-      "id": "schedule-manual",
-      "name": "Manual Backup",
-      "description": "Manual schedule for one-time backup execution",
-      "processId": "backup-process",
-      "triggerType": "MANUAL",
-      "scheduleType": "FIXED_RATE",
-      "checkMode": "CHECK_ALL",
-      "maxIterations": 1,
-      "stateCheckDelaySeconds": 2.0,
-      "stateRebuildDelaySeconds": 1.0,
-      "failureThreshold": 1,
-      "enabled": false,
-      "projectName": "scheduler-example",
-      "createdAt": "2025-01-13T00:00:00Z"
-    }
-  ],
-  "executionRecords": [
-    {
-      "id": "exec-1",
-      "scheduleId": "schedule-daily-check",
-      "processId": "health-check-process",
-      "startTime": "2025-01-15T09:00:00Z",
-      "endTime": "2025-01-15T09:00:45Z",
-      "success": true,
-      "iterationCount": 1,
-      "errors": [],
-      "metadata": {
-        "states_checked": 2,
-        "states_active": 2,
-        "final_state": "main-menu"
-      }
-    },
-    {
-      "id": "exec-2",
-      "scheduleId": "schedule-monitor-errors",
-      "processId": "check-errors-process",
-      "startTime": "2025-01-15T09:05:00Z",
-      "endTime": "2025-01-15T09:05:30Z",
-      "success": true,
-      "iterationCount": 1,
-      "errors": [],
-      "metadata": {
-        "states_checked": 3,
-        "states_active": 1
-      }
-    },
-    {
-      "id": "exec-3",
-      "scheduleId": "schedule-state-trigger",
-      "processId": "handle-error-process",
-      "startTime": "2025-01-15T10:30:00Z",
-      "endTime": "2025-01-15T10:31:00Z",
-      "success": false,
-      "iterationCount": 3,
-      "errors": [
-        "Max iterations reached",
-        "Error dialog still present after recovery attempts"
-      ],
-      "metadata": {
-        "states_checked": 3,
-        "states_active": 1,
-        "trigger_state": "error-dialog",
-        "recovery_attempted": true
-      }
-    }
-  ],
-  "images": [],
-  "processes": [
-    {
-      "id": "health-check-process",
-      "name": "Health Check",
-      "description": "Verifies system health",
-      "type": "sequence",
-      "actions": []
-    },
-    {
-      "id": "check-errors-process",
-      "name": "Check Errors",
-      "description": "Monitors for error conditions",
-      "type": "sequence",
-      "actions": []
-    },
-    {
-      "id": "backup-process",
-      "name": "Backup",
-      "description": "Backs up application data",
-      "type": "sequence",
-      "actions": []
-    },
-    {
-      "id": "handle-error-process",
-      "name": "Handle Error",
-      "description": "Attempts to recover from error conditions",
-      "type": "sequence",
-      "actions": []
-    }
-  ],
   "states": [
     {
       "id": "main-menu",
       "name": "Main Menu",
-      "description": "Application main menu",
-      "stateImages": [],
+      "description": "The application's main menu",
       "position": {"x": 100, "y": 100},
       "isInitial": true,
-      "isFinal": false
-    },
-    {
-      "id": "logged-in",
-      "name": "Logged In",
-      "description": "User is authenticated",
-      "stateImages": [],
-      "position": {"x": 300, "y": 100},
-      "isInitial": false,
-      "isFinal": false
+      "stateImages": [
+        {
+          "id": "main-menu-heading",
+          "name": "Main Menu",
+          "patterns": [
+            {"id": "main-menu-heading-1", "name": "Main Menu", "imageId": "main-menu-heading.png"}
+          ]
+        }
+      ]
     },
     {
       "id": "error-dialog",
       "name": "Error Dialog",
-      "description": "Error message displayed",
-      "stateImages": [],
-      "position": {"x": 100, "y": 300},
-      "isInitial": false,
-      "isFinal": false
+      "description": "An error message over the main menu",
+      "position": {"x": 350, "y": 100},
+      "stateImages": [
+        {
+          "id": "error-ok-button",
+          "name": "OK, close",
+          "patterns": [
+            {"id": "error-ok-button-1", "name": "OK, close", "imageId": "error-ok-button.png"}
+          ]
+        }
+      ]
     }
   ],
   "transitions": [],
-  "categories": ["Main", "Monitoring", "Maintenance"],
-  "settings": {
-    "execution": {
-      "defaultTimeout": 10000,
-      "defaultRetryCount": 3,
-      "actionDelay": 100,
-      "failureStrategy": "stop",
-      "headless": false
+  "workflows": [
+    {
+      "id": "health-check",
+      "name": "Health Check",
+      "description": "Fails unless the main menu is on screen, and keeps a screenshot",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "health-check-1",
+          "type": "FIND",
+          "name": "Wait for main-menu-heading",
+          "config": {
+            "target": {
+              "type": "stateImage",
+              "stateId": "main-menu",
+              "imageIds": ["main-menu-heading"]
+            }
+          },
+          "execution": {"retryCount": 5}
+        },
+        {
+          "id": "health-check-2",
+          "type": "SCREENSHOT",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/health",
+              "filename": "main-menu.png"
+            }
+          }
+        }
+      ],
+      "connections": {}
     },
-    "recognition": {
-      "defaultThreshold": 0.85,
-      "searchAlgorithm": "template_matching",
-      "multiScaleSearch": true,
-      "colorSpace": "rgb",
-      "edgeDetection": false,
-      "ocrEnabled": false
+    {
+      "id": "check-errors",
+      "name": "Check Errors",
+      "description": "Closes the error dialog if there is one",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "is-there-an-error",
+          "type": "IF",
+          "config": {
+            "condition": {"type": "image_exists", "imageId": "error-ok-button"},
+            "thenActions": ["close-error"]
+          }
+        },
+        {
+          "id": "close-error",
+          "type": "CLICK",
+          "name": "Click error-ok-button",
+          "config": {
+            "target": {
+              "type": "stateImage",
+              "stateId": "error-dialog",
+              "imageIds": ["error-ok-button"]
+            }
+          }
+        }
+      ],
+      "connections": {}
+    },
+    {
+      "id": "backup",
+      "name": "Backup",
+      "description": "Packs the application's data",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "backup-1",
+          "type": "SHELL_SCRIPT",
+          "config": {
+            "script": "mkdir -p backups\ntar -czf \"backups/$(date +%F-%H%M).tar.gz\" data",
+            "failOnError": true
+          }
+        }
+      ],
+      "connections": {}
     }
-  }
+  ],
+  "categories": [{"name": "Main", "automationEnabled": true}],
+  "settings": {"execution": {"failureStrategy": "stop"}},
+  "schedules": [
+    {
+      "id": "daily-check",
+      "name": "Daily Health Check",
+      "description": "Every day at 9:00 UTC",
+      "workflowId": "health-check",
+      "triggerType": "TIME",
+      "cronExpression": "0 9 * * *",
+      "checkMode": "CHECK_INACTIVE_ONLY",
+      "scheduleType": "FIXED_RATE"
+    },
+    {
+      "id": "monitor-errors",
+      "name": "Error Monitoring",
+      "description": "Every five minutes",
+      "workflowId": "check-errors",
+      "triggerType": "INTERVAL",
+      "intervalSeconds": 300,
+      "checkMode": "CHECK_INACTIVE_ONLY",
+      "scheduleType": "FIXED_RATE"
+    },
+    {
+      "id": "hourly-backup",
+      "name": "Hourly Backup",
+      "description": "Every hour, 24 times. Off until enabled",
+      "workflowId": "backup",
+      "triggerType": "INTERVAL",
+      "intervalSeconds": 3600,
+      "maxIterations": 24,
+      "checkMode": "CHECK_INACTIVE_ONLY",
+      "scheduleType": "FIXED_RATE",
+      "enabled": false
+    },
+    {
+      "id": "manual-backup",
+      "name": "Manual Backup",
+      "description": "Only when scheduler_executor.execute_schedule() is called",
+      "workflowId": "backup",
+      "triggerType": "MANUAL",
+      "maxIterations": 1,
+      "checkMode": "CHECK_INACTIVE_ONLY",
+      "scheduleType": "FIXED_RATE"
+    }
+  ],
+  "images": [
+    {
+      "id": "main-menu-heading.png",
+      "name": "main-menu-heading.png",
+      "format": "png",
+      "width": 86,
+      "height": 26,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAFYAAAAaBAMAAADf4rbTAAAAGFBMVEXr6+vg4ODT09OysrJycnJaWlo0NDQUFBQT7U6VAAABC0lEQVR42u2UsUrDQACGv0saXASvduigmKioi5yxSyehi64WxF1fQHDyMXyDdlbfoCD0CbIrBS91tSZgnTSJQ9MkpIPtrP/43cfPz8GdOGf+tOc2LWOB2j/k7vzqmjewdw0gJjQHs72JywoAzynOQDGVyZFkA3Hs9pYGF+OvTgo4OXioJ637+tPH1W3WGzvYmOsdF8zeeAoqy12X/W6rtGHVDMELqhC9+DIFNW+0hfdeLW14FVpF1hmQ5EC2+SYs78U3tLJUf23q4htacadphjP3O3Q0h48650NHE0rjEgApim6gIJTbInMDBaNGLQDQm42iG9swaB7lvbEN0edpH+BtV/2/i0LEAn/JD1ZEUInV5XhEAAAAAElFTkSuQmCC"
+    },
+    {
+      "id": "error-ok-button.png",
+      "name": "error-ok-button.png",
+      "format": "png",
+      "width": 77,
+      "height": 28,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAE0AAAAcBAMAAADW9S/RAAAAGFBMVEXr6+vj4+PPz8+ysrJ7e3taWlo3NzcXFxfsCAoTAAABLElEQVR42t3UwUoCURSA4f860yrMS66CigmmVkqWkMvSypbZQK6LhHmC6C3qEXqDomVBarQzNLGWUkO2NLvS0uy2Cc0ImbVn/XE5B36u2MXPdMj4cpkA/ma0XUL+7+bdnCQhycqh7wW2L292AHNcDXVG3asbQKoAkD60wHQPMFwH03X6btJDv4AR8QBz+jQJqdJjzC4ZJK8++s5S0JbYeYBw5a2NiN6XY+iKiD7XrL/3rgEglT5DaLR82gyKsaM9CWACeFMQUlyvVwdjKm7UOse/7mhZiFmoNyxASeGgBULF7261YEH2XNe27C5QTAKt5fAEoYeleNWMhXRjblH13NfF1uo50Ayn4fN1v/ieya9EquXEDIVs86fUgZVy/no2gv466J6MevfC57/xDTH1V0omAFQeAAAAAElFTkSuQmCC"
+    }
+  ]
 }

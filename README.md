@@ -96,34 +96,51 @@ Create an automation configuration in JSON:
 
 ```json
 {
-  "version": "1.0",
+  "version": "2.0.0",
+  "metadata": {"name": "Login"},
   "states": [
     {
-      "name": "LoginScreen",
-      "stateImages": [
-        {
-          "imageId": "login_button",
-          "threshold": 0.9
-        }
-      ]
+      "id": "login-screen",
+      "name": "Login Screen",
+      "isInitial": true,
+      "locations": [{"id": "user-field", "name": "User name field", "x": 640, "y": 360}]
     }
   ],
-  "processes": [
+  "workflows": [
     {
+      "id": "login",
       "name": "Login",
+      "version": "1.0.0",
       "actions": [
         {
-          "type": "CLICK",
-          "target": {"type": "image", "imageId": "login_button"}
-        },
-        {
+          "id": "enter-user",
           "type": "TYPE",
-          "text": "username@example.com"
-        }
-      ]
+          "config": {
+            "clickTarget": {"type": "stateLocation", "locationId": "user-field"},
+            "text": "username@example.com",
+            "pressEnter": true
+          }
+        },
+        {"id": "wait", "type": "WAIT", "config": {"duration": 1000}}
+      ],
+      "connections": {}
     }
   ]
 }
+```
+
+Actions that `connections` does not order run in the order of the list. See
+[examples/simple_automation.json](examples/simple_automation.json) for states linked by
+a transition, and [ci-templates/examples](ci-templates/examples) for states that are
+recognised by images.
+
+### Command Line
+
+```bash
+qontinui validate automation_config.json           # refuses what run refuses
+qontinui run automation_config.json -w login       # one workflow; the first without -w
+qontinui test automation_config.json               # every workflow, with a report
+qontinui integration-test automation_config.json   # without touching the screen
 ```
 
 ### Python API
@@ -138,7 +155,7 @@ runner = JSONRunner()
 runner.load_configuration("automation_config.json")
 
 # Execute automation
-success = runner.run(monitor_index=0)
+success = runner.run("login", monitor_index=0)
 ```
 
 ### Desktop Application

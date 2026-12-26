@@ -38,38 +38,62 @@ cp ci-templates/github-actions/qontinui-visual-regression.yml .github/workflows/
 
 ## Step 3: Create Test Configuration (2 minutes)
 
-Create `tests/ci-test-config.json`:
+Copy an example:
 
-```json
-{
-  "name": "My CI Tests",
-  "workflows": [
-    {
-      "name": "Quick Smoke Test",
-      "actions": [
-        {
-          "type": "NAVIGATE",
-          "url": "https://myapp.com"
-        },
-        {
-          "type": "WAIT_FOR",
-          "target": {
-            "type": "OCR",
-            "text": "Welcome"
-          },
-          "timeout": 5000
-        }
-      ]
-    }
-  ]
-}
-```
-
-**Or copy an example:**
 ```bash
 mkdir -p tests
 cp ci-templates/examples/ci-test-config.json tests/
-# Edit tests/ci-test-config.json with your URLs and actions
+```
+
+The example describes `https://myapp.com`, and its images are drawings of buttons and
+headings. Put in your own URLs and texts, and replace each image's `data` with a
+base64-encoded PNG that you cut out of a screenshot of your application. Then check it:
+
+```bash
+# Does it load? This gives the same reasons as a run would
+poetry run python -m qontinui.cli validate tests/ci-test-config.json
+
+# Do the workflows get through the states? No browser is opened
+QONTINUI_MOCK_MODE=true poetry run python -m qontinui.cli test tests/ci-test-config.json
+```
+
+Or begin with a small `tests/ci-test-config.json` of your own:
+
+```json
+{
+  "version": "2.0.0",
+  "metadata": {"name": "My CI Tests"},
+  "states": [{"id": "closed", "name": "Browser closed", "isInitial": true}],
+  "workflows": [
+    {
+      "id": "smoke-test",
+      "name": "Quick Smoke Test",
+      "version": "1.0.0",
+      "actions": [
+        {
+          "id": "open",
+          "type": "SHELL",
+          "config": {
+            "command": "google-chrome --no-first-run --app=https://myapp.com >/dev/null 2>&1 &"
+          }
+        },
+        {"id": "wait", "type": "WAIT", "config": {"duration": 5000}},
+        {
+          "id": "capture",
+          "type": "SCREENSHOT",
+          "config": {
+            "saveToFile": {
+              "enabled": true,
+              "directory": ".qontinui/screenshots",
+              "filename": "home.png"
+            }
+          }
+        }
+      ],
+      "connections": {}
+    }
+  ]
+}
 ```
 
 ## Step 4: Commit and Push (1 minute)
@@ -122,26 +146,8 @@ View full results
 
 ### Add More Tests
 
-Edit `tests/ci-test-config.json` to add more workflows:
-
-```json
-{
-  "workflows": [
-    {
-      "name": "Login Test",
-      "actions": [...]
-    },
-    {
-      "name": "Checkout Test",
-      "actions": [...]
-    },
-    {
-      "name": "Search Test",
-      "actions": [...]
-    }
-  ]
-}
-```
+Add another object to `workflows` in `tests/ci-test-config.json`. Every workflow is run and
+reported as a test of its own, and starts from the initial states.
 
 ### Enable Nightly Tests
 
@@ -177,15 +183,14 @@ git commit -m "Add visual regression baselines"
 
 ### Tests timeout
 - Increase workflow timeout: `timeout-minutes: 60`
-- Increase test timeout in config: `"timeout": 1800`
+- Increase the time each workflow may take: `--timeout 1800`
 
 ### Screenshots are blank
 - Check Xvfb is running (setup action handles this)
 
 ### Pattern matching fails
 - Use same resolution in CI as locally: `1920x1080x24`
-- Adjust pattern matching thresholds
-- Use OCR for text-based targets (more reliable)
+- Lower the `threshold` of the state image, or `similarity` in an action's `searchOptions`
 
 ### Dependencies installation fails
 - Check `poetry.lock` is committed

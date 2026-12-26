@@ -1,123 +1,82 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "metadata": {
     "name": "Simple Click Automation",
-    "description": "Example automation that clicks a button",
+    "description": "Clicks a point on the screen, which leads from one state to the next",
     "author": "Qontinui",
-    "created": "2024-01-01T00:00:00Z",
-    "modified": "2024-01-01T00:00:00Z",
-    "tags": ["example", "test"]
+    "created": "2026-01-01T00:00:00Z",
+    "modified": "2026-01-01T00:00:00Z",
+    "tags": ["example"]
   },
-  "images": [],
-  "processes": [
-    {
-      "id": "process-1",
-      "name": "Click Process",
-      "description": "Clicks at specific coordinates",
-      "type": "sequence",
-      "actions": [
-        {
-          "id": "action-1",
-          "type": "MOVE",
-          "config": {
-            "target": {
-              "type": "coordinates",
-              "coordinates": {
-                "x": 500,
-                "y": 300
-              }
-            }
-          },
-          "timeout": 5000,
-          "retryCount": 1
-        },
-        {
-          "id": "action-2",
-          "type": "WAIT",
-          "config": {
-            "duration": 2000
-          },
-          "timeout": 5000,
-          "retryCount": 1
-        },
-        {
-          "id": "action-3",
-          "type": "CLICK",
-          "config": {
-            "target": {
-              "type": "coordinates",
-              "coordinates": {
-                "x": 500,
-                "y": 300
-              }
-            }
-          },
-          "timeout": 5000,
-          "retryCount": 3
-        }
-      ]
-    }
-  ],
   "states": [
     {
-      "id": "state-1",
-      "name": "Initial State",
-      "description": "Starting state",
-      "identifyingImages": [],
+      "id": "start",
+      "name": "Start",
+      "description": "Where the automation begins",
       "position": {"x": 100, "y": 100},
       "isInitial": true,
-      "isFinal": false
+      "stateImages": []
     },
     {
-      "id": "state-2",
-      "name": "Final State",
-      "description": "End state",
-      "identifyingImages": [],
-      "position": {"x": 300, "y": 100},
-      "isInitial": false,
-      "isFinal": true
+      "id": "done",
+      "name": "Done",
+      "description": "Where the click leads",
+      "position": {"x": 350, "y": 100},
+      "stateImages": []
     }
   ],
   "transitions": [
     {
-      "id": "transition-1",
+      "id": "start-to-done",
       "type": "OutgoingTransition",
-      "process": ["process-1"],
-      "timeout": 10000,
-      "retryCount": 3,
-      "fromState": "state-1",
-      "toState": "state-2",
-      "staysVisible": false,
-      "activateStates": [],
-      "deactivateStates": []
+      "fromState": "start",
+      "toState": "done",
+      "workflows": ["click-point"]
     }
   ],
-  "settings": {
-    "execution": {
-      "defaultTimeout": 10000,
-      "defaultRetryCount": 3,
-      "actionDelay": 100,
-      "failureStrategy": "stop",
-      "headless": false
+  "workflows": [
+    {
+      "id": "click-point",
+      "name": "Click a point",
+      "description": "Moves to a point, waits two seconds and clicks there",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "click-point-1",
+          "type": "MOUSE_MOVE",
+          "config": {"target": {"type": "coordinates", "coordinates": {"x": 500, "y": 300}}}
+        },
+        {"id": "click-point-2", "type": "WAIT", "config": {"waitFor": "time", "duration": 2000}},
+        {
+          "id": "click-point-3",
+          "type": "CLICK",
+          "config": {"target": {"type": "coordinates", "coordinates": {"x": 500, "y": 300}}},
+          "execution": {"retryCount": 3}
+        }
+      ],
+      "connections": {}
     },
-    "recognition": {
-      "defaultThreshold": 0.9,
-      "searchAlgorithm": "template_matching",
-      "multiScaleSearch": true,
-      "colorSpace": "rgb",
-      "edgeDetection": false,
-      "ocrEnabled": false
-    },
-    "logging": {
-      "level": "info",
-      "screenshotOnError": true,
-      "consoleOutput": true,
-      "detailedMatching": false
-    },
-    "performance": {
-      "maxParallelActions": 1,
-      "cacheImages": true,
-      "optimizeSearch": true
+    {
+      "id": "finish",
+      "name": "Go to Done",
+      "description": "Lets the state machine find the way: it runs the workflow of the transition",
+      "category": "Main",
+      "version": "1.0.0",
+      "format": "graph",
+      "actions": [
+        {
+          "id": "finish-1",
+          "type": "GO_TO_STATE",
+          "name": "Go to done",
+          "config": {"stateIds": ["done"]}
+        }
+      ],
+      "connections": {}
     }
-  }
+  ],
+  "categories": [{"name": "Main", "automationEnabled": true}],
+  "settings": {"execution": {"failureStrategy": "stop"}},
+  "images": []
 }
