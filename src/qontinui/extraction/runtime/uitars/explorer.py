@@ -48,6 +48,13 @@ class UITARSExplorationConfig:
     loop_threshold: int = 3  # Number of similar states to consider a loop
 
 
+def _split_hotkey(hotkey: str) -> list[str]:
+    """The keys of "ctrl+s"; a trailing "++" names the plus key itself."""
+    if hotkey == "+" or hotkey.endswith("++"):
+        return [*hotkey[:-2].split("+"), "+"] if len(hotkey) > 1 else ["+"]
+    return hotkey.split("+")
+
+
 class UITARSExplorer(RuntimeExtractor):
     """RuntimeExtractor implementation using UI-TARS.
 
@@ -201,6 +208,11 @@ class UITARSExplorer(RuntimeExtractor):
             x=int(action.metadata.get("x", 0)) if action.metadata.get("x") else None,
             y=int(action.metadata.get("y", 0)) if action.metadata.get("y") else None,
             text=action.action_value,
+            keys=(
+                _split_hotkey(action.action_value)
+                if action.action_type == "hotkey" and action.action_value
+                else None
+            ),
         )
 
         # Wait for UI to settle
