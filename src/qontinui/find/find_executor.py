@@ -13,8 +13,7 @@ from typing import TYPE_CHECKING, Any
 from ..model.element import Location, Pattern, Region
 from ..model.match import Match as MatchObject
 from ..model.search_regions import SearchRegions
-from .filters.match_filter import MatchFilter
-from .filters.nms_filter import NMSFilter
+from .filters import MatchFilter, merge_areas
 from .match import Match
 from .matchers.image_matcher import ImageMatcher
 from .screenshot.screenshot_provider import ScreenshotProvider
@@ -217,7 +216,7 @@ class FindExecutor:
         # Use explicit match_settings, falling back to pattern-level settings
         effective_settings = match_settings or getattr(pattern, "match_settings", None)
         if self.cascade_detector is not None:
-            cascade_matches = self._merge_areas(
+            cascade_matches = merge_areas(
                 [
                     self._try_cascade(
                         pattern,
@@ -239,7 +238,7 @@ class FindExecutor:
         if len(areas) > 1:
             height, width = pattern.pixel_data.shape[:2]
             areas = [a for a in areas if a and a.width >= width and a.height >= height]
-        matches = self._merge_areas(
+        matches = merge_areas(
             [
                 self.matcher.find_matches(
                     screenshot=screenshot,
@@ -363,24 +362,6 @@ class FindExecutor:
             else:
                 areas.append(cropped[1])
         return areas
-
-    @staticmethod
-    def _merge_areas(per_area: list[list[Match]], find_all: bool) -> list[Match]:
-        """Combine the matches of all searched areas, best first.
-
-        Args:
-            per_area: Matches found in each area
-            find_all: If False, keep only the best match of several areas
-
-        Returns:
-            Merged matches. An element that two overlapping areas both found,
-            perhaps cut off in one of them, appears once.
-        """
-        if len(per_area) == 1:
-            return per_area[0]
-
-        merged = NMSFilter().filter([m for matches in per_area for m in matches])
-        return merged if find_all else merged[:1]
 
     def _apply_filters(self, matches: list[Match]) -> list[Match]:
         """Apply all filters in sequence to the matches.

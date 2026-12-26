@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from ...config.framework_settings import FrameworkSettings
+from ...find.filters import merge_areas
 from ...find.matchers.template_matcher import TemplateMatcher
 from ...find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
 from ...find.search_frame import crop_to_region, is_inside
@@ -35,6 +36,28 @@ if TYPE_CHECKING:
     from ...validation import ValidationResult
 
 logger = logging.getLogger(__name__)
+
+type Crop = tuple[np.ndarray, Region | None]
+"""Image to search, and the part of the captured frame it covers (None for all)."""
+
+
+# The smallest size that healing tries, relative to the pattern
+_SMALLEST_HEALED_SCALE = 0.8
+
+
+def _fits(pattern: Pattern, area: Region | None, scale: float = 1.0) -> bool:
+    """Whether a searched area can hold the pattern at a scale."""
+    if area is None or pattern.pixel_data is None:
+        return True
+    height, width = pattern.pixel_data.shape[:2]
+    return bool(area.width >= int(width * scale) and area.height >= int(height * scale))
+
+
+def _to_bgr(screenshot: Any) -> np.ndarray:
+    """A captured screen as a BGR array. Arrays are BGR already, PIL images RGB(A)."""
+    if isinstance(screenshot, np.ndarray):
+        return screenshot
+    return cv2.cvtColor(np.array(screenshot.convert("RGB")), cv2.COLOR_RGB2BGR)
 
 
 class RealFindImplementation:
@@ -126,10 +149,10 @@ class RealFindImplementation:
         except Exception:
             return None
 
-    def _apply_search_region(
+    def _apply_search_regions(
         self, frame: np.ndarray, options: FindOptions
-    ) -> tuple[np.ndarray, Region | None]:
-        """Crop a captured frame to the first search region that lies on it.
+    ) -> list[Crop]:
+        """Crop a captured frame to every search region that overlaps it.
 
         A region that has its centre on the frame, or covers the centre of the
         frame, comes before one that only reaches onto it from another monitor.
@@ -137,20 +160,21 @@ class RealFindImplementation:
         Args:
             frame: Whole captured frame
             options: Find options. Its regions are relative to the monitor if
-                one is given and search_region_is_absolute is not set, and
+                one is given and search_regions_are_absolute is not set, and
                 absolute otherwise.
 
         Returns:
-            Tuple of (image to search, part of the frame it covers). The part is
-            None for the whole frame.
+            One crop per region on the frame, or the whole frame if there are
+            no regions.
 
         Raises:
             ValueError: If no search region overlaps the frame
         """
-        if options.search_region is None:
-            return frame, None
+        regions = options.search_regions
+        if not regions:
+            return [(frame, None)]
 
-        if options.monitor_index is None or options.search_region_is_absolute:
+        if options.monitor_index is None or options.search_regions_are_absolute:
             origin_x, origin_y = self.screenshot_provider.frame_origin(
                 options.monitor_index
             )
@@ -169,12 +193,14 @@ class RealFindImplementation:
             )
             return not (centred_on_frame or covers_centre)
 
-        regions = [options.search_region, *options.fallback_search_regions]
         on_frame = [region.offset(-origin_x, -origin_y) for region in regions]
+        crops: list[Crop] = []
         for region in sorted(on_frame, key=only_reaches_over):
             cropped = crop_to_region(frame, region)
             if cropped is not None:
-                return cropped
+                crops.append(cropped)
+        if crops:
+            return crops
 
         tried = " or ".join(str(region) for region in regions)
         raise ValueError(f"Search region {tried} does not overlap the captured screen")
@@ -383,13 +409,14 @@ class RealFindImplementation:
             screenshot = self.screenshot_provider.capture(monitor=options.monitor_index)
             capture_ms = (time.time() - start_time) * 1000
 
-            # The matcher takes the region in the frame's coordinates and
-            # returns its matches in them too
-            search_region = None
-            if options.search_region is not None:
-                _, area = self._apply_search_region(np.asarray(screenshot), options)
-                assert area is not None
-                search_region = (area.x, area.y, area.width, area.height)
+            # Converted here, so that the matcher does not do it for every area
+            screenshot_array = _to_bgr(screenshot)
+            areas = [
+                area
+                for _, area in self._apply_search_regions(screenshot_array, options)
+                # The matcher also tries smaller patterns if scale_invariant is set
+                if options.scale_invariant or any(_fits(p, area) for p in patterns)
+            ]
 
             # Run batch matching in a thread to avoid blocking
             batch_matcher = BatchTemplateMatcher(
@@ -398,22 +425,26 @@ class RealFindImplementation:
             )
 
             # Use multi-scale batch matching when scale_invariant is enabled
-            if options.scale_invariant:
-                batch_results = await asyncio.to_thread(
-                    batch_matcher.find_all_patterns_multiscale,
-                    screenshot,
+            find_batch = (
+                batch_matcher.find_all_patterns_multiscale
+                if options.scale_invariant
+                else batch_matcher.find_all_patterns
+            )
+
+            # The matcher takes the area in the frame's coordinates and
+            # returns its matches in them too
+            per_area = [
+                await asyncio.to_thread(
+                    find_batch,
+                    screenshot_array,
                     patterns,
                     similarity=options.similarity,
-                    search_region=search_region,
+                    search_region=(
+                        (area.x, area.y, area.width, area.height) if area else None
+                    ),
                 )
-            else:
-                batch_results = await asyncio.to_thread(
-                    batch_matcher.find_all_patterns,
-                    screenshot,
-                    patterns,
-                    similarity=options.similarity,
-                    search_region=search_region,
-                )
+                for area in areas
+            ]
 
             total_ms = (time.time() - start_time) * 1000
 
@@ -421,7 +452,10 @@ class RealFindImplementation:
             final_results: list[FindResult] = []
             missed: list[int] = []
             for pattern in patterns:
-                raw_matches_list = batch_results.get(pattern.name, [])
+                raw_matches_list = merge_areas(
+                    [found.get(pattern.name, []) for found in per_area],
+                    options.find_all,
+                )
                 # Convert find.match.Match to model.match.Match
                 converted_list: list[ModelMatch] = []
                 for fm in raw_matches_list:
@@ -554,7 +588,7 @@ class RealFindImplementation:
         )
 
         try:
-            # Capture the whole frame and record timestamp. The search region is
+            # Capture the whole frame and record timestamp. The search regions are
             # applied below, once, so that cached locations, matches and events
             # all use the coordinates of this frame.
             logger.debug(
@@ -574,21 +608,11 @@ class RealFindImplementation:
                 f"[TIMING] Screenshot capture took {screenshot_duration:.3f}s ({screenshot_duration * 1000:.1f}ms) for pattern {pattern.name}"
             )
 
-            # Arrays are BGR everywhere below, like pattern pixel data. A PIL
-            # image is RGB(A), so convert it here, once.
-            screenshot_array: np.ndarray = (
-                screenshot
-                if isinstance(screenshot, np.ndarray)
-                else cv2.cvtColor(
-                    np.array(screenshot.convert("RGB")), cv2.COLOR_RGB2BGR
-                )
-            )
+            # Arrays are BGR everywhere below, like pattern pixel data
+            screenshot_array = _to_bgr(screenshot)
 
-            # Everything that searches gets search_frame. search_area is the
-            # part of the frame it covers, None for the whole frame.
-            search_frame, search_area = self._apply_search_region(
-                screenshot_array, options
-            )
+            # Everything that searches gets these crops of the frame
+            crops = self._apply_search_regions(screenshot_array, options)
 
             # ================================================================
             # STEP 1: Try cache lookup first (if enabled)
@@ -600,7 +624,7 @@ class RealFindImplementation:
 
             if options.use_cache:
                 matches, cache_hit = self._try_cache_lookup(
-                    pattern, screenshot_array, options, search_area
+                    pattern, screenshot_array, options, [area for _, area in crops]
                 )
                 if cache_hit:
                     logger.info(f"[FIND] Cache hit for pattern {pattern.name}")
@@ -610,9 +634,21 @@ class RealFindImplementation:
             # STEP 2: Template matching (if no cache hit)
             # ================================================================
             if not cache_hit:
+                # The matcher fails on a crop that cannot hold the pattern, which
+                # must not end the search of the others. If another crop can,
+                # the fallbacks get such a crop too, last, if a smaller copy
+                # could be in it.
+                healable = [
+                    crop
+                    for crop in crops
+                    if _fits(pattern, crop[1], _SMALLEST_HEALED_SCALE)
+                ]
+                healable.sort(key=lambda crop: not _fits(pattern, crop[1]))
+                crops = healable or crops[:1]
+
                 # Apply image preprocessing if any variant options are enabled
-                preprocessed_screenshot: Any = search_frame
-                preprocessed_pattern = pattern
+                searched_crops = crops
+                searched_pattern = pattern
 
                 if (
                     options.grayscale
@@ -623,58 +659,23 @@ class RealFindImplementation:
                         f"[FIND_DEBUG] Applying preprocessing: grayscale={options.grayscale}, "
                         f"edge_detection={options.edge_detection}, color_tolerance={options.color_tolerance}"
                     )
-                    # Ensure BGR format
-                    if len(search_frame.shape) == 3 and search_frame.shape[2] == 4:
-                        search_frame = search_frame[:, :, :3]
+                    # Without the alpha channel, if there is one
+                    searched_crops = [
+                        (self._preprocess_image(image[..., :3], options), area)
+                        for image, area in crops
+                    ]
+                    searched_pattern = self._preprocess_pattern(pattern, options)
 
-                    preprocessed_screenshot = self._preprocess_image(
-                        search_frame, options
-                    )
-                    preprocessed_pattern = self._preprocess_pattern(pattern, options)
+                # If no crop can hold the pattern, the matcher says so
+                fitting_crops = [
+                    crop for crop in searched_crops if _fits(pattern, crop[1])
+                ] or searched_crops[:1]
 
                 # Perform template matching with debug support
-                logger.debug(
-                    "[FIND_DEBUG] Calling template_matcher.find_matches_with_debug()"
-                )
                 matching_start_time = time.time()
-                raw_matches, debug_data = self.template_matcher.find_matches_with_debug(
-                    screenshot=preprocessed_screenshot,
-                    pattern=preprocessed_pattern,
-                    find_all=options.find_all,
-                    similarity=options.similarity,
-                    collect_debug=collect_debug,
+                matches, debug_data = self._match_crops(
+                    searched_pattern, fitting_crops, options, collect_debug
                 )
-                if search_area is not None and debug_data:
-                    for top_match in debug_data.get("top_matches", []):
-                        top_match["location"]["x"] += search_area.x
-                        top_match["location"]["y"] += search_area.y
-                # Convert find.match.Match to model.match.Match
-                for fm in raw_matches:
-                    target = (
-                        fm.match_object.target
-                        if hasattr(fm, "match_object")
-                        else fm.location
-                    )
-                    score = (
-                        fm.match_object.score
-                        if hasattr(fm, "match_object")
-                        else fm.similarity
-                    )
-                    if search_area is not None and target is not None:
-                        dx, dy = search_area.x, search_area.y
-                        target = replace(
-                            target,
-                            x=target.x + dx,
-                            y=target.y + dy,
-                            region=target.region and target.region.offset(dx, dy),
-                        )
-                    matches.append(
-                        ModelMatch(
-                            score=score,
-                            target=target,
-                            name=pattern.name,
-                        )
-                    )
                 matching_end_time = time.time()
                 matching_duration = matching_end_time - matching_start_time
 
@@ -690,12 +691,17 @@ class RealFindImplementation:
                 # STEP 2b: Cascade fallback (if template matching failed)
                 # ================================================================
                 if not matches and self._cascade_detector is not None:
-                    cascade_matches = self._try_cascade_fallback(
-                        pattern,
-                        preprocessed_screenshot,
-                        options,
-                        search_area,
-                    )
+                    # One crop at a time, as each try can be a model call. The
+                    # backends' confidences are not comparable, so there is no
+                    # best match to look for in the other crops.
+                    per_crop: list[list[ModelMatch]] = []
+                    for image, area in searched_crops:
+                        per_crop.append(
+                            self._try_cascade_fallback(pattern, image, options, area)
+                        )
+                        if per_crop[-1] and not options.find_all:
+                            break
+                    cascade_matches = merge_areas(per_crop, options.find_all)
                     if cascade_matches:
                         matches = cascade_matches
                         if debug_data is None:
@@ -712,9 +718,14 @@ class RealFindImplementation:
                     logger.info(
                         f"[FIND] Template matching failed for {pattern.name}, attempting healing"
                     )
-                    healed_matches = self._try_healing(
-                        pattern, search_frame, options, search_area
-                    )
+                    # One crop at a time, as each try can be a model call
+                    healed_matches: list[ModelMatch] = []
+                    for image, area in crops:
+                        healed_matches = self._try_healing(
+                            pattern, image, options, area
+                        )
+                        if healed_matches:
+                            break
                     if healed_matches:
                         matches = healed_matches
                         healed = True
@@ -821,6 +832,106 @@ class RealFindImplementation:
                 duration_ms=duration_ms,
                 debug_data={"error": str(e)},
             )
+
+    def _match_crops(
+        self,
+        pattern: Pattern,
+        crops: list[Crop],
+        options: FindOptions,
+        collect_debug: bool,
+    ) -> tuple[list[ModelMatch], dict[str, Any] | None]:
+        """Match the pattern in every crop and merge the matches.
+
+        Args:
+            pattern: Pattern to find
+            crops: Crops of the captured frame to search
+            options: Find configuration
+            collect_debug: Whether to collect debug data
+
+        Returns:
+            Tuple of (matches, debug data if collected), in frame coordinates
+        """
+        per_crop: list[list[ModelMatch]] = []
+        debug_per_crop: list[dict[str, Any]] = []
+        for image, area in crops:
+            raw_matches, debug_data = self.template_matcher.find_matches_with_debug(
+                screenshot=image,
+                pattern=pattern,
+                find_all=options.find_all,
+                similarity=options.similarity,
+                collect_debug=collect_debug,
+            )
+            dx, dy = (area.x, area.y) if area is not None else (0, 0)
+            if debug_data:
+                for top_match in debug_data.get("top_matches", []):
+                    top_match["location"]["x"] += dx
+                    top_match["location"]["y"] += dy
+                debug_per_crop.append(debug_data)
+
+            # Convert find.match.Match to model.match.Match
+            matches: list[ModelMatch] = []
+            for fm in raw_matches:
+                target = (
+                    fm.match_object.target
+                    if hasattr(fm, "match_object")
+                    else fm.location
+                )
+                score = (
+                    fm.match_object.score
+                    if hasattr(fm, "match_object")
+                    else fm.similarity
+                )
+                if area is not None and target is not None:
+                    target = replace(
+                        target,
+                        x=target.x + dx,
+                        y=target.y + dy,
+                        region=target.region and target.region.offset(dx, dy),
+                    )
+                matches.append(
+                    ModelMatch(score=score, target=target, name=pattern.name)
+                )
+            per_crop.append(matches)
+
+        return (
+            merge_areas(per_crop, options.find_all),
+            self._merge_debug_data(debug_per_crop),
+        )
+
+    @staticmethod
+    def _merge_debug_data(per_crop: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Combine the matcher's debug data of all crops.
+
+        Args:
+            per_crop: Debug data of each crop, in frame coordinates
+
+        Returns:
+            The debug data of the crop with the best candidate, with the five
+            best candidates of all crops. None if there is no debug data.
+        """
+        if len(per_crop) < 2:
+            return per_crop[0] if per_crop else None
+
+        def confidence(top_match: dict[str, Any]) -> float:
+            return float(top_match["confidence"])
+
+        best = max(
+            per_crop,
+            key=lambda data: max(map(confidence, data["top_matches"]), default=-1.0),
+        )
+        # Overlapping crops can have the same candidate
+        by_place = {
+            (top["location"]["x"], top["location"]["y"]): top
+            for data in per_crop
+            for top in data["top_matches"]
+        }
+        candidates = sorted(by_place.values(), key=confidence, reverse=True)
+        return {
+            **best,
+            "top_matches": [
+                {**top, "rank": rank} for rank, top in enumerate(candidates[:5], 1)
+            ],
+        }
 
     def _emit_image_recognition_event(
         self,
@@ -1236,7 +1347,7 @@ class RealFindImplementation:
         pattern: Pattern,
         screenshot: np.ndarray,
         options: FindOptions,
-        search_area: Region | None = None,
+        search_areas: list[Region | None],
     ) -> tuple[list[ModelMatch], bool]:
         """Try to get cached location before template matching.
 
@@ -1244,8 +1355,8 @@ class RealFindImplementation:
             pattern: Pattern to look up
             screenshot: Current screenshot for cache validation
             options: Find options with cache settings
-            search_area: Searched part of the screenshot, None for all of it.
-                A cached location outside it is a miss.
+            search_areas: Searched parts of the screenshot, None for all of
+                it. A cached location that is inside none of them is a miss.
 
         Returns:
             Tuple of (matches_list, cache_hit). If cache_hit is True,
@@ -1282,10 +1393,12 @@ class RealFindImplementation:
                 )
 
                 # The cache key has no region, so check it here
-                if search_area is not None and not is_inside(region, search_area):
+                if not any(
+                    area is None or is_inside(region, area) for area in search_areas
+                ):
                     logger.debug(
                         f"[CACHE_MISS] Cached location for pattern {pattern.name} "
-                        "is outside the search region"
+                        "is outside the search regions"
                     )
                     return [], False
 

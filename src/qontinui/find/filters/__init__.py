@@ -6,6 +6,7 @@ This package provides composable filters for post-processing match results:
 - NMSFilter: Non-Maximum Suppression for removing overlapping matches
 - SimilarityFilter: Filter by minimum similarity threshold
 - RegionFilter: Filter by search region containment
+- merge_areas: Combine the matches of several searched areas with NMS
 
 Filters are designed to be:
 - Focused: Each filter has a single responsibility
@@ -23,7 +24,7 @@ Example usage:
 """
 
 from .match_filter import MatchFilter
-from .nms_filter import NMSFilter
+from .nms_filter import NMSFilter, merge_areas
 from .region_filter import RegionFilter
 from .similarity_filter import SimilarityFilter
 
@@ -32,4 +33,5 @@ __all__ = [
     "NMSFilter",
     "RegionFilter",
     "SimilarityFilter",
+    "merge_areas",
 ]

@@ -18,7 +18,7 @@ from ..config.framework_settings import FrameworkSettings
 from ..model.element import Image, Pattern, Region
 from ..model.match import Match as ModelMatch
 from ..model.search_regions import SearchRegions
-from .filters.nms_filter import NMSFilter
+from .filters import merge_areas
 from .find_results import FindResults
 from .match import Match
 from .matches import Matches
@@ -305,23 +305,20 @@ class Find:
         if FrameworkSettings.get_instance().core.mock:
             regions = regions[:1]
 
-        matches: list[Match] = []
+        per_region: list[list[Match]] = []
         sources: dict[int, Region] = {}
         searched: list[Region | None] = [*regions] or [None]
         for region in searched:
             result = await self._find_action.find(
-                target, replace(options, search_region=region)
+                target, replace(options, search_regions=[region] if region else [])
             )
             # Convert new Match objects to old Match wrapper objects
             converted = self._convert_matches(result.matches.to_list())
             if region is not None:
                 sources.update((id(match), region) for match in converted)
-            matches.extend(converted)
+            per_region.append(converted)
 
-        if len(regions) < 2:
-            return matches, sources
-        merged = NMSFilter().filter(matches)
-        return (merged if options.find_all else merged[:1]), sources
+        return merge_areas(per_region, options.find_all), sources
 
     def _region_of(
         self, matches: Matches, sources: dict[int, Region]

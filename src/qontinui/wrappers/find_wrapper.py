@@ -30,6 +30,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _find_options(
+    search_region: Region | None, similarity: float | None, find_all: bool
+) -> FindOptions:
+    """Build the find options, with the default similarity if none is given."""
+    options = FindOptions(
+        search_regions=[search_region] if search_region else [],
+        find_all=find_all,
+    )
+    if similarity is not None:
+        options.similarity = similarity
+    return options
+
+
 class FindWrapper(BaseWrapper):
     """Wrapper for pattern finding operations.
 
@@ -72,16 +85,7 @@ class FindWrapper(BaseWrapper):
         Returns:
             FindResult with match data (works identically for mock and real)
         """
-        options = FindOptions(
-            search_region=search_region,
-            find_all=False,
-        )
-        if similarity is not None:
-            options = FindOptions(
-                similarity=similarity,
-                search_region=search_region,
-                find_all=False,
-            )
+        options = _find_options(search_region, similarity, find_all=False)
 
         logger.debug(f"FindWrapper.find: {pattern.name}")
         return await self.find_action.find(pattern, options)
@@ -104,16 +108,7 @@ class FindWrapper(BaseWrapper):
         Returns:
             List of Match objects (empty if none found)
         """
-        options = FindOptions(
-            search_region=search_region,
-            find_all=True,
-        )
-        if similarity is not None:
-            options = FindOptions(
-                similarity=similarity,
-                search_region=search_region,
-                find_all=True,
-            )
+        options = _find_options(search_region, similarity, find_all=True)
 
         logger.debug(f"FindWrapper.find_all: {pattern.name}")
         result = await self.find_action.find(pattern, options)
@@ -142,16 +137,7 @@ class FindWrapper(BaseWrapper):
         import asyncio
         import time
 
-        options = FindOptions(
-            search_region=search_region,
-            find_all=False,
-        )
-        if similarity is not None:
-            options = FindOptions(
-                similarity=similarity,
-                search_region=search_region,
-                find_all=False,
-            )
+        options = _find_options(search_region, similarity, find_all=False)
 
         logger.debug(f"FindWrapper.wait_for: {pattern.name}, timeout={timeout}")
 
@@ -204,16 +190,7 @@ class FindWrapper(BaseWrapper):
         Returns:
             List of FindResults, one per pattern
         """
-        options = FindOptions(
-            search_region=search_region,
-            find_all=False,
-        )
-        if similarity is not None:
-            options = FindOptions(
-                similarity=similarity,
-                search_region=search_region,
-                find_all=False,
-            )
+        options = _find_options(search_region, similarity, find_all=False)
 
         logger.debug(f"FindWrapper.find_patterns: {len(patterns)} patterns")
         return await self.find_action.find(patterns, options, max_concurrent)

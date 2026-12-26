@@ -212,10 +212,11 @@ class MockFindImplementation:
             options: Find configuration
 
         Returns:
-            One match at a random place in the search region
+            One match at a random place in the first search region
         """
         # Generate random match within search region
-        region = options.search_region or Region(0, 0, 1920, 1080)
+        regions = options.search_regions
+        region = regions[0] if regions else Region(0, 0, 1920, 1080)
 
         x = region.x + random.randint(0, max(0, region.width - 100))
         y = region.y + random.randint(0, max(0, region.height - 50))

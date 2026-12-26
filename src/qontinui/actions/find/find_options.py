@@ -9,7 +9,6 @@ conversion logic is needed to map all SearchOptions fields to FindOptions
 or directly to the underlying find implementation.
 
 TODO: Expand this class or create conversion utility to support:
-- search_regions (list of regions)
 - max_matches/min_matches
 - polling configuration
 - pattern options (scale_invariant, rotation_invariant, etc.)
@@ -78,16 +77,14 @@ class FindOptions:
     # Core options
     similarity: float = field(default_factory=_get_default_similarity)
     find_all: bool = False
-    search_region: Region | None = None
-    """Relative to the monitor if monitor_index is given, else absolute,
-    unless search_region_is_absolute is set."""
-    search_region_is_absolute: bool = False
-    """search_region is in absolute screen coordinates, as the regions of a
+    search_regions: list[Region] = field(default_factory=list)
+    """Regions to search, empty for the whole frame. Every region that overlaps the
+    captured frame is searched and the matches are merged. Relative to the monitor if
+    monitor_index is given, else absolute, unless search_regions_are_absolute is set.
+    Mock finds use only the first."""
+    search_regions_are_absolute: bool = False
+    """search_regions are in absolute screen coordinates, as the regions of a
     StateImage or Pattern are, even when monitor_index is given."""
-    fallback_search_regions: list[Region] = field(default_factory=list)
-    """Alternatives to search_region, in the same coordinates. One region is searched:
-    the first that has its centre on the captured frame or covers the centre of the
-    frame, or else the first that overlaps it. Mock finds use only search_region."""
     timeout: float = 0.0
     collect_debug: bool = False
     monitor_index: int | None = (

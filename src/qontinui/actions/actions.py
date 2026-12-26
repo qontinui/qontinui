@@ -67,7 +67,7 @@ class Actions:
         from ..find.match import Match as FindMatch
 
         # FindAction handles mock/real routing internally
-        options = FindOptions(search_region=region, find_all=False)
+        options = FindOptions(search_regions=[region] if region else [], find_all=False)
         find_result = await self.find_action.find(target, options)
 
         # Convert FindResult to ActionResult for compatibility

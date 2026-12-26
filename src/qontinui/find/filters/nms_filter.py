@@ -4,8 +4,39 @@ Implements NMS algorithm to eliminate redundant matches that overlap
 significantly with higher-scoring matches.
 """
 
-from ..match import Match
+from typing import Protocol
+
+from ...model.element import Region
 from .match_filter import MatchFilter
+
+
+class LocatedMatch(Protocol):
+    """What NMS reads. Both Match classes, of find and of model, have it."""
+
+    @property
+    def region(self) -> Region | None: ...
+
+    @property
+    def similarity(self) -> float: ...
+
+
+def merge_areas[M: LocatedMatch](per_area: list[list[M]], find_all: bool) -> list[M]:
+    """Combine the matches of all searched areas, best first.
+
+    Args:
+        per_area: Matches found in each area, in the same coordinates
+        find_all: If False, keep only the best match of several areas
+
+    Returns:
+        Merged matches, those of a single area unchanged. An element that two
+        overlapping areas both found, perhaps cut off in one of them, appears
+        once. Of equally good matches, the one of the earlier area comes first.
+    """
+    if len(per_area) == 1:
+        return per_area[0]
+
+    merged = NMSFilter().filter([m for matches in per_area for m in matches])
+    return merged if find_all else merged[:1]
 
 
 class NMSFilter(MatchFilter):
@@ -46,7 +77,7 @@ class NMSFilter(MatchFilter):
             )
         self.iou_threshold = iou_threshold
 
-    def filter(self, matches: list[Match]) -> list[Match]:
+    def filter[M: LocatedMatch](self, matches: list[M]) -> list[M]:
         """Apply Non-Maximum Suppression to remove overlapping matches.
 
         Args:
@@ -64,7 +95,7 @@ class NMSFilter(MatchFilter):
         # Sort by score descending
         sorted_matches = sorted(matches, key=lambda m: m.similarity, reverse=True)
 
-        kept_matches: list[Match] = []
+        kept_matches: list[M] = []
         for match in sorted_matches:
             # Skip matches without regions
             if match.region is None:
@@ -89,7 +120,7 @@ class NMSFilter(MatchFilter):
 
         return kept_matches
 
-    def _calculate_iou(self, match1: Match, match2: Match) -> float:
+    def _calculate_iou(self, match1: LocatedMatch, match2: LocatedMatch) -> float:
         """Calculate Intersection over Union between two matches.
 
         Args:

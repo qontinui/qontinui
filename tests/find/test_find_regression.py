@@ -231,7 +231,7 @@ class TestFindDelegation:
             await find.execute()
 
             options_arg = mock_find.call_args[0][1]
-            assert options_arg.search_region == region
+            assert options_arg.search_regions == [region]
 
 
 class TestFindResultConversion:

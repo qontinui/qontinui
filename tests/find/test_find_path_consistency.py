@@ -85,7 +85,7 @@ class TestBatch:
 
         results = await find._try_batch_execute(
             [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
-            FindOptions(search_region=Region(-650, 50, 300, 200)),
+            FindOptions(search_regions=[Region(-650, 50, 300, 200)]),
         )
 
         assert results is not None
@@ -107,7 +107,7 @@ class TestBatch:
 
         results = await find._try_batch_execute(
             [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
-            FindOptions(monitor_index=1, search_region=Region(250, 150, 300, 200)),
+            FindOptions(monitor_index=1, search_regions=[Region(250, 150, 300, 200)]),
         )
 
         assert results is not None
@@ -366,7 +366,7 @@ class TestSearchRegions:
         searched = []
 
         async def find(pattern, options):
-            searched.append(options.search_region)
+            searched.append(options.search_regions)
             return FindResult(
                 matches=Matches(), found=False, pattern_name="icon", duration_ms=0
             )
@@ -378,7 +378,7 @@ class TestSearchRegions:
 
         await finder.search_region(regions).execute()
 
-        assert searched == [regions.regions[0]]
+        assert searched == [regions.regions[:1]]
 
 
 @pytest.mark.parametrize("fixed", [False, True])
