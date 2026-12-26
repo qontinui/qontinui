@@ -858,9 +858,9 @@ class ImageMatchingStateMachineBuilder:
 
                         score = 0.0
                         # Ensure small fits inside big
-                        if is_unscorable(small):
-                            # Correlation would find a blank image in any other,
-                            # so compare pixels, cropping only a larger blank
+                        if is_unscorable(small) or is_unscorable(big):
+                            # Correlation cannot score a blank image on either
+                            # side, so compare pixels, cropping only a larger blank
                             height, width = small.shape[:2]
                             if is_unscorable(big):
                                 score = flat_similarity(big[:height, :width], small)
@@ -884,16 +884,13 @@ class ImageMatchingStateMachineBuilder:
                             else:
                                 t2_resized = t2
 
-                            if is_unscorable(t1):
-                                score = flat_similarity(t2_resized, t1)
-                            else:
-                                res = self._cv2.matchTemplate(
-                                    t2_resized, t1, self._cv2.TM_CCOEFF_NORMED
-                                )
-                                # When images are the same size, res is 1x1, so [0][0] is correct
-                                # Use minMaxLoc for consistency and to handle any edge cases
-                                _, max_val, _, _ = self._cv2.minMaxLoc(res)
-                                score = float(max_val)
+                            res = self._cv2.matchTemplate(
+                                t2_resized, t1, self._cv2.TM_CCOEFF_NORMED
+                            )
+                            # When images are the same size, res is 1x1, so [0][0] is correct
+                            # Use minMaxLoc for consistency and to handle any edge cases
+                            _, max_val, _, _ = self._cv2.minMaxLoc(res)
+                            score = float(max_val)
 
                         # LOGGING: Debug why potential matches fail
                         if score < self.similarity_threshold and score > 0.4:

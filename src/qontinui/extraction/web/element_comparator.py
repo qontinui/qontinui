@@ -274,8 +274,10 @@ class TemplateMatchComparator:
                 # Swap
                 template, search = search, template
 
-            if is_unscorable(template, self.method):
-                # Correlation would call a blank element a match for any other
+            if is_unscorable(template, self.method) or is_unscorable(
+                search, self.method
+            ):
+                # Correlation cannot score a blank element, whichever side it is
                 similarity = flat_similarity(search, template)
             else:
                 match_result = cv2.matchTemplate(search, template, self.method)

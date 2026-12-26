@@ -205,7 +205,8 @@ class PositionClassifier:
                 - occurrences_count: Number of times image was found
                 - mean_position: Average (x, y) position
                 - max_distance: Maximum distance from mean position
-                - position_type: "fixed" or "dynamic"
+                - position_type: "fixed", "dynamic", or "unknown" when the
+                  image was not found
                 - is_fixed: Boolean classification
         """
         occurrences = self.find_occurrences(image, frames)

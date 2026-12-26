@@ -46,7 +46,7 @@ class StateImage:
     name: str
     image: np.ndarray  # The extracted image region (BGR format)
     bbox: tuple[int, int, int, int]  # (x, y, width, height)
-    position_type: str  # "fixed" or "dynamic"
+    position_type: str  # "fixed", "dynamic" or "unknown"
     position: tuple[int, int]  # (x, y) coordinates of top-left corner
     similarity_threshold: float = 0.85  # Match threshold for this image
     context_image: np.ndarray | None = None  # Larger context around the image
