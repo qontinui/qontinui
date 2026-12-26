@@ -21,8 +21,10 @@ from qontinui.actions.find.find_options_builder import (
     CascadeContext,
     build_find_options,
 )
+from qontinui.configured_search import configured_search_regions
 from qontinui.exceptions import QontinuiException
 from qontinui.model.element import Image, Pattern
+from qontinui.model.search_regions import SearchRegions
 
 if TYPE_CHECKING:
     from qontinui.config.models.search import SearchOptions
@@ -109,24 +111,36 @@ def config_image_searches(
         [p.image_id for p in state_image.patterns],
     )
     searches = [unregistered_image_search(f"{label} '{i}'") for i in missing]
-    similarities = registry.resolve_pattern_similarities(
+    owners = registry.resolve_configured_patterns(
         state_image.id or state_image.name or None,
-        registered,
-        [(p.image_id, p.similarity) for p in state_image.patterns],
+        [image_id for image_id, _ in registered],
+        [(p.image_id, p) for p in state_image.patterns],
     )
     # One search per image, so that an unusable one does not hide the others
-    for (image_id, image), similarity in zip(registered, similarities, strict=True):
+    for (image_id, image), owner in zip(registered, owners, strict=True):
+        similarity = registry.limit_similarity(
+            image_id, owner.similarity if owner is not None else None
+        )
         if similarity is None and state_image.threshold is not None:
             similarity = max(0.0, min(1.0, state_image.threshold))
         patterns = partial(
-            _build_patterns, image_id, image, similarity, owner_state_name
+            _build_patterns,
+            image_id,
+            image,
+            similarity,
+            configured_search_regions(state_image, owner),
+            owner_state_name,
         )
         searches.append(ImageSearch(label=f"{label} ({image_id})", patterns=patterns))
     return searches
 
 
 def _build_patterns(
-    image_id: str, image: Image, similarity: float | None, owner_state_name: str | None
+    image_id: str,
+    image: Image,
+    similarity: float | None,
+    search_regions: SearchRegions,
+    owner_state_name: str | None,
 ) -> list[Pattern]:
     metadata = registry.get_image_metadata(image_id) or {}
     name = metadata.get("name") or image_id
@@ -138,6 +152,7 @@ def _build_patterns(
     pattern.owner_state_name = owner_state_name
     if similarity is not None:
         pattern = pattern.with_similarity(similarity)
+    pattern.search_regions = SearchRegions(search_regions)
     return [pattern]
 
 

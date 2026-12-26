@@ -43,6 +43,7 @@ from ..actions.find.mock_find_implementation import MockFindImplementation
 from ..config import StateStringTarget, TextTarget
 from ..config.framework_settings import FrameworkSettings
 from ..config.models.search import TextSearchOptions
+from ..configured_search import first_monitor
 from ..coordinates import CoordinateService
 from ..find.filters import merge_areas
 from ..find.match import Match as FindMatch
@@ -51,7 +52,6 @@ from ..find.search_frame import crop_to_search_regions, to_bgr
 from ..model.element import Location, Region
 from ..model.match import Match as ModelMatch
 from ..navigation_visibility import VisualSearchError
-from .target_resolver import first_monitor
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import State

@@ -35,6 +35,7 @@ def crop_to_search_regions(
     monitor_index: int | None,
     *,
     regions_are_absolute: bool = False,
+    regions_monitor: int | None = None,
 ) -> list[Crop]:
     """Crop a captured frame to every search region that overlaps it.
 
@@ -43,26 +44,40 @@ def crop_to_search_regions(
 
     Args:
         frame: Whole captured frame
-        regions: Search regions. They are relative to the monitor if one is
-            given and regions_are_absolute is not set, and absolute otherwise.
+        regions: Search regions. They are relative to regions_monitor if that is
+            given, else to the captured monitor if there is one and
+            regions_are_absolute is not set, and absolute otherwise.
         screenshot_provider: Provider that captured the frame
         monitor_index: Monitor that was captured (None = all monitors)
         regions_are_absolute: Whether the regions are absolute on a monitor too
+        regions_monitor: Monitor the regions belong to, whichever one was captured
 
     Returns:
         One crop per region on the frame, or the whole frame if there are
         no regions.
 
     Raises:
-        ValueError: If no search region overlaps the frame
+        ValueError: If no search region overlaps the frame, or the regions
+            belong to a monitor that does not exist
     """
     if not regions:
         return [(frame, None)]
 
-    if monitor_index is None or regions_are_absolute:
+    if regions_monitor is None and not regions_are_absolute:
+        regions_monitor = monitor_index
+    # Where the frame starts, in the coordinates of the regions
+    origin_x, origin_y = 0, 0
+    if regions_monitor is None or regions_monitor != monitor_index:
         origin_x, origin_y = screenshot_provider.frame_origin(monitor_index)
-    else:
-        origin_x, origin_y = 0, 0
+    if regions_monitor is not None and regions_monitor != monitor_index:
+        try:
+            monitor_x, monitor_y = screenshot_provider.frame_origin(regions_monitor)
+        except IndexError:
+            raise ValueError(
+                f"Search region {regions[0]} is on monitor {regions_monitor}, "
+                "which does not exist"
+            ) from None
+        origin_x, origin_y = origin_x - monitor_x, origin_y - monitor_y
 
     frame_height, frame_width = frame.shape[:2]
 

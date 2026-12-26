@@ -13,8 +13,9 @@ from qontinui.actions.find.matches import Matches
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
 from qontinui.actions.find.state_image_find import find_state_images
 from qontinui.actions.object_collection import ObjectCollectionBuilder
-from qontinui.model.element import Image, Location, Region
+from qontinui.model.element import Image, Location, Pattern, Region
 from qontinui.model.match import Match
+from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
 
 
@@ -34,9 +35,11 @@ class _FindAction(FindAction):
         self.shown = shown or {}
         self.errors = errors or {}
         self.calls: list[list[str]] = []
+        self.regions: list[list[Region]] = []
 
     async def find(self, pattern: Any, options: Any = None, *_: Any) -> Any:
         self.calls.append([p.name for p in pattern])
+        self.regions.append(options.search_regions)
         return [
             FindResult(
                 matches=Matches(list(self.shown.get(p.name, []))),
@@ -229,3 +232,110 @@ async def test_single_colour_variations_report_why_they_cannot_match(
 
     assert not result.found
     assert result.debug_data and "single colour" in result.debug_data["error"]
+
+
+TOP = Region(0, 0, 100, 50)
+BOTTOM = Region(0, 50, 100, 50)
+
+
+def _in_regions(**regions: Region | None) -> StateImage:
+    """A StateImage with a pattern per name, each limited to its region, if any."""
+    patterns = []
+    for name, region in regions.items():
+        pixels = np.zeros((10, 10, 3), dtype=np.uint8)
+        pattern = Pattern.from_image(Image.from_numpy(pixels, name=name))
+        pattern.set_search_regions_to(region)
+        patterns.append(pattern)
+    return StateImage(image=patterns[0], additional_images=patterns[1:])
+
+
+async def test_find_searches_each_variation_in_its_own_regions():
+    find_action = _FindAction({"dark": [_match(50, 0.9)]})
+    state_image = _in_regions(light=TOP, hover=BOTTOM, dark=TOP, plain=None)
+
+    [result] = await find_state_images(find_action, [state_image], FindOptions())
+
+    # Variations with equal regions share a search, and a hit makes the rest needless
+    assert find_action.calls == [["light", "dark"]]
+    assert find_action.regions == [[TOP]]
+    assert [m.region.x for m in result.matches.to_list()] == [50]
+
+
+async def test_find_tries_the_other_regions_until_a_variation_is_found():
+    find_action = _FindAction({"hover": [_match(50, 0.9)]})
+    state_image = _in_regions(light=TOP, hover=BOTTOM, plain=None)
+
+    [result] = await find_state_images(find_action, [state_image], FindOptions())
+
+    assert find_action.calls == [["light"], ["hover"]]
+    assert find_action.regions == [[TOP], [BOTTOM]]
+    assert result.found
+
+
+async def test_find_all_searches_the_regions_of_every_variation():
+    find_action = _FindAction({"light": [_match(0, 0.9)], "hover": [_match(50, 0.8)]})
+    state_image = _in_regions(light=TOP, hover=BOTTOM)
+
+    result = await _find(find_action, state_image)
+
+    assert find_action.calls == [["light"], ["hover"]]
+    assert [m.region.x for m in result.matches] == [0, 50]
+
+
+async def test_the_regions_of_the_find_win():
+    find_action = _FindAction()
+    options = FindOptions(search_regions=[BOTTOM])
+
+    await find_state_images(find_action, [_in_regions(light=TOP, dark=None)], options)
+
+    assert find_action.calls == [["light", "dark"]]
+    assert find_action.regions == [[BOTTOM]]
+
+
+async def test_without_regions_the_variations_share_one_search():
+    find_action = _FindAction()
+
+    await _find(find_action, _state_image("light", "dark"))
+
+    assert find_action.calls == [["light", "dark"]]
+    assert find_action.regions == [[]]
+
+
+async def test_the_regions_of_the_state_image_are_for_variations_without_any():
+    find_action = _FindAction()
+    state_image = _in_regions(light=TOP, dark=None)
+    state_image.set_search_regions(SearchRegions([BOTTOM]))
+
+    await _find(find_action, state_image)
+
+    assert find_action.calls == [["light"], ["dark"]]
+    assert find_action.regions == [[TOP], [BOTTOM]]
+
+
+async def test_move_mouse_does_not_look_outside_the_regions():
+    class Wrapper:
+        def move(self, location: Location) -> None:
+            raise AssertionError(f"moved to {location}")
+
+    find_action = _FindAction()
+    result = ActionResultBuilder(MouseMoveOptionsBuilder().build())
+
+    await MoveMouse(find_action=find_action, move_mouse_wrapper=Wrapper()).perform(
+        result, _collection(_in_regions(light=TOP))
+    )
+
+    assert find_action.regions == [[TOP]]
+
+
+def test_the_regions_of_a_state_image_do_not_reach_a_shared_pattern():
+    shared = _in_regions(light=None).image
+    regions = SearchRegions([TOP])
+    regions.monitor_index = 1
+    limited = StateImage(image=shared).set_search_regions(regions)
+    fixed = StateImage(image=shared).set_search_region(BOTTOM)
+
+    for _ in range(2):
+        assert limited.get_pattern().search_regions == regions
+        assert fixed.get_pattern().get_regions_for_search() == [BOTTOM]
+
+    assert shared.search_regions.is_empty()

@@ -17,7 +17,9 @@ import logging
 from typing import Any
 
 from qontinui import registry
+from qontinui.configured_search import configured_search_regions
 from qontinui.model.element import Image, Pattern
+from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state import StateBuilder
 from qontinui.model.state.state_image import StateImage
 from qontinui.model.state.state_service import StateService
@@ -95,16 +97,79 @@ def load_states_from_config(
     return errors
 
 
-def _with_similarity(image: Image, similarity: float | None) -> Image | Pattern:
-    """The image to search for, at its own similarity if it has one.
+def _search_regions(
+    state_image: dict[str, Any],
+    patterns: list[dict[str, Any]],
+    owners: list[int | None],
+) -> list[SearchRegions]:
+    """Find the regions to search each image of a StateImage in.
+
+    Args:
+        state_image: StateImage definition from config
+        patterns: Its pattern definitions
+        owners: For each image the index of its pattern, or None if it has none
+
+    Returns:
+        For each image its regions, empty for the whole screen
+
+    Raises:
+        ValueError: A region is not valid; the message names the StateImage
+    """
+    from ..json_executor.config_parser import StateImage as ConfigStateImage
+
+    if not any(level.get("searchRegions") for level in (state_image, *patterns)):
+        return [SearchRegions() for _ in owners]
+
+    name = state_image.get("id") or state_image.get("name")
+
+    def regions_of(level: dict[str, Any]) -> list[dict[str, Any]]:
+        regions = level.get("searchRegions") or []
+        # The editor gives every region an ID. Those without one are page boxes of
+        # the runner's fallback extraction, which are no limit.
+        with_id = [r for r in regions if r.get("id")]
+        if len(with_id) < len(regions):
+            logger.warning(f"Ignoring the search regions of '{name}' that have no id")
+        return [
+            {**r, "id": str(r["id"]), "name": str(r.get("name") or "")} for r in with_id
+        ]
+
+    settings = {
+        "id": str(name or ""),
+        "source": state_image.get("source") or "",
+        "monitors": state_image.get("monitors") or [],
+        "searchRegions": regions_of(state_image),
+        "patterns": [{"searchRegions": regions_of(p)} for p in patterns],
+    }
+    try:
+        configured = ConfigStateImage.model_validate(settings)
+    except ValueError as e:
+        raise ValueError(f"The search regions of '{name}' are not valid: {e}") from e
+    return [
+        configured_search_regions(
+            configured, None if owner is None else configured.patterns[owner]
+        )
+        for owner in owners
+    ]
+
+
+def _with_search_settings(
+    image: Image, similarity: float | None, search_regions: SearchRegions
+) -> Image | Pattern:
+    """The image to search for, at its own similarity and in its own regions if it
+    has any.
 
     An image without pixels, or a registered value that is no Image, is returned
     as it is: searching for it reports the error, and the rest of the
     configuration still loads.
     """
-    if similarity is None or not isinstance(image, Image) or image.is_empty():
+    if not isinstance(image, Image) or image.is_empty():
         return image
-    return Pattern.from_image(image).with_similarity(similarity)
+    if similarity is None and search_regions.is_empty():
+        return image
+    pattern = Pattern.from_image(image)
+    pattern.similarity = similarity
+    pattern.search_regions = search_regions
+    return pattern
 
 
 def _load_single_state(
@@ -184,17 +249,27 @@ def _load_single_state(
                     )
                 continue
 
-            similarities = registry.resolve_pattern_similarities(
+            owners = registry.resolve_configured_patterns(
                 None if si_id is None else str(si_id),
-                registered,
+                [image_id for image_id, _ in registered],
                 [
-                    (None if i is None else str(i), p.get("similarity"))
-                    for i, p in zip(image_ids, patterns, strict=True)
+                    (None if i is None else str(i), index)
+                    for index, i in enumerate(image_ids)
                 ],
             )
+            search_regions = _search_regions(si, patterns, owners)
             images = [
-                _with_similarity(image, similarity)
-                for (_, image), similarity in zip(registered, similarities, strict=True)
+                _with_search_settings(
+                    image,
+                    registry.limit_similarity(
+                        image_id,
+                        None if owner is None else patterns[owner].get("similarity"),
+                    ),
+                    regions,
+                )
+                for (image_id, image), owner, regions in zip(
+                    registered, owners, search_regions, strict=True
+                )
             ]
             state_image = StateImage(
                 image=images[0],

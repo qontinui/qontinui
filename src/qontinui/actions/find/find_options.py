@@ -83,11 +83,16 @@ class FindOptions:
     search_regions: list[Region] = field(default_factory=list)
     """Regions to search, empty for the whole frame. Every region that overlaps the
     captured frame is searched and the matches are merged. Relative to the monitor if
-    monitor_index is given, else absolute, unless search_regions_are_absolute is set.
+    monitor_index is given, else absolute, unless search_regions_are_absolute or
+    search_regions_monitor is set.
     Mock finds use only the first."""
     search_regions_are_absolute: bool = False
     """search_regions are in absolute screen coordinates, as the regions of a
     StateImage or Pattern are, even when monitor_index is given."""
+    search_regions_monitor: int | None = None
+    """The monitor search_regions are relative to, where that is not decided by
+    monitor_index: the regions a StateImage is configured with belong to its own
+    monitor, whichever one is captured. It wins over search_regions_are_absolute."""
     timeout: float = 0.0
     collect_debug: bool = False
     monitor_index: int | None = (

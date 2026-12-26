@@ -135,8 +135,8 @@ class SearchRegion(BaseModel):
     Attributes:
         id: Unique identifier for this search region.
         name: Human-readable name (e.g., "left_sidebar", "toolbar_region").
-        x: X coordinate of top-left corner (pixels from screen left edge).
-        y: Y coordinate of top-left corner (pixels from screen top edge).
+        x: X coordinate of top-left corner in pixels, see the note.
+        y: Y coordinate of top-left corner in pixels, see the note.
         width: Region width in pixels.
         height: Region height in pixels.
 
@@ -158,7 +158,11 @@ class SearchRegion(BaseModel):
         ... )
 
     Note:
-        - Coordinates are absolute screen positions
+        - Coordinates are relative to the first monitor of the StateImage the region
+          belongs to, and absolute screen positions if it names none
+        - A region with a reference_image_id follows that image, and its x and y are
+          only the last position seen. Following is not supported, so such a region
+          does not limit the search
         - Region must be within screen bounds
         - Empty search_regions list means search entire screen
         - Multiple search regions can be defined per image
@@ -175,6 +179,7 @@ class SearchRegion(BaseModel):
     y: int
     width: int
     height: int
+    reference_image_id: str | None = Field(default=None, alias="referenceImageId")
 
     model_config = {"populate_by_name": True}
 

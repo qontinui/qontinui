@@ -26,6 +26,7 @@ class SearchRegions:
     Attributes:
         regions: List of regions to search within
         fixed_region: The fixed region for patterns that always appear in the same location
+        monitor_index: The monitor all these regions are relative to
     """
 
     regions: list[Region] = field(default_factory=list)
@@ -36,17 +37,23 @@ class SearchRegions:
     This region is then used in future FIND operations. Initialized to None to
     distinguish between 'not set' and 'explicitly set to a region'."""
 
+    monitor_index: int | None = None
+    """The 0-based monitor whose top-left the regions are relative to, or None if
+    they are in absolute screen coordinates."""
+
     def __init__(self, other: Optional["SearchRegions | list[Region]"] = None) -> None:
         """Initialize search regions.
 
         Args:
             other: Another SearchRegions instance to copy from, or a list of Regions to use
         """
+        self.monitor_index = None
         if other:
             if isinstance(other, list):
                 self.regions = [r for r in other if r is not None]
                 self.fixed_region = None
             elif isinstance(other, SearchRegions):
+                self.monitor_index = other.monitor_index
                 self.regions = [
                     Region(x=r.x, y=r.y, width=r.width, height=r.height)
                     for r in other.regions

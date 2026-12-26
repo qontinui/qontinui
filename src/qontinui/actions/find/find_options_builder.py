@@ -33,6 +33,7 @@ from ...model.element import Pattern, Region
 
 if TYPE_CHECKING:
     from ...config.settings import QontinuiSettings
+    from ...model.search_regions import SearchRegions
     from ...model.state.state_image import StateImage
 
 from .find_options import FindOptions
@@ -101,14 +102,13 @@ def build_find_options(
         options = build_find_options(ctx, explicit_similarity=0.95)
         ```
     """
-    search_regions, search_regions_are_absolute = _cascade_search_regions(
-        ctx, explicit_search_region
-    )
+    regions = cascade_search_regions(ctx, explicit_search_region)
     return FindOptions(
         similarity=_cascade_similarity(ctx, explicit_similarity),
         timeout=_cascade_timeout(ctx, explicit_timeout),
-        search_regions=search_regions,
-        search_regions_are_absolute=search_regions_are_absolute,
+        search_regions=regions.regions,
+        search_regions_are_absolute=regions.are_absolute,
+        search_regions_monitor=regions.monitor_index,
         find_all=_cascade_find_all(ctx, explicit_find_all),
         collect_debug=_cascade_debug(ctx, explicit_debug),
         monitor_index=ctx.monitor_index,  # Pass through from ExecutionContext
@@ -195,68 +195,83 @@ def _cascade_timeout(ctx: CascadeContext, explicit: float | None) -> float:
     return get_defaults().find.default_timeout
 
 
-def _cascade_search_regions(
-    ctx: CascadeContext, explicit: Region | None
-) -> tuple[list[Region], bool]:
+@dataclass(frozen=True)
+class CascadedRegions:
+    """The regions to search and what their coordinates are relative to."""
+
+    regions: list[Region]
+    """The regions, empty for the full screen."""
+
+    are_absolute: bool = False
+    monitor_index: int | None = None
+    """The monitor the regions belong to. With neither this nor are_absolute they
+    are relative to the monitor that is captured, if one is targeted."""
+
+    @classmethod
+    def stored(cls, search_regions: SearchRegions) -> CascadedRegions:
+        """The regions stored on a Pattern or StateImage."""
+        return cls(
+            search_regions.get_regions_for_search(),
+            are_absolute=search_regions.monitor_index is None,
+            monitor_index=search_regions.monitor_index,
+        )
+
+
+def cascade_search_regions(
+    ctx: CascadeContext, explicit: Region | None = None
+) -> CascadedRegions:
     """Cascade search regions.
 
     Priority:
     1. explicit parameter
     2. SearchOptions.search_regions
-    3. StateImage._search_regions (from monitors config - highest config priority)
-    4. Pattern.search_regions (from original capture)
-    5. StateImage._search_region (singular, from pattern)
+    3. Pattern.search_regions
+    4. StateImage._search_regions
+    5. StateImage._search_region (singular)
     6. None (search full screen)
-
-    Note: StateImage._search_regions (from monitors) takes priority over Pattern
-    search regions because monitors is an explicit user configuration that should
-    override pattern-level defaults. Pattern searchRegions are from the original
-    capture location and may point to a different monitor than configured.
 
     Args:
         ctx: Cascade context
         explicit: Explicit override
 
     Returns:
-        Search regions (empty for full screen), and whether they are in absolute
-        screen coordinates. The regions of a StateImage or Pattern are absolute,
-        so they can lie on different monitors. Those given explicitly or by
+        Search regions (empty for full screen). The regions of a StateImage or
+        Pattern are relative to the monitor stored with them, else absolute, so
+        they can lie on different monitors. Those given explicitly or by
         SearchOptions are relative to the monitor when one is targeted.
     """
     # Priority 1: Explicit override
     if explicit is not None:
-        return [explicit], False
+        return CascadedRegions([explicit])
 
     # Priority 2: SearchOptions
     if ctx.search_options and ctx.search_options.search_regions:
         # The config model's region has no geometry methods
-        return [
-            Region(region.x, region.y, region.width, region.height)
-            for region in ctx.search_options.search_regions
-        ], False
+        return CascadedRegions(
+            [
+                Region(region.x, region.y, region.width, region.height)
+                for region in ctx.search_options.search_regions
+            ]
+        )
 
-    # Priority 3: StateImage search regions (plural, from monitors config)
-    # This takes priority over Pattern search regions because monitors is an
-    # explicit user configuration that should override pattern-level defaults.
-    # Pattern searchRegions are from the original capture location and may
-    # point to a different monitor than configured.
+    # Priority 3: Pattern search regions, as for similarity
+    if ctx.pattern and not ctx.pattern.search_regions.is_empty():
+        return CascadedRegions.stored(ctx.pattern.search_regions)
+
+    # Priority 4: StateImage search regions (plural)
     if (
         ctx.state_image
         and ctx.state_image._search_regions is not None
         and not ctx.state_image._search_regions.is_empty()
     ):
-        return ctx.state_image._search_regions.get_regions_for_search(), True
-
-    # Priority 4: Pattern search region (from original capture)
-    if ctx.pattern and not ctx.pattern.search_regions.is_empty():
-        return ctx.pattern.search_regions.get_regions_for_search(), True
+        return CascadedRegions.stored(ctx.state_image._search_regions)
 
     # Priority 5: StateImage search region (singular)
     if ctx.state_image and ctx.state_image._search_region is not None:
-        return [ctx.state_image._search_region], True
+        return CascadedRegions([ctx.state_image._search_region], are_absolute=True)
 
     # Priority 6: None (search full screen)
-    return [], False
+    return CascadedRegions([])
 
 
 def _cascade_find_all(ctx: CascadeContext, explicit: bool | None) -> bool:

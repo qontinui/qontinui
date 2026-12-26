@@ -656,52 +656,51 @@ def resolve_state_image(
     return found, missing
 
 
-def resolve_pattern_similarities(
+def resolve_configured_patterns[PatternT](
     state_image_id: str | None,
-    found: list[tuple[str, Image]],
-    patterns: list[tuple[str | None, Any]],
-) -> list[float | None]:
-    """Find the similarity configured for each image a StateImage is searched by.
+    image_ids: list[str],
+    patterns: list[tuple[str | None, PatternT]],
+) -> list[PatternT | None]:
+    """Find the configured pattern behind each image a StateImage is searched by.
 
     Of two patterns naming one image the first decides. The image registered
-    under the StateImage ID itself, when it stands in for the patterns, takes
-    the first pattern's similarity.
+    under the StateImage ID itself, when it stands in for the patterns, belongs
+    to the first pattern.
 
     Args:
         state_image_id: Unique identifier of the StateImage, if it has one
-        found: The (image ID, image) pairs from resolve_state_image()
-        patterns: The (image ID, similarity) of each configured pattern
+        image_ids: IDs of the images that are searched for
+        patterns: Each configured pattern with the image ID it names
 
     Returns:
-        For each found image its similarity limited to 0.0-1.0, or None if its
-        pattern sets none
+        For each image its configured pattern, or None if no pattern names it
+    """
+    owners: dict[str, PatternT] = {}
+    for image_id, pattern in patterns:
+        if image_id:
+            owners.setdefault(image_id, pattern)
+    if patterns and state_image_id and image_ids == [state_image_id]:
+        owners.setdefault(state_image_id, patterns[0][1])
+    return [owners.get(image_id) for image_id in image_ids]
+
+
+def limit_similarity(image_id: str, similarity: Any) -> float | None:
+    """Limit an image's configured similarity to 0.0-1.0, None if it has none.
 
     Raises:
-        ValueError: A similarity is not a number
+        ValueError: The similarity is not a number
     """
-    configured: dict[str, Any] = {}
-    for image_id, similarity in patterns:
-        if image_id:
-            configured.setdefault(image_id, similarity)
-    if patterns and state_image_id and [i for i, _ in found] == [state_image_id]:
-        configured.setdefault(state_image_id, patterns[0][1])
-
-    similarities: list[float | None] = []
-    for image_id, _ in found:
-        similarity = configured.get(image_id)
-        if similarity is not None:
-            try:
-                similarity = float(similarity)
-            except (TypeError, ValueError):
-                similarity = math.nan
-            if math.isnan(similarity):
-                raise ValueError(
-                    f"similarity of image '{image_id}' is not a number: "
-                    f"{configured[image_id]!r}"
-                )
-            similarity = max(0.0, min(1.0, similarity))
-        similarities.append(similarity)
-    return similarities
+    if similarity is None:
+        return None
+    try:
+        value = float(similarity)
+    except (TypeError, ValueError):
+        value = math.nan
+    if math.isnan(value):
+        raise ValueError(
+            f"similarity of image '{image_id}' is not a number: {similarity!r}"
+        )
+    return max(0.0, min(1.0, value))
 
 
 def clear_state_image_patterns() -> None:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from .. import registry
 from ..actions.action_result import ActionResult, ActionResultBuilder
 from ..config import (
     CoordinatesTarget,
@@ -25,52 +26,37 @@ from ..config import (
     StateStringTarget,
     TextTarget,
 )
+from ..configured_search import configured_search_regions, first_monitor
 from ..find.match import Match as FindMatch
 from ..model.element import Location, Pattern, Region
 from ..model.match import Match as ModelMatch
 from ..navigation_visibility import VisualSearchError
 
 if TYPE_CHECKING:
+    from ..json_executor.config_parser import Pattern as ConfigPattern
     from ..json_executor.config_parser import StateImage
 
 logger = logging.getLogger(__name__)
 
 
-def first_monitor(monitors: list[int] | None) -> int | None:
-    """Get the monitor a configured monitor list selects.
-
-    Args:
-        monitors: Configured monitor indices; a negative first entry means all
-            monitors
-
-    Returns:
-        0-based monitor index, or None when no single monitor is selected
-    """
-    if not monitors or monitors[0] < 0:
-        return None
-    return monitors[0]
-
-
 def _configured_similarity(
-    state_image: StateImage | None, image_id: str
+    state_image: StateImage, pattern: ConfigPattern | None, image_id: str
 ) -> float | None:
     """Get the similarity a StateImage is configured to search an image at.
 
     Args:
-        state_image: Configured StateImage the image belongs to, if any
-        image_id: ID of the image; the first pattern that names it decides
+        state_image: Configured StateImage the image belongs to
+        pattern: The pattern that names the image, or None if none does
+        image_id: ID of the image
 
     Returns:
         The pattern's similarity, else the StateImage's threshold, limited to
         0-1, or None when the configuration sets neither
     """
-    if state_image is None:
-        return None
-    pattern = next((p for p in state_image.patterns if p.image_id == image_id), None)
     similarity = pattern.similarity if pattern is not None else None
     if similarity is None:
         similarity = state_image.threshold
-    return None if similarity is None else max(0.0, min(1.0, similarity))
+    return registry.limit_similarity(image_id, similarity)
 
 
 class TargetResolver:
@@ -380,8 +366,9 @@ class TargetResolver:
         """Load the patterns to search for, in the order they are configured.
 
         A StateImage ID stands for all patterns of that StateImage, each at the
-        similarity and on the monitor configured for it. Images come from the registry, else from
-        the configuration, since not every executor registers them.
+        similarity, in the regions and on the monitor configured for it. Images
+        come from the registry, else from the configuration, since not every
+        executor registers them.
 
         Args:
             image_ids: Image or StateImage IDs of the target
@@ -392,8 +379,6 @@ class TargetResolver:
             that of its StateImage, else of the image, else of the context.
             And why each of the other images cannot be searched for
         """
-        from qontinui import registry
-
         image_map = self._config_map("image_map")
         patterns: list[tuple[Pattern, int | None]] = []
         errors: list[str] = []
@@ -409,7 +394,13 @@ class TargetResolver:
                 registry.get_image_metadata(image_id) or {}
             ).get("monitors") or (configured.monitors if configured else None)
 
-            for pattern_id in dict.fromkeys(pattern_ids or [image_id]):
+            searched_ids = list(dict.fromkeys(pattern_ids or [image_id]))
+            owners = registry.resolve_configured_patterns(
+                image_id,
+                searched_ids,
+                [(p.image_id, p) for p in configured.patterns] if configured else [],
+            )
+            for pattern_id, owner in zip(searched_ids, owners, strict=True):
                 metadata = registry.get_image_metadata(pattern_id) or {}
                 asset = image_map.get(pattern_id)
                 file_path = metadata.get("file_path") or getattr(
@@ -431,9 +422,13 @@ class TargetResolver:
                     img_path=str(file_path), name=name or pattern_id
                 )
                 pattern.owner_state_name = owner_state_name
-                similarity = _configured_similarity(configured, pattern_id)
-                if similarity is not None:
-                    pattern = pattern.with_similarity(similarity)
+                if configured is not None:
+                    pattern.similarity = _configured_similarity(
+                        configured, owner, pattern_id
+                    )
+                    pattern.search_regions = configured_search_regions(
+                        configured, owner
+                    )
                 patterns.append((pattern, monitor))
 
         return patterns, errors

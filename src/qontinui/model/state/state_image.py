@@ -139,16 +139,14 @@ class StateImage:
         """Apply this StateImage's search configuration to one of its images.
 
         The pattern carries the owner state's name. A Pattern given as the image
-        may belong to other StateImages too, so the name goes on a copy of it,
-        with search regions of its own.
+        may belong to other StateImages too, so the name and the search regions
+        go on a copy of it. Its own search regions win over this StateImage's.
         """
         owner = self.owner_state_name or None
         if isinstance(image, Pattern):
-            pattern = image
-            if owner and pattern.owner_state_name != owner:
-                pattern = copy.copy(pattern)
-                pattern.search_regions = SearchRegions(pattern.search_regions)
-                pattern.owner_state_name = owner
+            pattern = copy.copy(image)
+            pattern.search_regions = SearchRegions(image.search_regions)
+            pattern.owner_state_name = owner or image.owner_state_name
         else:
             pattern = Pattern.from_image(image)
             pattern.owner_state_name = owner
@@ -158,9 +156,11 @@ class StateImage:
         if pattern.similarity is None and self._similarity is not None:
             pattern = pattern.with_similarity(self._similarity)
 
-        # Always apply search region from StateImage
-        if self._search_region:
-            pattern = pattern.with_search_region(self._search_region)
+        if pattern.search_regions.is_empty():
+            if self._search_regions is not None and not self._search_regions.is_empty():
+                pattern.search_regions = SearchRegions(self._search_regions)
+            elif self._search_region:
+                pattern.search_regions = SearchRegions([self._search_region])
 
         # Apply cascade match_settings if set on this StateImage
         if self._match_settings is not None and pattern.match_settings is None:

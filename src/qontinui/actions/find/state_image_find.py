@@ -5,9 +5,11 @@ import logging
 from collections.abc import Sequence
 from dataclasses import replace
 
+from ...model.element import Pattern
 from ...model.state.state_image import StateImage
 from .find_action import FindAction
 from .find_options import FindOptions
+from .find_options_builder import CascadeContext, cascade_search_regions
 from .find_result import FindResult
 from .matches import Matches
 
@@ -25,7 +27,8 @@ async def find_state_images(
     Args:
         find_action: Performs the finds
         state_images: What to look for
-        options: Find configuration for every image
+        options: Find configuration for every image. Without search regions, each
+            image is searched in its own, else in those of its StateImage
 
     Returns:
         One result per StateImage, in order. Where several of its images match
@@ -46,8 +49,15 @@ async def _find_state_image(
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
     options = replace(options, any_match=True)
-    results = await find_action.find(patterns, options) if patterns else []
-    if len(results) == 1 and not errors:
+    results: list[FindResult] = []
+    duration_ms = 0.0
+    for group, group_options in _by_search_regions(patterns, state_image, options):
+        found = await find_action.find(group, group_options)
+        results += found
+        duration_ms += max((result.duration_ms for result in found), default=0.0)
+        if not options.find_all and any(result.found for result in found):
+            break
+    if len(patterns) == 1 and len(results) == 1 and not errors:
         return results[0]
 
     matches = Matches(
@@ -68,7 +78,37 @@ async def _find_state_image(
         matches=matches,
         found=bool(matches),
         pattern_name=state_image.get_name(),
-        duration_ms=max((result.duration_ms for result in results), default=0.0),
+        duration_ms=duration_ms,
         debug_data={"error": "; ".join(errors)} if errors and not matches else None,
         limit_reached=any(result.limit_reached for result in results),
     )
+
+
+def _by_search_regions(
+    patterns: list[Pattern], state_image: StateImage, options: FindOptions
+) -> list[tuple[list[Pattern], FindOptions]]:
+    """Group the patterns that are searched in the same regions, in order."""
+    if options.search_regions:
+        return [(patterns, options)] if patterns else []
+
+    groups: list[tuple[list[Pattern], FindOptions]] = []
+    for pattern in patterns:
+        regions = cascade_search_regions(
+            CascadeContext(pattern=pattern, state_image=state_image)
+        )
+        own_options = replace(
+            options,
+            search_regions=regions.regions,
+            search_regions_are_absolute=regions.are_absolute,
+            search_regions_monitor=regions.monitor_index,
+        )
+        for group, group_options in groups:
+            if (
+                group_options.search_regions == own_options.search_regions
+                and group_options.search_regions_monitor == regions.monitor_index
+            ):
+                group.append(pattern)
+                break
+        else:
+            groups.append(([pattern], own_options))
+    return groups

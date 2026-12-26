@@ -16,6 +16,7 @@ from qontinui.actions.find import FindAction, FindResult
 from qontinui.config import Action, get_typed_config
 from qontinui.config.state_loader import load_states_from_config
 from qontinui.exceptions import ActionExecutionError
+from qontinui.find.screenshot import PureActionsScreenshotProvider
 from qontinui.json_executor.config_parser import State as ConfigState
 from qontinui.model.element import Image
 from qontinui.model.state.state_image import StateImage
@@ -266,13 +267,15 @@ def test_set_active_states_needs_a_loaded_configuration():
         navigation_api.set_active_states([])
 
 
-def _context(monitor_index: int | None = None) -> Any:
+def _state_b(**settings: Any) -> ConfigState:
+    patterns = [{"imageId": "b"}]
+    state_image = {"id": "si-B-0", "name": "si-B-0", "patterns": patterns, **settings}
+    return ConfigState(id="id-B", name="B", stateImages=[state_image])
+
+
+def _context(monitor_index: int | None = None, state_b: ConfigState | None = None) -> Any:
     """An execution context over the config model of states A and B."""
-    state_b = ConfigState(
-        id="id-B",
-        name="B",
-        stateImages=[{"id": "si-B-0", "name": "si-B-0", "patterns": [{"imageId": "b"}]}],
-    )
+    state_b = state_b or _state_b()
     events: list[tuple[bool, dict]] = []
     return SimpleNamespace(
         config=SimpleNamespace(state_map={"id-B": state_b}, states=[state_b]),
@@ -325,6 +328,45 @@ async def test_find_state_action_works_on_the_config_model(
     assert await _run(FindStateExecutor, "FIND_STATE", context) is expected
 
     assert screen.searched == ["b"]
+
+
+async def test_a_state_outside_its_configured_region_is_not_visible(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    await _check_visibility_in_region(monkeypatch, x=0, visible=False)
+
+
+async def test_a_state_inside_its_configured_region_is_visible(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    await _check_visibility_in_region(monkeypatch, x=80, visible=True)
+
+
+async def _check_visibility_in_region(
+    monkeypatch: pytest.MonkeyPatch, x: int, visible: bool
+):
+    """The real matcher, on a screen that shows the image at (100, 20)."""
+    pixels = np.random.default_rng(0).integers(0, 256, (80, 200, 3), dtype=np.uint8)
+    monkeypatch.setattr("qontinui.hal.factory.HALFactory.get_screen_capture", lambda: None)
+    monkeypatch.setattr(
+        PureActionsScreenshotProvider, "capture", lambda _self, monitor=None: pixels
+    )
+    monkeypatch.setattr(
+        PureActionsScreenshotProvider, "frame_origin", lambda _self, monitor=None: (0, 0)
+    )
+    image = Image.from_numpy(pixels[20:44, 100:130].copy(), name="b")
+    registry.register_image("b", image)
+    region = {"id": "r", "name": "r", "x": x, "y": 0, "width": 80, "height": 80}
+    state_b = _state_b(searchRegions=[region])
+
+    assert await _run(FindStateExecutor, "FIND_STATE", _context(state_b=state_b)) is visible
+
+    navigation_api.reset_for_tests()
+    state = state_b.model_dump(by_alias=True)
+    workflows = _load([_state("A", initial=True), state], [_transition("a-b", "A", "B")])
+    registry.register_image("b", image)
+    assert navigation_api.open_states(["B"])
+    assert workflows.ran == ([] if visible else ["a-b"])
 
 
 async def test_find_state_action_does_not_read_an_error_as_absent(screen: _Screen):

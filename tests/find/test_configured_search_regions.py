@@ -1,0 +1,385 @@
+"""The search regions a project configures limit every search for its images.
+
+Each test loads a project configuration and searches a drawn screen with the
+real matcher, through the three ways an image is looked for: as the target of an
+action, by FIND_STATE and by navigation.
+"""
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from qontinui import navigation_api, registry
+from qontinui.action_executors.find_state import FindStateExecutor
+from qontinui.action_executors.target_resolver import TargetResolver
+from qontinui.actions.action_result import ActionResultBuilder
+from qontinui.actions.basic.find import Find, PatternFindOptionsBuilder
+from qontinui.actions.find import FindAction
+from qontinui.actions.find.real_find_implementation import RealFindImplementation
+from qontinui.actions.object_collection import ObjectCollectionBuilder
+from qontinui.config import Action, ImageTarget, get_typed_config
+from qontinui.exceptions import ActionExecutionError
+from qontinui.hal.factory import HALFactory
+from qontinui.json_executor.config_parser import State as ConfigState
+from qontinui.model.element import Image, Pattern, Region
+from qontinui.model.search_regions import SearchRegions
+from qontinui.model.state.state_image import StateImage
+from qontinui.navigation_visibility import VisualSearchError
+
+from .test_search_region_applied_once import ICON, OTHER_ICON, FakeScreen
+
+PRIMARY = 0
+LEFT = 1  # its top-left is at (-800, 100)
+MONITORS = ((0, 0, 1000, 900), (-800, 100, 800, 700))
+
+ON_PRIMARY = (600, 550)
+ON_LEFT = (-200, 550)
+
+AROUND = (500, 450, 200, 200)  # around ON_PRIMARY, or ON_LEFT on its monitor
+AROUND_ON_LEFT = (-300, 500, 200, 200)  # around ON_LEFT, absolute
+ELSEWHERE = (0, 0, 200, 200)
+
+
+def box(bounds: tuple[int, int, int, int], box_id: str = "r", **extra: Any) -> dict:
+    x, y, width, height = bounds
+    area = {"x": x, "y": y, "width": width, "height": height}
+    return {"id": box_id, "name": box_id, **area, **extra}
+
+
+def button(
+    *on_state_image: dict, on_pattern: tuple[dict, ...] = (), **extra: Any
+) -> dict:
+    pattern = {"imageId": "icon", "searchRegions": list(on_pattern)}
+    return {
+        "id": "button",
+        "name": "button",
+        "patterns": [pattern],
+        "threshold": 0.8,
+        "searchRegions": list(on_state_image),
+        **extra,
+    }
+
+
+@pytest.fixture(autouse=True)
+def images(tmp_path):
+    navigation_api.reset_for_tests()
+    registry.clear_all()
+    for name, pixels in (("icon", ICON), ("other", OTHER_ICON)):
+        path = tmp_path / f"{name}.png"
+        cv2.imwrite(str(path), pixels)
+        image = Image.from_numpy(pixels.copy(), name=name)
+        registry.register_image(name, image, file_path=str(path), name=name)
+    yield
+    navigation_api.reset_for_tests()
+    registry.clear_all()
+
+
+@pytest.fixture
+def draw(monkeypatch):
+    """Put a screen with these icons in front of every find."""
+
+    def draw(*icons: tuple[int, int]) -> FakeScreen:
+        screen = FakeScreen(icons, MONITORS)
+        monkeypatch.setattr(HALFactory, "get_screen_capture", lambda *a, **k: screen)
+        monkeypatch.setattr(
+            RealFindImplementation, "_create_cascade_detector", lambda *a: None
+        )
+        return screen
+
+    return draw
+
+
+def _context(state_image: dict, monitor: int | None) -> Any:
+    state = ConfigState.model_validate(
+        {"id": "b", "name": "B", "stateImages": [state_image]}
+    )
+    return SimpleNamespace(
+        config=SimpleNamespace(state_map={"b": state}, states=[state], image_map={}),
+        state_executor=object(),
+        monitor_index=monitor,
+        variable_context=None,
+        emit_action_event=lambda *_: None,
+    )
+
+
+def locate(
+    state_image: dict, monitor: int | None = None, **search_options: Any
+) -> list[tuple[int, int]]:
+    """Where an action finds the image, relative to what was captured."""
+    target = ImageTarget.model_validate(
+        {
+            "type": "image",
+            "imageIds": [state_image["id"]],
+            "searchOptions": search_options or None,
+        }
+    )
+    resolver = TargetResolver(_context(state_image, monitor))
+    result = asyncio.run(resolver.locate(target))
+    return [] if result is None else [(m.region.x, m.region.y) for m in result.matches]
+
+
+def action_finds(state_image: dict, monitor: int | None) -> bool:
+    return bool(locate(state_image, monitor))
+
+
+def find_state_finds(state_image: dict, monitor: int | None) -> bool:
+    action = Action(id="act", type="FIND_STATE", config={"stateIds": ["b"]})
+    executor = FindStateExecutor(_context(state_image, monitor))
+    return asyncio.run(executor.execute(action, get_typed_config(action)))
+
+
+def navigation_finds(state_image: dict, monitor: int | None) -> bool:
+    """Navigation runs the transition to a state exactly if it does not see it."""
+    ran = open_state(state_image, monitor)
+    return not ran
+
+
+def open_state(state_image: dict, monitor: int | None) -> list[str]:
+    ran: list[str] = []
+
+    def execute_workflow(workflow_id: str, context: Any = None) -> dict[str, Any]:
+        ran.append(workflow_id)
+        return {"success": True}
+
+    workflow = {"id": "a-b", "actions": [{"type": "WAIT"}]}
+    transition = {"id": "a-b", "fromState": "a", "toState": "b"}
+    navigation_api.load_configuration(
+        {
+            "states": [
+                {"id": "a", "name": "A", "isInitial": True, "stateImages": []},
+                {"id": "b", "name": "B", "stateImages": [state_image]},
+            ],
+            "transitions": [{**transition, "inlineWorkflows": [workflow]}],
+        }
+    )
+    navigation_api.set_workflow_executor(
+        SimpleNamespace(execute_workflow=execute_workflow)
+    )
+    try:
+        navigation_api.open_states(["B"], monitor_index=monitor)
+    except VisualSearchError:
+        assert ran == []
+        raise
+    return ran
+
+
+EVERY_SEARCH = pytest.mark.parametrize(
+    "finds", [action_finds, find_state_finds, navigation_finds]
+)
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize(
+    "state_image, found",
+    [
+        pytest.param(button(), True, id="no-regions"),
+        pytest.param(button(box(AROUND)), True, id="inside"),
+        pytest.param(button(box(ELSEWHERE)), False, id="outside"),
+        pytest.param(button(box(ELSEWHERE), box(AROUND)), True, id="in-one-of-two"),
+        pytest.param(
+            button(on_pattern=(box(ELSEWHERE),)), False, id="outside-the-pattern-region"
+        ),
+        pytest.param(
+            button(box(ELSEWHERE, "s"), on_pattern=(box(AROUND, "p"),)),
+            True,
+            id="pattern-wins-inside",
+        ),
+        pytest.param(
+            button(box(AROUND, "s"), on_pattern=(box(ELSEWHERE, "p"),)),
+            False,
+            id="pattern-wins-outside",
+        ),
+        pytest.param(
+            button(
+                box(ELSEWHERE), on_pattern=(box(ELSEWHERE),), source="web-extraction"
+            ),
+            True,
+            id="extracted-page-box",
+        ),
+        pytest.param(
+            button(
+                box(ELSEWHERE),
+                box(ELSEWHERE, "user"),
+                on_pattern=(box(ELSEWHERE),),
+                source="web-extraction",
+            ),
+            False,
+            id="user-region-on-an-extracted-image",
+        ),
+        pytest.param(
+            button(box(ELSEWHERE), on_pattern=(box(ELSEWHERE),), source="upload"),
+            False,
+            id="same-region-on-both-levels",
+        ),
+        pytest.param(button(box((900, 850, 0, 0))), True, id="without-an-area"),
+        pytest.param(
+            button(box(ELSEWHERE, "s"), on_pattern=(box((0, 0, 0, 0), "p"),)),
+            False,
+            id="without-an-area-on-the-pattern",
+        ),
+        pytest.param(
+            button(box(ELSEWHERE, referenceImageId="other")), True, id="linked"
+        ),
+        pytest.param(
+            button(
+                box(ELSEWHERE, "s"),
+                on_pattern=(
+                    box(ELSEWHERE, "p"),
+                    box(ELSEWHERE, "q", referenceImageId="other"),
+                ),
+            ),
+            True,
+            id="linked-on-the-winning-level",
+        ),
+        pytest.param(
+            button(
+                box(ELSEWHERE, "s", referenceImageId="other"),
+                on_pattern=(box(ELSEWHERE, "p"),),
+            ),
+            False,
+            id="linked-on-the-losing-level",
+        ),
+    ],
+)
+def test_an_image_is_searched_in_its_configured_regions(
+    draw, finds, state_image, found
+):
+    draw(ON_PRIMARY)
+
+    assert finds(state_image, None) is found
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize("monitor", [LEFT, None], ids=["monitor", "whole-desktop"])
+@pytest.mark.parametrize(
+    "state_image",
+    [
+        pytest.param(button(box(AROUND), monitors=[LEFT]), id="on-its-monitor"),
+        pytest.param(button(box(AROUND_ON_LEFT)), id="absolute"),
+        pytest.param(button(box(AROUND_ON_LEFT), monitors=[-1]), id="all-monitors"),
+    ],
+)
+def test_regions_are_relative_to_the_monitor_of_the_state_image(
+    draw, finds, state_image, monitor
+):
+    draw(ON_LEFT)
+    if finds is action_finds and state_image.get("monitors") == [-1]:
+        monitor = None  # an action captures what the StateImage says
+
+    assert finds(state_image, monitor) is True
+
+    draw(ON_PRIMARY, (-790, 110))
+    assert finds(state_image, monitor) is False
+
+
+def test_the_monitor_of_the_state_image_need_not_be_the_captured_one(draw):
+    # Reaches 100 pixels onto the left monitor, where it starts at x = 700
+    draw((-60, 550))
+    state_image = button(box((-100, 500, 300, 200)), monitors=[PRIMARY])
+
+    assert find_state_finds(state_image, LEFT)
+    assert navigation_finds(state_image, LEFT)
+
+
+@pytest.mark.parametrize(
+    "monitors, cause",
+    [
+        ([PRIMARY], "does not overlap the captured screen"),
+        ([7], "is on monitor 7, which does not exist"),
+    ],
+)
+def test_a_region_off_the_captured_screen_is_not_an_absent_image(draw, monitors, cause):
+    draw(ON_PRIMARY)
+    state_image = button(box(AROUND), monitors=monitors)
+
+    with pytest.raises((ActionExecutionError, VisualSearchError), match=cause):
+        find_state_finds(state_image, LEFT)
+    with pytest.raises(VisualSearchError, match=cause):
+        open_state(state_image, LEFT)
+
+
+def test_an_action_finds_the_copy_inside_the_region_not_a_better_one(draw):
+    screen = draw((100, 100))
+    worse = np.clip(ICON.astype(int) + np.indices(ICON.shape)[1] * 4 - 60, 0, 255)
+    screen.draw(*ON_PRIMARY, worse.astype(np.uint8))
+
+    # Relative to the desktop, which starts at (-800, 0)
+    assert locate(button()) == [(900, 100)]
+    assert locate(button(box(AROUND))) == [(1400, 550)]
+    assert locate(button(box(AROUND)), searchStrategy="BEST") == [(1400, 550)]
+
+
+def test_the_regions_of_the_action_win(draw):
+    draw(ON_PRIMARY)
+    state_image = button(box(ELSEWHERE, "s"), on_pattern=(box(ELSEWHERE, "p"),))
+    around = dict(zip(("x", "y", "width", "height"), AROUND, strict=True))
+
+    assert locate(state_image) == []
+    assert locate(state_image, searchRegions=[around]) == [(1400, 550)]
+
+
+@EVERY_SEARCH
+def test_each_pattern_has_its_own_regions(draw, finds):
+    screen = draw(ON_PRIMARY)
+    state_image = button()
+    state_image["patterns"] = [
+        {"imageId": "icon", "searchRegions": [box(ELSEWHERE, "p")]},
+        {"imageId": "other", "searchRegions": [box(AROUND, "q")]},
+    ]
+    assert finds(state_image, None) is False
+
+    screen.draw(*ON_PRIMARY, OTHER_ICON)
+    assert finds(state_image, None) is True
+
+
+def test_navigation_ignores_a_region_without_an_id(draw):
+    # The runner's fallback extraction writes bare page boxes
+    draw(ON_PRIMARY)
+    bare = {k: v for k, v in box(ELSEWHERE).items() if k not in ("id", "name")}
+
+    assert navigation_finds(button(bare, on_pattern=(bare,)), None)
+
+
+def test_an_invalid_region_fails_the_load_and_names_the_image(draw):
+    draw(ON_PRIMARY)
+    with pytest.raises(
+        navigation_api.NavigationConfigurationError,
+        match="search regions of 'button' are not valid",
+    ):
+        navigation_finds(button(box((0.5, 0, 200, 200))), None)
+
+
+def test_a_region_set_on_a_state_image_keeps_its_own_origin():
+    # The image has a configured monitor, and no region of its own
+    pattern = Pattern.from_image(Image.from_numpy(ICON.copy(), name="icon"))
+    pattern.search_regions.monitor_index = LEFT
+    state_image = StateImage(image=pattern)
+    state_image.set_search_region(Region(*AROUND_ON_LEFT))
+
+    regions = state_image.get_pattern().search_regions
+    assert regions.get_regions_for_search() == [Region(*AROUND_ON_LEFT)]
+    assert regions.monitor_index is None
+
+
+async def _basic_find(state_image: StateImage) -> bool:
+    options = PatternFindOptionsBuilder().set_similarity(0.8).build()
+    result = ActionResultBuilder(options)
+    collection = ObjectCollectionBuilder().with_images(state_image).build()
+    await Find(find_action=FindAction()).perform(result, collection)
+    return bool(result.build().success)
+
+
+async def test_the_basic_find_uses_the_regions_of_a_state_image(draw):
+    draw(ON_PRIMARY)
+    state_image = StateImage(image=Image.from_numpy(ICON.copy(), name="icon"))
+    assert await _basic_find(state_image)
+
+    state_image.set_search_regions(SearchRegions([Region(*ELSEWHERE)]))
+    assert not await _basic_find(state_image)
+
+    state_image.set_search_regions(SearchRegions([Region(*AROUND)]))
+    assert await _basic_find(state_image)
