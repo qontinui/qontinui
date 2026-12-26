@@ -111,6 +111,7 @@ async def test_similar_state_images_are_both_found(monkeypatch: pytest.MonkeyPat
     rng = np.random.default_rng(0)
     screen = rng.integers(0, 256, (80, 120, 3), dtype=np.uint8)
     template = screen[20:44, 30:60].copy()
+    monkeypatch.setattr("qontinui.hal.factory.HALFactory.get_screen_capture", lambda: None)
     real = RealFindImplementation()
     monkeypatch.setattr(real.screenshot_provider, "capture", lambda monitor=None: screen)
     find_action = FindAction()
@@ -206,6 +207,7 @@ async def test_single_colour_variations_report_why_they_cannot_match(
 ):
     """Through the real matcher, which searches both in one batch first."""
     screen = np.random.default_rng(0).integers(0, 256, (80, 120, 3), dtype=np.uint8)
+    monkeypatch.setattr("qontinui.hal.factory.HALFactory.get_screen_capture", lambda: None)
     real = RealFindImplementation()
     monkeypatch.setattr(real.screenshot_provider, "capture", lambda monitor=None: screen)
     find_action = FindAction()
