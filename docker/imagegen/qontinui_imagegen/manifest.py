@@ -32,7 +32,8 @@ Phase 2):
   against the shipped binary, and a crate the binary disagrees about is UNKNOWN;
 * vendored model code on disk must match its pinned bytes, and nothing unlisted may sit
   beside it;
-* no recipe may enable a network fetch: the runtime contract is ``HF_HUB_OFFLINE=1`` with
+* no recipe may enable a network fetch: the runtime contract is ``HF_HUB_OFFLINE=1`` and
+  ``USE_HUB_KERNELS=0`` (transformers swaps in unpinned Hub kernels by default) with
   ``local_files_only=True``, no ``trust_remote_code``, no ``custom_pipeline``, and
   ``torch.load`` restricted to ``weights_only=True``.
 
@@ -143,7 +144,7 @@ EXCLUDED_COMPONENTS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 #: The runtime contract the facade applies to every load (plan Phase 2 step 4, Phase 10).
 REQUIRED_RUNTIME: dict[str, dict[str, Any]] = {
-    "env": {"HF_HUB_OFFLINE": "1"},
+    "env": {"HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "0"},
     "from_pretrained": {"local_files_only": True, "trust_remote_code": False},
     "torch_load": {"weights_only": True},
 }

@@ -312,6 +312,7 @@ models:
     env:
       - PYTHONPATH=/opt/imagegen
       - HF_HUB_OFFLINE=1
+      - USE_HUB_KERNELS=0
       - QONTINUI_IMAGEGEN_WEIGHTS_ROOT=/weights/imagegen
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health

@@ -79,6 +79,7 @@ MANIFEST_MUTATIONS: dict[str, set[str]] = {
     "mutation-derived-licence.yaml": {"derived_invalid"},
     "mutation-derived-unknown-source.yaml": {"derived_invalid"},
     "mutation-runtime-online.yaml": {"runtime_not_offline"},
+    "mutation-runtime-hub-kernels.yaml": {"runtime_not_offline"},
     "mutation-runtime-remote-code.yaml": {"runtime_not_offline"},
 }
 
@@ -408,7 +409,7 @@ def test_every_recipe_model_resolves_to_a_pinned_manifest_entry(
 
 def test_no_recipe_enables_a_network_fetch(real_manifest: dict, real_recipes: dict) -> None:
     assert real_manifest["runtime"] == {
-        "env": {"HF_HUB_OFFLINE": "1"},
+        "env": {"HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "0"},
         "from_pretrained": {"local_files_only": True, "trust_remote_code": False},
         "torch_load": {"weights_only": True},
     }

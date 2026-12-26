@@ -55,6 +55,9 @@ target:
 runtime:
   env:
     HF_HUB_OFFLINE: "1"
+    # transformers 5.25.1 replaces model layers with code from the Hub by default (its
+    # `kernels` requirement); no such code is pinned here, so it stays off.
+    USE_HUB_KERNELS: "0"
   from_pretrained:
     local_files_only: true
     trust_remote_code: false
@@ -74,7 +77,7 @@ scope: >-
   version's sdist cross-checked against the shipped binary, else UNKNOWN); code of
   unknown licence inside an admitted component is removed through a derived file. Not
   enumerated here: general-purpose runtime dependencies (numpy, Pillow, OpenCV,
-  huggingface-hub, tokenizers, triton and the rest of the facade's lockfile,
+  huggingface-hub, kernels, tokenizers, triton and the rest of the facade's lockfile,
   requirements-runtime.txt) -- this manifest does not vouch for their licences. Driver and toolchain
   runtimes are platform, below.
 

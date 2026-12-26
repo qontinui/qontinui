@@ -12,6 +12,7 @@ target:
 runtime:
   env:
     HF_HUB_OFFLINE: "1"
+    USE_HUB_KERNELS: "0"
   from_pretrained:
     local_files_only: true
     trust_remote_code: true

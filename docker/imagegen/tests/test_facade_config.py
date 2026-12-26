@@ -8,6 +8,7 @@ routes to it, or an image that installs a library the licence manifest never adm
 from __future__ import annotations
 
 import copy
+import os
 import re
 import tomllib
 from pathlib import Path
@@ -106,6 +107,7 @@ def test_the_llama_swap_entry_lists_exactly_the_facade_aliases(document: dict) -
     assert "persistent" not in entry
     env = dict(item.split("=", 1) for item in entry["env"])
     assert env["HF_HUB_OFFLINE"] == "1"
+    assert env["USE_HUB_KERNELS"] == "0"
     assert env["QONTINUI_IMAGEGEN_WEIGHTS_ROOT"] == document["weights_root"]
     # No other entry claims an image alias.
     others = [
@@ -312,6 +314,20 @@ def test_serve_refuses_a_non_loopback_host_before_loading_anything(
 
     assert serve.main(["--host", host, "--port", "1"]) == 2
     assert "binds loopback only" in capsys.readouterr().err
+
+
+def test_serve_applies_the_runtime_environment_over_an_inherited_one(
+    manifest: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from qontinui_imagegen import serve
+
+    contract = manifest["runtime"]["env"]
+    for name in contract:
+        monkeypatch.setenv(name, "inherited")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
+    monkeypatch.setattr(serve, "check", lambda *_: ["stop here"])
+    assert serve.main(["--port", "1"]) == 2
+    assert {name: os.environ[name] for name in contract} == contract
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "::1", "localhost"])

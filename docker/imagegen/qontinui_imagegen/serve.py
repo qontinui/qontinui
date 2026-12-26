@@ -47,6 +47,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     # The runtime contract every load follows (manifest.yaml `runtime`): no network fetch.
     os.environ["HF_HUB_OFFLINE"] = "1"
+    # transformers >= 5.25 replaces model layers with Hub kernels by default, and offline mode
+    # still loads the ones already cached; the manifest pins no such code.
+    os.environ["USE_HUB_KERNELS"] = "0"
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
     violations = check(MANIFEST_PATH, RECIPES_DIR)
     if violations:
