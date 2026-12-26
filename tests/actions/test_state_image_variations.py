@@ -202,6 +202,16 @@ async def test_state_image_without_any_usable_image_reports_why(
     assert find_action.calls == [["ok"]]
 
 
+async def test_a_variation_that_is_no_image_is_reported():
+    state_image = _state_image("good")
+    state_image.additional_images = ["good.png"]  # type: ignore[list-item]
+
+    patterns, errors = state_image.build_patterns()
+
+    assert [p.name for p in patterns] == ["good"]
+    assert len(errors) == 1 and errors[0].startswith("image 'str':")
+
+
 async def test_single_colour_variations_report_why_they_cannot_match(
     monkeypatch: pytest.MonkeyPatch,
 ):

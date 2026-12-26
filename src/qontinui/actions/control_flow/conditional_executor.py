@@ -48,15 +48,19 @@ class ConditionalExecutor:
         >>> print(result['branch_taken'])  # 'then'
     """
 
-    def __init__(self, context: ExecutionContext) -> None:
+    def __init__(
+        self, context: ExecutionContext, action_context: Any | None = None
+    ) -> None:
         """Initialize the conditional executor.
 
         Args:
             context: ExecutionContext providing variable access, action execution,
                     and state management
+            action_context: Execution context of the action executors, for image
+                conditions
         """
         self.context = context
-        self.condition_evaluator = ConditionEvaluator(context)
+        self.condition_evaluator = ConditionEvaluator(context, action_context)
         logger.debug("ConditionalExecutor initialized with context")
 
     async def execute_if(
@@ -128,6 +132,10 @@ class ConditionalExecutor:
             # Mark as failed if any errors occurred
             if exec_result["errors"]:
                 result["success"] = False
+
+        except (BreakLoop, ContinueLoop):
+            # For the enclosing loop, not an error
+            raise
 
         except ValueError as e:
             # Condition evaluation error

@@ -96,13 +96,18 @@ class ConditionEvaluator:
         >>> print(result)  # True
     """
 
-    def __init__(self, context: ExecutionContext) -> None:
+    def __init__(
+        self, context: ExecutionContext, action_context: Any | None = None
+    ) -> None:
         """Initialize the condition evaluator.
 
         Args:
             context: ExecutionContext providing variable access and state management
+            action_context: Execution context of the action executors, which image
+                conditions search with
         """
         self.context = context
+        self.action_context = action_context
         logger.debug("ConditionEvaluator initialized with context")
 
     async def evaluate_condition(self, condition: ConditionConfig) -> bool:
@@ -123,6 +128,7 @@ class ConditionEvaluator:
 
         Raises:
             ValueError: If condition type is unknown or configuration is invalid
+            VisualSearchError: If the screen could not be searched for an image
         """
         logger.debug("Evaluating condition: type=%s", condition.type)
 
@@ -239,196 +245,42 @@ class ConditionEvaluator:
     async def _evaluate_image_exists_condition(
         self, condition: ConditionConfig
     ) -> bool:
-        """Evaluate image-exists condition using FindAction.
+        """Evaluate image-exists condition by the search FIND and CLICK use.
 
         Args:
-            condition: Condition configuration with image_id
+            condition: Condition configuration with the ID of an image or StateImage
 
         Returns:
-            True if image found, False otherwise
+            True if image found, False if it is not on screen
 
         Raises:
-            ValueError: If image_id is not specified or image not found in registry
+            ValueError: If image_id is not specified, there is no action context,
+                or the image has no file to search for
+            VisualSearchError: If the search failed, so whether the image is on
+                screen is unknown
         """
-        from ...actions.find import FindAction
-
         if not condition.image_id:
             raise ValueError("Image condition requires 'image_id'")
-
-        logger.debug("Image exists check: image_id=%s", condition.image_id)
+        if self.action_context is None:
+            raise ValueError(
+                f"Image condition on '{condition.image_id}' requires an action "
+                "context to search with"
+            )
 
         # Import here to avoid circular dependencies
-        from qontinui import registry
+        from ...action_executors.target_resolver import TargetResolver
+        from ...config import ImageTarget
 
-        # Get image and metadata from registry
-        image = registry.get_image(condition.image_id)
-        if image is None:
-            error_msg = f"Image '{condition.image_id}' not found in registry"
-            logger.error(error_msg)
-            raise ValueError(error_msg)
-
-        metadata = registry.get_image_metadata(condition.image_id)
-        if metadata is None:
-            error_msg = (
-                f"Image metadata for '{condition.image_id}' not found in registry"
-            )
-            logger.error(error_msg)
-            raise ValueError(error_msg)
-
-        # Get file path from metadata
-        file_path = metadata.get("file_path")
-        if not file_path:
-            error_msg = (
-                f"Image file_path for '{condition.image_id}' not found in metadata"
-            )
-            logger.error(error_msg)
-            raise ValueError(error_msg)
-
-        # Create Pattern from file using factory method
-        from ...actions.find.find_options_builder import CascadeContext, build_find_options
-        from ...model.element import Pattern
-
-        pattern = Pattern.from_file(
-            img_path=file_path,
-            name=metadata.get("name", condition.image_id),
+        result = await TargetResolver(self.action_context).locate(
+            ImageTarget(type="image", image_ids=[condition.image_id])
         )
-
-        # Build options with proper cascade
-        try:
-            from ...config.settings import QontinuiSettings
-
-            project_config = QontinuiSettings()
-        except Exception:
-            project_config = None
-
-        ctx = CascadeContext(
-            search_options=None,  # IF conditions don't have SearchOptions
-            pattern=pattern,
-            state_image=None,  # Not using StateImage in IF conditions
-            project_config=project_config,
-            monitor_index=getattr(self.context, "monitor_index", None),
-        )
-        options = build_find_options(ctx)
-
-        # Use FindAction (single entry point)
-        action = FindAction()
-        result = await action.find(pattern, options)
-
+        exists = result is not None and result.success
         logger.debug(
             "Image exists check result: image_id=%s, exists=%s",
             condition.image_id,
-            result.found,
+            exists,
         )
-
-        return result.found
-
-    async def evaluate_multiple_image_exists_async(
-        self,
-        conditions: list[tuple[str, ConditionConfig]],
-    ) -> dict[str, bool]:
-        """Evaluate multiple image-exists conditions asynchronously.
-
-        This method searches for multiple images in parallel for improved performance.
-        Useful when checking if ANY of multiple state images are visible.
-
-        Args:
-            conditions: List of (action_id, condition_config) tuples to evaluate
-
-        Returns:
-            Dictionary mapping action_id to condition result (True/False)
-
-        Raises:
-            ValueError: If any image_id is missing or image not found in registry
-        """
-
-        from ...actions.find import FindAction
-        from ...model.element import Pattern
-
-        logger.debug(f"Async image exists check: {len(conditions)} conditions")
-
-        # Import here to avoid circular dependencies
-        from qontinui import registry
-
-        # Build list of patterns to search for
-        patterns = []
-        action_ids = []
-        image_ids = []
-
-        for action_id, condition in conditions:
-            if not condition.image_id:
-                raise ValueError(
-                    f"Image condition requires 'image_id' (action_id={action_id})"
-                )
-
-            image_ids.append(condition.image_id)
-            action_ids.append(action_id)
-
-            # Get image and metadata from registry
-            image = registry.get_image(condition.image_id)
-            if image is None:
-                error_msg = f"Image '{condition.image_id}' not found in registry"
-                logger.error(error_msg)
-                raise ValueError(error_msg)
-
-            metadata = registry.get_image_metadata(condition.image_id)
-            if metadata is None:
-                error_msg = (
-                    f"Image metadata for '{condition.image_id}' not found in registry"
-                )
-                logger.error(error_msg)
-                raise ValueError(error_msg)
-
-            # Get file path from metadata
-            file_path = metadata.get("file_path")
-            if not file_path:
-                error_msg = (
-                    f"Image file_path for '{condition.image_id}' not found in metadata"
-                )
-                logger.error(error_msg)
-                raise ValueError(error_msg)
-
-            # Create Pattern from file
-            pattern = Pattern.from_file(
-                img_path=file_path,
-                name=metadata.get("name", condition.image_id),
-            )
-            patterns.append(pattern)
-
-        # Build options with proper cascade
-        from ...actions.find.find_options_builder import CascadeContext, build_find_options
-
-        try:
-            from ...config.settings import QontinuiSettings
-
-            project_config = QontinuiSettings()
-        except Exception:
-            project_config = None
-
-        # Use same options for all patterns (IF conditions use project config → library default)
-        ctx = CascadeContext(
-            search_options=None,
-            pattern=None,  # Not pattern-specific
-            state_image=None,
-            project_config=project_config,
-            monitor_index=getattr(self.context, "monitor_index", None),
-        )
-        options = build_find_options(ctx)
-
-        # Use FindAction to search all patterns concurrently
-        action = FindAction()
-        find_results = await action.find(patterns, options)
-
-        # Map results back to action IDs
-        results = {}
-        for action_id, image_id, find_result in zip(
-            action_ids, image_ids, find_results, strict=False
-        ):
-            results[action_id] = find_result.found
-            logger.debug(
-                f"Image exists check result: action_id={action_id}, image_id={image_id}, exists={find_result.found}"
-            )
-
-        return results
+        return exists
 
     def _evaluate_text_exists_condition(self, condition: ConditionConfig) -> bool:
         """Evaluate a text_exists condition.

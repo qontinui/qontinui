@@ -6,6 +6,7 @@ flow control operations within loops.
 """
 
 import logging
+from typing import Any
 
 from qontinui.config import Action, BreakActionConfig, ContinueActionConfig, get_typed_config
 from qontinui.orchestration.execution_context import ExecutionContext
@@ -49,16 +50,20 @@ class FlowControlExecutor:
         ...     print(f"Loop broken: {e.message}")
     """
 
-    def __init__(self, context: ExecutionContext) -> None:
+    def __init__(
+        self, context: ExecutionContext, action_context: Any | None = None
+    ) -> None:
         """Initialize the flow control executor.
 
         Args:
             context: ExecutionContext providing variable access and state management.
                     This context is used by the ConditionEvaluator for condition
                     evaluation and variable substitution.
+            action_context: Execution context of the action executors, for image
+                conditions
         """
         self.context = context
-        self.condition_evaluator = ConditionEvaluator(context)
+        self.condition_evaluator = ConditionEvaluator(context, action_context)
         logger.debug("FlowControlExecutor initialized with context")
 
     async def execute_break(self, action: Action) -> None:

@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ src_path = Path(__file__).parent.parent.parent / "src"
 sys.path.insert(0, str(src_path))
 
 # Import directly from module to avoid cv2 dependency
+from qontinui.config import Action, get_typed_config  # noqa: E402
 from qontinui.orchestration.execution_context import ExecutionContext  # noqa: E402
 from qontinui.orchestration.retry_policy import RetryPolicy  # noqa: E402
 from qontinui.orchestration.workflow_orchestrator import (  # noqa: E402
@@ -380,6 +382,24 @@ class TestWorkflowOrchestrator:
 
         # Total executions
         assert len(executor.executed_actions) == 3
+
+
+def test_consecutive_image_conditions_are_each_executed():
+    """Each IF runs its own branch, so none may be replaced by a shared search."""
+    actions = []
+    for name in ("first", "second"):
+        action = Action(
+            id=name,
+            type="IF",
+            config={"condition": {"type": "image_exists", "imageId": name}, "thenActions": []},
+        )
+        actions.append(SimpleNamespace(id=name, type="IF", config=get_typed_config(action)))
+    executor = MockActionExecutor()
+
+    result = WorkflowOrchestrator(action_executor=executor).execute_workflow(actions)
+
+    assert result.success and result.completed_actions == 2
+    assert executor.executed_actions == actions
 
 
 class TestWorkflowOrchestratorIntegration:

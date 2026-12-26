@@ -98,10 +98,11 @@ def load_states_from_config(
 def _with_similarity(image: Image, similarity: float | None) -> Image | Pattern:
     """The image to search for, at its own similarity if it has one.
 
-    An image without pixels is returned as it is: searching for it reports the
-    error, and the rest of the configuration still loads.
+    An image without pixels, or a registered value that is no Image, is returned
+    as it is: searching for it reports the error, and the rest of the
+    configuration still loads.
     """
-    if similarity is None or image.is_empty():
+    if similarity is None or not isinstance(image, Image) or image.is_empty():
         return image
     return Pattern.from_image(image).with_similarity(similarity)
 

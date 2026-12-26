@@ -6,19 +6,22 @@ Every test drives recording fakes; no real mouse, screen or overlay is used.
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from qontinui import registry
+from qontinui import navigation_api, registry
 from qontinui.action_executors import accessibility_action, highlight_overlay
 from qontinui.action_executors.code_executor import CodeExecutor
 from qontinui.action_executors.delegating_executor import DelegatingActionExecutor
+from qontinui.action_executors.find_state import FindStateExecutor
 from qontinui.action_executors.keyboard import KeyboardActionExecutor
 from qontinui.action_executors.mouse import MouseActionExecutor
 from qontinui.action_executors.vision import VisionActionExecutor
@@ -30,9 +33,9 @@ from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find.match import Match as FindMatch
-from qontinui.json_executor.config_parser import State
+from qontinui.json_executor.config_parser import ConfigParser, State
 from qontinui.mock.snapshot import ActionRecord
-from qontinui.model.element import Location, Region
+from qontinui.model.element import Image, Location, Region
 from qontinui.model.match import Match as ModelMatch
 from qontinui.model.match import MatchMetadata
 
@@ -131,6 +134,7 @@ class Rig:
         self.searched_monitors: list[int | None] = []
         self.searches: list[tuple[str, float]] = []
         self.on_screen: dict[str, ModelMatch] | None = None
+        self.errors: dict[str, str] = {}  # images whose search fails, and why
         self.a11y_clicks: list[Any] = []
         self.highlights: list[tuple[int, int]] = []
         self.context: Any = SimpleNamespace(
@@ -158,6 +162,8 @@ class Rig:
         executor: Any = MouseActionExecutor
         if action_type in ("FIND", "VANISH"):
             executor = VisionActionExecutor
+        elif action_type == "FIND_STATE":
+            executor = FindStateExecutor
         elif action_type == "TYPE":
             executor = KeyboardActionExecutor
         action = Action(id="a1", type=action_type, config=config)
@@ -233,8 +239,13 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Rig:
             match = rig.on_screen.get(pattern.name)
         else:
             match = None if pattern.name == "off-screen" else match_at(65, 72)
+        error = rig.errors.get(pattern.name)
+        if error:
+            match = None
         return SimpleNamespace(
-            found=match is not None, matches=[] if match is None else [match]
+            found=match is not None,
+            matches=[] if match is None else [match],
+            debug_data={"error": error} if error else None,
         )
 
     async def a11y_click(result: Any, _hal: Any) -> Any:
@@ -473,6 +484,53 @@ def test_the_second_pattern_is_found_when_only_it_is_on_screen(
         assert rig.mouse.moves == [clicked((300, 400))]
 
 
+@EITHER_TARGET
+@FIND_AND_CLICK
+@pytest.mark.parametrize("first", ["light", "not-in-the-images"])
+def test_a_parsed_state_image_is_found_by_its_second_image(
+    rig: Rig, files: dict[str, str], action_type: str, target: Any, first: str
+):
+    registry.clear_all()
+    parser = ConfigParser()
+    rig.context.config = parser.parse_config(
+        {
+            "version": "2.0.0",
+            "metadata": {},
+            "images": [
+                {
+                    "id": name,
+                    "name": name,
+                    "data": base64.b64encode(Path(path).read_bytes()).decode(),
+                    "format": "png",
+                    "width": 10,
+                    "height": 10,
+                    "hash": "",
+                }
+                for name, path in files.items()
+            ],
+            "states": [
+                {
+                    "id": "s",
+                    "name": "S",
+                    "stateImages": [state_image("button", first, "dark")],
+                }
+            ],
+            "workflows": [],
+            "transitions": [],
+        }
+    )
+    try:
+        rig.on_screen = {"dark": match_at(300, 400)}
+        assert rig.run(action_type, target=target("button")) is True
+    finally:
+        parser.cleanup()
+    assert [name for name, _ in rig.searches][-1] == "dark"
+    if action_type == "FIND":
+        assert found_at(rig) == (300, 400)
+    else:
+        assert rig.mouse.moves == [clicked((300, 400))]
+
+
 @pytest.mark.parametrize(
     "pattern, settings, similarity",
     [
@@ -503,6 +561,31 @@ def test_an_image_is_searched_at_its_configured_similarity(
     )
     assert rig.run(action_type, target=target("button")) is True
     assert rig.searches == [("light", similarity)]
+
+
+@pytest.mark.parametrize(
+    "settings, similarity", [({}, 0.85), ({"threshold": None}, 0.85), ({"threshold": 0.6}, 0.6)]
+)
+def test_an_image_without_a_threshold_is_searched_at_one_similarity(
+    rig: Rig, configure: Any, settings: dict[str, Any], similarity: float
+):
+    button = state_image("button", "light", **settings)
+    configure(button)
+    pixels = np.zeros((10, 10, 3), dtype=np.uint8)
+    registry.register_image("light", Image.from_numpy(pixels, name="light"))
+    navigation_api.reset_for_tests()
+    try:
+        navigation_api.load_configuration(
+            {"states": [{"id": "s", "name": "S", "stateImages": [button]}]}
+        )
+        assert navigation_api.open_state("S")
+    finally:
+        navigation_api.reset_for_tests()
+    assert rig.run("FIND_STATE", stateIds=["s"]) is True
+    registry.clear_images()
+    assert rig.run("FIND", target=image("button")) is True
+    assert rig.run("CLICK", target=image("button")) is True
+    assert rig.searches == [("light", similarity)] * 4
 
 
 @FIND_AND_CLICK
@@ -727,6 +810,48 @@ def test_vanish_does_not_succeed_on_a_target_it_cannot_look_for(
 
 def test_vanish_succeeds_when_the_image_is_not_on_screen(rig: Rig):
     assert rig.run("VANISH", target=image("off-screen"), maxWaitTime=1) is True
+
+
+@pytest.mark.parametrize("strategy", ["FIRST", "BEST"])
+@pytest.mark.parametrize("action_type", ["FIND", "CLICK", "VANISH"])
+class TestASearchThatFailed:
+    @pytest.fixture(autouse=True)
+    def failures(self, rig: Rig) -> list[str]:
+        rig.errors = {"desktop": "capture broke"}
+        failures: list[str] = []
+        rig.context.emit_action_event = (
+            lambda _type, _id, ok, data: None if ok else failures.append(str(data))
+        )
+        return failures
+
+    def test_is_reported_when_nothing_was_found(
+        self, rig: Rig, failures: list[str], action_type: str, strategy: str
+    ):
+        target = plain_image("desktop", "off-screen", strategy=strategy)
+        config = {"maxWaitTime": 1} if action_type == "VANISH" else {}
+        cause = ""
+        try:
+            assert rig.run(action_type, target=target, **config) is False
+        except ActionExecutionError as e:
+            cause = str(e)
+        assert "'desktop': capture broke" in cause + "".join(failures)
+        assert rig.mouse.log == []
+
+    def test_does_not_hide_an_image_that_was_found(
+        self, rig: Rig, action_type: str, strategy: str
+    ):
+        target = plain_image("desktop", "anywhere", strategy=strategy)
+        config = {"maxWaitTime": 1} if action_type == "VANISH" else {}
+        found = action_type != "VANISH"
+        assert rig.run(action_type, target=target, **config) is found
+
+
+def test_vanish_does_not_succeed_when_one_of_two_images_has_no_file(
+    rig: Rig, configure: Any
+):
+    configure(state_image("button", "not-in-the-images", "light"))
+    rig.on_screen = {}
+    assert rig.run("VANISH", target=image("button"), maxWaitTime=1) is False
 
 
 class TestAccessibilityClick:

@@ -13,7 +13,7 @@ from qontinui.config import LoopActionConfig, LoopCollection
 from qontinui.orchestration.execution_context import ExecutionContext
 
 from .condition_evaluator import ConditionEvaluator
-from .exceptions import BreakLoop, ContinueLoop
+from .exceptions import BreakLoop, ContinueLoop, inside_loop
 
 logger = logging.getLogger(__name__)
 
@@ -42,14 +42,18 @@ class LoopExecutor:
         >>> result = executor.execute_loop(config)
     """
 
-    def __init__(self, context: ExecutionContext) -> None:
+    def __init__(
+        self, context: ExecutionContext, action_context: Any | None = None
+    ) -> None:
         """Initialize the loop executor.
 
         Args:
             context: ExecutionContext providing variable management and execution callback
+            action_context: Execution context of the action executors, for image
+                conditions
         """
         self.context = context
-        self.condition_evaluator = ConditionEvaluator(context)
+        self.condition_evaluator = ConditionEvaluator(context, action_context)
         logger.debug("LoopExecutor initialized with context")
 
     async def execute_loop(
@@ -92,6 +96,7 @@ class LoopExecutor:
         }
 
         start_time = time.time()
+        token = inside_loop.set(True)
 
         try:
             if config.loop_type == "FOR":
@@ -131,6 +136,7 @@ class LoopExecutor:
                 errors_list.append({"type": "RuntimeError", "message": str(e)})
 
         finally:
+            inside_loop.reset(token)
             end_time = time.time()
             result["duration_ms"] = (end_time - start_time) * 1000
 
@@ -232,8 +238,10 @@ class LoopExecutor:
                 condition_result = await self.condition_evaluator.evaluate_condition(
                     config.condition
                 )
-            except ValueError as e:
+            except Exception as e:
+                # Not a false condition: the loop did not end as configured
                 logger.error("Failed to evaluate WHILE condition: %s", str(e))
+                result["success"] = False
                 errors_list.append(
                     {
                         "type": "ConditionEvaluationError",

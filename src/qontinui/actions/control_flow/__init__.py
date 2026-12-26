@@ -34,7 +34,7 @@ from qontinui.config import Action, get_typed_config
 
 from .condition_evaluator import ConditionEvaluator
 from .conditional_executor import ConditionalExecutor
-from .exceptions import BreakLoop, ContinueLoop
+from .exceptions import BreakLoop, ContinueLoop, inside_loop
 from .flow_control_executor import FlowControlExecutor
 from .loop_executor import LoopExecutor
 from .switch_executor import SwitchExecutor
@@ -46,6 +46,7 @@ __all__ = [
     "ControlFlowExecutor",
     "BreakLoop",
     "ContinueLoop",
+    "inside_loop",
     "LoopExecutor",
     "ConditionalExecutor",
     "FlowControlExecutor",
@@ -92,6 +93,7 @@ class ControlFlowExecutor:
             Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None
         ) = None,
         variables: dict[str, Any] | None = None,
+        action_context: Any | None = None,
     ) -> None:
         """Initialize the control flow executor.
 
@@ -100,6 +102,8 @@ class ControlFlowExecutor:
                            (action_id, variables) and return execution result.
                            If None, actions will be logged but not executed.
             variables: Initial variable context. If None, starts with empty dict.
+            action_context: Execution context of the action executors, which image
+                           conditions search with. If None, they raise.
         """
         self.action_executor = action_executor
         self.variables = variables if variables is not None else {}
@@ -108,10 +112,12 @@ class ControlFlowExecutor:
         self._context = self._create_execution_context()
 
         # Initialize specialized executors
-        self._loop_executor = LoopExecutor(self._context)
-        self._conditional_executor = ConditionalExecutor(self._context)
-        self._flow_control_executor = FlowControlExecutor(self._context)
-        self._switch_executor = SwitchExecutor(self._context)
+        self._loop_executor = LoopExecutor(self._context, action_context)
+        self._conditional_executor = ConditionalExecutor(self._context, action_context)
+        self._flow_control_executor = FlowControlExecutor(
+            self._context, action_context
+        )
+        self._switch_executor = SwitchExecutor(self._context, action_context)
         self._try_catch_executor = TryCatchExecutor(self._context)
 
         logger.debug(
