@@ -3973,40 +3973,44 @@ trans = ["paddlex[trans] (>=3.5.0,<3.6.0)"]
 
 [[package]]
 name = "paddlepaddle"
-version = "3.3.1"
+version = "3.2.2"
 description = "Parallel Distributed Deep Learning"
 optional = true
 python-versions = "*"
 groups = ["main"]
 markers = "extra == \"omniparser\""
 files = [
-    {file = "paddlepaddle-3.3.1-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:44e3fd30a9052556569e5dfa1f947a30b78bcd8e9302f1cf47629f9f54ff084e"},
-    {file = "paddlepaddle-3.3.1-cp310-cp310-manylinux1_x86_64.whl", hash = "sha256:6747e81b4ab46c9caaae248f7b9999ccd4d5bb3ca9083173b0ce4c14e4a68db5"},
-    {file = "paddlepaddle-3.3.1-cp310-cp310-win_amd64.whl", hash = "sha256:21894d89e600b3dacbdd4e23c55fdf45be7893beac4ae6a06fec4acaf1ccbbdc"},
-    {file = "paddlepaddle-3.3.1-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:55df22b0bc6bfc0b97093a538eda3c774ef27050ad19e0ee5aa17e468b0de714"},
-    {file = "paddlepaddle-3.3.1-cp311-cp311-manylinux1_x86_64.whl", hash = "sha256:bb22396233d807f6957d9c4a6a1edc76693fb589c4ee3d17caf7e39113ca4047"},
-    {file = "paddlepaddle-3.3.1-cp311-cp311-win_amd64.whl", hash = "sha256:9651888c3586e2da4e443a0ee7630b95afbf58e6fbfee6203e6975cb642e615b"},
-    {file = "paddlepaddle-3.3.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:d7827d867503b502a881c718e3743d9b91648a62d01f93bcd5ba3d7846de5ab5"},
-    {file = "paddlepaddle-3.3.1-cp312-cp312-manylinux1_x86_64.whl", hash = "sha256:9016fc497213e1101261684321fbb31ef5960019ef39cb07ded27bc70e2a9858"},
-    {file = "paddlepaddle-3.3.1-cp312-cp312-win_amd64.whl", hash = "sha256:324b5122cf3887dfbd15db17f36e2421ef923fd4569d26111bf1a21fe84d442b"},
-    {file = "paddlepaddle-3.3.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:2ce30bfb0023d8c9314b1413ca7a775a4ddd076e4551e74fbed2366cf1395c98"},
-    {file = "paddlepaddle-3.3.1-cp313-cp313-manylinux1_x86_64.whl", hash = "sha256:4f28038427649bb2fcfd4d52efa85ed8311df19122b4ebedc942484a0b57b032"},
-    {file = "paddlepaddle-3.3.1-cp313-cp313-win_amd64.whl", hash = "sha256:1203e2e1114b49e73a8440b68837ce5c93fdab51fe4838c5e5874ab40f58f747"},
-    {file = "paddlepaddle-3.3.1-cp39-cp39-macosx_11_0_arm64.whl", hash = "sha256:40473c015058f880551a7617bec85dd30527d81f9cd5f62257b0e12ac0b4975d"},
-    {file = "paddlepaddle-3.3.1-cp39-cp39-manylinux1_x86_64.whl", hash = "sha256:b6f9b1370f3fbae610b7176538a8982d78cf2656849022099720e24bed881150"},
-    {file = "paddlepaddle-3.3.1-cp39-cp39-win_amd64.whl", hash = "sha256:e2661ca8087498e534eef02b64bff4d458d3182afd7ac850bab9904833d35774"},
+    {file = "paddlepaddle-3.2.2-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:c1d5c5b8d15faacbe75448755a1553e289bcb77992edc42f451821ec06f9306c"},
+    {file = "paddlepaddle-3.2.2-cp310-cp310-manylinux1_x86_64.whl", hash = "sha256:dcb41609f6f4bdba0404354d5f21b446467b615f5a5bf67a7c75ebc20b42c6a9"},
+    {file = "paddlepaddle-3.2.2-cp310-cp310-manylinux2014_aarch64.whl", hash = "sha256:ad47135f9861bd70de5af4e7d513ca099fa7abd5fbc5461c45f860d47b5098a2"},
+    {file = "paddlepaddle-3.2.2-cp310-cp310-win_amd64.whl", hash = "sha256:a48825235d19f2706089c1bfaf171fe4188e55319ce0f5285aa50f73dc559ab0"},
+    {file = "paddlepaddle-3.2.2-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:91bae3026cb4097fc95c30be5d6470363dc3a1e8af77773c75a7d5d36354ad2d"},
+    {file = "paddlepaddle-3.2.2-cp311-cp311-manylinux1_x86_64.whl", hash = "sha256:c30489fe7f4533252d54655dbe02c136818df8ec6ab241306691ed6462de0eba"},
+    {file = "paddlepaddle-3.2.2-cp311-cp311-manylinux2014_aarch64.whl", hash = "sha256:0a87209df4069129c817875e5caadc1a1d87b8dfd291e6da8b5141e6ac4e20b6"},
+    {file = "paddlepaddle-3.2.2-cp311-cp311-win_amd64.whl", hash = "sha256:7ee7a0783de00a50f89a959aabfa83dd969ccce57e2c53f92f4d592d1df1aceb"},
+    {file = "paddlepaddle-3.2.2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:c62dab0d4df6de2978960832f0015a145c23cd379418d932ddd8f546629d1fe4"},
+    {file = "paddlepaddle-3.2.2-cp312-cp312-manylinux1_x86_64.whl", hash = "sha256:f6b3b73d47acc82cf545896e6e5c31b55a7f9a26dc0acb28abcc24069d9396dd"},
+    {file = "paddlepaddle-3.2.2-cp312-cp312-manylinux2014_aarch64.whl", hash = "sha256:a59d9020ba160fa7f5aefcb30e4a6329390a635d1a0b511f6458139376c03f99"},
+    {file = "paddlepaddle-3.2.2-cp312-cp312-win_amd64.whl", hash = "sha256:883954ea41fb1cccd022ac351f164b7a9f5cbc94be24223ce8bd981ddee93eb3"},
+    {file = "paddlepaddle-3.2.2-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:f7e9bc0469d13d99925cd766c4a6ceeb5ab6043b790dd415ce076fbbebb39074"},
+    {file = "paddlepaddle-3.2.2-cp313-cp313-manylinux1_x86_64.whl", hash = "sha256:c4f485596a686ea72ab0ddffc9e41178f456314a99d4538f5d181a0156a927fa"},
+    {file = "paddlepaddle-3.2.2-cp313-cp313-manylinux2014_aarch64.whl", hash = "sha256:b03569ba151ac50aa730955c65dfa571fe7ae71f94574c94e8bfe5e0913a7d9c"},
+    {file = "paddlepaddle-3.2.2-cp313-cp313-win_amd64.whl", hash = "sha256:a05d126c234d3985439cedf1f1005b109c3591ec2a0c5b59ca74a94b693eb283"},
+    {file = "paddlepaddle-3.2.2-cp39-cp39-macosx_11_0_arm64.whl", hash = "sha256:9ffc9984b9bbac69d11d8ee9821bf826bc71c4b27f53a0b37fd01d22ce240747"},
+    {file = "paddlepaddle-3.2.2-cp39-cp39-manylinux1_x86_64.whl", hash = "sha256:00d2241235f446c216565da6db54e079696fd6be13184e588527c16b2cc43f73"},
+    {file = "paddlepaddle-3.2.2-cp39-cp39-manylinux2014_aarch64.whl", hash = "sha256:575bae32b84262cfe72c8f84534c8f857054d0e5ee0f1feb3ad3a853b279fbea"},
+    {file = "paddlepaddle-3.2.2-cp39-cp39-win_amd64.whl", hash = "sha256:7c5196c25322d89af996c7820208dd97325ef0a360386111df1a89259adde25e"},
 ]
 
 [package.dependencies]
 httpx = "*"
 networkx = "*"
 numpy = ">=1.21"
-opt_einsum = "3.3.0"
+opt-einsum = "3.3.0"
 Pillow = "*"
 protobuf = ">=3.20.2"
 safetensors = ">=0.6.0"
-setuptools = {version = "*", markers = "python_version >= \"3.12\""}
-typing_extensions = "*"
+typing-extensions = "*"
 
 [[package]]
 name = "paddlex"
@@ -7713,11 +7717,11 @@ propcache = ">=0.2.1"
 
 [extras]
 ml = ["accelerate", "easyocr", "sentence-transformers", "timm", "torch", "torch", "torchvision", "torchvision", "transformers", "ultralytics"]
-omniparser = ["easyocr", "paddleocr", "paddlepaddle", "torch", "torch", "torchvision", "torchvision", "transformers", "ultralytics"]
+omniparser = ["easyocr", "huggingface-hub", "paddleocr", "paddlepaddle", "torch", "torch", "torchvision", "torchvision", "transformers", "ultralytics"]
 tesseract = ["pytesseract"]
 uitars = ["bitsandbytes", "torch", "torch", "transformers"]
 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.14.1 || >3.14.1,<3.15"
-content-hash = "09f62f0b33783eec2352c7e1a6a5fc19287ae33729781e090cc8ffd69d226a36"
+content-hash = "c9b7aeab9d715d3632c86bc6130c1bb203c5fc300964da4c3cb8e404c62124f1"
