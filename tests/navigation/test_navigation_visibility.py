@@ -1078,7 +1078,7 @@ def test_shared_image_of_only_another_visible_state_is_named(
         [_transition("d-b", "D", "B")],
     )
 
-    assert navigation_api.open_state("B")
+    assert navigation_api.open_states(["B"])
 
     message = _warning(caplog)
     assert "'B'" in message and "(bar)" in message and "'D'" in message

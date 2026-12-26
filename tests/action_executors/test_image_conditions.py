@@ -104,6 +104,14 @@ def test_if_and_find_search_the_same_images(
     assert event["condition_result"] is (condition_type == "image_vanished")
 
 
+def test_an_if_searches_an_image_of_the_configuration(rig: Rig, configure: Any):
+    configure(state_image("button", "light", threshold=0.6), registered=False)
+    rig.on_screen = {"light": match_at(300, 400)}
+    success, event = run(rig, _if("image_exists", "button"))
+    assert (success, event["condition_result"]) == (True, True)
+    assert [search[:2] for search in searched(rig)] == [("light", 0.6)]
+
+
 @CONDITIONS
 def test_a_state_image_is_seen_by_its_second_pattern(
     rig: Rig, configure: Any, condition_type: str
