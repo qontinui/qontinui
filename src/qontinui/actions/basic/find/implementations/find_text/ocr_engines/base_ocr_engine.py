@@ -23,6 +23,8 @@ class OCRResult:
     region: Region
     word_boxes: list[tuple[str, Region]] | None = None
     """The words that make up the text when joined with spaces, if known."""
+    columns: list[int] | None = None
+    """The place of each character on the screen, counted from the left, if known."""
 
 
 def allowed_characters(whitelist: str, blacklist: str) -> str:

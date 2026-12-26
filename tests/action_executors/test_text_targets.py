@@ -5,6 +5,7 @@ The capture and the OCR packages are fakes; no screen is read and no engine runs
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
 import sys
@@ -16,17 +17,22 @@ from typing import Any
 import numpy as np
 import pytest
 
-from qontinui.action_executors import text_search
+from qontinui.action_executors.mouse import MouseActionExecutor
+from qontinui.actions.basic.find.implementations.find_text import OCRResult
+from qontinui.config import Action, get_typed_config
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.exceptions import ActionExecutionError
+from qontinui.find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
 from qontinui.json_executor.config_parser import ConfigParser
 from qontinui.mock import mock_state_management
 from qontinui.mock.mock_state_management import MockStateManagement
+from qontinui.model.element import Region
 
 from .test_mouse_targets import HERE, LAST, PRIMARY, Rig, desktop, rig, state_model
 
 __all__ = ["desktop", "rig", "state_model"]
 
+TEXT_SEARCH = "qontinui.action_executors.text_search"
 FRAME = (1000, 1500)  # height and width of every captured frame
 ORIGINS = {None: (-1920, 0), 0: (-1920, 700), 1: (0, 0)}  # of the desktop fixture
 
@@ -106,11 +112,13 @@ class Screen:
 
         class Reader:
             def __init__(self, languages: list[str], verbose: bool) -> None:
-                if not set(languages) <= {"en", "fr"}:
+                if not set(languages) <= {"en", "fr", "ar"}:
                     raise ValueError(f"{languages} is not supported")
                 screen.loaded.extend(("easyocr", language) for language in languages)
+                self.model_lang = "arabic" if "ar" in languages else "english"
 
             def readtext(self, image: Any, allowlist: Any, blocklist: Any) -> Any:
+                assert self.model_lang != "arabic", "would lose the places"
                 screen.options.append((allowlist, blocklist))
                 return [
                     ([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], text, c)
@@ -166,18 +174,29 @@ class Screen:
         )
 
 
+def forget_engines() -> None:
+    """Drop the loaded engines, which would keep the fakes of another test."""
+    module = sys.modules.get(TEXT_SEARCH)
+    for value in list(vars(module).values()) if module else []:
+        if hasattr(value, "cache_clear"):
+            value.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def screen(monkeypatch: pytest.MonkeyPatch) -> Iterator[Screen]:
     screen = Screen()
-    monkeypatch.setattr(text_search, "PureActionsScreenshotProvider", lambda: screen)
+    provider: dict[str, Any] = {
+        "__init__": lambda self: None,
+        "capture": lambda self, monitor=None: screen.capture(monitor),
+        "frame_origin": lambda self, monitor=None: screen.frame_origin(monitor),
+    }
+    for name, method in provider.items():
+        monkeypatch.setattr(PureActionsScreenshotProvider, name, method)
     for package in ("easyocr", "paddleocr", "pytesseract"):
         monkeypatch.setitem(sys.modules, package, getattr(screen, package)())
-    engines = (text_search._easyocr, text_search._paddleocr, text_search._tesseract)
-    for engine in engines:
-        engine.cache_clear()
+    forget_engines()
     yield screen
-    for engine in engines:
-        engine.cache_clear()
+    forget_engines()
 
 
 @pytest.fixture
@@ -220,12 +239,18 @@ def why_not(rig: Rig, target: dict[str, Any]) -> str:
     return str(error.value)
 
 
+def click(rig: Rig, target: dict[str, Any]) -> bool:
+    action = Action(id="a1", type="CLICK", config={"target": target})
+    executor = MouseActionExecutor(rig.context)
+    return asyncio.run(executor.execute(action, get_typed_config(action)))
+
+
 # Where the actions act
 
 
 def test_click_lands_on_the_text(rig: Rig, screen: Screen):
     screen.write("Save as", 300, 400)
-    assert rig.run("CLICK", target=text("save as")) is True
+    assert click(rig, text("save as")) is True
     assert rig.mouse.moves == [(335 - 1920, 410)]
     assert ("down", HERE) in rig.mouse.log
 
@@ -317,6 +342,68 @@ def test_a_match_after_changed_characters(rig: Rig, screen: Screen):
 def test_a_right_to_left_line_starts_on_the_right(rig: Rig, screen: Screen):
     screen.write("\u05d0\u05d1 \u05d2\u05d3\u05d4", 100, 200)
     assert found(rig, text("\u05d0\u05d1")) == [("\u05d0\u05d1", 150, 210)]
+
+
+@pytest.mark.parametrize(
+    "line, wanted, start, end",
+    [
+        # Drawn as: DGB Save BA, where the capitals stand for the Hebrew letters
+        ("\u05d0\u05d1 Save \u05d2\u05d3\u05d4", "Save", 4, 8),
+        ("\u05d0\u05d1 Save \u05d2\u05d3\u05d4", "\u05d0\u05d1", 9, 11),
+        ("\u05d0\u05d1 Save \u05d2\u05d3\u05d4", "\u05d2\u05d3\u05d4", 0, 3),
+        # Save DGB BA
+        ("Save \u05d0\u05d1 \u05d2\u05d3\u05d4", "\u05d0\u05d1", 9, 11),
+        ("Save \u05d0\u05d1 \u05d2\u05d3\u05d4", "Save", 0, 4),
+        # The two words are apart; the longer one is meant
+        ("Save \u05d0\u05d1 \u05d2\u05d3\u05d4", "Save \u05d0\u05d1", 0, 5),
+        # Numbers run left to right: 1.5 BA, and % 50 with Arabic letters
+        ("\u05d0\u05d1 1.5", "1.5", 0, 3),
+        ("\u05d0\u05d1 1.5", "1", 0, 1),
+        ("\u05d0 50% x", "50%", 2, 5),
+        ("\u062d 50% x", "50", 3, 5),
+        # Save (BA) DGB: the brackets keep the words in the order of the line
+        ("Save (\u05d0\u05d1) \u05d2\u05d3\u05d4", "\u05d0\u05d1", 6, 8),
+        # Arabic digits, and a vowel mark that is drawn with its letter
+        ("\u062d \u0661\u0662:\u0663\u0660", "\u0661\u0662", 0, 2),
+        ("\u062d\u064e\u062f x", "\u062d\u064e", 3, 5),
+    ],
+)
+def test_places_in_a_line_that_mixes_directions(
+    rig: Rig, screen: Screen, line: str, wanted: str, start: int, end: int
+):
+    screen.write(line, 100, 200)
+    assert click(rig, text(wanted)) is True
+    assert rig.mouse.moves == [(100 + 5 * (start + end) - 1920, 210)]
+
+
+@pytest.mark.parametrize(
+    "drawn, start, end",
+    [("PDF \u062f\u062c\u062b", 0, 3), ("\u062f\u062c\u062b PDF", 4, 7)],
+)
+def test_easyocr_tells_on_which_side_of_arabic_a_word_is(
+    rig: Rig, screen: Screen, drawn: str, start: int, end: int
+):
+    # The model reads from left to right; both lines have the same text
+    screen.write(drawn, 100, 200)
+    assert click(rig, text("PDF", language="ar")) is True
+    assert rig.mouse.moves == [(100 + 5 * (start + end) - 1920, 210)]
+    arabic = 7 - end, 7 - start  # The other word
+    assert click(rig, text("\u062b\u062c\u062f", language="ar")) is True
+    assert rig.mouse.moves[1:] == [(100 + 5 * sum(arabic) - 1920, 210)]
+
+
+def test_a_match_does_not_cover_a_word_that_is_drawn_inside_it():
+    from qontinui.action_executors.text_search import _region_of
+
+    # Drawn as: Save ED CBA, and the wanted words are "Save ABC"
+    words = [
+        ("Save", Region(0, 0, 40, 20)),
+        ("\u05d0\u05d1\u05d2", Region(80, 0, 30, 20)),
+        ("\u05d3\u05d4", Region(50, 0, 20, 20)),
+    ]
+    line = OCRResult(" ".join(w for w, _ in words), 0.9, Region(0, 0, 110, 20), words)
+    assert _region_of(line, 0, 8) == Region(0, 0, 40, 20)
+    assert _region_of(line, 5, 11) == Region(50, 0, 60, 20)
 
 
 def test_matches_are_ordered_by_score_then_place(rig: Rig, screen: Screen):
@@ -506,6 +593,19 @@ def test_preprocessing(
         assert values is None or np.unique(image).tolist() == values
 
 
+def test_character_lists_share_the_loaded_model(rig: Rig, screen: Screen):
+    for characters in ("OK", "0123"):
+        found(rig, text("OK", whitelistChars=characters))
+    assert len(screen.options) == 2
+    assert screen.loaded == [("easyocr", "en")]
+
+
+def test_a_search_region_needs_an_area(rig: Rig, screen: Screen):
+    for region in ((10, 20, 0, 30), (10, 20, 30, 0)):
+        assert "has no area" in why_not(rig, text("OK", regions=[region]))
+    assert screen.captured == []
+
+
 def test_tesseract_reads_rgb_and_the_others_bgr(rig: Rig, screen: Screen):
     for engine in ("EASYOCR", "PADDLEOCR", "TESSERACT"):
         found(rig, text("OK", ocrEngine=engine))
@@ -525,9 +625,11 @@ def test_tesseract_reads_rgb_and_the_others_bgr(rig: Rig, screen: Screen):
         ("(", {"matchType": "REGEX"}, "Invalid regular expression"),
         ("a*", {"matchType": "REGEX"}, "empty text"),
         ("a", {"matchType": "REGEX", "ignoreWhitespace": True}, "ignore_whitespace"),
-        ("OK", {"fuzzyThreshold": 1.1}, "fuzzy_threshold"),
-        ("OK", {"fuzzyThreshold": -0.1}, "fuzzy_threshold"),
-        ("OK", {"editDistance": -1}, "edit_distance"),
+        ("OK", {"fuzzyThreshold": 1.1, "matchType": "FUZZY"}, "must be from 0 to 1"),
+        ("OK", {"fuzzyThreshold": -0.1, "matchType": "FUZZY"}, "must be from 0 to 1"),
+        ("OK", {"editDistance": -1, "matchType": "FUZZY"}, "must not be negative"),
+        ("OK", {"editDistance": 1}, "edit_distance is for"),
+        ("OK", {"fuzzyThreshold": 0.8, "matchType": "EXACT"}, "fuzzy_threshold is for"),
         ("OK", {"preprocessing": ["DESKEW"]}, "DESKEW"),
         ("OK", {"preprocessing": ["SHARPEN"]}, "SHARPEN"),
         ("OK", {"scaleFactor": 0}, "scale_factor"),
@@ -606,7 +708,7 @@ def test_search_options_without_effect_are_named(
 ):
     screen.write("OK", 300, 400)
     target = text("OK", regions=[(-1920, 0, 1000, 1000)])
-    with caplog.at_level(logging.WARNING, text_search.__name__):
+    with caplog.at_level(logging.WARNING, TEXT_SEARCH):
         assert found(rig, target) == [("OK", 310, 410)]
         assert not caplog.records
         target["searchOptions"] |= {"similarity": 0.8, "timeout": 5}
@@ -703,7 +805,7 @@ def test_click_lands_on_the_state_string(rig: Rig, screen: Screen, strings: Any)
     strings(SAVE, QUIT)
     screen.write("Save", 300, 400)
     screen.write("Quit", 500, 400)
-    assert rig.run("CLICK", target=state_string("quit")) is True
+    assert click(rig, state_string("quit")) is True
     assert rig.mouse.moves == [(520 - 1920, 410)]
 
 
@@ -793,7 +895,7 @@ def test_use_all_finds_every_string(
     screen.write("Save", 300, 400)
     screen.write("Quit", 500, 400)
     screen.write("Quit", 500, 600)
-    with caplog.at_level(logging.WARNING, text_search.__name__):
+    with caplog.at_level(logging.WARNING, TEXT_SEARCH):
         both = state_string("quit", "save", useAll=True)
         assert found(rig, both) == [
             ("Quit", 520, 410),
