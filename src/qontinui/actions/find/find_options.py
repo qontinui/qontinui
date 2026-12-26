@@ -63,8 +63,9 @@ class FindOptions:
     1. FindOptions.similarity (if explicitly set) - highest priority
     2. Pattern.similarity (if set on pattern)
     3. StateImage._similarity (if using StateImage)
-    4. Project config (QontinuiSettings.similarity_threshold)
-    5. Library default (action_defaults) - lowest priority
+    4. Default threshold of the configuration being run
+    5. Project config (QontinuiSettings.similarity_threshold)
+    6. Library default (action_defaults) - lowest priority
 
     Image Variant Options:
     - grayscale: Convert to grayscale before matching

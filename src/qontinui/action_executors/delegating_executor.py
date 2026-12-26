@@ -38,6 +38,10 @@ def _cause(error: Exception) -> Exception:
     return error
 
 
+# The settings for every action hold for the actions inside these, not for these too
+_RUNS_OTHER_ACTIONS = _CONTROL_FLOW_TYPES | {"RUN_WORKFLOW", "GO_TO_STATE"}
+
+
 class DelegatingActionExecutor:
     """Main action executor that delegates to specialized executors.
 
@@ -86,6 +90,9 @@ class DelegatingActionExecutor:
         self.workflow_executor = workflow_executor
         # By action ID, the error of the last failure event that was emitted
         self._reported_errors: dict[str | None, str] = {}
+
+        # Whether an action began, so that the next one waits
+        self._has_acted = False
 
         # Get action defaults configuration
         self.defaults = self._create_defaults()
@@ -257,15 +264,23 @@ class DelegatingActionExecutor:
             logger.debug("[PAUSE_DEBUG] Action %s has NO base settings", action.type)
             logger.debug(f"[PAUSE] Action {action.type} has no base settings")
 
+        settings = getattr(self.config, "execution_settings", None)
+        runs_others = action.type in _RUNS_OTHER_ACTIONS
+        if settings and settings.action_delay and not runs_others:
+            if self._has_acted:
+                self.time_wrapper.wait(settings.action_delay / 1000.0)
+            self._has_acted = True
+
         # Pause before action if specified
         if pause_before > 0:
             logger.debug(f"Waiting {pause_before}ms before action")
             self.time_wrapper.wait(pause_before / 1000.0)
 
-        # Get retry count from execution settings
-        retry_count = 0
-        if action.execution:
-            retry_count = action.execution.retry_count or 0
+        # The action's own retry count, else that of the configuration
+        retry_count = action.execution.retry_count if action.execution else None
+        if retry_count is None and settings and not runs_others:
+            retry_count = settings.default_retry_count
+        retry_count = retry_count or 0
 
         logger.debug(f"Retry config: retry_count={retry_count}")
 

@@ -35,7 +35,7 @@ from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError, InputControlError
 from qontinui.find.match import Match as FindMatch
-from qontinui.json_executor.config_parser import ConfigParser, State
+from qontinui.json_executor.config_parser import ConfigParser, QontinuiConfig, State
 from qontinui.mock import mock_state_management
 from qontinui.mock.mock_state_management import MockStateManagement
 from qontinui.mock.snapshot import ActionRecord
@@ -1167,3 +1167,21 @@ def test_code_actions_see_the_coordinate_space(
     )
     assert serialized["monitor_index"] == monitor_index
     assert serialized["in_screen_coordinates"] is in_screen_coordinates
+
+
+def test_the_projects_default_threshold_is_searched_with(rig: Rig):
+    def searched_with(**settings: Any) -> float:
+        config = QontinuiConfig(
+            version="2.0.0", settings={"recognition": {"colorSpace": "rgb", **settings}}
+        )
+        executor = DelegatingActionExecutor(config)
+        rig.context.config = config
+        executor.context = rig.context
+        rig.searches.clear()
+        action = Action(id="a1", type="CLICK", config={"target": image("desktop")})
+        assert asyncio.run(executor.execute_action(action)) is True
+        [(_, similarity)] = rig.searches
+        return similarity
+
+    assert searched_with(defaultThreshold=0.66) == 0.66
+    assert searched_with() == 0.85

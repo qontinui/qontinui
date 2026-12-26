@@ -13,6 +13,7 @@ from qontinui.action_executors.navigation import NavigationActionExecutor
 from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
 from qontinui.actions.control_flow.loop_executor import LoopExecutor
 from qontinui.config import Action, Workflow
+from qontinui.json_executor.config_parser import ExecutionSettings
 
 TRUE = {"type": "expression", "expression": "True"}
 
@@ -31,7 +32,7 @@ class Run:
                 workflows=workflows,
                 action_map={a.id: a for w in workflows for a in w.actions},
                 workflow_map={w.id: w for w in called},
-                execution_settings=SimpleNamespace(failure_strategy=strategy),
+                execution_settings=ExecutionSettings(failure_strategy=strategy),
             )
         )
         self.events: list[dict[str, Any]] = []

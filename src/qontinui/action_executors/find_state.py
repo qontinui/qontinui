@@ -112,6 +112,7 @@ class FindStateExecutor(ActionExecutorBase):
                 searches,
                 monitor_index=getattr(self.context, "monitor_index", None),
                 search_options=config.search_options,
+                recognition=getattr(self.context.config, "recognition_settings", None),
             )
             visibility.require_decided(searches)
         except VisualSearchError as e:

@@ -52,7 +52,7 @@ action = Action(
     config={
         "target": {
             "type": "image",
-            "imageId": "submit-button",
+            "imageIds": ["submit-button"],
             "searchOptions": {
                 "similarity": 0.95,
                 "timeout": 5000
@@ -87,7 +87,7 @@ action_data = {
     "config": {
         "target": {
             "type": "image",
-            "imageId": "button"
+            "imageIds": ["button"]
         }
     }
 }
@@ -162,7 +162,7 @@ Actions can target different types of screen elements:
 ```python
 {
     "type": "image",
-    "imageId": "submit-button",
+    "imageIds": ["submit-button"],
     "searchOptions": {
         "similarity": 0.95,
         "timeout": 5000
@@ -263,7 +263,7 @@ Verify that an action had the expected result:
     "mode": "IMAGE_APPEARS",     # Verification mode
     "target": {                  # Target to verify
         "type": "image",
-        "imageId": "success-checkmark"
+        "imageIds": ["success-checkmark"]
     },
     "timeout": 3000,             # Max time to wait (ms)
     "continueOnFailure": False   # Continue even if verification fails
@@ -280,7 +280,7 @@ Verify that an action had the expected result:
     "config": {
         "target": {
             "type": "image",
-            "imageId": "submit-button",
+            "imageIds": ["submit-button"],
             "searchOptions": {
                 "similarity": 0.95,
                 "timeout": 5000,
@@ -294,7 +294,7 @@ Verify that an action had the expected result:
             "mode": "IMAGE_APPEARS",
             "target": {
                 "type": "image",
-                "imageId": "success-message"
+                "imageIds": ["success-message"]
             },
             "timeout": 3000
         }
@@ -329,7 +329,7 @@ Verify that an action had the expected result:
             "type": "matches",
             "target": {
                 "type": "image",
-                "imageId": "list-item"
+                "imageIds": ["list-item"]
             }
         },
         "iteratorVariable": "currentItem",
@@ -367,6 +367,27 @@ these that applies:
 The same rules hold for the actions that a control-flow action runs. A workflow runs in
 the same way whether the CLI, `JSONRunner` or a `RUN_WORKFLOW` action runs it.
 
+## Settings for the whole configuration
+
+`settings` (or `execution_settings` and `recognition_settings`) holds what applies where
+nothing more specific is given:
+
+| Setting | Effect |
+|---------|--------|
+| `execution.failureStrategy` | See above |
+| `execution.defaultRetryCount` | How often a failed action without a `retryCount` of its own is tried again. Actions that run others are not; those inside them are |
+| `execution.actionDelay` | Milliseconds between two actions |
+| `execution.executionMode` | `"mock"` keeps every action off the real screen, mouse, keyboard and shell |
+| `execution.headless` | `true` opens no windows of our own |
+| `recognition.defaultThreshold` | Similarity of searches for which neither the action, the pattern nor the state image has one. Actions, conditions, loops and navigation use it alike |
+| `recognition.colorSpace` | `"grayscale"` ignores colors |
+| `recognition.edgeDetection` | `true` compares edges only |
+| `recognition.multiScaleSearch` | `true` also finds images at other sizes |
+
+An action's `searchOptions.pattern` (`useGrayscale`, `useEdges`, `scaleInvariant`) wins over
+the last three. `execution.defaultTimeout`, `recognition.searchAlgorithm`,
+`recognition.ocrEnabled` and the color space `"hsv"` are accepted and have no effect.
+
 ## Example: IF Action
 
 ```python
@@ -377,7 +398,7 @@ the same way whether the CLI, `JSONRunner` or a `RUN_WORKFLOW` action runs it.
     "config": {
         "condition": {
             "type": "image_exists",
-            "imageId": "logout-button"
+            "imageIds": ["logout-button"]
         },
         "thenActions": [
             "continue-workflow"
@@ -441,7 +462,7 @@ from qontinui.config import ClickActionConfig
 config = ClickActionConfig(
     target={
         "type": "image",
-        "imageId": "button"
+        "imageIds": ["button"]
     },
     numberOfClicks=1,
     mouseButton="LEFT"

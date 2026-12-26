@@ -8,8 +8,9 @@ Cascade Priority (highest to lowest):
 2. SearchOptions from JSON config (action config from frontend)
 3. Pattern-level overrides (image-level)
 4. StateImage config (state-level from JSON)
-5. Project config (QontinuiSettings)
-6. Library defaults (action_defaults)
+5. Recognition settings of the configuration, those that its file sets
+6. Project config (QontinuiSettings)
+7. Library defaults (action_defaults)
 
 Architecture:
 - CascadeContext: Holds all potential sources of configuration
@@ -19,19 +20,15 @@ Architecture:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
-from ...config.models.search import (
-    MatchAdjustment,
-    PatternOptions,
-    SearchOptions,
-    SearchStrategy,
-)
+from ...config.models.search import SearchOptions
 from ...model.element import Pattern, Region
 
 if TYPE_CHECKING:
     from ...config.settings import QontinuiSettings
+    from ...json_executor.config_parser import RecognitionSettings
     from ...model.search_regions import SearchRegions
     from ...model.state.state_image import StateImage
 
@@ -46,17 +43,19 @@ class CascadeContext:
         search_options: SearchOptions from JSON config (priority 2)
         pattern: Pattern with image-level overrides (priority 3)
         state_image: StateImage with state-level config (priority 4)
-        project_config: Project-level settings (priority 5)
+        recognition: Recognition settings of the configuration being run (priority 5)
+        project_config: Project-level settings (priority 6)
         monitor_index: Target monitor index for screenshot capture (from ExecutionContext)
 
     Note: Priority 1 (explicit FindOptions params) is handled by caller.
-    Priority 6 (library defaults) is handled by factory functions.
+    Priority 7 (library defaults) is handled by factory functions.
     """
 
     search_options: SearchOptions | None = None
     pattern: Pattern | None = None
     state_image: StateImage | None = None
     project_config: QontinuiSettings | None = None
+    recognition: RecognitionSettings | None = field(default=None, kw_only=True)
     monitor_index: int | None = None  # From ExecutionContext for multi-monitor support
 
 
@@ -93,6 +92,7 @@ def build_find_options(
             search_options=action.search_options,
             pattern=pattern,
             state_image=state_image,
+            recognition=config.recognition_settings,
             project_config=QontinuiSettings(),
         )
         options = build_find_options(ctx)
@@ -111,6 +111,9 @@ def build_find_options(
         find_all=_cascade_find_all(ctx, explicit_find_all),
         collect_debug=_cascade_debug(ctx, explicit_debug),
         monitor_index=ctx.monitor_index,  # Pass through from ExecutionContext
+        grayscale=_cascade_grayscale(ctx),
+        edge_detection=_cascade_edge_detection(ctx),
+        scale_invariant=_cascade_scale_invariant(ctx),
     )
 
 
@@ -122,8 +125,9 @@ def _cascade_similarity(ctx: CascadeContext, explicit: float | None) -> float:
     2. SearchOptions.similarity
     3. Pattern.similarity
     4. StateImage._similarity
-    5. Project config (QontinuiSettings.similarity_threshold)
-    6. Library default (from action_defaults)
+    5. The configuration's default threshold, if its file sets one
+    6. Project config (QontinuiSettings.similarity_threshold)
+    7. Library default (from action_defaults)
 
     Args:
         ctx: Cascade context
@@ -148,11 +152,16 @@ def _cascade_similarity(ctx: CascadeContext, explicit: float | None) -> float:
     if ctx.state_image and ctx.state_image._similarity is not None:
         return ctx.state_image._similarity
 
-    # Priority 5: Project config
+    # Priority 5: Recognition settings of the configuration
+    configured: float | None = _configured(ctx, "default_threshold")
+    if configured is not None:
+        return configured
+
+    # Priority 6: Project config
     if ctx.project_config:
         return ctx.project_config.similarity_threshold
 
-    # Priority 6: Library default (handled by FindOptions default factory)
+    # Priority 7: Library default (handled by FindOptions default factory)
     # Return None to trigger the factory function
     from ...config.action_defaults import get_defaults
 
@@ -367,120 +376,44 @@ def _cascade_debug(ctx: CascadeContext, explicit: bool | None) -> bool:
     return False
 
 
-# Advanced cascade functions for options not yet in FindOptions.
-# These are ready to use when FindOptions is expanded to include these fields.
-
-
-def _cascade_pattern_options(
-    ctx: CascadeContext, explicit: PatternOptions | None
-) -> PatternOptions | None:
-    """Cascade pattern matching options.
-
-    Priority:
-    1. Explicit parameter
-    2. SearchOptions.pattern
-    3. Pattern-level pattern options
-    4. Project config pattern defaults
-    5. None (use library defaults)
+def _cascade_pattern_option(ctx: CascadeContext, name: str) -> bool | None:
+    """An option of how patterns are compared, as the action gives it.
 
     Args:
         ctx: Cascade context
-        explicit: Explicit override
+        name: Field of SearchOptions.pattern
 
     Returns:
-        PatternOptions or None
+        None if the action leaves it to the configuration
     """
-    # Priority 1: Explicit override
-    if explicit is not None:
-        return explicit
-
-    # Priority 2: SearchOptions from JSON config
-    if ctx.search_options and ctx.search_options.pattern is not None:
-        return ctx.search_options.pattern
-
-    # Priority 3: Pattern-level options
-    if ctx.pattern and hasattr(ctx.pattern, "pattern_options"):
-        return ctx.pattern.pattern_options  # type: ignore[attr-defined, no-any-return]
-
-    # Priority 4: Project config defaults
-    if ctx.project_config and hasattr(ctx.project_config, "pattern_options"):
-        return ctx.project_config.pattern_options  # type: ignore[attr-defined, no-any-return]
-
-    # Priority 5: None (use library defaults in FindAction)
-    return None
+    pattern_options = ctx.search_options and ctx.search_options.pattern
+    return getattr(pattern_options, name) if pattern_options else None
 
 
-def _cascade_match_adjustment(
-    ctx: CascadeContext, explicit: MatchAdjustment | None
-) -> MatchAdjustment | None:
-    """Cascade match adjustment configuration.
-
-    Priority:
-    1. Explicit parameter
-    2. SearchOptions.adjustment
-    3. Pattern-level adjustment
-    4. None (no adjustment)
-
-    Args:
-        ctx: Cascade context
-        explicit: Explicit override
-
-    Returns:
-        MatchAdjustment or None
-    """
-    # Priority 1: Explicit override
-    if explicit is not None:
-        return explicit
-
-    # Priority 2: SearchOptions from JSON config
-    if ctx.search_options and ctx.search_options.adjustment is not None:
-        return ctx.search_options.adjustment
-
-    # Priority 3: Pattern-level adjustment
-    if ctx.pattern and hasattr(ctx.pattern, "match_adjustment"):
-        return ctx.pattern.match_adjustment  # type: ignore[attr-defined, no-any-return]
-
-    # Priority 4: No adjustment by default
-    return None
+def _cascade_grayscale(ctx: CascadeContext) -> bool:
+    """Whether to compare without colour: SearchOptions, then the configuration."""
+    of_action = _cascade_pattern_option(ctx, "use_grayscale")
+    if of_action is not None:
+        return of_action
+    return bool(_configured(ctx, "color_space") == "grayscale")
 
 
-def _cascade_search_strategy(
-    ctx: CascadeContext, explicit: SearchStrategy | None
-) -> SearchStrategy:
-    """Cascade search strategy configuration.
-
-    Priority:
-    1. Explicit parameter
-    2. SearchOptions.strategy
-    3. Project config default strategy
-    4. Library default (SINGLE_REGION)
-
-    Args:
-        ctx: Cascade context
-        explicit: Explicit override
-
-    Returns:
-        SearchStrategy enum value
-    """
-    from ...config.models.base_types import SearchStrategy
-
-    # Priority 1: Explicit override
-    if explicit is not None:
-        return explicit
-
-    # Priority 2: SearchOptions from JSON config
-    if ctx.search_options and ctx.search_options.strategy is not None:
-        return ctx.search_options.strategy
-
-    # Priority 3: Project config default
-    if ctx.project_config and hasattr(ctx.project_config, "search_strategy"):
-        return ctx.project_config.search_strategy  # type: ignore[attr-defined, no-any-return]
-
-    # Priority 4: Library default
-    return SearchStrategy.FIRST
+def _cascade_edge_detection(ctx: CascadeContext) -> bool:
+    """Whether to compare edges only: SearchOptions, then the configuration."""
+    of_action = _cascade_pattern_option(ctx, "use_edges")
+    if of_action is not None:
+        return of_action
+    return bool(_configured(ctx, "edge_detection"))
 
 
-# NOTE: These cascade functions are ready to use. To integrate them:
-# 1. Expand FindOptions dataclass to include these fields
-# 2. Update build_find_options() to call these cascade functions
-# 3. Implement the corresponding logic in FindAction to use these options
+def _cascade_scale_invariant(ctx: CascadeContext) -> bool:
+    """Whether to try several sizes: SearchOptions, then the configuration."""
+    of_action = _cascade_pattern_option(ctx, "scale_invariant")
+    if of_action is not None:
+        return of_action
+    return bool(_configured(ctx, "multi_scale_search"))
+
+
+def _configured(ctx: CascadeContext, name: str) -> Any:
+    """A recognition setting of the configuration, None if its file does not set it."""
+    return ctx.recognition.given(name) if ctx.recognition else None

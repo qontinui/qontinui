@@ -66,8 +66,9 @@ class Pattern:
     # 1. FindOptions.similarity (action-level, explicit) - HIGHEST
     # 2. Pattern.similarity (THIS LEVEL - image-level override)
     # 3. StateImage.threshold (state image-level from JSON config)
-    # 4. QontinuiSettings.similarity_threshold (project config = 0.85)
-    # 5. Library default (action_defaults = 0.7) - LOWEST
+    # 4. recognition.defaultThreshold of the configuration, if its file sets it
+    # 5. QontinuiSettings.similarity_threshold (project config = 0.85)
+    # 6. Library default (action_defaults = 0.7) - LOWEST
     #
     # If None: defers to lower priority levels (StateImage, project config, library default)
     # If set: overrides StateImage/project/library defaults, but can be overridden by FindOptions

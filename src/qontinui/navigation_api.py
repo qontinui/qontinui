@@ -30,6 +30,7 @@ from qontinui import registry
 from qontinui.config_exceptions import NavigationConfigurationError
 
 if TYPE_CHECKING:
+    from qontinui.json_executor.config_parser import RecognitionSettings
     from qontinui.model.element import Image, Pattern
     from qontinui.model.state.state import State
     from qontinui.model.state.state_image import StateImage
@@ -47,6 +48,7 @@ logger = logging.getLogger(__name__)
 _navigator: PathfindingNavigator | None = None
 _state_memory: StateMemory | None = None
 _state_service: StateService | None = None
+_recognition: RecognitionSettings | None = None
 _workflow_executor: Any | None = None
 _initialized = False
 # Workflows the current configuration's load added to the registry
@@ -89,7 +91,7 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
         >>> navigation_api.open_state("Target State")
     """
     global _navigator, _state_memory, _state_service, _initialized
-    global _loaded_workflows
+    global _loaded_workflows, _recognition
 
     logger.info("Loading qontinui configuration...")
 
@@ -103,12 +105,14 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
     try:
         from qontinui.config.state_loader import load_states_from_config
         from qontinui.config.transition_loader import load_transitions_from_config
+        from qontinui.json_executor.config_parser import RecognitionSettings
         from qontinui.model.state.state_service import StateService
         from qontinui.multistate_integration.pathfinding_navigator import (
             PathfindingNavigator,
         )
         from qontinui.state_management.state_memory import StateMemory
 
+        recognition = RecognitionSettings.of(config_dict)
         state_service = StateService()
 
         # Load both, so one failed load reports every bad entry
@@ -169,6 +173,7 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
     _navigator = navigator
     _state_memory = state_memory
     _state_service = state_service
+    _recognition = recognition
     _initialized = True
     _set_mock_screen_source(get_active_states)
 
@@ -464,7 +469,9 @@ async def _search_states(
             unregistered_image_search(f"state '{state.name}' image {image}")
             for image in missing
         ]
-    return await find_visible_states(searches, monitor_index=monitor_index)
+    return await find_visible_states(
+        searches, monitor_index=monitor_index, recognition=_recognition
+    )
 
 
 def _patterns_of(state_image: StateImage, image: Image | Pattern) -> list[Pattern]:
@@ -566,11 +573,12 @@ def _unload() -> None:
 
 def _drop_configuration() -> None:
     global _navigator, _state_memory, _state_service, _initialized
-    global _loaded_workflows
+    global _loaded_workflows, _recognition
 
     _navigator = None
     _state_memory = None
     _state_service = None
+    _recognition = None
     _initialized = False
     _set_mock_screen_source(None)
     registry.unregister_workflows(_loaded_workflows)
