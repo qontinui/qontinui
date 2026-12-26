@@ -15,7 +15,7 @@ parameters:
   num_inference_steps: 50
   true_cfg_scale: 4.0
   negative_prompt: "低分辨率，低画质，肢体畸形，手指畸形，画面过饱和，蜡像感，人脸无细节，过度光滑，画面具有AI感。构图混乱。文字模糊，扭曲。"
-  max_sequence_length: 512  # QwenImagePipeline's default (diffusers 0.41.0)
+  max_sequence_length: 512  # QwenImagePipeline's default (diffusers 0.43.0)
   scheduler: {class: FlowMatchEulerDiscreteScheduler, config: model_default}
   size_presets:
     "16:9": [1664, 928]

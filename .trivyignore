@@ -11,10 +11,10 @@
 # requirements.txt, so the `security` job reads those locks through
 # TRIVY_FILE_PATTERNS='pip:requirements-[a-z0-9-]+\.txt'; pass the same --file-patterns to a
 # local scan. No entry covers transformers, on purpose: CVE-2026-145808 has a fix (5.25.0), so it
-# should stay reported in code scanning until the lock moves. The root and Aria locks hold a fixed release;
-# requirements-runtime.txt (5.19.0) and requirements-vllm.txt (5.22.2) still hold affected ones,
-# and Phases 2 and 3 of plan 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-and-date-
-# the-rest clear them. A `.trivyignore.yaml` would never be read.
+# should stay reported in code scanning until the lock moves. The root, Aria and facade runtime
+# locks hold a fixed release; requirements-vllm.txt (5.22.2) still holds an affected one, and
+# Phase 3 of plan 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-and-date-the-rest
+# clears it. A `.trivyignore.yaml` would never be read.
 # Each entry expires, so Trivy reports it again once the date passes and someone has to
 # check whether a fix exists by then. Every other advisory in the root poetry.lock had a
 # fixed release and was lifted by floors in pyproject.toml (plan

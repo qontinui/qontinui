@@ -14,7 +14,7 @@ parameters:
   # for the Turbo model, 1024x1024.
   num_inference_steps: 9
   guidance_scale: 0.0
-  max_sequence_length: 512  # ZImagePipeline's default (diffusers 0.41.0)
+  max_sequence_length: 512  # ZImagePipeline's default (diffusers 0.43.0)
   scheduler: {class: FlowMatchEulerDiscreteScheduler, config: model_default}
   prompt_template: "{prompt}. Flat vector illustration with a few solid colours, no gradients, no texture, no text, centred on a plain white background."
   size_presets:

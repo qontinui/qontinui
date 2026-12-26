@@ -541,7 +541,7 @@ def encode_prompt_kwargs(pipeline: Any, plan: JobPlan, device: str) -> dict[str,
     """The pipeline-call keyword arguments carrying precomputed prompt embeddings.
 
     One branch per pipeline the manifest declares, each matching that pipeline's
-    ``encode_prompt`` and ``__call__`` signatures in diffusers 0.41.0.
+    ``encode_prompt`` and ``__call__`` signatures in diffusers 0.43.0.
     """
     prompt = plan.rendered_prompt
     negative = plan.negative_prompt

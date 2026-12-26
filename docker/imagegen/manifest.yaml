@@ -18,10 +18,13 @@
 # CPython 3.12 (plan 2026-11-05-dependency-advisory-followups-after-the-pillow-13-lift, Phase
 # 5): the cp312 wheels of torch, torchvision and vtracer were downloaded, checked against
 # their index sha256s, read and re-pinned, and their notes say what differs from the cp310
-# wheels. licence_read_at is the time the licence text in licence_evidence was read (the
-# last of them, where there are several); re-read it at every upgrade (D2: a licence is a
-# property of a version). To add or upgrade a component: read its licence text the same
-# way, then run `python -m qontinui_imagegen.manifest` from docker/imagegen.
+# wheels. On 2026-12-26 diffusers and transformers moved to 0.43.0 and 5.25.1 (plan
+# 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-and-date-the-rest, Phase 2) and
+# were read the same way at those versions. licence_read_at is the time the licence text in
+# licence_evidence was read (the last of them, where there are several); re-read it at every
+# upgrade (D2: a licence is a property of a version). To add or upgrade a component: read its
+# licence text the same way, then run `python -m qontinui_imagegen.manifest` from
+# docker/imagegen.
 #
 # Sizing (Phase 0 item 3, Phase 10 deploy step 1): `python -m qontinui_imagegen.manifest
 # --footprint <ids>` counts each sha256 once -- the bytes a CONTENT-ADDRESSED store needs.
@@ -130,7 +133,7 @@ components:
     licence_read_at: "2026-10-13T07:39:58Z"
     runner: QwenImagePipeline
     scheduler_class: FlowMatchEulerDiscreteScheduler
-    size_multiple: 16  # vae_scale_factor 8 (vae/config.json) x 2, the divisibility diffusers 0.41.0 enforces
+    size_multiple: 16  # vae_scale_factor 8 (vae/config.json) x 2, the divisibility diffusers 0.43.0 enforces
     notes: >-
       Official diffusers checkpoint; model_index.json names QwenImagePipeline. bf16 weights:
       no first-party FP8 diffusers checkpoint exists, so FP8 storage is quantize-on-load or
@@ -177,7 +180,7 @@ components:
     licence_read_at: "2026-10-13T07:40:01Z"
     runner: QwenImageEditPlusPipeline
     scheduler_class: FlowMatchEulerDiscreteScheduler
-    size_multiple: 16  # vae_scale_factor 8 (vae/config.json) x 2, the divisibility diffusers 0.41.0 enforces
+    size_multiple: 16  # vae_scale_factor 8 (vae/config.json) x 2, the divisibility diffusers 0.43.0 enforces
     notes: >-
       Official diffusers checkpoint; model_index.json names QwenImageEditPlusPipeline. Its
       text encoder, VAE and tokenizer files are byte-identical to qwen-image-2512's (same
@@ -227,10 +230,10 @@ components:
     licence_read_at: "2026-10-13T07:40:06Z"
     runner: ZImagePipeline
     scheduler_class: FlowMatchEulerDiscreteScheduler
-    size_multiple: 16  # vae_scale_factor 8 (vae/config.json) x 2, the divisibility diffusers 0.41.0 enforces
+    size_multiple: 16  # vae_scale_factor 8 (vae/config.json) x 2, the divisibility diffusers 0.43.0 enforces
     notes: >-
       Official diffusers checkpoint; model_index.json names ZImagePipeline, which ships in
-      the diffusers 0.41.0 release (the card's install-from-source note predates it; its own
+      the diffusers 0.43.0 release (the card's install-from-source note predates it; its own
       text says both Z-Image pull requests are merged into the official release). assets/*
       (card images) are not installed.
     files:
@@ -696,39 +699,39 @@ components:
   # --- libraries --------------------------------------------------------------------------
   - id: diffusers
     kind: library
-    source: {type: pypi, package: diffusers, version: "0.41.0", index: https://pypi.org/simple, git: {repo: huggingface/diffusers, commit: 086bf9578c0f4acbc66e48cd1e7cc26befd9e10f}}
+    source: {type: pypi, package: diffusers, version: "0.43.0", index: https://pypi.org/simple, git: {repo: huggingface/diffusers, commit: 423ab90580b2847998591669b8326f47b6d14d8b}}
     spdx: Apache-2.0
-    licence_url: https://github.com/huggingface/diffusers/blob/086bf9578c0f4acbc66e48cd1e7cc26befd9e10f/LICENSE
-    licence_evidence: {url: https://raw.githubusercontent.com/huggingface/diffusers/086bf9578c0f4acbc66e48cd1e7cc26befd9e10f/LICENSE, sha256: f9e2070c247517b1ddf65f7b11b393484a18da91a958fd18a97bd0f241c3125c}
-    licence_read_at: "2026-10-13T07:40:26Z"
+    licence_url: https://github.com/huggingface/diffusers/blob/423ab90580b2847998591669b8326f47b6d14d8b/LICENSE
+    licence_evidence: {url: https://raw.githubusercontent.com/huggingface/diffusers/423ab90580b2847998591669b8326f47b6d14d8b/LICENSE, sha256: f9e2070c247517b1ddf65f7b11b393484a18da91a958fd18a97bd0f241c3125c}
+    licence_read_at: "2026-12-26T03:36:18Z"
     notes: >-
-      Release 0.41.0 (2026-10-06), tag v0.41.0. The wheel contains QwenImagePipeline,
+      Release 0.43.0 (2026-11-12), tag v0.43.0. The wheel contains QwenImagePipeline,
       QwenImageEditPlusPipeline and ZImagePipeline, so no source install is needed. Requires
-      huggingface-hub>=1.32.0,<2.0 and safetensors>=0.8.0. Its wheel ships one licence file,
+      huggingface-hub>=1.32.0,<3.0 and safetensors>=0.8.0. Its wheel ships one licence file,
       its dist-info LICENSE, byte-identical to the LICENSE read here (wheel members read
-      2026-10-13T09:14Z), and bundles no native library.
+      2026-12-26T03:36Z), and bundles no native library.
     bundled:
       licence_files:
-        - {member: "diffusers-0.41.0.dist-info/licenses/LICENSE", sha256: f9e2070c247517b1ddf65f7b11b393484a18da91a958fd18a97bd0f241c3125c, bytes: 11357}
+        - {member: "diffusers-0.43.0.dist-info/licenses/LICENSE", sha256: f9e2070c247517b1ddf65f7b11b393484a18da91a958fd18a97bd0f241c3125c, bytes: 11357}
     files:
-      - {path: "diffusers-0.41.0-py3-none-any.whl", sha256: ea8918b7dfd92ce793b6db689a551b8cd25d52c6c0fcd3ade0706a5fd2a25990, bytes: 6063887}
+      - {path: "diffusers-0.43.0-py3-none-any.whl", sha256: 8afb8ff1b09d693854de0412d8bdc94fc9e6e6e4efefb2386c616f64a4dc9ac6, bytes: 6518637}
 
   - id: transformers
     kind: library
-    source: {type: pypi, package: transformers, version: "5.19.0", index: https://pypi.org/simple, git: {repo: huggingface/transformers, commit: c4c4605f961877852b89b97478536bb3a26b6fd1}}
+    source: {type: pypi, package: transformers, version: "5.25.1", index: https://pypi.org/simple, git: {repo: huggingface/transformers, commit: 377606c5730cb01c00c9e45b2a64849c94caac4e}}
     spdx: Apache-2.0
-    licence_url: https://github.com/huggingface/transformers/blob/c4c4605f961877852b89b97478536bb3a26b6fd1/LICENSE
-    licence_evidence: {url: https://raw.githubusercontent.com/huggingface/transformers/c4c4605f961877852b89b97478536bb3a26b6fd1/LICENSE, sha256: 77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049}
-    licence_read_at: "2026-10-13T07:40:26Z"
+    licence_url: https://github.com/huggingface/transformers/blob/377606c5730cb01c00c9e45b2a64849c94caac4e/LICENSE
+    licence_evidence: {url: https://raw.githubusercontent.com/huggingface/transformers/377606c5730cb01c00c9e45b2a64849c94caac4e/LICENSE, sha256: 77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049}
+    licence_read_at: "2026-12-26T03:36:18Z"
     notes: >-
-      Tag v5.19.0. Loads the generators' text encoders and BiRefNet's PreTrainedModel. Its
+      Tag v5.25.1. Loads the generators' text encoders and BiRefNet's PreTrainedModel. Its
       wheel ships one licence file, its dist-info LICENSE, byte-identical to the LICENSE
-      read here (wheel members read 2026-10-13T09:14Z), and bundles no native library.
+      read here (wheel members read 2026-12-26T03:36Z), and bundles no native library.
     bundled:
       licence_files:
-        - {member: "transformers-5.19.0.dist-info/licenses/LICENSE", sha256: 77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049, bytes: 11418}
+        - {member: "transformers-5.25.1.dist-info/licenses/LICENSE", sha256: 77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049, bytes: 11418}
     files:
-      - {path: "transformers-5.19.0-py3-none-any.whl", sha256: afcd2dd5f603ed28c1e1fcb00a338ccbb4ef5f878ed289635df8b58187afb518, bytes: 12599123}
+      - {path: "transformers-5.25.1-py3-none-any.whl", sha256: 9fa2d4745d7adc0162afcd0a9b520dd8eed3b1e354c44e820c637abc1c0d821c, bytes: 13762341}
 
   - id: accelerate
     kind: library

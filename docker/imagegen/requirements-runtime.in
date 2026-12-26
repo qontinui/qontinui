@@ -9,8 +9,8 @@
 #     --index-strategy unsafe-best-match \
 #     --extra-index-url https://download.pytorch.org/whl/cu128 --emit-index-url \
 #     -o requirements-runtime.txt
-diffusers==0.41.0
-transformers==5.19.0
+diffusers==0.43.0
+transformers==5.25.1
 accelerate==1.15.0
 safetensors==0.8.0
 torch==2.11.0+cu128

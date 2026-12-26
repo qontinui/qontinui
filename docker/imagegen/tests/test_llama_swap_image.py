@@ -90,6 +90,12 @@ def test_aria_lock_lifts_transformers():
     assert _version(_lock_requirements(LOCK), "transformers") >= (5, 25, 0)
 
 
+def test_runtime_lock_lifts_transformers():
+    """The facade runtime holds transformers at or above 5.25.0, the release that fixes
+    GHSA-p9cj-vqc4-6qf6."""
+    assert _version(_lock_requirements(RUNTIME_LOCK), "transformers") >= (5, 25, 0)
+
+
 def test_runtime_lock_holds_the_transitive_advisory_floors():
     """filelock and opentelemetry-api reach the facade runtime only transitively, so nothing
     but the floors in requirements-runtime.in keeps a relock off their vulnerable releases."""
