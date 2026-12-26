@@ -22,13 +22,16 @@ import contextvars
 import logging
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from qontinui import registry
 from qontinui.config_exceptions import NavigationConfigurationError
 
 if TYPE_CHECKING:
+    from qontinui.model.element import Image, Pattern
     from qontinui.model.state.state import State
+    from qontinui.model.state.state_image import StateImage
     from qontinui.model.state.state_service import StateService
     from qontinui.multistate_integration.pathfinding_navigator import (
         PathfindingNavigator,
@@ -323,8 +326,10 @@ async def _search_screen(
     or all believed states are confirmed by an image of their own and none of
     the believed ones is missing. What is believed is checked first because
     memory of a state with images never justifies real input on its own. A
-    believed state the screen neither confirms nor refutes is kept only if
-    every other state could be searched and none is on screen.
+    transition starts from a believed state the screen neither confirms nor
+    refutes only if every other state with an image of its own could be searched
+    and none is on screen. States with only shared images are not searched,
+    since such an image does not tell which of its states is shown.
     """
     from qontinui.navigation_visibility import Visibility
 
@@ -348,14 +353,18 @@ async def _search_screen(
     if (
         confirmed
         and not missing
-        and (target_ids <= confirmed or believed <= confirmed)
+        and (target_ids <= confirmed or (believed and believed <= confirmed))
     ):
         return seen
 
     others = await _search_states(
         [s for s in states if s.id not in wanted], monitor_index, shared=False
     )
-    if not others.found and believed - missing - confirmed:
+    # A remembered target without images counts as reached, unless memory is stale
+    needs_transition = not target_ids <= (
+        seen.found if missing else seen.found | believed
+    )
+    if needs_transition and not others.found and believed - missing - confirmed:
         try:
             others.require_decided(others.undecided)
         except Exception as e:
@@ -413,16 +422,21 @@ async def _search_states(
             images = []
         searches[cast(int, state.id)] = [
             ImageSearch(
-                label=f"state '{state.name}' image '{state_image.name}'",
-                patterns=state_image.get_patterns,
+                label=f"state '{state.name}' image '{state_image.name}' ({image.name})",
+                patterns=partial(_patterns_of, state_image, image),
                 state_image=state_image,
             )
             for state_image in images
+            for image in state_image.variations
         ] + [
             unregistered_image_search(f"state '{state.name}' image {image}")
             for image in missing
         ]
     return await find_visible_states(searches, monitor_index=monitor_index)
+
+
+def _patterns_of(state_image: StateImage, image: Image | Pattern) -> list[Pattern]:
+    return [state_image.to_pattern(image)]
 
 
 def _navigate(targets: list[State], visibility: Visibility[int]) -> bool:
