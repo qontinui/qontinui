@@ -105,7 +105,15 @@ def config_image_searches(
     searches = [unregistered_image_search(f"{label} '{i}'") for i in missing]
     if registered:
         patterns = partial(
-            _build_patterns, registered, state_image.threshold, owner_state_name
+            _build_patterns,
+            registered,
+            registry.resolve_pattern_similarities(
+                state_image.id or state_image.name or None,
+                registered,
+                [(p.image_id, p.similarity) for p in state_image.patterns],
+            ),
+            state_image.threshold,
+            owner_state_name,
         )
         searches.append(ImageSearch(label=label, patterns=patterns))
     return searches
@@ -113,11 +121,12 @@ def config_image_searches(
 
 def _build_patterns(
     registered: list[tuple[str, Image]],
-    similarity: float,
+    similarities: list[float | None],
+    threshold: float,
     owner_state_name: str | None,
 ) -> list[Pattern]:
     patterns = []
-    for image_id, image in registered:
+    for (image_id, image), similarity in zip(registered, similarities, strict=True):
         metadata = registry.get_image_metadata(image_id) or {}
         name = metadata.get("name") or image_id
         file_path = metadata.get("file_path")
@@ -126,7 +135,9 @@ def _build_patterns(
         else:
             pattern = Pattern.from_image(image, name=name)
         pattern.owner_state_name = owner_state_name
-        patterns.append(pattern.with_similarity(similarity))
+        patterns.append(
+            pattern.with_similarity(threshold if similarity is None else similarity)
+        )
     return patterns
 
 

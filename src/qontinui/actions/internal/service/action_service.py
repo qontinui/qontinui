@@ -119,14 +119,6 @@ class ActionService:
         elif "DragOptions" in config_class_name:
             if self.basic_action:
                 return self.basic_action.get_action(ActionType.DRAG)
-        # Highlight operations
-        elif "HighlightOptions" in config_class_name:
-            if self.basic_action:
-                return self.basic_action.get_action(ActionType.HIGHLIGHT)
-        # Vanish operations
-        elif "VanishOptions" in config_class_name:
-            if self.basic_action:
-                return self.basic_action.get_action(ActionType.WAIT_VANISH)
 
         return None
 
