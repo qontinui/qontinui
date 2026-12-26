@@ -96,7 +96,7 @@ sentence-transformers = { version = "^5.6", markers = "sys_platform != 'darwin' 
 bitsandbytes = { version = "^0.45", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }
 
 # Optional: PaddleOCR as alternative OCR engine for OmniParser
-paddleocr = { version = ">=2.7", optional = true }
+paddleocr = { version = ">=3.0", optional = true }
 paddlepaddle = { version = ">=2.5", optional = true }
 
 [tool.poetry.extras]

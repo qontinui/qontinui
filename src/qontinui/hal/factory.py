@@ -14,23 +14,30 @@ Migration Guide:
         >>> hal = initialize_hal()
         >>> controller = hal.input_controller
 
-    For ActionExecutor:
+    For DelegatingActionExecutor:
         Old:
-            >>> executor = ActionExecutor(config)
+            >>> executor = DelegatingActionExecutor(config)
             >>> # Uses HALFactory internally
 
         New:
             >>> hal = initialize_hal(config)
-            >>> executor = ActionExecutor(config, hal=hal)
+            >>> executor = DelegatingActionExecutor(config, hal_container=hal)
 
 See HALContainer and initialize_hal() for the new dependency injection pattern.
 """
 
 import sys
 import threading
-from typing import Any, cast
+from typing import Any
 
-from .config import HALConfig, get_config
+from .config import (
+    CaptureBackend,
+    HALConfig,
+    MatcherBackend,
+    OCRBackend,
+    get_config,
+    unsupported,
+)
 from .interfaces import IOCREngine, IPatternMatcher, IPlatformSpecific, IScreenCapture
 from .interfaces.keyboard_controller import IKeyboardController
 from .interfaces.mouse_controller import IMouseController
@@ -71,14 +78,8 @@ class HALFactory:
                 from .implementations.mss_capture import MSSScreenCapture
 
                 cls._instances[cache_key] = MSSScreenCapture(config)
-            elif backend == "pillow":
-                from .implementations.pillow_capture import PillowScreenCapture
-
-                cls._instances[cache_key] = PillowScreenCapture(config)
-            elif backend == "native":
-                cls._instances[cache_key] = cls._get_native_screen_capture(config)
             else:
-                raise ValueError(f"Unsupported screen capture backend: {backend}")
+                raise unsupported("screen capture backend", backend, CaptureBackend)
 
         instance: IScreenCapture = cls._instances[cache_key]
         return instance
@@ -103,14 +104,10 @@ class HALFactory:
                 from .implementations.opencv_matcher import OpenCVMatcher
 
                 cls._instances[cache_key] = OpenCVMatcher(config)
-            elif backend == "tensorflow":
-                from .implementations.tensorflow_matcher import TensorFlowMatcher
-
-                cls._instances[cache_key] = TensorFlowMatcher(config)
             elif backend == "native":
                 cls._instances[cache_key] = cls._get_native_pattern_matcher(config)
             else:
-                raise ValueError(f"Unsupported pattern matcher backend: {backend}")
+                raise unsupported("pattern matcher backend", backend, MatcherBackend)
 
         instance: IPatternMatcher = cls._instances[cache_key]
         return instance
@@ -272,20 +269,8 @@ class HALFactory:
                 from .implementations.easyocr_engine import EasyOCREngine
 
                 cls._instances[cache_key] = EasyOCREngine(config)
-            elif backend == "tesseract":
-                from .implementations.tesseract_engine import TesseractEngine
-
-                cls._instances[cache_key] = TesseractEngine(config)
-            elif backend == "cloud":
-                from .implementations.cloud_ocr_engine import CloudOCREngine
-
-                cls._instances[cache_key] = CloudOCREngine(config)
-            elif backend == "none":
-                from .implementations.null_ocr_engine import NullOCREngine
-
-                cls._instances[cache_key] = NullOCREngine(config)
             else:
-                raise ValueError(f"Unsupported OCR engine backend: {backend}")
+                raise unsupported("OCR engine backend", backend, OCRBackend)
 
         instance: IOCREngine = cls._instances[cache_key]
         return instance
@@ -308,20 +293,14 @@ class HALFactory:
         if cache_key not in cls._instances:
             platform = cls._detect_platform(config)
 
-            if platform == "windows":
-                from .implementations.platform.windows import WindowsPlatform
-
-                cls._instances[cache_key] = WindowsPlatform(config)
-            elif platform == "macos":
-                from .implementations.platform.macos import MacOSPlatform
-
-                cls._instances[cache_key] = MacOSPlatform(config)
-            elif platform == "linux":
+            if platform == "linux":
                 from .implementations.platform.linux import LinuxPlatform
 
                 cls._instances[cache_key] = LinuxPlatform(config)
             else:
-                raise ValueError(f"Unsupported platform: {platform}")
+                raise ValueError(
+                    f"No platform-specific functions for {platform} (supported: linux)"
+                )
 
         instance: IPlatformSpecific = cls._instances[cache_key]
         return instance
@@ -347,34 +326,6 @@ class HALFactory:
             return "linux"
         else:
             raise ValueError(f"Unsupported platform: {sys.platform}")
-
-    @classmethod
-    def _get_native_screen_capture(cls, config: HALConfig) -> IScreenCapture:
-        """Get native screen capture for current platform.
-
-        Args:
-            config: HAL configuration
-
-        Returns:
-            Native screen capture implementation
-        """
-
-        platform = cls._detect_platform(config)
-
-        if platform == "windows":
-            from .implementations.platform.windows_capture import WindowsScreenCapture
-
-            return cast(IScreenCapture, WindowsScreenCapture(config))
-        elif platform == "macos":
-            from .implementations.platform.macos_capture import MacOSScreenCapture
-
-            return cast(IScreenCapture, MacOSScreenCapture(config))
-        elif platform == "linux":
-            from .implementations.platform.linux_capture import LinuxScreenCapture
-
-            return cast(IScreenCapture, LinuxScreenCapture(config))
-        else:
-            raise ValueError(f"No native screen capture for platform: {platform}")
 
     @classmethod
     def _get_native_pattern_matcher(cls, config: HALConfig) -> IPatternMatcher:

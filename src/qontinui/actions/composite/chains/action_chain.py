@@ -13,7 +13,7 @@ from ...action_interface import ActionInterface
 from ...action_result import ActionResultBuilder
 from ...action_type import ActionType
 from ...object_collection import ObjectCollection
-from .action_builders import ClickBuilder, DragBuilder, TypeBuilder
+from .action_builders import ClickBuilder, TypeBuilder
 from .chain_action import ChainAction
 from .chain_modes import BaseChainMode, ConditionalMode, ContinueMode, RetryMode, SequentialMode
 
@@ -208,18 +208,6 @@ class ActionChain(ActionInterface):
         from ...basic.wait.wait import Wait, WaitOptions
 
         return self.add(Wait(WaitOptions().for_time(seconds)))
-
-    def add_drag(self, start: Any, end: Any) -> "ActionChain":
-        """Add drag action to chain.
-
-        Args:
-            start: Drag start
-            end: Drag end
-
-        Returns:
-            Self for fluent interface
-        """
-        return self.add(DragBuilder(start, end))  # type: ignore[arg-type]
 
     def add_conditional(
         self,

@@ -3,9 +3,10 @@
 import logging
 from typing import Any
 
+import cv2
 import numpy as np
 
-from ......model.element.region import Region
+from .......model.element.region import Region
 from .base_ocr_engine import BaseOCREngine, OCRResult
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,7 @@ class PaddleOCREngine(BaseOCREngine):
             use_gpu: Whether to use GPU acceleration
         """
         self.use_gpu = use_gpu
-        self._paddle: Any | None = None
+        self._pipelines: dict[str, Any] = {}
 
     def is_available(self) -> bool:
         """Check if PaddleOCR is available.
@@ -65,43 +66,47 @@ class PaddleOCREngine(BaseOCREngine):
         try:
             from paddleocr import PaddleOCR
 
-            # Initialize PaddleOCR lazily (expensive operation)
-            if self._paddle is None:
-                self._paddle = PaddleOCR(lang=language, use_gpu=self.use_gpu)
+            # Loading the models is slow, so keep one pipeline per language.
+            # The document steps rotate and warp the image, which would move
+            # the text away from its place on the screen.
+            if language not in self._pipelines:
+                self._pipelines[language] = PaddleOCR(
+                    lang=language,
+                    device="gpu" if self.use_gpu else "cpu",
+                    use_doc_orientation_classify=False,
+                    use_doc_unwarping=False,
+                )
 
-            # Perform OCR
-            result = self._paddle.ocr(image)
+            # The models take 3-channel images
+            if image.ndim == 2:
+                image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
 
             # Parse results
             ocr_results = []
-            if result is None:
-                return []
-
-            for line in result:
-                if line is None:
-                    continue
-
-                for word_info in line:
-                    bbox = word_info[0]
-                    text = word_info[1][0]
-                    confidence = word_info[1][1]
-
+            for page in self._pipelines[language].predict(image):
+                for text, confidence, polygon in zip(
+                    page["rec_texts"],
+                    page["rec_scores"],
+                    page["rec_polys"],
+                    strict=True,
+                ):
                     if confidence < confidence_threshold:
                         continue
 
-                    # Convert bbox coordinates to region
-                    # bbox is [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
-                    x = min(p[0] for p in bbox) + region.x
-                    y = min(p[1] for p in bbox) + region.y
-                    w = max(p[0] for p in bbox) - min(p[0] for p in bbox)
-                    h = max(p[1] for p in bbox) - min(p[1] for p in bbox)
-
-                    text_region = Region(int(x), int(y), int(w), int(h))
-
-                    result = OCRResult(
-                        text=text, confidence=confidence, region=text_region
+                    # polygon is [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
+                    xs = [int(point[0]) for point in polygon]
+                    ys = [int(point[1]) for point in polygon]
+                    text_region = Region(
+                        min(xs) + region.x,
+                        min(ys) + region.y,
+                        max(xs) - min(xs),
+                        max(ys) - min(ys),
                     )
-                    ocr_results.append(result)
+                    ocr_results.append(
+                        OCRResult(
+                            text=text, confidence=float(confidence), region=text_region
+                        )
+                    )
 
             return ocr_results
 

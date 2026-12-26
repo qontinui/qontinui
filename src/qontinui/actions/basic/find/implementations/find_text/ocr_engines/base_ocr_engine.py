@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ......model.element.region import Region
+from .......model.element.region import Region
 
 logger = logging.getLogger(__name__)
 

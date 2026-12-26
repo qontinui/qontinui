@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-from ......model.element.region import Region
+from .......model.element.region import Region
 from .base_ocr_engine import BaseOCREngine, OCRResult
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ class EasyOCREngine(BaseOCREngine):
 
     def __init__(self) -> None:
         """Initialize EasyOCR engine."""
-        self._reader: Any | None = None
+        self._readers: dict[str, Any] = {}
 
     def is_available(self) -> bool:
         """Check if EasyOCR is available.
@@ -60,12 +60,12 @@ class EasyOCREngine(BaseOCREngine):
         try:
             import easyocr
 
-            # Initialize reader lazily (expensive operation)
-            if self._reader is None:
-                self._reader = easyocr.Reader([language])
+            # Loading a reader is slow, so keep one per language
+            if language not in self._readers:
+                self._readers[language] = easyocr.Reader([language])
 
             # Perform OCR
-            results = self._reader.readtext(image)
+            results = self._readers[language].readtext(image)
 
             # Parse results
             ocr_results = []

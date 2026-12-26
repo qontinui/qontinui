@@ -10,8 +10,6 @@ class CaptureBackend(Enum):
     """Available screen capture backends."""
 
     MSS = "mss"
-    PILLOW = "pillow"
-    NATIVE = "native"
 
 
 class InputBackend(Enum):
@@ -26,7 +24,6 @@ class MatcherBackend(Enum):
     """Available pattern matching backends."""
 
     OPENCV = "opencv"
-    TENSORFLOW = "tensorflow"
     NATIVE = "native"
 
 
@@ -34,9 +31,6 @@ class OCRBackend(Enum):
     """Available OCR backends."""
 
     EASYOCR = "easyocr"
-    TESSERACT = "tesseract"
-    CLOUD = "cloud"
-    NONE = "none"
 
 
 class AccessibilityBackend(Enum):
@@ -46,6 +40,7 @@ class AccessibilityBackend(Enum):
     CDP: Chrome DevTools Protocol (web browsers, Electron, Tauri)
     UIA: Windows UI Automation (native Windows apps)
     ATSPI: AT-SPI2 (Linux desktop accessibility)
+    RUST: The runner's own capture, over its HTTP API
     NONE: Disabled
     """
 
@@ -53,6 +48,7 @@ class AccessibilityBackend(Enum):
     CDP = "cdp"
     UIA = "uia"
     ATSPI = "atspi"
+    RUST = "rust"
     NONE = "none"
 
 
@@ -63,6 +59,12 @@ class PlatformOverride(Enum):
     WINDOWS = "windows"
     MACOS = "macos"
     LINUX = "linux"
+
+
+def unsupported(what: str, value: str, choices: type[Enum]) -> ValueError:
+    """Build the error for a setting that is not one of its enum's values."""
+    supported = ", ".join(choice.value for choice in choices)
+    return ValueError(f"Unsupported {what}: {value} (supported: {supported})")
 
 
 @dataclass
@@ -180,25 +182,20 @@ class HALConfig:
             ValueError: If configuration is invalid
         """
         # Validate backend selections
-        if self.capture_backend not in [b.value for b in CaptureBackend]:
-            raise ValueError(f"Invalid capture backend: {self.capture_backend}")
-
-        if self.input_backend not in [b.value for b in InputBackend]:
-            raise ValueError(f"Invalid input backend: {self.input_backend}")
-
-        if self.matcher_backend not in [b.value for b in MatcherBackend]:
-            raise ValueError(f"Invalid matcher backend: {self.matcher_backend}")
-
-        if self.ocr_backend not in [b.value for b in OCRBackend]:
-            raise ValueError(f"Invalid OCR backend: {self.ocr_backend}")
-
-        if self.platform_override not in [p.value for p in PlatformOverride]:
-            raise ValueError(f"Invalid platform override: {self.platform_override}")
-
-        if self.accessibility_backend not in [b.value for b in AccessibilityBackend]:
-            raise ValueError(
-                f"Invalid accessibility backend: {self.accessibility_backend}"
-            )
+        for what, value, choices in (
+            ("screen capture backend", self.capture_backend, CaptureBackend),
+            ("input backend", self.input_backend, InputBackend),
+            ("pattern matcher backend", self.matcher_backend, MatcherBackend),
+            ("OCR engine backend", self.ocr_backend, OCRBackend),
+            ("platform override", self.platform_override, PlatformOverride),
+            (
+                "accessibility backend",
+                self.accessibility_backend,
+                AccessibilityBackend,
+            ),
+        ):
+            if value not in [choice.value for choice in choices]:
+                raise unsupported(what, value, choices)
 
         # Validate numeric settings
         if self.capture_cache_ttl < 0:

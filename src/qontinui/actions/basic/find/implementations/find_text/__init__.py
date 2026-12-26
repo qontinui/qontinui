@@ -4,10 +4,8 @@ Refactored architecture with separated concerns:
 - OCR engines: Strategy pattern for different OCR backends
 - Text matchers: Strategy pattern for text matching algorithms
 - Image preprocessor: Centralized image preprocessing
-- Orchestrator: Coordinates all components
 """
 
-from .find_text_orchestrator import FindTextOrchestrator
 from .image_preprocessor import ImagePreprocessor
 from .ocr_engines import BaseOCREngine, EasyOCREngine, OCRResult, PaddleOCREngine, TesseractEngine
 from .text_matchers import (
@@ -21,8 +19,6 @@ from .text_matchers import (
 )
 
 __all__ = [
-    # Orchestrator
-    "FindTextOrchestrator",
     # OCR engines
     "BaseOCREngine",
     "OCRResult",
