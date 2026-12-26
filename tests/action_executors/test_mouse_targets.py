@@ -24,12 +24,14 @@ from qontinui.action_executors.mouse import MouseActionExecutor
 from qontinui.action_executors.vision import VisionActionExecutor
 from qontinui.actions.action_result import ActionResult, ActionResultBuilder
 from qontinui.actions.find import FindAction
+from qontinui.actions.find.mock_find_implementation import MockFindImplementation
 from qontinui.config import Action, get_typed_config
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find.match import Match as FindMatch
 from qontinui.json_executor.config_parser import State
+from qontinui.mock.snapshot import ActionRecord
 from qontinui.model.element import Location, Region
 from qontinui.model.match import Match as ModelMatch
 from qontinui.model.match import MatchMetadata
@@ -408,29 +410,67 @@ def test_click_lands_on_the_second_image_when_only_it_is_on_screen(rig: Rig):
     assert rig.mouse.moves == [clicked((300, 400))]
 
 
+def found_at(rig: Rig) -> tuple[int, int]:
+    """Where the last FIND found its target."""
+    match = rig.context.last_action_result.matches[0]
+    return (match.x, match.y)
+
+
+def test_find_finds_the_second_image_when_only_it_is_on_screen(rig: Rig):
+    rig.on_screen = {"desktop": match_at(300, 400)}
+    assert rig.run("FIND", target=plain_image("off-screen", "desktop")) is True
+    assert found_at(rig) == (300, 400)
+
+
+@FIND_AND_CLICK
 @pytest.mark.parametrize("strategy, name", [("FIRST", "desktop"), ("BEST", "anywhere")])
-def test_click_follows_the_strategy_when_both_images_are_on_screen(
-    rig: Rig, strategy: str, name: str
+def test_the_strategy_decides_when_both_images_are_on_screen(
+    rig: Rig, action_type: str, strategy: str, name: str
 ):
     rig.on_screen = {
         "desktop": match_at(300, 400, score=0.9),
         "anywhere": match_at(500, 600, score=0.95),
     }
     target = plain_image("desktop", "anywhere", strategy=strategy)
-    assert rig.run("CLICK", target=target) is True
+    assert rig.run(action_type, target=target) is True
     point = {"desktop": (300, 400), "anywhere": (500, 600)}[name]
-    assert rig.mouse.moves == [clicked(point)]
+    if action_type == "FIND":
+        assert found_at(rig) == point
+    else:
+        assert rig.mouse.moves == [clicked(point)]
+
+
+@FIND_AND_CLICK
+@pytest.mark.parametrize("strategy", ["FIRST", "BEST"])
+def test_each_image_is_searched_on_its_own_monitor(
+    rig: Rig, action_type: str, strategy: str
+):
+    rig.context.monitor_index = 1
+    rig.on_screen = {"on-left": match_at(65, 72)}
+    target = plain_image("desktop", "on-left", "anywhere", strategy=strategy)
+    assert rig.run(action_type, target=target) is True
+    searched = [1, 0] if strategy == "FIRST" else [1, 0, None]
+    assert rig.searched_monitors == searched
+    assert rig.context.last_action_result is None or (
+        rig.context.last_action_result.monitor_index == 0
+    )
+    if action_type == "CLICK":
+        assert rig.mouse.moves == [(-1855, 772)]
 
 
 @REGISTERED
 @EITHER_TARGET
-def test_click_lands_on_the_second_pattern_when_only_it_is_on_screen(
-    rig: Rig, configure: Any, target: Any, registered: bool
+@FIND_AND_CLICK
+def test_the_second_pattern_is_found_when_only_it_is_on_screen(
+    rig: Rig, configure: Any, action_type: str, target: Any, registered: bool
 ):
     configure(state_image("button", "light", "dark"), registered=registered)
     rig.on_screen = {"dark": match_at(300, 400)}
-    assert rig.run("CLICK", target=target("button")) is True
-    assert rig.mouse.moves == [clicked((300, 400))]
+    assert rig.run(action_type, target=target("button")) is True
+    if action_type == "FIND":
+        assert found_at(rig) == (300, 400)
+    else:
+        assert rig.mouse.moves == [clicked((300, 400))]
 
 
 @pytest.mark.parametrize(
@@ -524,6 +564,34 @@ def test_vanish_uses_the_configured_similarity(rig: Rig, configure: Any):
     rig.on_screen = {}
     assert rig.run("VANISH", target=image("button"), maxWaitTime=1) is True
     assert set(rig.searches) == {("light", 0.6)}
+
+
+@EITHER_TARGET
+def test_a_click_on_a_simulated_match_lands_on_its_centre(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, target: Any
+):
+    found = []
+
+    async def find(_self: Any, pattern: Any, options: Any) -> Any:
+        [result] = await MockFindImplementation().execute([pattern], options)
+        found.extend(result.matches)
+        return result
+
+    monkeypatch.setattr(FindAction, "find", find)
+    assert rig.run("CLICK", target=target("desktop")) is True
+    [match] = found
+    centre = (
+        match.region.x + match.region.width // 2,
+        match.region.y + match.region.height // 2,
+    )
+    assert rig.mouse.moves == [clicked(centre)]
+
+
+def test_a_recorded_match_keeps_its_centre():
+    recorded = ActionRecord._dict_to_match(
+        {"region": {"x": 10, "y": 20, "w": 40, "h": 60}, "score": 0.9}
+    )
+    assert (recorded.target.x, recorded.target.y) == (30, 50)
 
 
 @pytest.mark.parametrize("action_type", ["SCROLL", "MOUSE_SCROLL"])

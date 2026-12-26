@@ -124,7 +124,7 @@ class TargetResolver:
 
         Raises:
             ValueError: If the target type is not supported, the target is not
-                registered, a registered region has no area, or there is no last
+                registered or configured, a registered region has no area, or there is no last
                 find result
         """
         logger.debug(f"locate() called with target_config type: {type(target_config)}")
@@ -203,37 +203,15 @@ class TargetResolver:
             )
         logger.debug(f"  Resolved strategy: {strategy}")
 
-        patterns, state_image_monitors = self._load_patterns(
-            image_ids, owner_state_name
-        )
+        patterns = self._load_patterns(image_ids, owner_state_name)
         if not patterns:
-            raise ValueError(f"No registered image to search for in {image_ids}")
+            raise ValueError(f"No image file to search for in {image_ids}")
 
         logger.debug(
             f"  Loaded {len(patterns)} patterns, using FindAction with cascade"
         )
 
-        # Build FindOptions using cascade for ALL patterns
-        # Each pattern gets the same cascaded options
         action = FindAction()
-
-        # Determine monitor to use - StateImage config takes priority over ExecutionContext
-        resolved_monitor: int | None = None
-        if state_image_monitors:
-            # StateImage has monitors configured - use the first one
-            resolved_monitor = first_monitor(state_image_monitors)
-            logger.debug(f"  Using monitor from StateImage config: {resolved_monitor}")
-        else:
-            # Fall back to ExecutionContext monitor
-            resolved_monitor = getattr(self.context, "monitor_index", None)
-            logger.debug(f"  Using monitor from ExecutionContext: {resolved_monitor}")
-            # Also log to standard logger for visibility
-            logger.info(
-                f"[TARGET_RESOLVER] ExecutionContext.monitor_index = {resolved_monitor}"
-            )
-            logger.debug(
-                "[TARGET_RESOLVER] DEBUG: context.monitor_index = %s", resolved_monitor
-            )
 
         if strategy == "BEST" and len(patterns) > 1:
             logger.debug(
@@ -243,15 +221,16 @@ class TargetResolver:
             best_result = None
             best_score = 0.0
             best_pattern = None
+            best_monitor: int | None = None
 
-            for pattern in patterns:
+            for pattern, monitor in patterns:
                 # Build options with cascade for this pattern
                 ctx = CascadeContext(
                     search_options=target.search_options,
                     pattern=pattern,
                     state_image=None,  # Not available in this context
                     project_config=project_config,
-                    monitor_index=resolved_monitor,
+                    monitor_index=monitor,
                 )
                 options = build_find_options(ctx)
                 logger.debug(
@@ -266,6 +245,7 @@ class TargetResolver:
                         best_score = score
                         best_result = find_result
                         best_pattern = pattern
+                        best_monitor = monitor
 
             if best_result and best_pattern:
                 logger.debug(f"  Best match score: {best_score}")
@@ -274,7 +254,7 @@ class TargetResolver:
                 builder = (
                     ActionResultBuilder()
                     .with_success(True)
-                    .with_monitor_index(resolved_monitor)
+                    .with_monitor_index(best_monitor)
                 )
                 for match_obj in best_result.matches:
                     # Set search_image from the Pattern that was used
@@ -297,18 +277,18 @@ class TargetResolver:
             result = None
             matched_pattern = None
 
-            for i, pattern in enumerate(patterns):
+            for i, (pattern, monitor) in enumerate(patterns):
                 logger.debug(
                     f"    Trying pattern {i + 1}/{len(patterns)}: {pattern.name}"
                 )
 
-                # Build options with cascade for this pattern (monitor already resolved above)
+                # Build options with cascade for this pattern
                 ctx = CascadeContext(
                     search_options=target.search_options,
                     pattern=pattern,
                     state_image=None,  # Not available in this context
                     project_config=project_config,
-                    monitor_index=resolved_monitor,
+                    monitor_index=monitor,
                 )
                 options = build_find_options(ctx)
                 logger.debug(
@@ -326,7 +306,7 @@ class TargetResolver:
                     builder = (
                         ActionResultBuilder()
                         .with_success(True)
-                        .with_monitor_index(resolved_monitor)
+                        .with_monitor_index(monitor)
                     )
                     for match_obj in find_result.matches:
                         # Set search_image from the Pattern that was used
@@ -365,11 +345,11 @@ class TargetResolver:
 
     def _load_patterns(
         self, image_ids: list[str], owner_state_name: str | None
-    ) -> tuple[list[Pattern], list[int] | None]:
+    ) -> list[tuple[Pattern, int | None]]:
         """Load the patterns to search for, in the order they are configured.
 
         A StateImage ID stands for all patterns of that StateImage, each at the
-        similarity configured for it. Images come from the registry, else from
+        similarity and on the monitor configured for it. Images come from the registry, else from
         the configuration, since not every executor registers them.
 
         Args:
@@ -377,15 +357,13 @@ class TargetResolver:
             owner_state_name: Name of the state the images identify, if any
 
         Returns:
-            The patterns, and the configured monitors: those of the first
-            StateImage that has any, else of the first image that has any
+            Each pattern with the monitor to search it on (None = all monitors):
+            that of its StateImage, else of the image, else of the context
         """
         from qontinui import registry
 
         image_map = self._config_map("image_map")
-        patterns: list[Pattern] = []
-        state_image_monitors: list[int] | None = None
-        image_monitors: list[int] | None = None
+        patterns: list[tuple[Pattern, int | None]] = []
 
         for image_id in image_ids:
             configured = self._configured_state_image(image_id)
@@ -394,13 +372,9 @@ class TargetResolver:
                 for p in (configured.patterns if configured else [])
                 if p.image_id
             ]
-            if pattern_ids or configured:
-                metadata = registry.get_image_metadata(image_id) or {}
-                state_image_monitors = (
-                    state_image_monitors
-                    or metadata.get("monitors")
-                    or (configured.monitors if configured else None)
-                )
+            state_image_monitors = (
+                registry.get_image_metadata(image_id) or {}
+            ).get("monitors") or (configured.monitors if configured else None)
 
             for pattern_id in dict.fromkeys(pattern_ids or [image_id]):
                 metadata = registry.get_image_metadata(pattern_id) or {}
@@ -411,7 +385,12 @@ class TargetResolver:
                 if not file_path:
                     logger.warning(f"No image file for '{pattern_id}', skipping it")
                     continue
-                image_monitors = image_monitors or metadata.get("monitors")
+                monitors = state_image_monitors or metadata.get("monitors")
+                monitor = (
+                    first_monitor(monitors)
+                    if monitors
+                    else getattr(self.context, "monitor_index", None)
+                )
 
                 name = metadata.get("name") or getattr(asset, "name", None)
                 pattern = Pattern.from_file(
@@ -421,9 +400,9 @@ class TargetResolver:
                 similarity = _configured_similarity(configured, pattern_id)
                 if similarity is not None:
                     pattern = pattern.with_similarity(similarity)
-                patterns.append(pattern)
+                patterns.append((pattern, monitor))
 
-        return patterns, state_image_monitors or image_monitors
+        return patterns
 
     def _config_map(self, name: str) -> dict[str, Any]:
         """Get a lookup map of the configuration, empty if there is none."""
