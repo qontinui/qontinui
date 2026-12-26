@@ -12,6 +12,7 @@ from typing import Any, Protocol, runtime_checkable
 import cv2
 import numpy as np
 
+from ...util.common.template_checks import flat_similarity, is_unscorable
 from .element_fingerprint import (
     compute_hash_similarity,
     compute_histogram_similarity,
@@ -273,13 +274,17 @@ class TemplateMatchComparator:
                 # Swap
                 template, search = search, template
 
-            match_result = cv2.matchTemplate(search, template, self.method)
-            _, max_val, _, _ = cv2.minMaxLoc(match_result)
+            if is_unscorable(template, self.method):
+                # Correlation would call a blank element a match for any other
+                similarity = flat_similarity(search, template)
+            else:
+                match_result = cv2.matchTemplate(search, template, self.method)
+                _, max_val, _, _ = cv2.minMaxLoc(match_result)
 
-            # Normalize similarity to 0-1 range
-            similarity = float(max_val)
-            if self.method in (cv2.TM_SQDIFF, cv2.TM_SQDIFF_NORMED):
-                similarity = 1.0 - similarity
+                # Normalize similarity to 0-1 range
+                similarity = float(max_val)
+                if self.method in (cv2.TM_SQDIFF, cv2.TM_SQDIFF_NORMED):
+                    similarity = 1.0 - similarity
 
             return MatchResult(
                 element_a_id=fp_a.element_id,

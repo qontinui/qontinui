@@ -49,6 +49,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from qontinui.util.common.template_checks import flat_similarity, is_unscorable
+
 # Note: cv2 and numpy are imported lazily inside ImageMatchingStateMachineBuilder
 # to avoid import errors when cv2 DLLs are not available
 
@@ -856,7 +858,15 @@ class ImageMatchingStateMachineBuilder:
 
                         score = 0.0
                         # Ensure small fits inside big
-                        if (
+                        if is_unscorable(small):
+                            # Correlation would find a blank image in any other,
+                            # so compare pixels, cropping only a larger blank
+                            height, width = small.shape[:2]
+                            if is_unscorable(big):
+                                score = flat_similarity(big[:height, :width], small)
+                            else:
+                                score = flat_similarity(big, small)
+                        elif (
                             small.shape[0] <= big.shape[0]
                             and small.shape[1] <= big.shape[1]
                         ):
@@ -874,13 +884,16 @@ class ImageMatchingStateMachineBuilder:
                             else:
                                 t2_resized = t2
 
-                            res = self._cv2.matchTemplate(
-                                t2_resized, t1, self._cv2.TM_CCOEFF_NORMED
-                            )
-                            # When images are the same size, res is 1x1, so [0][0] is correct
-                            # Use minMaxLoc for consistency and to handle any edge cases
-                            _, max_val, _, _ = self._cv2.minMaxLoc(res)
-                            score = float(max_val)
+                            if is_unscorable(t1):
+                                score = flat_similarity(t2_resized, t1)
+                            else:
+                                res = self._cv2.matchTemplate(
+                                    t2_resized, t1, self._cv2.TM_CCOEFF_NORMED
+                                )
+                                # When images are the same size, res is 1x1, so [0][0] is correct
+                                # Use minMaxLoc for consistency and to handle any edge cases
+                                _, max_val, _, _ = self._cv2.minMaxLoc(res)
+                                score = float(max_val)
 
                         # LOGGING: Debug why potential matches fail
                         if score < self.similarity_threshold and score > 0.4:

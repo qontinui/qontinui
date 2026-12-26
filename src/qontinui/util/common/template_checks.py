@@ -20,6 +20,24 @@ def is_unscorable(template: np.ndarray, method: int = cv2.TM_CCOEFF_NORMED) -> b
     return bool(np.all(pixels.min(axis=0) == pixels.max(axis=0)))
 
 
+def flat_similarity(
+    region: np.ndarray, template: np.ndarray, tolerance: int = 10
+) -> float:
+    """How alike an image is to a single-colour one, which correlation cannot score.
+
+    The share of pixels with the same colour, or 0.0 when more than one in a
+    hundred differ: a mostly empty element with a label is not a blank one.
+    Images of different sizes score 0.0.
+    """
+    if region.shape != template.shape:
+        return 0.0
+    close = cv2.absdiff(region, template) <= tolerance
+    if close.ndim == 3:
+        close = np.all(close, axis=-1)
+    share = float(close.mean())
+    return share if share >= 0.99 else 0.0
+
+
 def unmatchable_reason(
     search_img: np.ndarray,
     template: np.ndarray,

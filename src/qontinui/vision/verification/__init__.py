@@ -117,6 +117,7 @@ from qontinui.vision.verification.errors import (
     EnvironmentNotLoadedError,
     ScreenshotComparisonError,
     TimeoutError,
+    UnsearchableTemplateError,
     VisionError,
 )
 
@@ -161,6 +162,7 @@ __all__ = [
     "ScreenshotComparisonError",
     "ConfigurationError",
     "EnvironmentNotLoadedError",
+    "UnsearchableTemplateError",
     # Results
     "ResultBuilder",
     "SuiteResultBuilder",

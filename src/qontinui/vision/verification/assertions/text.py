@@ -221,6 +221,7 @@ class TextAssertion:
         attempts = 0
         last_actual_text = ""
         search_error: str | None = None
+        element_missing = False
         current_screenshot = screenshot
 
         while True:
@@ -233,15 +234,22 @@ class TextAssertion:
                         current_screenshot
                     )
 
-                # Extract text
                 search_error = None
-                actual_text, ocr_results = await self._extract_text(
-                    current_screenshot, search_region
-                )
+                # Without its element there is no text to read; reading the
+                # whole screen would find the text somewhere else
+                element_missing = search_region is None and self._locator is not None
+
+                # Extract text
+                actual_text = ""
+                ocr_results: list[Any] = []
+                if not element_missing:
+                    actual_text, ocr_results = await self._extract_text(
+                        current_screenshot, search_region
+                    )
                 last_actual_text = actual_text
 
                 # Check match
-                if self._text_matches(
+                if not element_missing and self._text_matches(
                     actual_text, expected_text, exact, case_sensitive, regex
                 ):
                     elapsed_ms = int((time.monotonic() - start_time) * 1000)
@@ -305,7 +313,12 @@ class TextAssertion:
                     started_at=started_at,
                     completed_at=completed_at,
                     error_message=search_error
-                    or f"Text mismatch: expected '{expected_text}', got '{last_actual_text}'",
+                    or (
+                        "Element not found"
+                        if element_missing
+                        else f"Text mismatch: expected '{expected_text}', "
+                        f"got '{last_actual_text}'"
+                    ),
                     expected_value=expected_text,
                     actual_value=last_actual_text,
                     matches_found=0,

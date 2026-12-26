@@ -17,6 +17,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from ...util.common.template_checks import unmatchable_reason
 from .approved_template import ApprovedTemplate
 
 
@@ -402,11 +403,8 @@ class CoOccurrenceAnalyzer:
         present_templates: set[str] = set()
 
         for template_id, template_img in template_images.items():
-            # Skip if template is larger than frame
-            if (
-                template_img.shape[0] > frame.shape[0]
-                or template_img.shape[1] > frame.shape[1]
-            ):
+            # OpenCV would report such a template as found where it is not
+            if unmatchable_reason(frame, template_img, self.match_method) is not None:
                 continue
 
             try:

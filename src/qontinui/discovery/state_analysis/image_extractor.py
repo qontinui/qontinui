@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 from qontinui.discovery.state_analysis.models import DetectedState, Frame, InputEvent, StateImage
+from qontinui.util.common.template_checks import is_unscorable, unmatchable_reason
 
 # Configure logging
 logging.basicConfig(
@@ -161,6 +162,9 @@ class StateImageExtractor:
                 occurrences = self._find_occurrences(state_image, state_frames)
                 is_fixed = self.determine_position_type(state_image, occurrences)
                 state_image.position_type = "fixed" if is_fixed else "dynamic"  # type: ignore[attr-defined]
+                if is_unscorable(state_image.image):  # type: ignore[arg-type]
+                    # It cannot be searched for, so nothing is known
+                    state_image.position_type = "unknown"  # type: ignore[attr-defined]
                 state_image.metadata["occurrences_count"] = len(occurrences)
                 logger.debug(
                     "Image %s classified as %s position (found in %d frames)",
@@ -639,6 +643,10 @@ class StateImageExtractor:
                         frame_gray = cv2.cvtColor(frame.image, cv2.COLOR_BGR2GRAY)
                     else:
                         frame_gray = frame.image
+
+                    # OpenCV would report such a template as found where it is not
+                    if unmatchable_reason(frame_gray, template_gray) is not None:
+                        continue
 
                     # Perform template matching
                     result = cv2.matchTemplate(
