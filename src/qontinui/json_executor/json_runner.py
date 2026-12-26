@@ -106,12 +106,19 @@ class JSONRunner:
             self.config = config
             self.scheduler_executor = None
 
-            # Validate configuration
-            if not self._validate_configuration():
-                return False
-
-            self._navigation.load(config, data)
-            self.reset()
+            loaded = False
+            try:
+                if not self._validate_configuration():
+                    return False
+                self._navigation.load(config, data)
+                self.reset()
+                loaded = True
+            finally:
+                if not loaded:
+                    # The refused configuration must not run, and the old one is gone
+                    self._navigation.unload()
+                    self.config = None
+                    self.state_executor = None
 
             # Skip HAL pre-initialization to avoid blocking on Windows
             # HAL backends will be lazily initialized on first use during execution
@@ -119,31 +126,31 @@ class JSONRunner:
             print("HAL backends will be initialized on first use")
 
             # Initialize scheduler if schedules exist
-            if self.config.schedules:
+            if config.schedules:
                 print(
-                    f"Initializing scheduler with {len(self.config.schedules)} schedules..."
+                    f"Initializing scheduler with {len(config.schedules)} schedules..."
                 )
                 self.scheduler_executor = SchedulerExecutor(
                     runner=self,
                     state_executor=self.state_executor,
-                    schedules=self.config.schedules,
+                    schedules=config.schedules,
                 )
                 print("Scheduler initialized")
 
             print("Configuration loaded successfully:")
-            print(f"  Version: {self.config.version}")
-            print(f"  Name: {self.config.metadata.get('name', 'Unnamed')}")
-            print(f"  States: {len(self.config.states)}")
+            print(f"  Version: {config.version}")
+            print(f"  Name: {config.metadata.get('name', 'Unnamed')}")
+            print(f"  States: {len(config.states)}")
             # v2.0.0: workflows, v1.0.0: processes (property alias maintains compatibility)
-            print(f"  Workflows: {len(self.config.workflows)}")
+            print(f"  Workflows: {len(config.workflows)}")
             # Count transitions from all states
             transition_count = sum(
                 len(s.outgoing_transitions) + len(s.incoming_transitions)
-                for s in self.config.states
+                for s in config.states
             )
             print(f"  Transitions: {transition_count}")
-            print(f"  Images: {len(self.config.images)}")
-            print(f"  Schedules: {len(self.config.schedules)}")
+            print(f"  Images: {len(config.images)}")
+            print(f"  Schedules: {len(config.schedules)}")
 
             return True
 

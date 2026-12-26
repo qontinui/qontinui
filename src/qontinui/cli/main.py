@@ -102,9 +102,9 @@ def use_headless_mode() -> None:
 
 
 def use_mock_mode() -> None:
-    """Keep every action off the real screen, mouse and keyboard.
+    """Keep every action off the real screen, mouse, keyboard and shell.
 
-    Waits, input and image finding each read their own switch.
+    Waits and commands, input, and image finding each read their own switch.
     """
     # Importing the drivers can print, as calling them does
     with redirect_stdout(sys.stderr):
@@ -120,6 +120,24 @@ def use_mock_mode() -> None:
         enable_mock_mode()
         use_headless_mode()
         MockModeManager.set_mock_mode(True)
+
+
+def is_mock_mode_requested() -> bool:
+    """Whether any of the switches that use_mock_mode sets is on already.
+
+    They read the environment in different ways, and a run with only some of them
+    on is neither simulated nor real.
+    """
+    with redirect_stdout(sys.stderr):
+        from ..config.execution_mode import get_execution_mode
+        from ..config.framework_settings import get_settings
+        from ..mock import MockModeManager
+
+        return (
+            get_execution_mode().is_mock()
+            or get_settings().core.mock
+            or MockModeManager.is_mock_mode()
+        )
 
 
 @contextmanager
@@ -182,7 +200,7 @@ def execute_workflow(
 
         action_executor = runner.reset(workflow.initial_state_ids).action_executor
         if timeout is not None:
-            action_executor.deadline = time.monotonic() + timeout
+            action_executor.context.deadline = time.monotonic() + timeout
         graph_executor = GraphExecutor(workflow, action_executor)
         if hook:
             graph_executor.add_hook(hook)
@@ -207,7 +225,7 @@ class ExecutionLogHook(ExecutionHook):
     def on_error(
         self, action: "Action", context: dict[str, Any], error: Exception
     ) -> None:
-        self._record(action, {"success": False, "error": str(error)})
+        self._record(action, {"success": False, "error": str(error) or type(error).__name__})
 
     def _record(self, action: "Action", result: dict[str, Any]) -> None:
         self.steps.append(
@@ -304,7 +322,12 @@ def validate(config_path: str, verbose: bool) -> None:
     "--output-dir", "-o", type=click.Path(), help="Output directory for results"
 )
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
-@click.option("--mock", is_flag=True, help="Run in mock mode (integration testing)")
+@click.option(
+    "--mock",
+    is_flag=True,
+    help="Run in mock mode (integration testing). Also on when the environment, "
+    "such as QONTINUI_MOCK_MODE, asks for it",
+)
 def run(
     config_path: str,
     workflow: str | None,
@@ -329,7 +352,7 @@ def run(
             use_headless_mode()
 
         # Set execution mode
-        if mock:
+        if mock or is_mock_mode_requested():
             use_mock_mode()
 
             click.echo("Running in MOCK mode (integration testing)")
@@ -410,6 +433,10 @@ def test(
         os.makedirs(output_dir, exist_ok=True)
 
     try:
+        if is_mock_mode_requested():
+            use_mock_mode()
+            click.echo("Running in MOCK mode", err=True)
+
         results: list[dict[str, Any]] = []
         start_time = time.time()
 
@@ -420,16 +447,17 @@ def test(
 
                 try:
                     summary = execute_workflow(runner, wf)
-                    failures = summary["errors"]
-                    error = "; ".join(f["error"] for f in failures) or None
+                    success = summary["failed"] == 0
+                    error = "; ".join(f["error"] for f in summary["errors"]) or None
                 except Exception as e:
-                    error = str(e)
+                    success = False
+                    error = str(e) or type(e).__name__
 
                 results.append(
                     {
                         "workflow_id": wf.id,
                         "workflow_name": wf.name,
-                        "success": error is None,
+                        "success": success,
                         "duration": time.time() - wf_start,
                         "error": error,
                         "start_time": wf_start,
@@ -511,7 +539,7 @@ def integration_test(
     Integration tests execute workflows without real GUI automation. This tests
     the automation logic (state transitions, path traversal, action sequences)
     without needing a live GUI. An image is found while the state that owns it
-    is active.
+    is active. Shell commands and AI prompts are not run; they count as successful.
 
     Example:
         qontinui integration-test workflow.json --expect-success --expect-states Dashboard

@@ -172,17 +172,43 @@ class GraphTraverser:
             run_action: Runs one action and says whether it succeeded
         """
         children = self.find_control_flow_children()
-        start_ids = [i for i in self.find_entry_points() if i not in children]
-        if not start_ids:
-            # Every action is in a cycle: take them in array order, but no error
-            # handler unless something fails.
-            handlers = self._connection_targets("error") - self._connection_targets("main")
-            start_ids = [
-                i for i in self.action_map if i not in children and i not in handlers
-            ]
+        entry_points = self.find_entry_points()
+        # What no entry point leads to is in a cycle or behind one: take it last, in
+        # array order, but no error handler unless something fails.
+        handlers = self._connection_targets("error") - self._connection_targets("main")
+        led_to = self._reachable_from(entry_points)
+        start_ids = [i for i in entry_points if i not in children]
+        cyclic = [
+            i
+            for i in self.action_map
+            if i not in led_to and i not in children and i not in handlers
+        ]
 
-        queue = deque(start_ids)
         reached: set[str] = set()
+        await self._walk_from(start_ids, children, reached, run_action)
+        await self._walk_from(cyclic, children, reached, run_action)
+
+    def _reachable_from(self, action_ids: list[str]) -> set[str]:
+        """The actions and all that connections of any type lead to from them."""
+        found: set[str] = set()
+        stack = list(action_ids)
+        while stack:
+            action_id = stack.pop()
+            if action_id not in found:
+                found.add(action_id)
+                for next_actions in self.get_all_next_actions(action_id).values():
+                    stack.extend(next_id for next_id, _ in next_actions)
+        return found
+
+    async def _walk_from(
+        self,
+        start_ids: list[str],
+        children: set[str],
+        reached: set[str],
+        run_action: Callable[[Any], Awaitable[bool]],
+    ) -> None:
+        """Walk from these actions, leaving out and adding to those reached."""
+        queue = deque(start_ids)
         while queue:
             action_id = queue.popleft()
             if action_id in reached:

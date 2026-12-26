@@ -8,7 +8,6 @@ serialization of the new fields.
 import numpy as np
 import pytest
 
-from qontinui.vision.verification import screenshot as screenshot_module
 from qontinui.vision.verification.assertions.screenshot import (
     ScreenshotAssertion,
     ScreenshotComparator,
@@ -488,8 +487,10 @@ class TestScreenshotDirectory:
         expected = tmp_path / ".dev-logs" / "screenshots" / "shot.png"
         assert self._saved(ScreenshotManager(config)) == str(expected)
 
-    def test_expect_uses_its_configuration(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(screenshot_module, "_screenshot_manager", None)
-        config = VisionConfig.from_dict({"screenshot": {"save_directory": str(tmp_path / "shots")}})
-        manager = VisionExpect(None, config=config)._screenshot_manager
-        assert self._saved(manager) == str(tmp_path / "shots" / "shot.png")
+    def test_expect_uses_its_configuration(self, tmp_path):
+        for name in ("shots", "others"):
+            config = VisionConfig.from_dict(
+                {"screenshot": {"save_directory": str(tmp_path / name)}}
+            )
+            manager = VisionExpect(None, config=config)._screenshot_manager
+            assert self._saved(manager) == str(tmp_path / name / "shot.png")

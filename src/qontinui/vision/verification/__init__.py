@@ -143,7 +143,7 @@ from qontinui.vision.verification.results import (
 )
 
 # Screenshot management
-from qontinui.vision.verification.screenshot import ScreenshotManager, get_screenshot_manager
+from qontinui.vision.verification.screenshot import ScreenshotManager
 
 __all__ = [
     # Config
@@ -177,7 +177,6 @@ __all__ = [
     "EnvironmentLocator",
     # Screenshot
     "ScreenshotManager",
-    "get_screenshot_manager",
     # Detection engines
     "OCREngine",
     "OCRResult",

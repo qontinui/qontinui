@@ -42,9 +42,11 @@ class ExecutionState:
         self.start_time: float | None = None
         self.end_time: float | None = None
 
-        # Initialize all actions as pending
+        # Those that a control-flow action runs are part of it, and not counted
+        children = GraphTraverser(workflow).find_control_flow_children()
         for action in workflow.actions:
-            self.action_states[action.id] = TraversalState.PENDING
+            if action.id not in children:
+                self.action_states[action.id] = TraversalState.PENDING
 
     def mark_executing(self, action_id: str):
         """Mark action as currently executing."""
@@ -65,7 +67,11 @@ class ExecutionState:
         self.action_states[action_id] = TraversalState.FAILED
         self.execution_order.append(action_id)
         self.errors.append(
-            {"action_id": action_id, "error": str(error), "timestamp": time.time()}
+            {
+                "action_id": action_id,
+                "error": str(error) or type(error).__name__,
+                "timestamp": time.time(),
+            }
         )
         logger.error(f"Action '{action_id}' state: FAILED - {error}")
 
@@ -107,7 +113,7 @@ class ExecutionState:
         return {
             "workflow_id": self.workflow.id,
             "workflow_name": self.workflow.name,
-            "total_actions": len(self.workflow.actions),
+            "total_actions": len(self.action_states),
             "completed": completed,
             "failed": failed,
             "skipped": skipped,
@@ -317,18 +323,9 @@ class GraphExecutor:
                 logger.warning(f"Hook {type(hook).__name__}.{event} failed: {e}")
 
     def _mark_unreached_skipped(self, state: ExecutionState) -> None:
-        """Say why the actions that this executor did not run were left out."""
-        children = self.traverser.find_control_flow_children()
         for action in self.workflow.actions:
             if state.is_pending(action.id):
-                state.mark_skipped(
-                    action.id,
-                    (
-                        "left to its control-flow action"
-                        if action.id in children
-                        else "not reached"
-                    ),
-                )
+                state.mark_skipped(action.id, "not reached")
 
     def get_execution_progress(self) -> dict[str, Any]:
         """Get current execution progress.
@@ -339,7 +336,7 @@ class GraphExecutor:
         if not self.execution_state:
             return {"status": "not_started"}
 
-        total = len(self.workflow.actions)
+        total = len(self.execution_state.action_states)
         completed = sum(
             1
             for s in self.execution_state.action_states.values()

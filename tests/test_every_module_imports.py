@@ -28,9 +28,15 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 PACKAGE = "qontinui"
 WALK_TIMEOUT = 600
 
-# External packages that a qontinui module or package shares its name with. Any other
-# missing top-level name that qontinui uses itself is a wrong path to that module.
-SAME_NAME_AS_EXTERNAL = {"click", "playwright", "sam3"}
+# Packages that a plain install does not bring: those of the extras in pyproject.toml,
+# of one operating system, and those a user installs for one feature. Only a module
+# that needs one of these may fail to import.
+OPTIONAL = {
+    *("accelerate", "bitsandbytes", "easyocr", "paddleocr", "paddle", "timm"),
+    *("sentence_transformers", "torch", "torchvision", "transformers", "ultralytics"),
+    *("AppKit", "ApplicationServices", "Quartz", "comtypes", "gi", "pyatspi"),
+    *("uiautomation", "sam3", "segment_anything"),
+}
 
 
 def _module_name(path: Path, src: Path) -> str:
@@ -64,34 +70,23 @@ def _has_main_guard(path: Path) -> bool:
     )
 
 
-def _classify(error: BaseException, own_names: set[str]) -> tuple[str, str]:
+def _classify(error: BaseException) -> tuple[str, str]:
     """Return ("fail" or "skip", reason) for an exception raised by an import.
 
-    A module may turn one ImportError into another, so the whole chain counts. A fault
-    in qontinui wins over a missing external package.
+    A module may turn one ImportError into another, so the whole chain counts. Any
+    other fault wins over a missing optional package.
     """
-    external = None
+    missing = None
     link: BaseException | None = error
     while link is not None:
         if isinstance(link, ImportError) and link.name:
-            top = link.name.split(".")[0]
-            if top == PACKAGE:
+            optional = link.name.split(".")[0] in OPTIONAL
+            if not (optional and isinstance(link, ModuleNotFoundError)):
                 return "fail", f"{type(link).__name__}: {link}"
-            if (
-                isinstance(link, ModuleNotFoundError)
-                and top in own_names - SAME_NAME_AS_EXTERNAL
-            ):
-                return "fail", f"{link} (it is a module inside {PACKAGE})"
-            external = external or str(link)
-        elif isinstance(link, ImportError) and link.__traceback__:
-            # No name: a bad relative import, or raised by hand. Where it was raised
-            # tells an external package's own complaint from ours.
-            frames = traceback.extract_tb(link.__traceback__)
-            if f"{os.sep}site-packages{os.sep}" in frames[-1].filename:
-                external = external or str(link)
+            missing = missing or str(link)
         link = link.__cause__ or link.__context__
-    if external is not None and isinstance(error, ImportError):
-        return "skip", external
+    if missing is not None and isinstance(error, ImportError):
+        return "skip", missing
     where = traceback.extract_tb(error.__traceback__)[-1]
     return "fail", f"{type(error).__name__}: {error} ({where.filename}:{where.lineno})"
 
@@ -100,9 +95,6 @@ class _Walk:
     def __init__(self, src: Path, results: Path) -> None:
         self.src = src
         self.results = os.open(results, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-        self.own_names = {
-            part for name in _modules(src) for part in name.split(".")[1:]
-        }
         # A process takes a byte from this pipe before it imports and puts it back after.
         self.free, self.release = os.pipe()
         os.write(self.release, b"." * min(4, os.cpu_count() or 1))
@@ -121,7 +113,7 @@ class _Walk:
         try:
             __import__(module)
         except BaseException as error:  # noqa: BLE001 - SystemExit is a finding too
-            self.record(module, *_classify(error, self.own_names))
+            self.record(module, *_classify(error))
             return False
         self.record(module, "pass")
         return True
@@ -255,16 +247,19 @@ def test_walk_tells_faults_from_missing_packages(tmp_path):
         "circle_a": "from qontinui.circle_b import b\na = 1",
         "circle_b": "from qontinui.circle_a import a\nb = 1",
         "exits": "raise SystemExit(0)",
-        "external": "import no_such_package.part",
-        "external_same_name": "import sam3",
+        "external": "import torch.no_such_part",
+        "external_same_name": "import sam3.no_such_part",
+        "external_misspelled": "import clickk",
+        "external_name": "from click import no_such_name",
+        "external_library": "raise ImportError('libGL.so.1: cannot open')",
         "sam3": "",
         "external_wrapped": (
-            "try:\n    import no_such_package\n"
+            "try:\n    import torch.no_such_part\n"
             "except ImportError as e:\n    raise ImportError('install it') from e"
         ),
         "fault_hidden_by_external": (
             "try:\n    import qontinui.nowhere\n"
-            "except ImportError:\n    import no_such_package"
+            "except ImportError:\n    import torch.no_such_part"
         ),
         "broken/__init__": "from . import loaded_first\nimport qontinui.nowhere",
         "broken/loaded_first": "",
@@ -292,6 +287,9 @@ def test_walk_tells_faults_from_missing_packages(tmp_path):
         "exits": "fail",
         "external": "skip",
         "external_same_name": "skip",
+        "external_misspelled": "fail",
+        "external_name": "fail",
+        "external_library": "fail",
         "sam3": "pass",
         "external_wrapped": "skip",
         "fault_hidden_by_external": "fail",
@@ -321,6 +319,11 @@ class _Scope:
         self.runtime: set[str] = set()
         self.typing: set[str] = set()
         self.stars: list[ast.ImportFrom] = []
+        self.strings = {
+            n.value
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)
+        }
         self._read(tree, self.runtime)
         for node in ast.walk(tree):
             if isinstance(node, ast.Global):
@@ -387,8 +390,10 @@ class _Source:
         scope = self.scopes.get(module)
         if scope is None or module in seen:
             return False
-        if name in scope.runtime or "__getattr__" in scope.runtime:
+        if name in scope.runtime:
             return True
+        if "__getattr__" in scope.runtime and name in scope.strings:
+            return True  # It names what it imports on demand.
         if name in {"__doc__", "__file__", "__name__", "__path__", "__package__"}:
             return True  # Set by the import itself.
         if typing and name in scope.typing:
@@ -462,7 +467,7 @@ def test_source_check_tells_faults_from_good_imports(tmp_path):
             + "from decimal import Decimal\nelse:\n    fallback = 1"
         ),
         "folder/inner": "x = 1",
-        "lazy": "def __getattr__(name):\n    return name",
+        "lazy": "NAMES = {'anything'}\ndef __getattr__(name):\n    return name",
         "star": "from .helper import *",
         "star_external": "from json import *",
         "sub/__init__": "from .part import y\nfrom . import part\nfrom .. import helper",
@@ -483,6 +488,7 @@ def test_source_check_tells_faults_from_good_imports(tmp_path):
         "local_name": "def f():\n    from .helper import local",
         "loop_name": "def f():\n    from .helper import hidden",
         "star_name": "def f():\n    from .star import nothing",
+        "lazy_name": "def f():\n    from .lazy import nothing",
         "typing_module": checking + "from .nowhere import x",
         "typing_name_at_run_time": "def f():\n    from .helper import Decimal",
         "sub/beyond": "def f():\n    from ... import x",
@@ -500,6 +506,7 @@ def test_source_check_tells_faults_from_good_imports(tmp_path):
         "qontinui.local_name": ["line 2: no name local in qontinui.helper"],
         "qontinui.loop_name": ["line 2: no name hidden in qontinui.helper"],
         "qontinui.star_name": ["line 2: no name nothing in qontinui.star"],
+        "qontinui.lazy_name": ["line 2: no name nothing in qontinui.lazy"],
         "qontinui.typing_module": ["line 3: no module qontinui.nowhere"],
         "qontinui.typing_name_at_run_time": [
             "line 2: no name Decimal in qontinui.helper"

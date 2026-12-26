@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from qontinui.action_executors.delegating_executor import ActionOutcome, DelegatingActionExecutor
+from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
 from qontinui.config import Action, Workflow
 
 TRUE = {"type": "expression", "expression": "True"}
@@ -255,3 +256,98 @@ def test_a_called_workflow_s_own_loop_can_be_ended():
     assert run.outcome.success
     assert run.iterations("own") == [1]
     assert run.failed == {}
+
+
+FAILS = ("SET_VARIABLE", {"variableName": "x", "expression": "1 / 0"})
+
+
+@SIGNALS
+def test_a_failure_before_the_signal_is_caught(signal: str):
+    run = Run(
+        actions(
+            loop=loop("try"),
+            **{"try": try_catch("fails", "signal", catchActions=["handler"])},
+            fails=FAILS,
+            signal=(signal, {}),
+        ),
+        "loop",
+    )
+
+    assert run.steps == ["fails", "handler"] * (1 if signal == "BREAK" else 3)
+    assert run.outcome.success
+
+
+@SIGNALS
+@pytest.mark.parametrize(
+    "nest",
+    [
+        ("IF", {"condition": TRUE, "thenActions": ["fails", "signal"]}),
+        ("SWITCH", {"expression": "1", "cases": [], "defaultActions": ["fails", "signal"]}),
+        try_catch("fails", "signal"),
+    ],
+    ids=["if", "switch", "try"],
+)
+def test_a_failure_before_the_signal_reaches_the_loop(signal: str, nest: tuple[str, dict]):
+    outer = loop("nest")
+    outer[1]["breakOnError"] = True
+    executor = Run(
+        actions(loop=outer, nest=nest, fails=FAILS, signal=(signal, {})), "loop"
+    )
+
+    # breakOnError ends the loop for a CONTINUE as well
+    assert executor.iterations("loop") == [1]
+
+
+def test_a_while_loop_ends_at_the_time_limit(monkeypatch: pytest.MonkeyPatch):
+    seen = []
+
+    async def condition(_self: Any, _config: Any) -> bool:
+        seen.append(1)
+        return True
+
+    monkeypatch.setattr(ConditionEvaluator, "evaluate_condition", condition)
+    loop_action = Action(
+        id="loop",
+        type="LOOP",
+        config={"loopType": "WHILE", "condition": TRUE, "maxIterations": 50, "actions": ["w"]},
+    )
+    wait = Action(id="w", type="SET_VARIABLE", config={"variableName": "w", "value": 1})
+    executor = DelegatingActionExecutor(
+        SimpleNamespace(
+            workflows=[SimpleNamespace(actions=[loop_action, wait])],
+            action_map={"loop": loop_action, "w": wait},
+            workflow_map={},
+        )
+    )
+    executor.context.deadline = 100.0
+    clock = iter([0.0] * 5)
+    monkeypatch.setattr(
+        "qontinui.action_executors.base.time",
+        SimpleNamespace(monotonic=lambda: next(clock, 200.0)),
+    )
+
+    outcome = asyncio.run(executor.run_action(loop_action))
+
+    assert not outcome.success
+    assert len(seen) < 5
+
+
+def test_no_retry_starts_after_the_time_limit(monkeypatch: pytest.MonkeyPatch):
+    action = Action(id="a", type="WAIT", config={}, execution={"retryCount": 5})
+    executor = DelegatingActionExecutor(
+        SimpleNamespace(workflows=[], action_map={}, workflow_map={})
+    )
+    attempts = []
+
+    async def attempt(*_: Any) -> bool:
+        attempts.append(1)
+        executor.context.deadline = 0.0
+        return False
+
+    monkeypatch.setattr(executor, "_delegate_to_executor", attempt)
+    monkeypatch.setattr(executor.time_wrapper, "wait", lambda _seconds: None)
+
+    outcome = asyncio.run(executor.run_action(action))
+
+    assert isinstance(outcome.error, TimeoutError)
+    assert len(attempts) == 1

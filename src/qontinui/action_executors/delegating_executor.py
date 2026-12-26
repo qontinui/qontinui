@@ -88,8 +88,6 @@ class DelegatingActionExecutor:
         self.config = config
         self.state_executor = state_executor
         self.workflow_executor = workflow_executor
-        # time.monotonic() after which no action starts, however deeply nested
-        self.deadline: float | None = None
 
         # Get action defaults configuration
         self.defaults = self._create_defaults()
@@ -230,11 +228,8 @@ class DelegatingActionExecutor:
         """
         import time
 
-        if self.deadline is not None and time.monotonic() >= self.deadline:
-            return ActionOutcome(
-                success=False,
-                error=TimeoutError("not started: the time limit was reached"),
-            )
+        if self.context.is_past_deadline():
+            return self._not_started()
 
         action_start_time = time.time()
         logger.debug(
@@ -305,6 +300,8 @@ class DelegatingActionExecutor:
         logger.debug(f"Starting retry loop: total_attempts={total_attempts}")
 
         for attempt in range(total_attempts):
+            if self.context.is_past_deadline():
+                return self._not_started()
             logger.debug(f"Retry attempt {attempt + 1}/{total_attempts}")
             try:
                 # Delegate to specialized executor via registry
@@ -415,6 +412,13 @@ class DelegatingActionExecutor:
             {"error": "All retry attempts exhausted", "attempts": total_attempts},
         )
         return ActionOutcome(success=False)
+
+    @staticmethod
+    def _not_started() -> ActionOutcome:
+        return ActionOutcome(
+            success=False,
+            error=TimeoutError("not started: the time limit was reached"),
+        )
 
     async def _delegate_to_executor(self, action: Action, typed_config: Any) -> bool:
         """Delegate action execution to the appropriate specialized executor.
