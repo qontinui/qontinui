@@ -39,14 +39,13 @@ class ImageAssetManager:
         """Save all images to temporary files for OpenCV usage.
 
         Creates a temporary directory and saves all images from the config's
-        image_map to disk. Updates each ImageAsset's file_path attribute.
+        image_map to disk. Each ImageAsset's file_path then gives its file.
 
         Args:
             config: Configuration with image_map to save.
 
         Note:
             - Creates temp directory with qontinui_images_ prefix
-            - Only saves images that haven't been saved yet (file_path is None)
             - Sets config.image_directory for reference
         """
         # Create temporary directory for images
@@ -57,10 +56,9 @@ class ImageAssetManager:
         saved_count = 0
         for image in config.image_map.values():
             try:
-                if image.file_path is None:  # Only save if not already saved
-                    image.save_to_file(self.temp_dir)
-                    logger.debug(f"Saved image: {image.name} to {image.file_path}")
-                    saved_count += 1
+                image.save_to_file(self.temp_dir)
+                logger.debug(f"Saved image: {image.name} to {image.file_path}")
+                saved_count += 1
             except Exception as e:
                 logger.error(f"Failed to save image {image.name}: {e}")
 

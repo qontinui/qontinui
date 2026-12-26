@@ -28,8 +28,9 @@ class FindAction:
     2. SearchOptions (from JSON config)
     3. Pattern-level overrides
     4. StateImage config
-    5. Project config (QontinuiSettings)
-    6. Library defaults (action_defaults)
+    5. Recognition settings of the configuration being run
+    6. Project config (QontinuiSettings)
+    7. Library defaults (action_defaults)
 
     Usage:
         # Single pattern

@@ -32,6 +32,7 @@ from qontinui.model.search_regions import SearchRegions
 
 if TYPE_CHECKING:
     from qontinui.config.models.search import SearchOptions
+    from qontinui.json_executor.config_parser import RecognitionSettings
     from qontinui.json_executor.config_parser import StateImage as ConfigStateImage
     from qontinui.model.state.state_image import StateImage
 
@@ -177,6 +178,7 @@ async def find_visible_states[StateKey: Hashable](
     *,
     monitor_index: int | None = None,
     search_options: SearchOptions | None = None,
+    recognition: RecognitionSettings | None = None,
 ) -> Visibility[StateKey]:
     """Search the screen for each state's images.
 
@@ -188,6 +190,7 @@ async def find_visible_states[StateKey: Hashable](
         monitor_index: Monitor to capture for an image that is not configured to
             be on one, or None for all monitors
         search_options: Options from an action's config, if any
+        recognition: Recognition settings of the configuration being run
 
     Returns:
         The states found, not found and undecided. A state is found if any
@@ -224,6 +227,7 @@ async def find_visible_states[StateKey: Hashable](
                         search_options=search_options,
                         pattern=pattern,
                         state_image=search.state_image,
+                        recognition=recognition,
                         project_config=project_config,
                         monitor_index=monitor_to_search(
                             search.monitors, search.image_id, default=monitor_index

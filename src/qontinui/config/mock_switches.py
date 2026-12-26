@@ -1,4 +1,4 @@
-"""Turns simulation on for a whole run.
+"""Turns simulation, or windows of our own, on or off for a whole run.
 
 Waits and commands, input, and image finding each read a switch of their own, and a
 run with only some of them on is neither simulated nor real.
@@ -39,6 +39,24 @@ def use_mock_mode() -> Callable[[], None]:
             set_execution_mode(mode)
             core.mock, core.headless = mock, headless
             MockModeManager.set_mock_mode(finds_were_mocked)
+
+    return restore
+
+
+def use_headless_mode() -> Callable[[], None]:
+    """Open no windows of our own.
+
+    Returns:
+        Puts the switch back as it was
+    """
+    from .framework_settings import get_settings
+
+    core = get_settings().core
+    before = core.headless
+    core.headless = True
+
+    def restore() -> None:
+        core.headless = before
 
     return restore
 

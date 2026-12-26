@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from .. import navigation_api
 from ..action_executors.registry import get_executor_class
 from ..config import Workflow, get_typed_config
-from ..config.mock_switches import use_mock_mode
+from ..config.mock_switches import use_headless_mode, use_mock_mode
 from ..config.models.action import ACTION_CONFIG_MAP
 from ..config_exceptions import NavigationConfigurationError
 from ..execution.graph_executor import GraphExecutor
@@ -78,6 +78,7 @@ class JSONRunner:
         self.monitor_manager = MonitorManager()
         self._stop_event = threading.Event()
         self._leave_mock_mode: Callable[[], None] | None = None
+        self._leave_headless_mode: Callable[[], None] | None = None
 
     def load_configuration(self, config_path: str | None = None) -> bool:
         """Load and validate an automation configuration from a JSON file.
@@ -128,6 +129,8 @@ class JSONRunner:
             try:
                 if not self._validate_configuration():
                     return False
+                if config.execution_settings.headless:
+                    self._leave_headless_mode = use_headless_mode()
                 if config.execution_settings.execution_mode == "mock":
                     self._leave_mock_mode = use_mock_mode()
                 self._navigation.load(config, data)
@@ -517,6 +520,9 @@ class JSONRunner:
         if self._leave_mock_mode:
             self._leave_mock_mode()
             self._leave_mock_mode = None
+        if self._leave_headless_mode:
+            self._leave_headless_mode()
+            self._leave_headless_mode = None
 
     def __del__(self):
         """Destructor to ensure cleanup on object destruction."""

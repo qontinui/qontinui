@@ -312,8 +312,9 @@ class TargetResolver:
         Uses the builder pattern to properly cascade all options from:
         1. SearchOptions (JSON config)
         2. The pattern's own similarity, else its StateImage's threshold
-        3. Project config
-        4. Library defaults
+        3. Recognition settings of the configuration
+        4. Project config
+        5. Library defaults
 
         Args:
             target: ImageTarget with image_ids and search options
@@ -348,6 +349,10 @@ class TargetResolver:
         except Exception:
             project_config = None
             logger.debug("  Could not load project config, using defaults")
+
+        recognition = getattr(
+            getattr(self.context, "config", None), "recognition_settings", None
+        )
 
         # Extract search strategy from search_options if provided
         strategy = "FIRST"  # Default strategy
@@ -386,6 +391,7 @@ class TargetResolver:
                     search_options=target.search_options,
                     pattern=pattern,
                     state_image=None,  # Not available in this context
+                    recognition=recognition,
                     project_config=project_config,
                     monitor_index=monitor,
                 )
@@ -447,6 +453,7 @@ class TargetResolver:
                     search_options=target.search_options,
                     pattern=pattern,
                     state_image=None,  # Not available in this context
+                    recognition=recognition,
                     project_config=project_config,
                     monitor_index=monitor,
                 )

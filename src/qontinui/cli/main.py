@@ -22,7 +22,11 @@ from typing import TYPE_CHECKING, Any
 
 import click
 
-from ..config.mock_switches import is_mock_mode_requested, use_mock_mode
+from ..config.mock_switches import (
+    is_mock_mode_requested,
+    use_headless_mode,
+    use_mock_mode,
+)
 from ..execution.hooks import ExecutionHook
 from .formatters import format_integration_test_results, format_results
 
@@ -55,13 +59,6 @@ def setup_logging(verbose: bool = False, log_file: str | None = None) -> None:
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
         handlers=handlers,
     )
-
-
-def use_headless_mode() -> None:
-    """Open no windows of our own."""
-    from ..config.framework_settings import get_settings
-
-    get_settings().core.headless = True
 
 
 @contextmanager

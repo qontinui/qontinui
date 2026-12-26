@@ -5,9 +5,16 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal, Self
 
-from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 from qontinui_schemas.config.models import Category
 
 from ..config.models.nesting import refuse_child_cycles
@@ -75,16 +82,21 @@ class ImageAsset(BaseModel):
     width: int = 0
     height: int = 0
     hash: str = ""
-    file_path: str | None = None  # Path to saved image file
 
     model_config = {"populate_by_name": True}
+
+    _file_path: str | None = PrivateAttr(default=None)
+
+    @property
+    def file_path(self) -> str | None:
+        """The file that save_to_file() wrote. A configuration cannot name one."""
+        return self._file_path
 
     def save_to_file(self, directory: Path) -> str:
         """Save base64 image data to a file on disk.
 
         The file is named by a hash of the image ID: names are not unique, and
-        neither they nor IDs are safe path parts. Updates the file_path attribute
-        with the saved file location.
+        neither they nor IDs are safe path parts. file_path gives it from then on.
 
         Args:
             directory: Target directory path where image should be saved.
@@ -103,8 +115,8 @@ class ImageAsset(BaseModel):
         stem = hashlib.sha256(self.id.encode()).hexdigest()
         file_path = directory / f"{stem}.{suffix}"
         file_path.write_bytes(image_data)
-        self.file_path = str(file_path)
-        return self.file_path
+        self._file_path = str(file_path)
+        return self._file_path
 
     def verify_hash(self) -> bool:
         """Verify image data integrity using SHA256 hash.
@@ -765,7 +777,44 @@ class IncomingTransition(Transition):
     to_state: str = Field(default="", alias="toState")
 
 
-class ExecutionSettings(BaseModel):
+class ConfigurationSettings(BaseModel):
+    """A section of settings that hold for the whole configuration.
+
+    The web app exports it under "settings"; it is read from there setting by
+    setting. A setting under the model's own name in the configuration wins.
+    """
+
+    model_config = {"populate_by_name": True}
+
+    SECTION: ClassVar[str]
+
+    @classmethod
+    def collect(cls, data: dict[str, Any]) -> Any:
+        """What a configuration, as read from its file, has for this section."""
+        explicit = data.get(f"{cls.SECTION}_settings") or {}
+        settings = data.get("settings")
+        exported = settings.get(cls.SECTION) if isinstance(settings, dict) else None
+        if not isinstance(explicit, dict) or not isinstance(exported, dict):
+            return explicit
+        return {**cls._by_field_name(exported), **cls._by_field_name(explicit)}
+
+    @classmethod
+    def of(cls, data: dict[str, Any]) -> Self:
+        """The settings of a configuration as read from its file."""
+        return cls.model_validate(cls.collect(data))
+
+    @classmethod
+    def _by_field_name(cls, values: dict[str, Any]) -> dict[str, Any]:
+        """Key values by field name instead of alias, without those that are null."""
+        names = {field.alias or name: name for name, field in cls.model_fields.items()}
+        return {names.get(k, k): v for k, v in values.items() if v is not None}
+
+    def given(self, name: str) -> Any:
+        """A setting, or None if the file does not have it."""
+        return getattr(self, name) if name in self.model_fields_set else None
+
+
+class ExecutionSettings(ConfigurationSettings):
     """Global configuration for automation execution behavior.
 
     ExecutionSettings controls how Qontinui executes automations including timing,
@@ -773,12 +822,13 @@ class ExecutionSettings(BaseModel):
     all actions and transitions unless overridden at the individual level.
 
     Attributes:
-        default_timeout: Default maximum execution time in milliseconds for actions
-            and transitions (default: 10000). Individual actions/transitions can override.
-        default_retry_count: Default number of retry attempts for failed actions
-            and transitions (default: 3). Retries happen automatically with exponential backoff.
-        action_delay: Milliseconds to wait between consecutive actions (default: 100).
-            Helps ensure UI has time to respond between actions.
+        default_timeout: Accepted, without effect: no action has a time limit of its own.
+        default_retry_count: How often a failed action is tried again, one second later,
+            if it has no retry count of its own. An action that runs others (control
+            flow, RUN_WORKFLOW, GO_TO_STATE) is not: those inside it are. Without this
+            setting no action is.
+        action_delay: Milliseconds to wait between two actions. Without this setting
+            there is no wait.
         failure_strategy: What a run does after an action failed that has neither
             error connections nor a continueOnError of its own (default: "stop"). The
             run has failed either way.
@@ -788,8 +838,8 @@ class ExecutionSettings(BaseModel):
         execution_mode: Whether actions reach the real screen, mouse, keyboard and shell
             (default: "real"). With "mock" they are simulated. "screenshot" simulates them
             on stored screenshots, which only the desktop runner does.
-        headless: If True, run without displaying GUI (default: False).
-            Note: Most GUI automation requires visible windows, headless is experimental.
+        headless: If True, open no windows of our own while the configuration is loaded
+            (default: False).
 
     Example:
         >>> settings = ExecutionSettings(
@@ -800,20 +850,19 @@ class ExecutionSettings(BaseModel):
         ... )
 
     Note:
-        - Individual actions can override timeout and retry_count
+        - Individual actions can override retry_count
         - Longer delays improve reliability but slow execution
         - "continue" strategy useful for optional actions
         - Most users should keep default settings
 
     See Also:
-        :class:`Action`: Can override timeout and retry_count per action
-        :class:`Transition`: Can override timeout and retry_count per transition
+        :class:`Action`: Can override retry_count per action
         :class:`RecognitionSettings`: Related image recognition configuration
     """
 
     default_timeout: int = Field(default=10000, alias="defaultTimeout")
-    default_retry_count: int = Field(default=3, alias="defaultRetryCount")
-    action_delay: int = Field(default=100, alias="actionDelay")
+    default_retry_count: int = Field(default=0, ge=0, alias="defaultRetryCount")
+    action_delay: int = Field(default=0, ge=0, alias="actionDelay")
     failure_strategy: Literal["stop", "continue", "retry", "pause"] = Field(
         default="stop", alias="failureStrategy"
     )
@@ -822,7 +871,7 @@ class ExecutionSettings(BaseModel):
     )
     headless: bool = False
 
-    model_config = {"populate_by_name": True}
+    SECTION = "execution"
 
     @field_validator("execution_mode", mode="before")
     @classmethod
@@ -837,7 +886,7 @@ class ExecutionSettings(BaseModel):
         return v
 
 
-class RecognitionSettings(BaseModel):
+class RecognitionSettings(ConfigurationSettings):
     """Global configuration for image recognition and template matching.
 
     RecognitionSettings controls how Qontinui performs visual recognition across
@@ -849,26 +898,29 @@ class RecognitionSettings(BaseModel):
     search and edge detection can be enabled for specific scenarios.
 
     Attributes:
-        default_threshold: Default similarity threshold for template matching (0.0-1.0).
-            Used when StateImage doesn't specify a threshold. Typical: 0.85.
+        default_threshold: Similarity threshold (0.0-1.0) of searches for which neither
+            the action, the pattern nor the StateImage has one. Without this setting
+            it is QontinuiSettings.similarity_threshold.
         search_algorithm: Algorithm for image matching (default: "template_matching").
-            Currently only template_matching is fully supported.
+            The others are accepted with a warning, and act as "template_matching".
         multi_scale_search: If True, search for images at multiple scales/resolutions.
-            Useful for resolution-independent matching but slower. Default: True.
+            Useful for resolution-independent matching but slower. Default: False.
         color_space: Color space for image comparison (default: "rgb").
-            Options: "rgb", "grayscale", "hsv". Grayscale is faster, RGB more accurate.
+            "grayscale" ignores colors. "hsv" is accepted with a warning, and acts as
+            "rgb".
         edge_detection: If True, use edge detection preprocessing for matching.
             Helps with matching when lighting conditions vary. Default: False.
-        ocr_enabled: If True, enable OCR (Optical Character Recognition) for text.
-            Allows text-based identification and verification. Default: False.
+        ocr_enabled: Accepted, with a warning if True, and without effect.
+
+    The search options of an action win over multi_scale_search, color_space and
+    edge_detection.
 
     Example:
         >>> settings = RecognitionSettings(
         ...     default_threshold=0.85,
         ...     multi_scale_search=True,
         ...     color_space="rgb",
-        ...     edge_detection=False,
-        ...     ocr_enabled=False
+        ...     edge_detection=False
         ... )
 
     Note:
@@ -884,25 +936,40 @@ class RecognitionSettings(BaseModel):
     """
 
     default_threshold: float = Field(
-        default=DEFAULT_SIMILARITY_THRESHOLD, alias="defaultThreshold"
+        default=DEFAULT_SIMILARITY_THRESHOLD, ge=0, le=1, alias="defaultThreshold"
     )
     search_algorithm: Literal["template_matching", "feature_matching", "ai"] = Field(
         default="template_matching", alias="searchAlgorithm"
     )
-    multi_scale_search: bool = Field(default=True, alias="multiScaleSearch")
+    multi_scale_search: bool = Field(default=False, alias="multiScaleSearch")
     color_space: Literal["rgb", "grayscale", "hsv"] = Field(
         default="rgb", alias="colorSpace"
     )
     edge_detection: bool = Field(default=False, alias="edgeDetection")
     ocr_enabled: bool = Field(default=False, alias="ocrEnabled")
 
-    model_config = {"populate_by_name": True}
+    SECTION = "recognition"
 
+    @field_validator("search_algorithm")
+    @classmethod
+    def _warn_of_other_algorithms(cls, v: str) -> str:
+        if v != "template_matching":
+            logger.warning('The search algorithm "%s" acts as "template_matching"', v)
+        return v
 
-def _by_field_name(model: type[BaseModel], values: dict[str, Any]) -> dict[str, Any]:
-    """Key values by field name instead of alias, without those that are null."""
-    names = {field.alias or name: name for name, field in model.model_fields.items()}
-    return {names.get(k, k): v for k, v in values.items() if v is not None}
+    @field_validator("color_space")
+    @classmethod
+    def _warn_of_other_color_spaces(cls, v: str) -> str:
+        if v == "hsv":
+            logger.warning('The color space "hsv" acts as "rgb"')
+        return v
+
+    @field_validator("ocr_enabled")
+    @classmethod
+    def _warn_of_ocr(cls, v: bool) -> bool:
+        if v:
+            logger.warning("The recognition setting ocrEnabled has no effect")
+        return v
 
 
 class QontinuiConfig(BaseModel):
@@ -990,21 +1057,11 @@ class QontinuiConfig(BaseModel):
         """Take over the settings that the web app exports under "settings"."""
         if not isinstance(data, dict) or not isinstance(data.get("settings"), dict):
             return data
-        models: dict[str, type[BaseModel]] = {
-            "execution": ExecutionSettings,
-            "recognition": RecognitionSettings,
+        return {
+            **data,
+            "execution_settings": ExecutionSettings.collect(data),
+            "recognition_settings": RecognitionSettings.collect(data),
         }
-        collected = dict(data)
-        for section, model in models.items():
-            exported = data["settings"].get(section)
-            field = f"{section}_settings"
-            explicit = data.get(field) or {}
-            if isinstance(explicit, dict) and isinstance(exported, dict):
-                collected[field] = {
-                    **_by_field_name(model, exported),
-                    **_by_field_name(model, explicit),
-                }
-        return collected
 
     @model_validator(mode="after")
     def _refuse_child_cycles(self) -> "QontinuiConfig":
