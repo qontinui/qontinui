@@ -129,6 +129,7 @@ class ConditionEvaluator:
         Raises:
             ValueError: If condition type is unknown or configuration is invalid
             VisualSearchError: If the screen could not be searched for an image
+                or a text
         """
         logger.debug("Evaluating condition: type=%s", condition.type)
 
@@ -145,7 +146,7 @@ class ConditionEvaluator:
             return not await self._evaluate_image_exists_condition(condition)
 
         elif condition.type == "text_exists":
-            return self._evaluate_text_exists_condition(condition)
+            return await self._evaluate_text_exists_condition(condition)
 
         else:
             raise ValueError(f"Unknown condition type: {condition.type}")
@@ -282,30 +283,37 @@ class ConditionEvaluator:
         )
         return exists
 
-    def _evaluate_text_exists_condition(self, condition: ConditionConfig) -> bool:
-        """Evaluate a text_exists condition.
-
-        This is a placeholder implementation. In a full system, this would
-        integrate with OCR capabilities to search for the specified text
-        on screen.
+    async def _evaluate_text_exists_condition(self, condition: ConditionConfig) -> bool:
+        """Evaluate text-exists condition by the search FIND and CLICK use.
 
         Args:
             condition: Condition configuration with text to search for
 
         Returns:
-            True if text exists on screen, False otherwise
+            True if text found, False if it is not on screen
 
         Raises:
-            ValueError: If text is not specified
+            ValueError: If text is not specified, or there is no action context
+            VisualSearchError: If the search failed, so whether the text is on
+                screen is unknown
         """
         if not condition.text:
             raise ValueError("Text condition requires 'text'")
+        if self.action_context is None:
+            raise ValueError(
+                f"Text condition on '{condition.text}' requires an action "
+                "context to search with"
+            )
 
-        logger.debug("Text exists check: text=%s", condition.text)
+        # Import here to avoid circular dependencies
+        from ...action_executors.target_resolver import TargetResolver
+        from ...config import TextTarget
 
-        # Placeholder: OCR integration pending
-        # Integration point: Use OCR action when implemented to search for text on screen
-        # Requires OCR capabilities from perception module
-        logger.warning("Text finding not implemented, returning False")
-        return False
-
+        result = await TargetResolver(self.action_context).locate(
+            TextTarget(text=condition.text)
+        )
+        exists = result is not None and result.success
+        logger.debug(
+            "Text exists check result: text=%s, exists=%s", condition.text, exists
+        )
+        return exists
