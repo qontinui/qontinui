@@ -274,7 +274,11 @@ class TrajectoryConverter:
                     action_type=action_type,
                     target_x=step.action.x,
                     target_y=step.action.y,
-                    action_value=step.action.text,
+                    action_value=(
+                        "+".join(step.action.keys)
+                        if step.action.keys
+                        else step.action.text
+                    ),
                     thought=step.thought.reasoning if step.thought else None,
                     confidence=step.action.confidence,
                     metadata={
