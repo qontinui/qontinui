@@ -1,6 +1,7 @@
 # Core HAL dependencies
 mss>=9.0.1          # Fast screen capture
 opencv-python>=4.8.0,<5    # Pattern matching and computer vision
+opencv-python-headless>=4.8.0,<5  # easyocr requires it with no upper bound
 pynput>=1.7.6          # Cross-platform input control
 easyocr>=1.7.0         # OCR engine
 Pillow>=13.0.0,<14     # Image processing; matches pyproject.toml (Pillow 13 advisory fixes)
