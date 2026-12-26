@@ -5,6 +5,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from ..exceptions import OCRError
+
 
 class CheckpointTrigger(Enum):
     """Enum for checkpoint trigger reasons."""
@@ -55,6 +57,7 @@ class CheckpointData:
     trigger: CheckpointTrigger
     action_context: str | None  # Which action triggered it
     metadata: dict[str, Any] | None  # Additional context
+    ocr_error: str | None = None  # Why the text could not be read, if OCR failed
 
     @property
     def has_screenshot(self) -> bool:
@@ -77,7 +80,15 @@ class CheckpointData:
 
         Returns:
             List of matching text regions
+
+        Raises:
+            OCRError: If the screenshot's text could not be read
         """
+        if self.ocr_error is not None:
+            raise OCRError(
+                f"checkpoint '{self.name}' has no text to search: {self.ocr_error}"
+            )
+
         search_text = text if case_sensitive else text.lower()
         matching_regions = []
 

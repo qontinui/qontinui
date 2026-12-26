@@ -11,6 +11,8 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 # ---------------------------------------------------------------------------
 # Auto-mock missing external deps
 # ---------------------------------------------------------------------------
@@ -236,6 +238,45 @@ class TestOCRBackend:
         assert len(results) == 2
         # Should be sorted by confidence
         assert results[0].confidence >= results[1].confidence
+
+    @pytest.mark.parametrize("find_all", [False, True])
+    def test_a_failed_read_is_not_reported_as_absent_text(self, find_all):
+        from PIL import Image
+
+        from qontinui.exceptions import OCRError
+
+        backend = self._make_backend()
+        backend._engine.find_text.side_effect = OCRError("model is broken")
+        backend._engine.find_all_text.side_effect = OCRError("model is broken")
+
+        with pytest.raises(OCRError, match="model is broken"):
+            backend.find(
+                "Save",
+                Image.new("RGB", (64, 48)),
+                {"needle_type": "text", "find_all": find_all},
+            )
+
+    def test_the_cascade_goes_on_after_a_failed_read(self):
+        from PIL import Image
+
+        from qontinui.exceptions import OCRError
+        from qontinui.find.backends.base import DetectionResult
+        from qontinui.find.backends.cascade import CascadeDetector
+
+        broken = self._make_backend()
+        broken._engine.find_text.side_effect = OCRError("model is broken")
+        found = DetectionResult(1, 2, 3, 4, confidence=0.9, backend_name="next")
+        following = MagicMock()
+        following.name = "next"
+        following.estimated_cost_ms.return_value = 1000.0
+        following.find.return_value = [found]
+
+        (result,) = CascadeDetector(backends=[broken, following]).find(
+            "Save", Image.new("RGB", (64, 48)), {"needle_type": "text"}
+        )
+
+        broken._engine.find_text.assert_called_once()
+        assert result.bounds == found.bounds
 
     def test_find_non_string_needle_returns_empty(self):
         backend = self._make_backend()
