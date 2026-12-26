@@ -44,7 +44,16 @@ class WorkflowRepetition(BaseModel):
 
 
 class RunWorkflowActionConfig(BaseModel):
-    """RUN_WORKFLOW action configuration."""
+    """RUN_WORKFLOW action configuration.
+
+    Attributes:
+        workflow_id: Workflow to run
+        variables: Local variables to pass to it; "${name}" stands for a variable of
+            the calling workflow
+        repetition: How often to run it
+        output_variable: Variable of the calling workflow that is set to whether the
+            called one succeeded
+    """
 
     workflow_id: str = Field(alias="workflowId")
     variables: dict[str, Any] | None = None

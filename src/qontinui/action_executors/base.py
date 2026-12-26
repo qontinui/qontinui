@@ -142,8 +142,17 @@ class ExecutionContext:
     nesting_error: ExecutionStoppedException | None = field(default=None)
 
     @contextmanager
-    def inside_workflow(self, workflow: Any) -> Iterator[None]:
-        """Run a workflow in the body of the with statement.
+    def inside_workflow(
+        self, workflow: Any, arguments: Mapping[str, Any] | None = None
+    ) -> Iterator[None]:
+        """Run a workflow, with its own variables, in the body of the with statement.
+
+        A calling workflow has its local variables back afterwards. Without a caller
+        those of the workflow stay, so that they can be read after the run.
+
+        Args:
+            workflow: The workflow that the body runs
+            arguments: Local variables that the caller passes to it
 
         Raises:
             ExecutionStoppedException: If too many workflows call each other
@@ -157,11 +166,15 @@ class ExecutionContext:
                 + " -> ".join(f"'{call}'" for call in [*calls[last_call:], name])
             )
             raise self.nesting_error
+        variables = self.variable_context
+        callers = variables.start_workflow(workflow.variables, arguments)
         calls.append(name)
         try:
             yield
         finally:
             calls.pop()
+            if calls:
+                variables.local_vars = callers
 
     def halt_reason(self) -> Exception | None:
         """Why no action may start any more, or None if one may."""

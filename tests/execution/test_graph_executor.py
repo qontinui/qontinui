@@ -166,11 +166,11 @@ async def test_run_workflow_walk(name: str):
         config=None,
         run_action=recorder.run_action,
         emit_event=lambda *_: None,
-        inside_workflow=lambda _workflow: nullcontext(),
+        inside_workflow=lambda *_: nullcontext(),
     )
 
     outcome = await NavigationActionExecutor(context)._execute_workflow_once(
-        workflow, "wf", 1, 1
+        workflow, "wf", 1, 1, {}
     )
 
     assert recorder.ran == expected.split()

@@ -93,16 +93,9 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
 
     logger.info("Loading qontinui configuration...")
 
-    # Drop any previous configuration first, so a failed load leaves nothing
-    _navigator = None
-    _state_memory = None
-    _state_service = None
-    _initialized = False
-    _set_mock_screen_source(None)
-
-    # So that a configuration cannot reference the previous one's workflows
-    registry.unregister_workflows(_loaded_workflows)
-    _loaded_workflows = {}
+    # Drop any previous configuration first, so that a failed load leaves nothing and
+    # this one cannot reference the previous one's workflows
+    _drop_configuration()
 
     # Loading registers inline workflows; a failed load takes them out again
     workflows_before = registry.snapshot_workflows()
@@ -549,21 +542,44 @@ def set_workflow_executor(workflow_executor: Any) -> None:
         logger.info("Updated existing navigator with workflow executor")
 
 
-def reset_for_tests() -> None:
-    """Reset all navigation_api module singletons to their initial state.
+def get_loaded_configuration() -> object | None:
+    """What stands for the loaded configuration in unload_configuration()."""
+    return _state_service
 
-    Intended for use in test autouse fixtures to guarantee isolation between
-    tests that mutate module-level state (via load_configuration or
-    set_workflow_executor). Not for use in production code paths.
+
+def unload_configuration(configuration: object) -> None:
+    """Forget a configuration, unless another one has been loaded since.
+
+    Args:
+        configuration: What get_loaded_configuration() returned after it was loaded
     """
-    global _navigator, _state_memory, _state_service, _workflow_executor, _initialized
+    if configuration is _state_service:
+        _unload()
+
+
+def _unload() -> None:
+    global _workflow_executor
+
+    _drop_configuration()
+    _workflow_executor = None
+
+
+def _drop_configuration() -> None:
+    global _navigator, _state_memory, _state_service, _initialized
+    global _loaded_workflows
+
     _navigator = None
     _state_memory = None
     _state_service = None
-    _workflow_executor = None
     _initialized = False
     _set_mock_screen_source(None)
-    _loaded_workflows.clear()
+    registry.unregister_workflows(_loaded_workflows)
+    _loaded_workflows = {}
+
+
+def reset_for_tests() -> None:
+    """Forget whatever is loaded, so that tests do not affect each other."""
+    _unload()
 
 
 def get_active_states() -> list[str]:

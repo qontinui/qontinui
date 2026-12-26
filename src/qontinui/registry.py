@@ -592,6 +592,26 @@ def get_location(location_id: str) -> dict[str, Any] | None:
     return location
 
 
+def unregister_regions(regions: dict[str, dict[str, Any]]) -> None:
+    """Remove the given regions, where the registry still holds that object.
+
+    An ID that has since been registered again is kept.
+    """
+    for region_id, region in regions.items():
+        if _region_registry.get(region_id) is region:
+            del _region_registry[region_id]
+
+
+def unregister_locations(locations: dict[str, dict[str, Any]]) -> None:
+    """Remove the given locations, where the registry still holds that object.
+
+    An ID that has since been registered again is kept.
+    """
+    for location_id, location in locations.items():
+        if _location_registry.get(location_id) is location:
+            del _location_registry[location_id]
+
+
 def clear_regions() -> None:
     """Clear all registered regions.
 

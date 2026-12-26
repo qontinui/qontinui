@@ -5,9 +5,14 @@ across different scopes (local, process, global) with hierarchical resolution.
 """
 
 import logging
-from typing import Any
+from collections.abc import Mapping
+from copy import deepcopy
+from typing import TYPE_CHECKING, Any
 
 from .constants import VariableScope
+
+if TYPE_CHECKING:
+    from ...config.models.workflow import Variables
 
 logger = logging.getLogger(__name__)
 
@@ -16,9 +21,9 @@ class VariableContext:
     """Manages variables across different scopes.
 
     Provides a hierarchical variable storage system with three scopes:
-    - Local: Action-level variables (highest priority)
-    - Process: Process-level variables (medium priority)
-    - Global: Application-level variables (lowest priority)
+    - Local: Variables of one run of one workflow (highest priority)
+    - Process: Shared by all workflows of a run (medium priority)
+    - Global: Shared by all workflows of a run (lowest priority)
 
     Variables are resolved in order: local -> process -> global
 
@@ -39,6 +44,49 @@ class VariableContext:
         self.local_vars: dict[str, Any] = dict(local_vars or {})
         self.process_vars: dict[str, Any] = {}
         self.global_vars: dict[str, Any] = {}
+
+    def start_workflow(
+        self,
+        declared: "Variables | None",
+        arguments: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Give a workflow the variables it starts with.
+
+        Its local variables are its own: it does not see those of its caller. It shares the process and global variables
+        with its caller, so a value that it declares there is only the initial one.
+
+        Args:
+            declared: The variables that the workflow declares
+            arguments: Local variables that the caller passes. They win over
+                declared ones.
+
+        Returns:
+            The caller's local variables, to put back into local_vars when the
+            workflow ends
+        """
+        # Copies, because actions may change a list or an object in place
+        local = deepcopy(declared.local or {}) if declared else {}
+        process = deepcopy(declared.process or {}) if declared else {}
+        global_ = deepcopy(declared.global_vars or {}) if declared else {}
+
+        self.process_vars.update(process | self.process_vars)
+        self.global_vars.update(global_ | self.global_vars)
+        callers = self.local_vars
+        self.local_vars = {**local, **(arguments or {})}
+        return callers
+
+    def resolve(self, value: Any) -> Any:
+        """The value of the variable that "${name}" names, or any other value as it is.
+
+        Raises:
+            ValueError: If there is no such variable
+        """
+        if not (isinstance(value, str) and value[:2] == "${" and value[-1] == "}"):
+            return value
+        name = value[2:-1]
+        if not self.exists(name):
+            raise ValueError(f"there is no variable '{name}'")
+        return self.get(name)
 
     def set(self, name: str, value: Any, scope: str = "local") -> None:
         """Set a variable in the specified scope.

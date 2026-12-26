@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import click
 
+from ..config.mock_switches import is_mock_mode_requested, use_mock_mode
 from ..execution.hooks import ExecutionHook
 from .formatters import format_integration_test_results, format_results
 
@@ -99,45 +100,6 @@ def use_headless_mode() -> None:
     from ..config.framework_settings import get_settings
 
     get_settings().core.headless = True
-
-
-def use_mock_mode() -> None:
-    """Keep every action off the real screen, mouse, keyboard and shell.
-
-    Waits and commands, input, and image finding each read their own switch.
-    """
-    # Importing the drivers can print, as calling them does
-    with redirect_stdout(sys.stderr):
-        from ..config.execution_mode import (
-            ExecutionModeConfig,
-            MockMode,
-            set_execution_mode,
-        )
-        from ..config.framework_settings import enable_mock_mode
-        from ..mock import MockModeManager
-
-        set_execution_mode(ExecutionModeConfig(mode=MockMode.MOCK))
-        enable_mock_mode()
-        use_headless_mode()
-        MockModeManager.set_mock_mode(True)
-
-
-def is_mock_mode_requested() -> bool:
-    """Whether any of the switches that use_mock_mode sets is on already.
-
-    They read the environment in different ways, and a run with only some of them
-    on is neither simulated nor real.
-    """
-    with redirect_stdout(sys.stderr):
-        from ..config.execution_mode import MockMode, get_execution_mode
-        from ..config.framework_settings import get_settings
-        from ..mock import MockModeManager
-
-        return (
-            get_execution_mode().mode is MockMode.MOCK
-            or get_settings().core.mock
-            or MockModeManager.is_mock_mode()
-        )
 
 
 @contextmanager
@@ -339,13 +301,14 @@ def run(
 
         # Set execution mode
         if mock or is_mock_mode_requested():
-            use_mock_mode()
-
-            click.echo("Running in MOCK mode (integration testing)")
-        else:
-            click.echo("Running in REAL mode (GUI automation)")
+            click.get_current_context().call_on_close(use_mock_mode())
 
         with loaded_runner(config_path) as runner:
+            # Known only now, because the configuration can ask for it too
+            if is_mock_mode_requested():
+                click.echo("Running in MOCK mode (integration testing)")
+            else:
+                click.echo("Running in REAL mode (GUI automation)")
             target_workflow = select_workflows(runner, workflow)[0]
             click.echo(f"Executing workflow: {target_workflow.name}")
 
@@ -422,7 +385,7 @@ def test(
 
     try:
         if is_mock_mode_requested():
-            use_mock_mode()
+            click.get_current_context().call_on_close(use_mock_mode())
             click.echo("Running in MOCK mode", err=True)
 
         results: list[dict[str, Any]] = []
@@ -542,7 +505,7 @@ def integration_test(
         os.makedirs(output_dir, exist_ok=True)
 
     try:
-        use_mock_mode()
+        click.get_current_context().call_on_close(use_mock_mode())
         from .. import navigation_api
 
         # A JSON report has stdout to itself

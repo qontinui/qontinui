@@ -76,7 +76,10 @@ class NavigationActionExecutor(ActionExecutorBase):
         if action.type == "GO_TO_STATE":
             return await self._execute_go_to_state(action, typed_config)
         elif action.type == "RUN_WORKFLOW":
-            return await self._execute_run_workflow(action, typed_config)
+            outcome = await self._execute_run_workflow(action, typed_config)
+            if name := typed_config.output_variable:
+                self.context.variable_context.set(name, outcome.success)
+            return outcome
         else:
             logger.error(f"Unknown navigation action type: {action.type}")
             raise ActionExecutionError(
@@ -206,6 +209,10 @@ class NavigationActionExecutor(ActionExecutorBase):
         - Fixed repetition count with delay
         - Retry until success with max attempts
 
+        The called workflow does not see the caller's local variables. The ones in
+        "variables" are passed to it as local variables of its own, where "${name}"
+        stands for a variable of the caller.
+
         Args:
             action: Pydantic Action model
             typed_config: Pre-validated RunWorkflowActionConfig
@@ -240,6 +247,16 @@ class NavigationActionExecutor(ActionExecutorBase):
 
         logger.info(f"Found workflow: '{workflow.name}' (id: {workflow_id})")
 
+        try:
+            arguments = {
+                name: self.context.variable_context.resolve(value)
+                for name, value in (typed_config.variables or {}).items()
+            }
+        except ValueError as e:
+            raise ActionExecutionError(
+                action_type="RUN_WORKFLOW", reason=str(e), action_id=action.id
+            ) from e
+
         # Get repetition configuration
         repetition_config = action.config.get("workflowRepetition", {})
         repetition_enabled = repetition_config.get("enabled", False)
@@ -247,7 +264,9 @@ class NavigationActionExecutor(ActionExecutorBase):
         if not repetition_enabled:
             # No repetition - execute once
             logger.debug("Executing workflow once (no repetition)")
-            return await self._execute_workflow_once(workflow, workflow_id, 1, 1)
+            return await self._execute_workflow_once(
+                workflow, workflow_id, 1, 1, arguments
+            )
 
         # Repetition enabled
         max_repeats = repetition_config.get("maxRepeats", 10)
@@ -267,7 +286,7 @@ class NavigationActionExecutor(ActionExecutorBase):
         while run_num < total_runs:
             run_num += 1
             outcome = await self._execute_workflow_once(
-                workflow, workflow_id, run_num, total_runs
+                workflow, workflow_id, run_num, total_runs, arguments
             )
             tolerated.extend(outcome.tolerated)
             if not outcome.success:
@@ -313,7 +332,12 @@ class NavigationActionExecutor(ActionExecutorBase):
         return rules.goes_on_after(action, outcome)
 
     async def _execute_workflow_once(
-        self, workflow: Any, workflow_id: str, run_num: int, total_runs: int
+        self,
+        workflow: Any,
+        workflow_id: str,
+        run_num: int,
+        total_runs: int,
+        arguments: dict[str, Any],
     ) -> ActionOutcome:
         """Execute a workflow once and emit events.
 
@@ -322,6 +346,7 @@ class NavigationActionExecutor(ActionExecutorBase):
             workflow_id: ID of the workflow
             run_num: Current run number (1-indexed)
             total_runs: Total number of runs planned
+            arguments: Local variables to pass to the workflow
 
         Returns:
             Whether every action that ran succeeded, else the first failure
@@ -361,7 +386,7 @@ class NavigationActionExecutor(ActionExecutorBase):
             traverser = GraphTraverser(workflow)
             is_valid, errors = traverser.validate_workflow()
             if is_valid:
-                with self.context.inside_workflow(workflow):
+                with self.context.inside_workflow(workflow, arguments):
                     # A task of its own, so that the stack does not grow with each call
                     await asyncio.create_task(
                         traverser.walk(run_nested, self.context.config)

@@ -275,8 +275,13 @@ class DelegatingActionExecutor:
 
         outcome = ActionOutcome(success=False)
         for attempt in range(total_attempts):
-            if attempt > 0 and (halted := self.context.halt_reason()):
-                return replace(outcome, error=outcome.error or halted, started=False)
+            if attempt > 0:
+                if not self.context.halt_reason():
+                    self.time_wrapper.wait(1)
+                if halted := self.context.halt_reason():
+                    return replace(
+                        outcome, error=outcome.error or halted, started=False
+                    )
             self._reported_errors.pop(action.id, None)
             logger.debug(f"Retry attempt {attempt + 1}/{total_attempts}")
             try:
@@ -341,7 +346,6 @@ class DelegatingActionExecutor:
                     logger.info(
                         f"Action failed, retrying... (attempt {attempt + 2}/{total_attempts})"
                     )
-                    self.time_wrapper.wait(1)
 
             except (BreakLoop, ContinueLoop) as signal:
                 # The action did its part; the enclosing loop does the rest
@@ -379,7 +383,6 @@ class DelegatingActionExecutor:
                 logger.info(
                     f"Retrying after error... (attempt {attempt + 2}/{total_attempts})"
                 )
-                self.time_wrapper.wait(1)
 
         # All attempts exhausted
         logger.error(f"Action {action.id} failed after {total_attempts} attempts")

@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from .time_limit import run_with_time_limit
+
 logger = logging.getLogger(__name__)
 
 
@@ -38,8 +40,14 @@ logger = logging.getLogger(__name__)
 class FunctionContext:
     """Context passed to custom functions during execution.
 
-    Provides access to workflow state and variables without exposing
-    full execution internals.
+    The dicts are copies: a function sets variables by what it returns, which the
+    action's outputs assign to them.
+
+    Attributes:
+        variables: The variables of all scopes
+        workflow_state: The process variables
+        active_states: Names of the active states
+        previous_result: The last action result, if any
     """
 
     variables: dict[str, Any] = field(default_factory=dict)
@@ -329,38 +337,10 @@ def _execute_callable(
     Returns:
         Function result
     """
-    import signal
-
-    def timeout_handler(signum, frame):
-        raise TimeoutError(f"Function execution exceeded {timeout}s timeout")
-
-    try:
-        # Set timeout (Unix only)
-        if hasattr(signal, "SIGALRM"):
-            signal.signal(signal.SIGALRM, timeout_handler)
-            signal.alarm(timeout)  # type: ignore[attr-defined]
-
-        # Execute function
-        result = callable_func(context, **inputs)
-
-        # Cancel timeout
-        if hasattr(signal, "SIGALRM"):
-            signal.alarm(0)  # type: ignore[attr-defined]
-
-        # Ensure result is a dict
-        if not isinstance(result, dict):
-            result = {"result": result}
-
-        return result
-
-    except TimeoutError:
-        if hasattr(signal, "SIGALRM"):
-            signal.alarm(0)  # type: ignore[attr-defined]
-        raise
-
-    finally:
-        if hasattr(signal, "SIGALRM"):
-            signal.alarm(0)  # type: ignore[attr-defined]
+    result = run_with_time_limit(
+        lambda: callable_func(context, **inputs), timeout, "Function execution"
+    )
+    return result if isinstance(result, dict) else {"result": result}
 
 
 def _execute_code(
@@ -380,8 +360,6 @@ def _execute_code(
     Returns:
         Function result
     """
-    import signal
-
     # Get entry point
     entry_point = "main"
     if func.input_schema and "_entry_point" in func.input_schema:
@@ -408,49 +386,15 @@ def _execute_code(
         }
     }
 
-    # Prepare execution namespace
-    exec_globals: dict[str, Any] = {
+    namespace: dict[str, Any] = {
         "__builtins__": restricted_builtins,
         "FunctionContext": FunctionContext,
     }
-    exec_locals: dict[str, Any] = {}
 
-    def timeout_handler(signum, frame):
-        raise TimeoutError(f"Function execution exceeded {timeout}s timeout")
-
-    try:
-        # Set timeout (Unix only)
-        if hasattr(signal, "SIGALRM"):
-            signal.signal(signal.SIGALRM, timeout_handler)
-            signal.alarm(timeout)  # type: ignore[attr-defined]
-
-        # Compile and execute the code to define the function
-        exec(func.code, exec_globals, exec_locals)
-
-        # Get the entry point function
-        if entry_point not in exec_locals:
+    def define_and_call(context: FunctionContext, **inputs: Any) -> Any:
+        exec(func.code, namespace)
+        if entry_point not in namespace:
             raise ValueError(f"Entry point '{entry_point}' not found in function code")
+        return namespace[entry_point](context, **inputs)
 
-        callable_func = exec_locals[entry_point]
-
-        # Call the function
-        result = callable_func(context, **inputs)
-
-        # Cancel timeout
-        if hasattr(signal, "SIGALRM"):
-            signal.alarm(0)  # type: ignore[attr-defined]
-
-        # Ensure result is a dict
-        if not isinstance(result, dict):
-            result = {"result": result}
-
-        return result
-
-    except TimeoutError:
-        if hasattr(signal, "SIGALRM"):
-            signal.alarm(0)  # type: ignore[attr-defined]
-        raise
-
-    finally:
-        if hasattr(signal, "SIGALRM"):
-            signal.alarm(0)  # type: ignore[attr-defined]
+    return _execute_callable(define_and_call, context, inputs, timeout)
