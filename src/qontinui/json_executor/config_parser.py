@@ -418,9 +418,12 @@ class StateRegion(BaseModel):
         id: Unique identifier for this region.
         name: Human-readable name (e.g., "sidebar", "content_area").
         bounds: Dictionary with keys 'x', 'y', 'width', 'height' defining the rectangle.
+            A file may also give the four keys beside the others, without 'bounds'.
         fixed: If True, bounds are absolute screen coordinates. If False, relative to state position.
         is_search_region: If True, this region can be used to limit image search areas.
         is_interaction_region: If True, this region defines an area for user interactions.
+        monitors: Monitors the region is on. The bounds are relative to the first; without
+            one they are absolute.
 
     Example:
         >>> sidebar_region = StateRegion(
@@ -437,8 +440,17 @@ class StateRegion(BaseModel):
     fixed: bool = True
     is_search_region: bool = Field(default=False, alias="isSearchRegion")
     is_interaction_region: bool = Field(default=False, alias="isInteractionRegion")
+    monitors: list[int] | None = None
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _collect_bounds(cls, data: Any) -> Any:
+        sides = ("x", "y", "width", "height")
+        if isinstance(data, dict) and not data.get("bounds"):
+            return {**data, "bounds": {k: data[k] for k in sides if k in data}}
+        return data
 
 
 class StateLocation(BaseModel):
@@ -454,6 +466,8 @@ class StateLocation(BaseModel):
         y: Y coordinate of the location.
         anchor: If True, this location serves as a reference point for relative positioning.
         fixed: If True, coordinates are absolute screen positions. If False, relative to state.
+        monitors: Monitors the location is on. The coordinates are relative to the first;
+            without one they are absolute.
 
     Example:
         >>> button_location = StateLocation(
@@ -471,6 +485,7 @@ class StateLocation(BaseModel):
     y: int = 0
     anchor: bool = False
     fixed: bool = True
+    monitors: list[int] | None = None
 
     model_config = {"populate_by_name": True}
 
@@ -769,6 +784,9 @@ class ExecutionSettings(BaseModel):
             - "stop": End the run
             - "continue": Go on with the actions that the main connections lead to
             - "retry", "pause": Accepted with a warning, and act as "stop"
+        execution_mode: Whether actions reach the real screen, mouse, keyboard and shell
+            (default: "real"). With "mock" they are simulated. "screenshot" simulates them
+            on stored screenshots, which only the desktop runner does.
         headless: If True, run without displaying GUI (default: False).
             Note: Most GUI automation requires visible windows, headless is experimental.
 
@@ -798,9 +816,17 @@ class ExecutionSettings(BaseModel):
     failure_strategy: Literal["stop", "continue", "retry", "pause"] = Field(
         default="stop", alias="failureStrategy"
     )
+    execution_mode: Literal["real", "mock", "screenshot"] = Field(
+        default="real", alias="executionMode"
+    )
     headless: bool = False
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("execution_mode", mode="before")
+    @classmethod
+    def _ignore_case(cls, v: Any) -> Any:
+        return v.lower() if isinstance(v, str) else v
 
     @field_validator("failure_strategy")
     @classmethod

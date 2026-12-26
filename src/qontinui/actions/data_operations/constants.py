@@ -13,9 +13,9 @@ class VariableScope(StrEnum):
     """Variable scope levels for hierarchical variable storage.
 
     Variables are resolved in order of priority:
-    - LOCAL: Action-level variables (highest priority)
-    - PROCESS: Process-level variables (medium priority)
-    - GLOBAL: Application-level variables (lowest priority)
+    - LOCAL: Variables of one run of one workflow (highest priority)
+    - PROCESS: Shared by all workflows of a run (medium priority)
+    - GLOBAL: Shared by all workflows of a run (lowest priority)
     """
 
     LOCAL = "local"

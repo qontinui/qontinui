@@ -35,7 +35,6 @@ class ExecutionState:
             workflow: The workflow being executed (local or schema type)
         """
         self.workflow = workflow
-        self.context: dict[str, Any] = {}
         self.action_states: dict[str, TraversalState] = {}
         self.action_results: dict[str, dict[str, Any]] = {}
         self.execution_order: list[str] = []
@@ -190,7 +189,7 @@ class GraphExecutor:
             self.hooks.remove(hook)
             logger.debug(f"Removed execution hook: {type(hook).__name__}")
 
-    def execute(self, initial_context: dict[str, Any] | None = None) -> dict[str, Any]:
+    def execute(self) -> dict[str, Any]:
         """Execute the workflow.
 
         This is the main entry point for workflow execution. It:
@@ -199,14 +198,11 @@ class GraphExecutor:
         3. Executes actions in graph order
         4. Returns final execution context
 
-        Args:
-            initial_context: Initial context variables (optional)
-
         Returns:
-            Dictionary with "success", which no failed action allows, "context",
-            "summary" and "results". The summary lists in "errors" the actions that
-            failed, and in "tolerated_errors" failures inside one that did not make
-            it fail.
+            Dictionary with "success", which no failed action allows, "context" (the
+            variables at the end), "summary" and "results". The summary lists in
+            "errors" the actions that failed, and in "tolerated_errors" failures
+            inside one that did not make it fail.
 
         Raises:
             ValueError: If workflow validation fails
@@ -224,9 +220,6 @@ class GraphExecutor:
         # Step 2: Initialize execution state
         self.execution_state = ExecutionState(self.workflow)
         self.execution_state.start_time = time.time()
-
-        # Initialize context from workflow variables and initial context
-        self.execution_state.context = self._initialize_context(initial_context)
 
         # Step 3: Execute workflow
         try:
@@ -249,39 +242,15 @@ class GraphExecutor:
         # Return results
         return {
             "success": not self.execution_state.errors,
-            "context": self.execution_state.context,
+            "context": self._variables(),
             "summary": self.execution_state.get_summary(),
             "results": self.execution_state.action_results,
         }
 
-    def _initialize_context(
-        self, initial_context: dict[str, Any] | None
-    ) -> dict[str, Any]:
-        """Initialize execution context from workflow variables and initial context.
-
-        Args:
-            initial_context: User-provided initial context
-
-        Returns:
-            Initialized context dictionary
-        """
-        context: dict[str, Any] = {}
-
-        # Add workflow variables
-        if self.workflow.variables:
-            if self.workflow.variables.local:
-                context.update(self.workflow.variables.local)
-            if self.workflow.variables.process:
-                context.update(self.workflow.variables.process)
-            if self.workflow.variables.global_vars:
-                context.update(self.workflow.variables.global_vars)
-
-        # Override with initial context
-        if initial_context:
-            context.update(initial_context)
-
-        logger.debug(f"Initialized context with {len(context)} variables")
-        return context
+    def _variables(self) -> dict[str, Any]:
+        """The current variables of all scopes, as the actions see them."""
+        variables = getattr(self.action_executor, "variable_context", None)
+        return variables.get_all_variables() if variables else {}
 
     async def _run_action(self, action: ActionType) -> ActionOutcome:
         """Run one action, record how it ended, and tell the hooks.
@@ -297,7 +266,7 @@ class GraphExecutor:
         assert state is not None
 
         state.mark_executing(action.id)
-        self._call_hooks("before_action", action, state.context)
+        self._call_hooks("before_action", action, self._variables())
 
         outcome: ActionOutcome
         try:
@@ -313,17 +282,18 @@ class GraphExecutor:
                 action_id=action.id,
             )
             state.mark_failed(action.id, error)
-            self._call_hooks("on_error", action, state.context, error)
+            self._call_hooks("on_error", action, self._variables(), error)
             return outcome
 
+        variables = self._variables()
         result = {
             "success": True,
             "action_id": action.id,
             "action_type": action.type,
-            "context": state.context.copy(),
+            "context": variables,
         }
         state.mark_completed(action.id, result)
-        self._call_hooks("after_action", action, state.context, result)
+        self._call_hooks("after_action", action, variables, result)
         return outcome
 
     def _call_hooks(self, event: str, *args: Any) -> None:

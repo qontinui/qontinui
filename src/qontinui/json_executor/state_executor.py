@@ -1,4 +1,4 @@
-"""Active states and action executor of a JSON automation run."""
+"""Initial states and action executor of a JSON automation run."""
 
 import logging
 from typing import Any
@@ -11,15 +11,16 @@ logger = logging.getLogger(__name__)
 
 
 class StateExecutor:
-    """Holds the active states of a run and the executor of its actions.
+    """Holds the states a run starts in and the executor of its actions.
 
     It runs nothing itself: JSONRunner runs a workflow's actions through
-    ``action_executor``, and GO_TO_STATE navigates through navigation_api.
+    ``action_executor``, and GO_TO_STATE navigates through navigation_api, which
+    knows the states that are active later in the run.
 
     Attributes:
         config: Automation configuration with states, transitions, workflows, images.
-        active_states: Set of currently active state IDs.
-        current_state: ID of the primary current state.
+        active_states: IDs of the states the run starts in.
+        current_state: ID of the first of them.
         action_executor: Executor for running individual actions.
 
     Example:
@@ -33,7 +34,6 @@ class StateExecutor:
         self.config = config
         self.active_states: set[str] = set()
         self.current_state: str | None = None
-        # Actions read the active states from here
         self.action_executor = DelegatingActionExecutor(config, state_executor=self)
         self._monitor_manager = None
 
@@ -182,7 +182,7 @@ class StateExecutor:
             logger.info(f"Using first state as initial: {self.config.states[0].name}")
 
     def get_active_states(self) -> list[str]:
-        """Get list of currently active state names."""
+        """Names of the states the run starts in."""
         return [
             self.config.state_map[sid].name
             for sid in self.active_states

@@ -1,7 +1,8 @@
-"""Makes a parsed configuration navigable through navigation_api.
+"""Puts what the actions of a configuration look up where they find it.
 
-Navigation finds its images and workflows in the shared registry, and hands the
-workflows of a transition to an executor.
+Actions and navigation find images, workflows, regions and locations in the shared
+registry, and the states in navigation_api, which hands the workflows of a transition
+to an executor.
 """
 
 import logging
@@ -43,14 +44,20 @@ class TransitionWorkflowExecutor:
 
 
 class NavigationSetup:
-    """What one configuration put in the shared registry, so it can be removed."""
+    """What one configuration put in shared places, so it can be removed."""
 
     def __init__(self) -> None:
+        self._forget()
+
+    def _forget(self) -> None:
         self._images: dict[str, Image] = {}
         self._workflows: dict[str, Any] = {}
+        self._regions: dict[str, dict[str, Any]] = {}
+        self._locations: dict[str, dict[str, Any]] = {}
+        self._navigation: object | None = None
 
     def load(self, config: "QontinuiConfig", data: dict[str, Any]) -> None:
-        """Register the images and workflows, then load states and transitions.
+        """Register what actions look up, then load states and transitions.
 
         Args:
             config: Parsed configuration, with its images saved to files. Gets the
@@ -71,8 +78,11 @@ class NavigationSetup:
             registry.register_workflow(workflow.id, workflow, workflow.name)
             self._workflows[workflow.id] = workflow
 
+        self._register_places(config)
+
         before = registry.snapshot_workflows()[0]
         navigation_api.load_configuration(data)
+        self._navigation = navigation_api.get_loaded_configuration()
 
         for workflow_id in registry.get_all_workflow_ids():
             if workflow_id not in config.workflow_map:
@@ -82,11 +92,46 @@ class NavigationSetup:
                     self._workflows[workflow_id] = registered
 
     def unload(self) -> None:
-        """Take out of the registry what load() put there."""
+        """Take out what load() put in, unless something else has replaced it."""
         registry.unregister_images(self._images)
         registry.unregister_workflows(self._workflows)
-        self._images = {}
-        self._workflows = {}
+        registry.unregister_regions(self._regions)
+        registry.unregister_locations(self._locations)
+        if self._navigation is not None:
+            navigation_api.unload_configuration(self._navigation)
+        self._forget()
+
+    def _register_places(self, config: "QontinuiConfig") -> None:
+        """Register the regions and locations of all states."""
+        for state in config.states:
+            for region in state.state_regions:
+                if not region.id:
+                    continue  # No action can name it
+                registry.register_region(
+                    region.id,
+                    x=region.bounds.get("x", 0),
+                    y=region.bounds.get("y", 0),
+                    width=region.bounds.get("width", 0),
+                    height=region.bounds.get("height", 0),
+                    monitors=region.monitors,
+                    name=region.name,
+                )
+                registered = registry.get_region(region.id)
+                assert registered is not None
+                self._regions[region.id] = registered
+            for location in state.state_locations:
+                if not location.id:
+                    continue
+                registry.register_location(
+                    location.id,
+                    location.x,
+                    location.y,
+                    monitors=location.monitors,
+                    name=location.name,
+                )
+                registered = registry.get_location(location.id)
+                assert registered is not None
+                self._locations[location.id] = registered
 
     @staticmethod
     def _add_inline_workflow(config: "QontinuiConfig", workflow_id: str) -> None:

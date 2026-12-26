@@ -3,10 +3,12 @@
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from .. import navigation_api
 from ..config import Workflow
+from ..config.mock_switches import use_mock_mode
 from ..config_exceptions import NavigationConfigurationError
 from ..execution.graph_executor import GraphExecutor
 from ..execution.hooks import ExecutionHook
@@ -47,8 +49,8 @@ class JSONRunner:
         ...     runner.cleanup()
 
     Note:
-        This class is designed for REAL GUI automation only. Mock execution
-        is handled by qontinui-web for testing and configuration validation.
+        A configuration with the execution mode "mock" keeps every action off the
+        real screen, mouse, keyboard and shell until cleanup().
     """
 
     def __init__(self, config_path: str | None = None) -> None:
@@ -63,6 +65,7 @@ class JSONRunner:
         self.monitor_index: int = 0  # Default to primary monitor
         self.monitor_manager = MonitorManager()
         self._stop_event = threading.Event()
+        self._leave_mock_mode: Callable[[], None] | None = None
 
     def load_configuration(self, config_path: str | None = None) -> bool:
         """Load and validate an automation configuration from a JSON file.
@@ -113,15 +116,15 @@ class JSONRunner:
             try:
                 if not self._validate_configuration():
                     return False
+                if config.execution_settings.execution_mode == "mock":
+                    self._leave_mock_mode = use_mock_mode()
                 self._navigation.load(config, data)
                 self.reset()
                 loaded = True
             finally:
                 if not loaded:
                     # The refused configuration must not run, and the old one is gone
-                    self._navigation.unload()
-                    self.config = None
-                    self.state_executor = None
+                    self._forget_configuration()
 
             # Skip HAL pre-initialization to avoid blocking on Windows
             # HAL backends will be lazily initialized on first use during execution
@@ -235,6 +238,9 @@ class JSONRunner:
                         errors.append(
                             f"Transition {trans.id} references unknown workflow: {workflow_id}"
                         )
+
+        if self.config.execution_settings.execution_mode == "screenshot":
+            errors.append("Only the desktop runner has the execution mode 'screenshot'")
 
         # Validate images exist and have valid data
         for img in self.config.images:
@@ -449,7 +455,7 @@ class JSONRunner:
         return self.scheduler_executor.get_statistics()
 
     def cleanup(self):
-        """Clean up resources."""
+        """Give back what the configuration took. Nothing can run until another loads."""
         # Stop scheduler if running
         if self.scheduler_executor:
             try:
@@ -457,8 +463,16 @@ class JSONRunner:
             except (RuntimeError, OSError) as e:
                 logger.error(f"Error shutting down scheduler: {e}")
 
-        self._navigation.unload()
+        self._forget_configuration()
         self.parser.cleanup()
+
+    def _forget_configuration(self) -> None:
+        self._navigation.unload()
+        self.config = None
+        self.state_executor = None
+        if self._leave_mock_mode:
+            self._leave_mock_mode()
+            self._leave_mock_mode = None
 
     def __del__(self):
         """Destructor to ensure cleanup on object destruction."""
@@ -489,12 +503,7 @@ class JSONRunner:
             "transitions": transition_count,
             "images": len(self.config.images),
             "schedules": len(self.config.schedules),
-            "current_state": (
-                self.state_executor.current_state if self.state_executor else None
-            ),
-            "active_states": (
-                list(self.state_executor.active_states) if self.state_executor else []
-            ),
+            "active_states": navigation_api.get_active_states(),
         }
 
         # Add scheduler info if available

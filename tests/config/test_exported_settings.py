@@ -22,6 +22,7 @@ EXPORTED = {
         "defaultRetryCount": 7,
         "actionDelay": 55,
         "failureStrategy": "continue",
+        "executionMode": "Mock",
         "headless": True,
         "resolution": {"width": 1, "height": 1},
     },
@@ -44,6 +45,7 @@ def test_every_exported_setting_is_taken_over():
         "default_retry_count": 7,
         "action_delay": 55,
         "failure_strategy": "continue",
+        "execution_mode": "mock",
         "headless": True,
     }
     assert config.recognition_settings.model_dump() == {

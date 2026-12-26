@@ -82,12 +82,13 @@ class WorkflowMetadata(BaseModel):
 
 class Variables(BaseModel):
     """
-    Multi-scope variables for workflow execution.
+    The variables a workflow starts with.
 
-    Scopes:
-        - local: Scoped to current workflow execution
-        - process: Shared across process executions
-        - global_vars: Shared globally across all workflows
+    Scopes, of which the first wins if several define a variable:
+        - local: Of one run of this workflow. Workflows that call it, or that it
+          calls, do not see them.
+        - process, global_vars: Shared by all workflows of a run. A called workflow
+          sets those here only if nothing has set them before.
     """
 
     local: dict[str, Any] | None = None
