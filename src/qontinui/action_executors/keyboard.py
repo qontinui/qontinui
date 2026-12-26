@@ -476,12 +476,17 @@ class KeyboardActionExecutor(ActionExecutorBase):
                         f"State strings in '{state_id}': {[(s.id, s.value) for s in state_strings]}"
                     )
 
-                    # Find the string in the state
-                    for state_string in state_strings:
-                        if state_string.id in string_ids:
-                            text = state_string.value
-                            logger.debug(f"Found matching string: '{text}'")
-                            break
+                    # The state's first string named in stringIds, or with useAll
+                    # every named one, joined in the order stringIds lists them
+                    if typed_config.text_source.use_all:
+                        values = {s.id: s.value for s in state_strings}
+                        text = "".join(values[i] for i in string_ids if i in values)
+                    else:
+                        for state_string in state_strings:
+                            if state_string.id in string_ids:
+                                text = state_string.value
+                                logger.debug(f"Found matching string: '{text}'")
+                                break
 
                     if not text:
                         error_msg = f"No matching string found for IDs: {string_ids}"
