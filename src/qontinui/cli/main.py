@@ -119,6 +119,18 @@ def select_workflows(runner: "JSONRunner", name_or_id: str | None) -> list["Work
     return selected
 
 
+def workflow_problems(workflows: list["Workflow"]) -> list[str]:
+    """Why these workflows cannot run, one line for each of them that cannot."""
+    from ..execution.graph_traverser import GraphTraverser
+
+    problems = []
+    for workflow in workflows:
+        is_valid, errors = GraphTraverser(workflow).validate_workflow()
+        if not is_valid:
+            problems.append(f"Workflow {workflow.name!r} cannot run: {'; '.join(errors)}")
+    return problems
+
+
 def execute_workflow(
     runner: "JSONRunner",
     workflow: "Workflow",
@@ -187,8 +199,8 @@ def validate(config_path: str, verbose: bool) -> None:
 
     CONFIG_PATH: Path to the configuration file (JSON or YAML)
 
-    Loads the file as the run command does, so it refuses the same files for the
-    same reasons, but starts nothing. It also notes where the file differs from the
+    Refuses a file that the run command would refuse, or one of whose workflows it
+    would, for the same reasons, but starts nothing. It also notes where the file differs from the
     format that the web app exports; such a file still runs.
     """
     setup_logging(verbose)
@@ -196,6 +208,11 @@ def validate(config_path: str, verbose: bool) -> None:
     with loaded_runner(config_path) as runner:
         config = runner.config
         assert config is not None
+        problems = workflow_problems(select_workflows(runner, None))
+        for problem in problems:
+            click.echo(f"Error: {problem}", err=True)
+        if problems:
+            sys.exit(EXIT_CONFIG_ERROR)
         for difference in differences_from_export(config_path):
             click.echo(f"Note: not in the web app's format: {difference}", err=True)
 

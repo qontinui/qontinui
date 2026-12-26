@@ -419,7 +419,7 @@ nothing more specific is given:
 | Setting | Effect |
 |---------|--------|
 | `execution.failureStrategy` | See above |
-| `execution.defaultRetryCount` | How often a failed action without a `retryCount` of its own is tried again. Actions that run others are not; those inside them are |
+| `execution.defaultRetryCount` | How often a failed action without a `retryCount` of its own is tried again, if its failed attempt had no effect: searches, waits and screenshots, and mouse and `TYPE` actions whose target was not found. Any other action, such as `SHELL`, `CODE_BLOCK` or `AI_PROMPT`, is tried again only by a `retryCount` of its own |
 | `execution.actionDelay` | Milliseconds between two actions |
 | `execution.executionMode` | `"mock"` keeps every action off the real screen, mouse, keyboard and shell |
 | `execution.headless` | `true` opens no windows of our own |

@@ -19,7 +19,7 @@ from ..config.schema import (
 )
 from ..exceptions import ActionExecutionError
 from ..execution.variable_utils import substitute_variables
-from .base import ActionExecutorBase
+from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
 from .mouse import MouseActionExecutor
 from .registry import register_executor
 
@@ -70,7 +70,9 @@ class KeyboardActionExecutor(ActionExecutorBase):
         """
         return ["KEY_DOWN", "KEY_UP", "KEY_PRESS", "HOTKEY", "TYPE"]
 
-    async def execute(self, action: Action, typed_config: Any) -> bool:
+    async def execute(
+        self, action: Action, typed_config: Any
+    ) -> bool | ActionOutcome:
         """Execute a keyboard action with validated configuration.
 
         Args:
@@ -405,7 +407,7 @@ class KeyboardActionExecutor(ActionExecutorBase):
 
     async def _execute_type(
         self, action: Action, typed_config: TypeActionConfig | None
-    ) -> bool:
+    ) -> bool | ActionOutcome:
         """Execute TYPE action with variable resolution and state string lookup.
 
         Supports:
@@ -616,6 +618,12 @@ class KeyboardActionExecutor(ActionExecutorBase):
 
                 self._emit_action_success(action, {"text": text, "length": len(text)})
                 return True
+
+            except TargetNotFoundError as e:
+                # Raised before the click that comes before all else
+                logger.error(f"Failed to type text '{text}': {e}")
+                self._emit_action_failure(action, str(e), {"text": text})
+                return ActionOutcome(success=False, error=e, did_nothing=True)
 
             except Exception as e:
                 logger.error(f"Failed to type text '{text}': {e}")

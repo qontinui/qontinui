@@ -40,9 +40,7 @@ class ErrorHandling(BaseModel):
     model_config = {"populate_by_name": True}
 
     def retries_or(self, retry_count: int) -> int:
-        """How often to try again, where retry_count applies to actions in general."""
-        if self.on_error != "retry":
-            return retry_count
+        """How often "retry" tries again, where retry_count holds for other actions."""
         return max(1, retry_count) if self.retries is None else self.retries
 
 

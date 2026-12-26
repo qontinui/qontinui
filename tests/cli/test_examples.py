@@ -2,6 +2,10 @@
 
 import json
 import re
+import shutil
+import subprocess
+import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -56,6 +60,7 @@ def check(path: Path) -> list[str]:
 
 
 def test_the_examples_are_found() -> None:
+    assert len(browser_scripts()) >= 3
     assert len(EXAMPLES) >= 5
     assert len(EMBEDDED) >= 3
 
@@ -84,6 +89,67 @@ def test_no_example_opens_a_highlight(path: Path) -> None:
     inline = [w for t in data["transitions"] for w in t.get("inlineWorkflows", [])]
     types = {a["type"] for w in data["workflows"] + inline for a in w["actions"]}
     assert "HIGHLIGHT" not in types
+
+
+FAKE_BROWSER = f"""#!{sys.executable}
+import time
+time.sleep(60)
+"""
+
+
+def browser_scripts() -> list[Any]:
+    """Each different script that opens a browser."""
+    scripts = {}
+    for path in EXAMPLES:
+        data = json.loads(path.read_text())
+        inline = [w for t in data["transitions"] for w in t.get("inlineWorkflows", [])]
+        for action in (a for w in data["workflows"] + inline for a in w["actions"]):
+            script = action["config"].get("script", "")
+            if "--user-data-dir" in script:
+                scripts.setdefault(script, path.name)
+    return [pytest.param(script, id=name) for script, name in scripts.items()]
+
+
+@pytest.mark.skipif(not (shutil.which("bash") and shutil.which("ps")), reason="needs bash and ps")
+@pytest.mark.parametrize("script", browser_scripts())
+def test_an_example_closes_only_the_browser_that_it_opened(
+    script: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = tmp_path / "bin/google-chrome"
+    program.parent.mkdir()
+    program.write_text(FAKE_BROWSER)
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{program.parent}:/usr/bin:/bin")
+    pid_file = tmp_path / ".qontinui/browser/pid"
+
+    def browsers() -> list[int]:
+        found = subprocess.run(["ps", "-ww", "-eo", "pid=,args="], capture_output=True, text=True)
+        profile = f"--user-data-dir={tmp_path}/.qontinui/browser/profile"
+        return [int(line.split()[0]) for line in found.stdout.splitlines() if profile in line]
+
+    def open_browser() -> int:
+        subprocess.run(["bash", "-c", script], cwd=tmp_path, check=True, timeout=20)
+        pid = int(pid_file.read_text())
+        end = time.monotonic() + 5
+        while browsers() != [pid] and time.monotonic() < end:
+            time.sleep(0.05)
+        assert browsers() == [pid], "exactly the new browser runs"
+        return pid
+
+    bystander = subprocess.Popen(["sleep", "60"])
+    try:
+        assert open_browser() != open_browser()
+
+        subprocess.run(["bash", "-c", f"kill {pid_file.read_text()}"], check=True)
+        pid_file.write_text(str(bystander.pid))
+        time.sleep(0.1)
+        open_browser()
+        assert bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait()
+        for pid in browsers():
+            subprocess.run(["bash", "-c", f"kill {pid}"], check=False)
 
 
 def test_the_templates_use_the_fields_of_a_report(tmp_path: Path) -> None:

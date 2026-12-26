@@ -17,6 +17,7 @@ wait operations to complete instantly or at a controlled rate.
 """
 
 import logging
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -80,11 +81,12 @@ class TimeWrapper(BaseWrapper):
             logger.debug("MockTime initialized")
         return self._mock_time
 
-    def wait(self, seconds: float) -> None:
+    def wait(self, seconds: float, stop: threading.Event | None = None) -> None:
         """Wait for specified duration.
 
         Args:
             seconds: Duration to wait in seconds
+            stop: Ends the wait early when set
 
         Example:
             wrapper = TimeWrapper()
@@ -95,7 +97,10 @@ class TimeWrapper(BaseWrapper):
             self.mock_time.wait(seconds)
         else:
             logger.debug(f"TimeWrapper.wait (REAL): {seconds}s")
-            time.sleep(seconds)
+            if stop is None:
+                time.sleep(seconds)
+            else:
+                stop.wait(seconds)
 
     def now(self) -> datetime:
         """Get current time.

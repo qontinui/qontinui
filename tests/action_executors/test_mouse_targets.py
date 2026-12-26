@@ -184,7 +184,7 @@ class Rig:
             executor = KeyboardActionExecutor
         action = Action(id="a1", type=action_type, config=config)
         typed = get_typed_config(action)
-        return asyncio.run(executor(self.context).execute(action, typed))
+        return bool(asyncio.run(executor(self.context).execute(action, typed)))
 
     def fails(self, action_type: str, **config: Any) -> bool:
         try:

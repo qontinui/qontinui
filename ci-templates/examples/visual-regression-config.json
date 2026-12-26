@@ -221,7 +221,7 @@
               "type": "SHELL_SCRIPT",
               "name": "Open /login in a new browser",
               "config": {
-                "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1920,1080 --app=https://myapp.com/login >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+                "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\")\n  # Another process may have the number by now\n  is_ours() { ps -ww -o args= -p \"$pid\" | grep -qF -- \"--user-data-dir=$dir/profile\"; }\n  if is_ours; then kill \"$pid\"; fi\n  while is_ours; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1920,1080 --app=https://myapp.com/login >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
                 "failOnError": true
               }
             },
@@ -855,7 +855,7 @@
           "type": "SHELL_SCRIPT",
           "name": "Open / in a new browser",
           "config": {
-            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1920,1080 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\")\n  # Another process may have the number by now\n  is_ours() { ps -ww -o args= -p \"$pid\" | grep -qF -- \"--user-data-dir=$dir/profile\"; }\n  if is_ours; then kill \"$pid\"; fi\n  while is_ours; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1920,1080 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
             "failOnError": true
           }
         },
@@ -878,7 +878,7 @@
           "type": "SHELL_SCRIPT",
           "name": "Open / in a new browser",
           "config": {
-            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1366,768 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\")\n  # Another process may have the number by now\n  is_ours() { ps -ww -o args= -p \"$pid\" | grep -qF -- \"--user-data-dir=$dir/profile\"; }\n  if is_ours; then kill \"$pid\"; fi\n  while is_ours; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=1366,768 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
             "failOnError": true
           }
         },
@@ -901,7 +901,7 @@
           "type": "SHELL_SCRIPT",
           "name": "Open / in a new browser",
           "config": {
-            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=768,1024 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\")\n  # Another process may have the number by now\n  is_ours() { ps -ww -o args= -p \"$pid\" | grep -qF -- \"--user-data-dir=$dir/profile\"; }\n  if is_ours; then kill \"$pid\"; fi\n  while is_ours; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=768,1024 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
             "failOnError": true
           }
         },
@@ -924,7 +924,7 @@
           "type": "SHELL_SCRIPT",
           "name": "Open / in a new browser",
           "config": {
-            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\"); kill \"$pid\"\n  while kill -0 \"$pid\"; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=500,800 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
+            "script": "command -v google-chrome >/dev/null || { echo 'google-chrome is not installed' >&2; exit 1; }\ndir=\"$PWD/.qontinui/browser\"\n# Close the browser of the workflow before this one, and start signed out\nif [ -f \"$dir/pid\" ]; then\n  pid=$(cat \"$dir/pid\")\n  # Another process may have the number by now\n  is_ours() { ps -ww -o args= -p \"$pid\" | grep -qF -- \"--user-data-dir=$dir/profile\"; }\n  if is_ours; then kill \"$pid\"; fi\n  while is_ours; do sleep 0.2; done\nfi 2>/dev/null\nrm -rf \"$dir\"; mkdir -p \"$dir\"\ngoogle-chrome --user-data-dir=\"$dir/profile\" --no-first-run --window-position=0,0 \\\n  --window-size=500,800 --app=https://myapp.com/ >/dev/null 2>&1 &\necho $! > \"$dir/pid\"",
             "failOnError": true
           }
         },

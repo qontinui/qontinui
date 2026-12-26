@@ -145,9 +145,7 @@ class TestType:
         assert rig.log[0] == ("click",)
 
     def test_nothing_is_typed_when_the_target_is_not_found(self, rig: Rig):
-        assert (
-            rig.run("TYPE", text="hi", clickTarget={"type": "lastFindResult"}) is False
-        )
+        assert not rig.run("TYPE", text="hi", clickTarget={"type": "lastFindResult"})
         assert rig.log == []
 
     def test_a_refused_enter_fails_the_action(self, rig: Rig):

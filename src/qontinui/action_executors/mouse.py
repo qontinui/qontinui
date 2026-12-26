@@ -64,7 +64,7 @@ from ..config.schema import (
 )
 from ..exceptions import ActionExecutionError
 from ..hal.interfaces.input_controller import MouseButton as HALMouseButton
-from .base import ActionExecutorBase
+from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
 from .registry import register_executor
 from .target_resolver import TargetResolver
 
@@ -110,7 +110,9 @@ class MouseActionExecutor(ActionExecutorBase):
             "HIGHLIGHT",
         ]
 
-    async def execute(self, action: Action, typed_config: Any) -> bool:
+    async def execute(
+        self, action: Action, typed_config: Any
+    ) -> bool | ActionOutcome:
         """Execute mouse action with validated configuration.
 
         Args:
@@ -118,7 +120,7 @@ class MouseActionExecutor(ActionExecutorBase):
             typed_config: Type-specific validated configuration object
 
         Returns:
-            bool: True if action succeeded
+            True if the action succeeded, or how it failed
 
         Raises:
             ActionExecutionError: If action execution fails critically
@@ -158,6 +160,9 @@ class MouseActionExecutor(ActionExecutorBase):
 
         except ActionExecutionError:
             raise
+        except TargetNotFoundError as e:
+            logger.error(f"{action_type}: {e}")
+            return ActionOutcome(success=False, error=e, did_nothing=True)
         except Exception as e:
             logger.error(f"Error executing {action_type}: {e}")
             raise ActionExecutionError(
@@ -172,14 +177,16 @@ class MouseActionExecutor(ActionExecutorBase):
                 mouse already is
 
         Returns:
-            True if clicked, False if the target was not found or the click
-            failed
+            True if clicked, False if the click failed
+
+        Raises:
+            TargetNotFoundError: If the target was not found, so nothing was clicked
         """
         if target.type == "currentPosition":
             return bool(self.context.mouse.click())
         location = await self._get_target_location(target)
         if location is None:
-            return False
+            raise TargetNotFoundError(target)
         return bool(self.context.mouse.click(*location))
 
     # Helper methods
@@ -519,9 +526,7 @@ class MouseActionExecutor(ActionExecutorBase):
             raise
 
         if not location:
-            logger.debug("ERROR: Failed to get target location for MOUSE_MOVE")
-            logger.error("Failed to get target location for MOUSE_MOVE")
-            return False
+            raise TargetNotFoundError(typed_config.target)
 
         # Get duration from config (convert milliseconds to seconds)
         duration_ms = typed_config.move_duration or 0
@@ -570,8 +575,7 @@ class MouseActionExecutor(ActionExecutorBase):
         if typed_config.target:
             location = await self._get_target_location(typed_config.target)
             if location is None and self._names_a_place(typed_config.target):
-                logger.error("Failed to get target location for MOUSE_DOWN")
-                return False
+                raise TargetNotFoundError(typed_config.target)
         elif typed_config.coordinates:
             location = (typed_config.coordinates.x, typed_config.coordinates.y)
 
@@ -663,8 +667,7 @@ class MouseActionExecutor(ActionExecutorBase):
                 # Move to location before scrolling
                 self.context.mouse.move(location[0], location[1], 0.0)
             elif self._names_a_place(typed_config.target):
-                logger.error("Failed to get target location for SCROLL")
-                return False
+                raise TargetNotFoundError(typed_config.target)
 
         logger.info(f"Scrolling {direction} by {clicks} clicks")
         amount = clicks if direction in ("up", "right") else -clicks
@@ -745,9 +748,7 @@ class MouseActionExecutor(ActionExecutorBase):
             location = await self._get_target_location(typed_config.target)
             logger.debug(f"Got location: {location}")
             if not location:
-                logger.error("Failed to get target location for CLICK")
-                logger.debug("ERROR: Failed to get target location - returning False")
-                return False
+                raise TargetNotFoundError(typed_config.target)
         else:
             logger.debug(
                 "No target specified - clicking at current position (pure action)"
@@ -966,8 +967,7 @@ class MouseActionExecutor(ActionExecutorBase):
         # Get start location
         start = await self._get_target_location(typed_config.source)
         if not start:
-            logger.error("Failed to get start location for DRAG")
-            return False
+            raise TargetNotFoundError(typed_config.source)
 
         # Get destination - can be TargetConfig, Coordinates, or Region
         destination = typed_config.destination
@@ -983,8 +983,7 @@ class MouseActionExecutor(ActionExecutorBase):
             end = await self._get_target_location(destination)
 
         if not end:
-            logger.error("Failed to get destination location for DRAG")
-            return False
+            raise TargetNotFoundError(typed_config.destination)
 
         # Get timing values (convert milliseconds to seconds)
         duration = (
@@ -1040,8 +1039,7 @@ class MouseActionExecutor(ActionExecutorBase):
         # Get target location
         location = await self._get_target_location(typed_config.target)
         if not location:
-            logger.error("Failed to get target location for HIGHLIGHT")
-            return False
+            raise TargetNotFoundError(typed_config.target)
 
         # Extract configuration with defaults
         duration = typed_config.duration or 2000  # Default 2 seconds

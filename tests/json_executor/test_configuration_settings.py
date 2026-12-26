@@ -3,6 +3,8 @@
 import base64
 import io
 import json
+import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -26,7 +28,6 @@ from ..cli.test_cli_execution import (
     FakeInput,
     click,
     click_image,
-    fail,
     mouse,
     to,
     workflow,
@@ -108,6 +109,7 @@ def run(tmp_path: Path) -> Iterator[Run]:
     def run(*actions: Spec, settings: Spec | None = None, **config: Any) -> JSONRunner:
         called = workflow({**click_image("inner", "button")}, workflow_id="called")
         connections = config.pop("connections", {})
+        workflow_runs = config.pop("workflow_runs", True)
         path = write_config(
             tmp_path / f"config-{len(runners)}.json",
             [workflow(*actions, **connections), called],
@@ -124,7 +126,8 @@ def run(tmp_path: Path) -> Iterator[Run]:
         runner = JSONRunner(path)
         runners.append(runner)
         assert runner.load_configuration()
-        runner.run("wf")
+        if workflow_runs:
+            runner.run("wf")
         return runner
 
     yield run
@@ -150,7 +153,7 @@ def searches(monkeypatch: pytest.MonkeyPatch) -> list[FindOptions]:
 def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """The seconds of every wait, none of which takes any time."""
     seen: list[float] = []
-    monkeypatch.setattr(TimeWrapper, "wait", lambda _self, seconds: seen.append(seconds))
+    monkeypatch.setattr(TimeWrapper, "wait", lambda _self, seconds, _stop=None: seen.append(seconds))
     return seen
 
 
@@ -263,6 +266,17 @@ def test_a_search_receives_how_to_compare(run: Run, searches: list[FindOptions],
     ]
 
 
+def test_an_action_decides_for_itself_about_other_sizes(run: Run, searches: list[FindOptions]):
+    def find(scale_invariant: bool) -> Spec:
+        pattern = {"scaleInvariant": scale_invariant}
+        return action("CLICK", target={**BUTTON_TARGET, "searchOptions": {"pattern": pattern}})
+
+    run(find(True))
+    run(find(False), settings={"recognition": {"multiScaleSearch": True}})
+
+    assert [options.scale_invariant for options in searches] == [True, False]
+
+
 @pytest.mark.parametrize(
     "setting, message",
     [
@@ -303,11 +317,77 @@ def test_a_failed_action_is_tried_again_as_often_as_the_file_says(
     assert len(searches) == once
 
 
+def shell(action_id: str, path: Path) -> Spec:
+    config = {"command": f"echo >> {path}; exit 3", "failOnError": True}
+    return {"id": action_id, "type": "SHELL", "config": config}
+
+
+def test_only_an_attempt_without_effect_is_repeated_by_default(
+    run: Run, waits: list[float], tmp_path: Path
+):
+    settings = {"execution": {"defaultRetryCount": 2}}
+    path = tmp_path / "attempts"
+
+    run(shell("a", path), settings=settings)
+    assert path.read_text().count("\n") == 1
+
+    run(action("CODE_BLOCK", code="raise ValueError('no')"), settings=settings)
+    assert waits.count(1) == 0
+
+    # The action decides for itself
+    path.unlink()
+    run({**shell("a", path), "execution": {"retryCount": 1}}, settings=settings)
+    assert path.read_text().count("\n") == 2
+    assert waits.count(1) == 1
+
+
+ABSENT = {"type": "image", "imageIds": ["other"]}
+
+
+@pytest.mark.parametrize(
+    "absent",
+    [
+        action("CLICK", target=ABSENT),
+        action("DOUBLE_CLICK", target=ABSENT),
+        action("MOUSE_MOVE", target=ABSENT),
+        action("SCROLL", target=ABSENT, direction="down"),
+        action("DRAG", source=BUTTON_TARGET, destination=ABSENT),
+        action("TYPE", text="x", clickTarget=ABSENT),
+    ],
+    ids=lambda spec: spec["type"],
+)
+def test_an_action_whose_target_is_not_there_is_tried_again(
+    run: Run,
+    waits: list[float],
+    mouse: FakeInput,
+    capsys: pytest.CaptureFixture[str],
+    absent: Spec,
+):
+    run(absent, settings={"execution": {"defaultRetryCount": 2}})
+    assert waits.count(1) == 2
+    assert mouse.clicks == []
+    assert "Action a failed: the image target was not found" in capsys.readouterr().out
+
+
+def test_a_click_that_failed_is_not_repeated(
+    run: Run, waits: list[float], mouse: FakeInput, monkeypatch: pytest.MonkeyPatch
+):
+    def broken(*_args: Any, **_kwargs: Any) -> bool:
+        mouse.clicks.append(mouse.at)
+        raise OSError("the click may have happened")
+
+    monkeypatch.setattr(mouse, "mouse_down", broken)
+    run(click("a", 1), settings={"execution": {"defaultRetryCount": 2}})
+    assert len(mouse.clicks) == 1
+
+
 def test_only_the_actions_inside_another_are_tried_again(run: Run, waits: list[float]):
     condition = {"type": "expression", "expression": "True"}
     branch = action("IF", condition=condition, thenActions=["b"])
 
-    run(branch, fail("b"), settings={"execution": {"defaultRetryCount": 2}})
+    absent = {**action("CLICK", target=ABSENT), "id": "b"}
+
+    run(branch, absent, settings={"execution": {"defaultRetryCount": 2}})
 
     assert waits.count(1) == 2
 
@@ -324,6 +404,39 @@ def test_the_action_delay_lies_between_two_actions(run: Run, waits: list[float])
     waits.clear()
     run(call, *clicks, connections=order)
     assert waits.count(0.25) == 0
+
+
+PAUSES = {
+    "delay": ({"settings": {"execution": {"actionDelay": 60000}}}, {}),
+    "pause-before": ({}, {"base": {"pauseBeforeBegin": 60000}}),
+}
+
+
+@pytest.mark.parametrize("ending", ["stop", "timeout"])
+@pytest.mark.parametrize("config, second", PAUSES.values(), ids=PAUSES.keys())
+def test_no_action_starts_after_a_stop_or_the_time_limit_in_a_pause(
+    run: Run, mouse: FakeInput, ending: str, config: Spec, second: Spec
+):
+    first = {**click("a", 1)}
+    runner = run(first, {**click("b", 2), **second}, workflow_runs=False, **config)
+    assert runner.config is not None
+    stop = threading.Event()
+    if ending == "stop":
+        threading.Timer(0.5, stop.set).start()
+
+    began = time.monotonic()
+    summary = runner.execute_workflow(
+        runner.config.workflow_map["wf"],
+        timeout=0.5 if ending == "timeout" else None,
+        stop=stop,
+    )
+
+    assert time.monotonic() - began < 10
+    assert not summary["success"]
+    assert mouse.clicks == [(1, 1)]
+    [failure] = summary["errors"]
+    assert failure["action_id"] == "b"
+    assert "not started" in failure["error"]
 
 
 def test_headless_holds_until_the_configuration_is_gone(run: Run):
