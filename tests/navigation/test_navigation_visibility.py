@@ -173,10 +173,10 @@ def test_pattern_that_cannot_be_built_fails_navigation(
 ):
     workflows = _a_to_b()
 
-    def broken(_self: Any) -> Any:
+    def broken(_self: Any, _image: Any) -> Any:
         raise ValueError("bad mask")
 
-    monkeypatch.setattr(StateImage, "get_pattern", broken)
+    monkeypatch.setattr(StateImage, "to_pattern", broken)
 
     with pytest.raises(Exception, match="bad mask"):
         navigation_api.open_states(["B"])
@@ -442,8 +442,26 @@ def test_search_timeout_bounds_sync_open_states(
 
 @pytest.mark.parametrize(
     "threshold, similarity, expected",
-    [(None, None, 0.7), (0.93, None, 0.93), (0.93, 0.6, 0.6), (None, 1.5, 1.0)],
-    ids=["default", "state-image", "pattern", "pattern-above-one"],
+    [
+        (None, None, 0.7),
+        (0.93, None, 0.93),
+        (0.93, 0.6, 0.6),
+        (0.93, 0.0, 0.0),
+        (None, 1.5, 1.0),
+        (None, -0.5, 0.0),
+        (1.5, None, 1.0),
+        (-0.5, None, 0.0),
+    ],
+    ids=[
+        "default",
+        "state-image",
+        "pattern",
+        "pattern-zero",
+        "pattern-above-one",
+        "pattern-below-zero",
+        "state-image-above-one",
+        "state-image-below-zero",
+    ],
 )
 async def test_find_state_and_navigation_search_at_the_same_similarity(
     screen: _Screen,
@@ -797,3 +815,208 @@ def test_confirmed_target_needs_no_further_search(screen: _Screen):
 
     assert screen.searched == ["b"]
     assert workflows.ran == []
+
+
+def test_target_on_screen_needs_no_decided_search(screen: _Screen):
+    """Nothing would run from the unconfirmed memory, so C does not matter."""
+    screen.visible = {"t"}
+    screen.errors = {"c": "raise"}
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _state("M", ["m"]),
+            _state("T", ["t"]),
+            _state("C", ["c"]),
+        ],
+        [_transition("a-t", "A", "T")],
+    )
+    navigation_api.set_active_states(["id-A", "id-M"])
+
+    assert navigation_api.open_state("T")
+
+    assert "c" in screen.searched
+    assert workflows.ran == []
+
+
+def test_state_found_elsewhere_outweighs_a_failed_search(screen: _Screen):
+    screen.visible = {"d"}
+    screen.errors = {"c": "raise"}
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _state("B", ["b"]),
+            _state("C", ["c"]),
+            _state("D", ["d"]),
+        ],
+        [_transition("d-b", "D", "B")],
+    )
+
+    assert navigation_api.open_state("B")
+
+    assert workflows.ran == ["d-b"]
+
+
+def test_confirmed_memory_needs_no_further_search(screen: _Screen):
+    screen.visible = {"h"}
+    workflows = _load(
+        [_state("H", ["h"], initial=True), _state("B", ["b"]), _state("C", ["c"])],
+        [_transition("h-b", "H", "B")],
+    )
+    navigation_api.set_active_states(["id-H"])
+
+    assert navigation_api.open_state("B")
+
+    assert set(screen.searched) == {"h", "b"}
+    assert workflows.ran == ["h-b"]
+
+
+def test_missing_memory_has_the_other_states_searched(screen: _Screen):
+    """T is confirmed, but M is gone, so what else is shown must be recorded."""
+    screen.visible = {"t", "d"}
+    _load(
+        [_state("M", ["m"]), _state("T", ["t"]), _state("D", ["d"])],
+        [_transition("m-t", "M", "T")],
+    )
+    navigation_api.set_active_states(["id-M"])
+
+    assert navigation_api.open_state("T")
+
+    assert _active() == {"T", "D"}
+
+
+def test_missing_memory_alone_does_not_ask_for_a_decided_search(screen: _Screen):
+    """H is confirmed and M is refuted: no memory is left open, so H suffices."""
+    screen.visible = {"h"}
+    screen.errors = {"c": "raise"}
+    workflows = _load(
+        [
+            _state("H", ["h"]),
+            _state("M", ["m"]),
+            _state("B", ["b"]),
+            _state("C", ["c"]),
+        ],
+        [_transition("h-b", "H", "B")],
+    )
+    navigation_api.set_active_states(["id-H", "id-M"])
+
+    assert navigation_api.open_state("B")
+
+    assert workflows.ran == ["h-b"]
+
+
+def test_one_visible_target_does_not_stand_in_for_an_empty_memory(screen: _Screen):
+    screen.visible = {"h", "d"}
+    workflows = _load(
+        [_state("H", ["h"]), _state("B", ["b"]), _state("D", ["d"])],
+        [_transition("d-b", "D", "B", staysVisible=True)],
+    )
+    navigation_api.set_active_states([])
+
+    assert navigation_api.open_states(["H", "B"])
+
+    assert workflows.ran == ["d-b"]
+
+
+@pytest.mark.parametrize("similarity", [None, 0.9])
+def test_image_without_pixels_fails_its_search_not_the_load(
+    screen: _Screen, similarity: float | None
+):
+    state = _state("B", ["b"])
+    registry.register_image("b", Image(name="b"))
+    state["stateImages"][0]["patterns"][0]["similarity"] = similarity
+    workflows = _load([_state("A", initial=True), state], [_transition("a-b", "A", "B")])
+
+    with pytest.raises(navigation_visibility.VisualSearchError, match="pixel data"):
+        navigation_api.open_state("B")
+
+    assert workflows.ran == []
+
+
+def test_remembered_imageless_target_needs_no_decided_search(screen: _Screen):
+    screen.errors = {"c": "raise"}
+    workflows = _a_to_b_with_c_failing(screen)
+
+    assert navigation_api.open_state("A")
+
+    assert workflows.ran == []
+
+
+def test_confirmed_start_does_not_settle_an_unconfirmed_memory(screen: _Screen):
+    """C may be what replaced A, so nothing runs, not even from H."""
+    screen.visible = {"h"}
+    screen.errors = {"c": "raise"}
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _state("B", ["b"]),
+            _state("C", ["c"]),
+            _state("H", ["h"]),
+        ],
+        [_transition("h-b", "H", "B")],
+    )
+    navigation_api.set_active_states(["id-A", "id-H"])
+
+    with pytest.raises(navigation_visibility.VisualSearchError, match="'C'"):
+        navigation_api.open_state("B")
+
+    assert workflows.ran == []
+
+
+def test_another_state_on_screen_drops_an_unconfirmed_memory(screen: _Screen):
+    screen.visible = {"h", "d"}
+    workflows = _load(
+        [
+            _state("A", initial=True),
+            _state("B", ["b"]),
+            _state("D", ["d"]),
+            _state("H", ["h"]),
+        ],
+        [_transition("a-b", "A", "B")],
+    )
+    navigation_api.set_active_states(["id-A", "id-H"])
+
+    assert not navigation_api.open_state("B")
+
+    assert workflows.ran == []
+    assert _active() == {"D", "H"}
+
+
+@pytest.mark.parametrize("images", [["good", "broken"], ["broken", "good"]])
+async def test_image_without_pixels_does_not_hide_a_visible_variation(
+    screen: _Screen, images: list[str]
+):
+    state = _state("B", images)
+    registry.register_image("broken", Image(name="broken"))
+    workflows = _load([_state("A", initial=True), state], [_transition("a-b", "A", "B")])
+    screen.visible = {"good"}
+    context = _context()
+    context.config.state_map["id-B"] = ConfigState(**state)
+
+    assert navigation_api.open_state("B")
+    assert await _run(FindStateExecutor, "FIND_STATE", context)
+
+    assert workflows.ran == []
+
+
+@pytest.mark.parametrize("target", ["A", "M"])
+def test_stale_memory_with_a_failed_search_reaches_nothing(screen: _Screen, target: str):
+    """M is gone, so C may be what is shown: A is not known to be."""
+    screen.errors = {"c": "raise"}
+    workflows = _load(
+        [_state("A", initial=True), _state("M", ["m"]), _state("C", ["c"])],
+        [_transition("a-m", "A", "M")],
+    )
+    navigation_api.set_active_states(["id-A", "id-M"])
+
+    with pytest.raises(navigation_visibility.VisualSearchError, match="'C'"):
+        navigation_api.open_state(target)
+
+    assert workflows.ran == []
+
+
+def test_search_error_names_each_image(screen: _Screen):
+    screen.errors = {"b-light": "raise", "b-dark": "raise"}
+    _a_to_b(["b-light", "b-dark"])
+
+    with pytest.raises(navigation_visibility.VisualSearchError, match="b-light.*b-dark"):
+        navigation_api.open_state("B")

@@ -54,8 +54,8 @@ class StateImage:
     owner_state: State | None = None
 
     # Further visual variations, set by the navigation config loader. They are
-    # seen through `patterns` / get_patterns(), which every search uses;
-    # get_pattern() gives the primary image only.
+    # searched through `variations` or `patterns`; get_pattern() gives the primary
+    # image only.
     additional_images: Sequence[Image | Pattern] = field(default_factory=list)
 
     # Image properties
@@ -126,9 +126,9 @@ class StateImage:
         Returns:
             Pattern object with appropriate configuration
         """
-        return self._to_pattern(self.image)
+        return self.to_pattern(self.image)
 
-    def _to_pattern(self, image: Image | Pattern) -> Pattern:
+    def to_pattern(self, image: Image | Pattern) -> Pattern:
         """Apply this StateImage's search configuration to one of its images.
 
         The pattern carries the owner state's name. A Pattern given as the image
@@ -321,9 +321,12 @@ class StateImage:
         Returns:
             get_pattern() followed by one pattern per additional image
         """
-        return [self.get_pattern()] + [
-            self._to_pattern(image) for image in self.additional_images
-        ]
+        return [self.to_pattern(image) for image in self.variations]
+
+    @property
+    def variations(self) -> list[Image | Pattern]:
+        """Every variation of this image, primary first."""
+        return [self.image, *self.additional_images]
 
     @property
     def owner_state_name(self) -> str:
@@ -341,6 +344,19 @@ class StateImage:
             Name or empty string
         """
         return self.name or ""
+
+    def build_patterns(self) -> tuple[list[Pattern], list[str]]:
+        """Get a pattern for each image that has one, and why the others do not.
+
+        For searches where one unusable variation must not hide the others.
+        """
+        patterns, errors = [], []
+        for image in self.variations:
+            try:
+                patterns.append(self.to_pattern(image))
+            except Exception as e:
+                errors.append(f"image '{image.name}': {type(e).__name__}: {e}")
+        return patterns, errors
 
     def get_patterns(self) -> list[Pattern]:
         """Get patterns for finding this image.

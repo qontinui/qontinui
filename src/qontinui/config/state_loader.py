@@ -17,7 +17,7 @@ import logging
 from typing import Any
 
 from qontinui import registry
-from qontinui.model.element import Pattern
+from qontinui.model.element import Image, Pattern
 from qontinui.model.state.state import StateBuilder
 from qontinui.model.state.state_image import StateImage
 from qontinui.model.state.state_service import StateService
@@ -93,6 +93,17 @@ def load_states_from_config(
     )
 
     return errors
+
+
+def _with_similarity(image: Image, similarity: float | None) -> Image | Pattern:
+    """The image to search for, at its own similarity if it has one.
+
+    An image without pixels is returned as it is: searching for it reports the
+    error, and the rest of the configuration still loads.
+    """
+    if similarity is None or image.is_empty():
+        return image
+    return Pattern.from_image(image).with_similarity(similarity)
 
 
 def _load_single_state(
@@ -181,11 +192,7 @@ def _load_single_state(
                 ],
             )
             images = [
-                (
-                    image
-                    if similarity is None
-                    else Pattern.from_image(image).with_similarity(similarity)
-                )
+                _with_similarity(image, similarity)
                 for (_, image), similarity in zip(registered, similarities, strict=True)
             ]
             state_image = StateImage(

@@ -48,7 +48,7 @@ class ActionResult:
     """Accumulated text content from all matches. Empty string if none."""
 
     defined_regions: tuple[Region, ...]
-    """Regions created or captured by DEFINE actions. Empty tuple if none."""
+    """Regions defined by the action. Empty tuple if none."""
 
     movements: tuple[Movement, ...]
     """List of movements performed during action execution. Empty tuple if none."""
