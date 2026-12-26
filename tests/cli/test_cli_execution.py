@@ -34,6 +34,10 @@ from qontinui.json_executor import JSONRunner
 from qontinui.mock import MockModeManager
 from qontinui.wrappers import Mouse
 
+# The display of the test run itself: a shared fixture replaces both variables per test
+DISPLAY = os.environ["DISPLAY"]
+AUTHORITY = Path(os.environ.get("XAUTHORITY") or Path.home() / ".Xauthority")
+
 BUTTON = np.random.default_rng(7).integers(0, 255, (30, 40, 3), dtype=np.uint8)
 BUTTON_CENTRE = (320, 215)
 
@@ -458,15 +462,17 @@ def test_a_report_has_stdout_to_itself(tmp_path: Path, command: str, start: str)
     # A process of its own: some output appears only as the interpreter exits
     name, *args = command.split()
     path = write_config(tmp_path / "config.json", [workflow(fail("a"))])
-    # python-xlib prints a warning on each connection when this file is empty
+    # python-xlib prints a warning on each connection when this file ends in half an
+    # entry. The real entries stay: a display may refuse a client without them.
     authority = tmp_path / "xauthority"
-    authority.touch()
+    entries = AUTHORITY.read_bytes() if AUTHORITY.is_file() else b""
+    authority.write_bytes(entries + b"\0")
     result = subprocess.run(
         [sys.executable, "-m", "qontinui.cli", name, path, *args],
         capture_output=True,
         text=True,
         timeout=120,
-        env={**os.environ, "XAUTHORITY": str(authority)},
+        env={**os.environ, "DISPLAY": DISPLAY, "XAUTHORITY": str(authority)},
     )
 
     assert result.stdout.startswith(start), result.stdout + result.stderr
