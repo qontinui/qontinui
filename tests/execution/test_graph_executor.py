@@ -115,6 +115,22 @@ WALKS = {
         "",
         "a c b e d",
     ),
+    "a child that fails tries its parent again": (
+        _workflow("if yes z", {"yes.error": "if", "if": "z"}, **{"if": IF}),
+        "",
+        "if z",
+    ),
+    "a cycle behind the error route of a child": (
+        _workflow("if yes h x", {"yes.error": "h", "h": "x", "x": "h"}, **{"if": IF}),
+        "",
+        "if",
+    ),
+    "what follows the child of a skipped parent": (
+        _workflow("a if yes z", {"a.error": "if", "yes": "z"}, **{"if": IF}),
+        "",
+        "a",
+    ),
+    "what follows a child": (_workflow("z yes if", {"yes": "z"}, **{"if": IF}), "", "if z"),
     "the error handler of a child": (
         _workflow("if yes h x", {"yes": "if", "yes.error": "h", "h": "x"}, **{"if": IF}),
         "",
