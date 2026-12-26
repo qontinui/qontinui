@@ -95,9 +95,20 @@ WALKS = {
         "a b h x",
     ),
     "a handler that tries again": (
-        _workflow("h a b", {"a": "b", "a.error": "h", "h": "a"}),
+        _workflow("a h b", {"a": "b", "a.error": "h", "h": "a"}),
         "a",
         "a h",
+    ),
+    "an error route back to the start": (
+        _workflow("a b c", {"a": "b", "b": "c", "c.error": "a"}),
+        "",
+        "a b c",
+    ),
+    "an error route to itself": (_workflow("a b", {"a": "b", "a.error": "a"}), "", "a b"),
+    "two actions that handle each other": (
+        _workflow("a b", {"a.error": "b", "b.error": "a"}),
+        "a",
+        "a b",
     ),
     "an action behind two cycles": (
         _workflow("d a b c e", {"a": "b", "b": "a d", "c": "e", "e": "c d"}),

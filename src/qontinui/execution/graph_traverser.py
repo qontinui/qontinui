@@ -186,12 +186,17 @@ class GraphTraverser:
 
         That is one action, the first in array order, of each cycle that nothing
         outside it leads to. An action behind a cycle or an error handler is not a
-        start: it runs when the walk comes to it, or not at all.
+        start: it runs when the walk comes to it, or not at all. An error route back
+        to the first action, to try again, does not make that one a handler.
 
         Args:
             left_out: Actions that are no start and lead to none
         """
-        handlers = self._connection_targets("error") - self._connection_targets("main")
+        child_handlers = {
+            handler
+            for i in left_out
+            for handler, _ in self.get_next_actions(i, "error")
+        } - self._connection_targets("main")
         reachable = {
             i: self._reachable_from([i]) for i in self.action_map if i not in left_out
         }
@@ -199,7 +204,7 @@ class GraphTraverser:
         for action_id, onward in reachable.items():
             leading_here = [i for i, found in reachable.items() if action_id in found]
             if (
-                action_id not in handlers
+                action_id not in child_handlers
                 and onward.issuperset(leading_here)
                 and not any(i in leading_here for i in starts)
             ):
