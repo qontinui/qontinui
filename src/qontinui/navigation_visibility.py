@@ -103,42 +103,34 @@ def config_image_searches(
         [p.image_id for p in state_image.patterns],
     )
     searches = [unregistered_image_search(f"{label} '{i}'") for i in missing]
-    if registered:
+    similarities = registry.resolve_pattern_similarities(
+        state_image.id or state_image.name or None,
+        registered,
+        [(p.image_id, p.similarity) for p in state_image.patterns],
+    )
+    # One search per image, so that an unusable one does not hide the others
+    for (image_id, image), similarity in zip(registered, similarities, strict=True):
+        if similarity is None:
+            similarity = max(0.0, min(1.0, state_image.threshold))
         patterns = partial(
-            _build_patterns,
-            registered,
-            registry.resolve_pattern_similarities(
-                state_image.id or state_image.name or None,
-                registered,
-                [(p.image_id, p.similarity) for p in state_image.patterns],
-            ),
-            state_image.threshold,
-            owner_state_name,
+            _build_patterns, image_id, image, similarity, owner_state_name
         )
-        searches.append(ImageSearch(label=label, patterns=patterns))
+        searches.append(ImageSearch(label=f"{label} ({image_id})", patterns=patterns))
     return searches
 
 
 def _build_patterns(
-    registered: list[tuple[str, Image]],
-    similarities: list[float | None],
-    threshold: float,
-    owner_state_name: str | None,
+    image_id: str, image: Image, similarity: float, owner_state_name: str | None
 ) -> list[Pattern]:
-    patterns = []
-    for (image_id, image), similarity in zip(registered, similarities, strict=True):
-        metadata = registry.get_image_metadata(image_id) or {}
-        name = metadata.get("name") or image_id
-        file_path = metadata.get("file_path")
-        if file_path:
-            pattern = Pattern.from_file(img_path=file_path, name=name)
-        else:
-            pattern = Pattern.from_image(image, name=name)
-        pattern.owner_state_name = owner_state_name
-        patterns.append(
-            pattern.with_similarity(threshold if similarity is None else similarity)
-        )
-    return patterns
+    metadata = registry.get_image_metadata(image_id) or {}
+    name = metadata.get("name") or image_id
+    file_path = metadata.get("file_path")
+    if file_path:
+        pattern = Pattern.from_file(img_path=file_path, name=name)
+    else:
+        pattern = Pattern.from_image(image, name=name)
+    pattern.owner_state_name = owner_state_name
+    return [pattern.with_similarity(similarity)]
 
 
 async def find_visible_states[StateKey: Hashable](
@@ -149,10 +141,8 @@ async def find_visible_states[StateKey: Hashable](
 ) -> Visibility[StateKey]:
     """Search the screen for each state's images.
 
-    Each pattern is a find of its own, on its own capture. One find over the
-    whole list cannot attribute matches: its batch matcher keys results by
-    pattern name, suppresses overlapping matches across templates (of two states
-    with a similar image, one would read as absent) and ignores the monitor.
+    Each pattern is a find of its own, on its own capture: it has options and a
+    time limit of its own, and is skipped once its state was found.
 
     Args:
         searches: For each state, the StateImages that identify it

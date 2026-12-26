@@ -156,3 +156,64 @@ async def test_failed_variation_is_reported_only_if_nothing_was_found(
 
     assert result.found is dark_shown
     assert result.debug_data == (None if dark_shown else {"error": "capture broke"})
+
+
+@pytest.mark.parametrize("broken_first", [False, True])
+async def test_image_without_pixels_does_not_hide_the_other_variations(
+    caplog: pytest.LogCaptureFixture, broken_first: bool
+):
+    good = Image.from_numpy(np.zeros((10, 10, 3), dtype=np.uint8), name="good")
+    images = [good, Image(name="broken")]
+    if broken_first:
+        images.reverse()
+    state_image = StateImage(image=images[0], additional_images=images[1:])
+
+    result = await _find(_FindAction({"good": [_match(50, 0.9)]}), state_image)
+
+    assert [m.region.x for m in result.matches] == [50]
+    assert "Could not search" not in caplog.text
+
+
+async def test_state_image_without_any_usable_image_reports_why(
+    caplog: pytest.LogCaptureFixture,
+):
+    find_action = _FindAction({"ok": [_match(50, 0.9)]})
+
+    broken, ok = await find_state_images(
+        find_action,
+        [
+            StateImage(
+                image=Image(name="broken"),
+                name="button",
+                additional_images=[Image(name="broken-too")],
+            ),
+            _state_image("ok"),
+        ],
+        FindOptions(),
+    )
+
+    assert not broken.found
+    assert broken.pattern_name == "button"
+    assert "image 'broken'" in broken.debug_data["error"]
+    assert "image 'broken-too'" in broken.debug_data["error"]
+    assert "Could not search for 'button'" in caplog.text
+    assert ok.found
+    assert find_action.calls == [["ok"]]
+
+
+async def test_single_colour_variations_report_why_they_cannot_match(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Through the real matcher, which searches both in one batch first."""
+    screen = np.random.default_rng(0).integers(0, 256, (80, 120, 3), dtype=np.uint8)
+    real = RealFindImplementation()
+    monkeypatch.setattr(real.screenshot_provider, "capture", lambda monitor=None: screen)
+    find_action = FindAction()
+    find_action._wrapper._real_impl = real
+
+    (result,) = await find_state_images(
+        find_action, [_state_image("light", "dark")], FindOptions(similarity=0.9)
+    )
+
+    assert not result.found
+    assert result.debug_data and "single colour" in result.debug_data["error"]

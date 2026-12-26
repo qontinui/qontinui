@@ -29,9 +29,6 @@ class ActionType(Enum):
     MIDDLE_CLICK = auto()
     """Performs middle mouse click on found elements"""
 
-    DEFINE = auto()
-    """Defines regions based on found elements or criteria"""
-
     TYPE = auto()
     """Types text or key combinations"""
 
@@ -43,12 +40,6 @@ class ActionType(Enum):
 
     VANISH = auto()
     """Waits for elements to disappear"""
-
-    WAIT_VANISH = auto()
-    """Waits for elements to disappear (alias for VANISH)"""
-
-    HIGHLIGHT = auto()
-    """Highlights elements on screen"""
 
     SCROLL_MOUSE_WHEEL = auto()
     """Scrolls using the mouse wheel"""
