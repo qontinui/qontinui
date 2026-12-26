@@ -588,10 +588,10 @@ def test_a_click_on_a_simulated_match_lands_on_its_centre(
 
 
 def test_a_recorded_match_keeps_its_centre():
-    recorded = ActionRecord._dict_to_match(
-        {"region": {"x": 10, "y": 20, "w": 40, "h": 60}, "score": 0.9}
-    )
-    assert (recorded.target.x, recorded.target.y) == (30, 50)
+    found = ModelMatch(target=Location(x=30, y=50, region=Region(10, 20, 40, 60)), score=0.9)
+    saved = ActionRecord(action_type="FIND", action_success=True, match_list=[found])
+    [match] = ActionRecord.from_dict(saved.to_dict()).match_list
+    assert (match.target.x, match.target.y) == (30, 50)
 
 
 @pytest.mark.parametrize("action_type", ["SCROLL", "MOUSE_SCROLL"])
