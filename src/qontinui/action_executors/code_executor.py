@@ -689,6 +689,8 @@ class CodeExecutor(ActionExecutorBase):
                 }
                 for r in action_result.defined_regions
             ],
+            "monitor_index": action_result.monitor_index,
+            "in_screen_coordinates": action_result.in_screen_coordinates,
         }
 
     def _create_safe_import(self, project_root: str | None = None) -> Any:

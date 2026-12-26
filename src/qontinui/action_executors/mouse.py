@@ -21,8 +21,9 @@ including movement, clicking, dragging, and scrolling.
 # ## The Solution
 #
 # This module uses CoordinateService with proper coordinate translation based on
-# the ActionResult.monitor_index field set during FIND:
+# the coordinate space the ActionResult carries:
 #
+# - If in_screen_coordinates is set: Use the point as is (configured positions)
 # - If monitor_index is None: Use match_to_screen() to add virtual desktop origin
 # - If monitor_index is set: Use monitor_to_screen() to add that monitor's offset
 #
@@ -47,22 +48,27 @@ import logging
 import time
 from typing import Any
 
+from ..actions.action_result import ActionResult
 from ..config.schema import (
     Action,
     ClickActionConfig,
+    Coordinates,
     DragActionConfig,
     HighlightActionConfig,
     MouseDownActionConfig,
     MouseMoveActionConfig,
     MouseUpActionConfig,
+    Region,
     ScrollActionConfig,
     TargetConfig,
 )
 from ..coordinates import CoordinateService, ScreenPoint
 from ..exceptions import ActionExecutionError
+from ..find.match import Match
 from ..hal.interfaces.input_controller import MouseButton as HALMouseButton
 from .base import ActionExecutorBase
 from .registry import register_executor
+from .target_resolver import TargetResolver, first_monitor
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +87,9 @@ class MouseActionExecutor(ActionExecutorBase):
     - RIGHT_CLICK: Click with button=right
     - DRAG: Move + down + move + up
 
-    All actions support both coordinate-based and image-based targeting.
+    All actions support coordinate, image, state (stateImage, stateRegion,
+    stateLocation) and previous-result targets. A target that cannot be located
+    fails the action; it never falls back to the current mouse position.
     """
 
     def get_supported_action_types(self) -> list[str]:
@@ -190,6 +198,10 @@ class MouseActionExecutor(ActionExecutorBase):
         - LastFindResultTarget: Use first match from last action result
         - ResultIndexTarget: Use specific match from last action result by index
         - ResultByImageTarget: Use match from specific image in last action result
+        - StateImageTarget, StateRegionTarget, StateLocationTarget: Locate through
+          TargetResolver, leaving the last action result unchanged
+        - TextTarget, StateStringTarget: Not supported by any action yet; logs an
+          error and returns None
         - None: Return None (no target specified)
 
         Args:
@@ -207,6 +219,11 @@ class MouseActionExecutor(ActionExecutorBase):
             RegionTarget,
             ResultByImageTarget,
             ResultIndexTarget,
+            StateImageTarget,
+            StateLocationTarget,
+            StateRegionTarget,
+            StateStringTarget,
+            TextTarget,
         )
 
         logger.debug("_get_target_location() called")
@@ -264,14 +281,10 @@ class MouseActionExecutor(ActionExecutorBase):
             state_image_meta = registry.get_image_metadata(image_id)
             if state_image_meta and state_image_meta.get("monitors"):
                 monitors = state_image_meta.get("monitors")
-                if monitors:
-                    monitor_index = monitors[0]  # Use first monitor
-                    logger.debug(
-                        f"Using monitor {monitor_index} from StateImage config"
-                    )
-
-            # Fall back to context monitor_index if not set from StateImage
-            if monitor_index is None:
+                monitor_index = first_monitor(monitors)
+                logger.debug(f"Using monitor {monitor_index} from StateImage config")
+            else:
+                # Fall back to context monitor_index if not set from StateImage
                 monitor_index = getattr(self.context, "monitor_index", None)
                 logger.debug(f"Using monitor {monitor_index} from ExecutionContext")
 
@@ -366,7 +379,9 @@ class MouseActionExecutor(ActionExecutorBase):
                 match = self.context.last_action_result.matches[0]
                 # Convert FIND match coordinates to absolute screen coordinates
                 # using the CoordinateService singleton
-                screen_point = self._match_to_screen_point(match.x, match.y)
+                screen_point = self._match_to_screen_point(
+                    self.context.last_action_result, match
+                )
                 location = (screen_point.x, screen_point.y)
                 logger.debug(
                     f"Using last action result match[0]: raw=({match.x}, {match.y}), "
@@ -411,7 +426,9 @@ class MouseActionExecutor(ActionExecutorBase):
 
             match = matches[target.index]
             # Convert FIND match coordinates to absolute screen coordinates
-            screen_point = self._match_to_screen_point(match.x, match.y)
+            screen_point = self._match_to_screen_point(
+                self.context.last_action_result, match
+            )
             location = (screen_point.x, screen_point.y)
             logger.debug(
                 f"Using match[{target.index}]: raw=({match.x}, {match.y}), "
@@ -429,7 +446,9 @@ class MouseActionExecutor(ActionExecutorBase):
             ):
                 match = self.context.last_action_result.matches[0]
                 # Convert FIND match coordinates to absolute screen coordinates
-                screen_point = self._match_to_screen_point(match.x, match.y)
+                screen_point = self._match_to_screen_point(
+                    self.context.last_action_result, match
+                )
                 location = (screen_point.x, screen_point.y)
                 logger.warning(
                     "AllResultsTarget not supported for single-location actions, "
@@ -475,7 +494,9 @@ class MouseActionExecutor(ActionExecutorBase):
 
                     if source_id == target.image_id:
                         # Convert FIND match coordinates to absolute screen coordinates
-                        screen_point = self._match_to_screen_point(match.x, match.y)
+                        screen_point = self._match_to_screen_point(
+                            self.context.last_action_result, match
+                        )
                         location = (screen_point.x, screen_point.y)
                         logger.debug(
                             f"Found match from source image '{target.image_id}': "
@@ -486,6 +507,23 @@ class MouseActionExecutor(ActionExecutorBase):
 
             logger.error(
                 f"ResultByImageTarget: no match found with source_image_id='{target.image_id}'"
+            )
+            return None
+
+        elif isinstance(
+            target, (StateImageTarget, StateRegionTarget, StateLocationTarget)
+        ):
+            located = await TargetResolver(self.context).locate(target)
+            if located is None or not located.matches:
+                logger.error(f"{target.type} target was not found")
+                return None
+            screen_point = self._match_to_screen_point(located, located.matches[0])
+            return (screen_point.x, screen_point.y)
+
+        elif isinstance(target, (TextTarget, StateStringTarget)):
+            logger.error(
+                f"No action can locate a '{target.type}' target yet; "
+                "use an image, region or location target"
             )
             return None
 
@@ -516,42 +554,47 @@ class MouseActionExecutor(ActionExecutorBase):
         }
         return button_map.get(button_str.upper(), HALMouseButton.LEFT)
 
-    def _match_to_screen_point(self, match_x: int, match_y: int) -> ScreenPoint:
-        """Convert FIND match coordinates to absolute screen coordinates.
+    def _match_to_screen_point(self, result: ActionResult, match: Match) -> ScreenPoint:
+        """Convert a match to absolute screen coordinates.
 
-        Uses the CoordinateService singleton to convert match coordinates to
-        absolute screen coordinates that the input controllers use.
-
-        The transformation depends on how the screenshot was captured:
-        - If a specific monitor was captured (monitor_index is not None):
-          Match coordinates are monitor-relative
-        - If virtual desktop was captured (monitor_index is None):
-          Match coordinates are virtual-desktop-relative
+        The coordinate space belongs to the result the match came from:
+        - in_screen_coordinates: the match is already an absolute screen point
+        - monitor_index set: the match is relative to that monitor
+        - otherwise: the match is relative to the virtual desktop
 
         Args:
-            match_x: X coordinate from FIND match result
-            match_y: Y coordinate from FIND match result
+            result: ActionResult that holds the match
+            match: Match to convert
 
         Returns:
             ScreenPoint with absolute screen coordinates
-        """
-        # Get monitor_index from last_action_result if available
-        monitor_index = None
-        if (
-            hasattr(self.context, "last_action_result")
-            and self.context.last_action_result is not None
-            and hasattr(self.context.last_action_result, "monitor_index")
-        ):
-            monitor_index = self.context.last_action_result.monitor_index
 
-        # Use unified to_screen() method from CoordinateService
+        Raises:
+            ValueError: If the result names a monitor that does not exist
+        """
+        if result.in_screen_coordinates:
+            return ScreenPoint(match.x, match.y)
+
         service = CoordinateService.get_instance()
-        screen_point = service.to_screen(match_x, match_y, monitor_index)
+        screen_point = service.to_screen(match.x, match.y, result.monitor_index)
         logger.debug(
-            f"Translated ({match_x}, {match_y}) with monitor_index={monitor_index} "
+            f"Translated ({match.x}, {match.y}) with "
+            f"monitor_index={result.monitor_index} "
             f"to screen ({screen_point.x}, {screen_point.y})"
         )
         return screen_point
+
+    @staticmethod
+    def _targets_first_match(target: TargetConfig | None) -> bool:
+        """Whether a click on the target acts on the last result's first match."""
+        if target is None or target.type in ("lastFindResult", "allResults"):
+            return True
+        return target.type == "resultIndex" and target.index == 0
+
+    @staticmethod
+    def _names_a_place(target: TargetConfig) -> bool:
+        """Whether the action must happen at the target, not where the mouse is."""
+        return target.type != "currentPosition"
 
     # Pure action executors
 
@@ -636,6 +679,9 @@ class MouseActionExecutor(ActionExecutorBase):
         location = None
         if typed_config.target:
             location = await self._get_target_location(typed_config.target)
+            if location is None and self._names_a_place(typed_config.target):
+                logger.error("Failed to get target location for MOUSE_DOWN")
+                return False
         elif typed_config.coordinates:
             location = (typed_config.coordinates.x, typed_config.coordinates.y)
 
@@ -673,7 +719,19 @@ class MouseActionExecutor(ActionExecutorBase):
         # Get optional position
         location = None
         if typed_config.target:
-            location = await self._get_target_location(typed_config.target)
+            try:
+                location = await self._get_target_location(typed_config.target)
+            except Exception:
+                # Never leave the button held down
+                self.context.mouse.up(button=button)
+                raise
+            if location is None and self._names_a_place(typed_config.target):
+                logger.error(
+                    "Failed to get target location for MOUSE_UP; "
+                    "releasing at current position"
+                )
+                self.context.mouse.up(button=button)
+                return False
         elif typed_config.coordinates:
             location = (typed_config.coordinates.x, typed_config.coordinates.y)
 
@@ -717,6 +775,9 @@ class MouseActionExecutor(ActionExecutorBase):
             if location:
                 # Move to location before scrolling
                 self.context.mouse.move(location[0], location[1], 0.0)
+            elif self._names_a_place(typed_config.target):
+                logger.error("Failed to get target location for SCROLL")
+                return False
 
         logger.info(f"Scrolling {direction} by {clicks} clicks")
         success = self.context.mouse.scroll(scroll_amount)
@@ -755,8 +816,9 @@ class MouseActionExecutor(ActionExecutorBase):
 
         # Try accessibility-pattern click first when the last FIND came from
         # an accessibility backend (metadata contains a 'ref').
-        # Only attempt this for left-button single clicks — not for
-        # double-click, right-click, or explicitly coordinate-targeted actions.
+        # Only attempt this for left-button single clicks whose target is that
+        # FIND's first match: no target, lastFindResult, allResults or
+        # resultIndex 0. Any other target names a different place.
         _should_try_a11y = (
             (
                 typed_config.mouse_button is None
@@ -765,6 +827,7 @@ class MouseActionExecutor(ActionExecutorBase):
             and (typed_config.number_of_clicks or 1) == 1
             and self.context.hal_container is not None
             and self.context.last_action_result is not None
+            and self._targets_first_match(typed_config.target)
         )
         if _should_try_a11y:
             import asyncio as _asyncio
@@ -1016,15 +1079,17 @@ class MouseActionExecutor(ActionExecutorBase):
             return False
 
         # Get destination - can be TargetConfig, Coordinates, or Region
-        end = None
-        if isinstance(typed_config.destination, dict):
-            # It's a Coordinates or Region dict
-            end_x = typed_config.destination.get("x", 0)
-            end_y = typed_config.destination.get("y", 0)
-            end = (end_x, end_y)
+        destination = typed_config.destination
+        end: tuple[int, int] | None
+        if isinstance(destination, Coordinates):
+            end = (destination.x, destination.y)
+        elif isinstance(destination, Region):
+            end = (
+                destination.x + destination.width // 2,
+                destination.y + destination.height // 2,
+            )
         else:
-            # It's a TargetConfig - get location
-            end = await self._get_target_location(typed_config.destination)  # type: ignore[arg-type]
+            end = await self._get_target_location(destination)
 
         if not end:
             logger.error("Failed to get destination location for DRAG")

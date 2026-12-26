@@ -1,9 +1,11 @@
-"""Target resolution for vision actions.
+"""Target resolution for vision and mouse actions.
 
-Handles resolving different target types (ImageTarget, CoordinatesTarget, RegionTarget)
-into ActionResult objects with match locations.
+Handles resolving different target types (images, coordinates, regions and the
+state-owned variants of them) into ActionResult objects with match locations.
 
-Coordinate translations are handled by CoordinateService for multi-monitor support.
+Matches keep the coordinates they were found or configured in. The result says
+which space that is: ``in_screen_coordinates`` for absolute screen points,
+otherwise relative to ``monitor_index`` (None = the virtual desktop).
 """
 
 import logging
@@ -19,12 +21,26 @@ from ..config import (
     StateLocationTarget,
     StateRegionTarget,
 )
-from ..coordinates import CoordinateService
 from ..find.match import Match as FindMatch
 from ..model.element import Location, Region
 from ..model.match import Match as ModelMatch
 
 logger = logging.getLogger(__name__)
+
+
+def first_monitor(monitors: list[int] | None) -> int | None:
+    """Get the monitor a configured monitor list selects.
+
+    Args:
+        monitors: Configured monitor indices; a negative first entry means all
+            monitors
+
+    Returns:
+        0-based monitor index, or None when no single monitor is selected
+    """
+    if not monitors or monitors[0] < 0:
+        return None
+    return monitors[0]
 
 
 class TargetResolver:
@@ -46,15 +62,42 @@ class TargetResolver:
         self.context = context
 
     async def resolve(self, target_config: Any) -> ActionResult | None:
-        """Resolve target configuration to ActionResult.
+        """Locate a target and record the outcome as the last action result.
+
+        A target that is not found, or whose lookup raises, is recorded as None
+        so later actions cannot use a stale result.
 
         Args:
-            target_config: TargetConfig union (ImageTarget, CoordinatesTarget, RegionTarget, str)
+            target_config: Target configuration
 
         Returns:
             ActionResult with matches or None if not found
         """
-        logger.debug(f"resolve() called with target_config type: {type(target_config)}")
+        result: ActionResult | None = None
+        try:
+            result = await self.locate(target_config)
+        finally:
+            self.context.update_last_action_result(result)
+        return result
+
+    async def locate(self, target_config: Any) -> ActionResult | None:
+        """Locate a target without changing the last action result.
+
+        None means the target is not on screen, which VANISH reads as success.
+        A target that cannot be looked for raises instead.
+
+        Args:
+            target_config: Target configuration
+
+        Returns:
+            ActionResult with matches or None if not found
+
+        Raises:
+            ValueError: If the target type is not supported, the target is not
+                registered, a registered region has no area, or there is no last
+                find result
+        """
+        logger.debug(f"locate() called with target_config type: {type(target_config)}")
         logger.debug(f"  target_config value: {target_config}")
 
         if isinstance(target_config, ImageTarget):
@@ -79,9 +122,7 @@ class TargetResolver:
             logger.debug("  Routing to _resolve_state_image_target()")
             return await self._resolve_state_image_target(target_config)
         else:
-            logger.debug("  ERROR: Unsupported target type")
-            logger.error(f"Unsupported target type: {type(target_config)}")
-            return None
+            raise ValueError(f"Unsupported target type: {type(target_config)}")
 
     async def _resolve_image_target(
         self, target: ImageTarget, owner_state_name: str | None = None
@@ -217,8 +258,7 @@ class TargetResolver:
             logger.debug("    Pattern created successfully")
 
         if not patterns:
-            logger.debug("  No patterns loaded from registry")
-            return None
+            raise ValueError(f"No registered image to search for in {image_ids}")
 
         logger.debug(
             f"  Loaded {len(patterns)} patterns, using FindAction with cascade"
@@ -232,7 +272,7 @@ class TargetResolver:
         resolved_monitor: int | None = None
         if state_image_monitors:
             # StateImage has monitors configured - use the first one
-            resolved_monitor = state_image_monitors[0]
+            resolved_monitor = first_monitor(state_image_monitors)
             logger.debug(f"  Using monitor from StateImage config: {resolved_monitor}")
         else:
             # Fall back to ExecutionContext monitor
@@ -369,14 +409,9 @@ class TargetResolver:
             logger.debug(
                 f"  result.matches count: {len(result.matches) if result.matches else 0}"
             )
-            self.context.update_last_action_result(result)
-            logger.debug("  Updated context.last_action_result")
             return result
         else:
             logger.debug("  Returning None (no result)")
-            # Clear last_action_result so subsequent actions (e.g., CLICK) don't use stale data
-            self.context.update_last_action_result(None)
-            logger.debug("  Cleared context.last_action_result (FIND failed)")
             return None
 
     def _resolve_coordinates_target(self, target: CoordinatesTarget) -> ActionResult:
@@ -403,9 +438,13 @@ class TargetResolver:
         )
         find_match = FindMatch(match_object=model_match)
 
-        result = ActionResultBuilder().with_success(True).add_match(find_match).build()
-        self.context.update_last_action_result(result)
-        return result
+        return (
+            ActionResultBuilder()
+            .with_success(True)
+            .with_screen_coordinates()
+            .add_match(find_match)
+            .build()
+        )
 
     def _resolve_region_target(self, target: RegionTarget) -> ActionResult:
         """Resolve RegionTarget to ActionResult with match at region center.
@@ -435,36 +474,63 @@ class TargetResolver:
         )
         find_match = FindMatch(match_object=model_match)
 
-        result = ActionResultBuilder().with_success(True).add_match(find_match).build()
-        self.context.update_last_action_result(result)
-        return result
+        return (
+            ActionResultBuilder()
+            .with_success(True)
+            .with_screen_coordinates()
+            .add_match(find_match)
+            .build()
+        )
 
-    def _resolve_last_find_result(self) -> ActionResult | None:
+    def _resolve_last_find_result(self) -> ActionResult:
         """Retrieve cached ActionResult from previous FIND action.
 
         Returns:
-            Cached ActionResult or None if no previous result exists
+            Cached ActionResult
+
+        Raises:
+            ValueError: If there is no previous result
         """
         if self.context.last_action_result:
             logger.debug("Resolving Last Find Result from context")
             return self.context.last_action_result  # type: ignore[no-any-return]
         else:
-            logger.error("Last Find Result requested but no previous result available")
-            return None
+            raise ValueError("Last Find Result requested but there is none")
 
-    def _resolve_state_region_target(
-        self, target: StateRegionTarget
-    ) -> ActionResult | None:
+    def _configured_position_result(
+        self, find_match: FindMatch, monitors: list[int] | None
+    ) -> ActionResult:
+        """Build the result for a position taken from the configuration.
+
+        Args:
+            find_match: Match in the coordinates the position is configured in
+            monitors: Monitors the position is configured for, if any
+
+        Returns:
+            ActionResult carrying the coordinate space of the match
+        """
+        builder = ActionResultBuilder().with_success(True).add_match(find_match)
+        monitor = first_monitor(monitors)
+        if monitor is None:
+            builder.with_screen_coordinates()
+        else:
+            builder.with_monitor_index(monitor)
+        return builder.build()
+
+    def _resolve_state_region_target(self, target: StateRegionTarget) -> ActionResult:
         """Resolve StateRegionTarget by looking up region from registry.
 
-        Uses the region's configured monitors instead of a global default.
-        Coordinates are translated using CoordinateService for multi-monitor support.
+        The region keeps its configured coordinates: relative to its first
+        configured monitor, or absolute when it has none.
 
         Args:
             target: StateRegionTarget with region_id
 
         Returns:
-            ActionResult with single match at region center, or None if not found
+            ActionResult with single match at region center
+
+        Raises:
+            ValueError: If the region is not registered or has no area
         """
         from qontinui import registry
 
@@ -474,14 +540,18 @@ class TargetResolver:
         # Look up region from registry
         region_data = registry.get_region(region_id)
         if region_data is None:
-            logger.error(f"StateRegion '{region_id}' not found in registry")
-            return None
+            raise ValueError(f"StateRegion '{region_id}' not found in registry")
 
         x = region_data["x"]
         y = region_data["y"]
         width = region_data["width"]
         height = region_data["height"]
         monitors = region_data.get("monitors")
+
+        if width <= 0 or height <= 0:
+            raise ValueError(
+                f"StateRegion '{region_id}' has no area ({width}x{height})"
+            )
 
         # Calculate center
         center_x = x + width // 2
@@ -490,30 +560,6 @@ class TargetResolver:
         logger.debug(
             f"StateRegion '{region_id}': center=({center_x}, {center_y}), monitors={monitors}"
         )
-
-        # If monitors are configured, translate coordinates to absolute screen position
-        if monitors and len(monitors) > 0:
-            target_monitor = monitors[0]
-            try:
-                service = CoordinateService.get_instance()
-
-                # Translate center coordinates
-                center_screen = service.monitor_to_screen(
-                    center_x, center_y, target_monitor
-                )
-                center_x = center_screen.x
-                center_y = center_screen.y
-
-                # Translate region bounds
-                region_screen = service.monitor_to_screen(x, y, target_monitor)
-                x = region_screen.x
-                y = region_screen.y
-
-                logger.debug(f"Translated to absolute: center=({center_x}, {center_y})")
-            except Exception as e:
-                logger.warning(
-                    f"Failed to translate coordinates for monitor {target_monitor}: {e}"
-                )
 
         # Create match for full region with target at center
         model_match = ModelMatch(
@@ -526,23 +572,24 @@ class TargetResolver:
         )
         find_match = FindMatch(match_object=model_match)
 
-        result = ActionResultBuilder().with_success(True).add_match(find_match).build()
-        self.context.update_last_action_result(result)
-        return result
+        return self._configured_position_result(find_match, monitors)
 
     def _resolve_state_location_target(
         self, target: StateLocationTarget
-    ) -> ActionResult | None:
+    ) -> ActionResult:
         """Resolve StateLocationTarget by looking up location from registry.
 
-        Uses the location's configured monitors instead of a global default.
-        Coordinates are translated using CoordinateService for multi-monitor support.
+        The location keeps its configured coordinates: relative to its first
+        configured monitor, or absolute when it has none.
 
         Args:
             target: StateLocationTarget with location_id
 
         Returns:
-            ActionResult with single match at location, or None if not found
+            ActionResult with single match at location
+
+        Raises:
+            ValueError: If the location is not registered
         """
         from qontinui import registry
 
@@ -552,31 +599,13 @@ class TargetResolver:
         # Look up location from registry
         location_data = registry.get_location(location_id)
         if location_data is None:
-            logger.error(f"StateLocation '{location_id}' not found in registry")
-            return None
+            raise ValueError(f"StateLocation '{location_id}' not found in registry")
 
         x = location_data["x"]
         y = location_data["y"]
         monitors = location_data.get("monitors")
 
         logger.debug(f"StateLocation '{location_id}': ({x}, {y}), monitors={monitors}")
-
-        # If monitors are configured, translate coordinates to absolute screen position
-        if monitors and len(monitors) > 0:
-            target_monitor = monitors[0]
-            try:
-                service = CoordinateService.get_instance()
-
-                # Translate location coordinates
-                screen_point = service.monitor_to_screen(x, y, target_monitor)
-                x = screen_point.x
-                y = screen_point.y
-
-                logger.debug(f"Translated to absolute: ({x}, {y})")
-            except Exception as e:
-                logger.warning(
-                    f"Failed to translate coordinates for monitor {target_monitor}: {e}"
-                )
 
         # Create match at location
         model_match = ModelMatch(
@@ -589,9 +618,7 @@ class TargetResolver:
         )
         find_match = FindMatch(match_object=model_match)
 
-        result = ActionResultBuilder().with_success(True).add_match(find_match).build()
-        self.context.update_last_action_result(result)
-        return result
+        return self._configured_position_result(find_match, monitors)
 
     async def _resolve_state_image_target(
         self, target: StateImageTarget
