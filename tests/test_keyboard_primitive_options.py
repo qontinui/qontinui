@@ -80,8 +80,8 @@ def test_type_text_holds_the_public_options_modifiers(monkeypatch):
 
 def test_key_up_can_leave_modifiers_held(monkeypatch):
     pure = RecordingPure()
+    monkeypatch.setattr("qontinui.primitives.keyboard.PureActions", lambda: pure)
     action = KeyUp(KeyUpOptions().release_modifiers(False))
-    action._pure = pure  # type: ignore[assignment]
     monkeypatch.setattr(action, "execute", lambda run, target=None: run())
 
     assert action.execute_key("x").success
