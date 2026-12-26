@@ -159,20 +159,6 @@ class SearchRegions:
             return Region()  # Full screen default
         return random.choice(region_list)
 
-    def get_one_region(self) -> Region:
-        """Return the fixed region if defined, otherwise the first defined region.
-
-        Returns:
-            One region, or a full-screen region if none are defined
-        """
-        region_list = self.get_regions(True)
-        if len(region_list) == 1:
-            return region_list[0]
-        for region in region_list:
-            if region is not None:
-                return region
-        return Region()  # Full screen default
-
     def get_regions_for_search(self) -> list[Region]:
         """Get regions for searching, with full-screen default if none are configured.
 
@@ -181,9 +167,8 @@ class SearchRegions:
         """
         if self.fixed_region is not None:
             return [self.fixed_region]
-        if self.regions:
-            return list(self.regions)
-        return [Region()]  # Full screen default
+        regions = [region for region in self.regions if region is not None]
+        return regions or [Region()]  # Full screen default
 
     def clear(self) -> "SearchRegions":
         """Clear all search regions.
@@ -200,7 +185,7 @@ class SearchRegions:
         Returns:
             True if no regions are defined, False otherwise
         """
-        return len(self.regions) == 0 and self.fixed_region is None
+        return self.fixed_region is None and all(r is None for r in self.regions)
 
     def is_defined(self, fixed: bool) -> bool:
         """Check if regions are defined based on whether pattern has fixed position.

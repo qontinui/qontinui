@@ -5,6 +5,7 @@ crops, so a region that is applied twice searches the wrong pixels. No test
 here touches the real screen.
 """
 
+import asyncio
 import base64
 
 import cv2
@@ -54,6 +55,7 @@ def _noise(width, height, seed, low=0, high=256):
 
 
 ICON = _noise(W, H, seed=1)
+OTHER_ICON = _noise(W, H, seed=4)
 
 
 class FakeScreen:
@@ -307,6 +309,176 @@ class TestMonitors:
         result = find._execute_single(pattern, FindOptions(search_region=REGION))
 
         assert _boxes(result) == [(600, 550, W, H)]
+
+
+class TestRegionsOnSeveralMonitors:
+    """The regions of a StateImage or Pattern are absolute, so one image can have
+    a region on each monitor. The first on the captured screen is searched."""
+
+    MONITORS = TestMonitors.MONITORS
+    PRIMARY = Region(0, 0, 1000, 900)
+    LEFT = Region(-800, 100, 800, 700)
+
+    @staticmethod
+    def _options(pattern, regions, source="state_image", monitor_index=1):
+        state_image = None
+        if source == "state_image":
+            state_image = StateImage(image=ModelImage(ICON), name="icon")
+            state_image.set_search_regions(regions)
+        else:
+            pattern.search_regions = regions
+        return build_find_options(
+            CascadeContext(
+                None, pattern, state_image, None, monitor_index=monitor_index
+            )
+        )
+
+    @pytest.mark.parametrize("count", [1, 2])
+    @pytest.mark.parametrize("path", ["single", "batch", "execute"])
+    @pytest.mark.parametrize("source", ["state_image", "pattern"])
+    def test_region_on_another_monitor_is_skipped(
+        self, make_find, pattern, source, path, count
+    ):
+        # Icons at (600, 450) and (100, 200) on the left monitor
+        screen = FakeScreen([(-200, 550)], self.MONITORS)
+        screen.draw(-700, 300, OTHER_ICON)
+        find = make_find(screen)
+        other = Pattern.from_image(OTHER_ICON.copy(), name="other")
+        patterns = [pattern, other][:count]
+        options = self._options(
+            pattern, SearchRegions([self.PRIMARY, self.LEFT]), source
+        )
+
+        if path == "single":
+            results = [find._execute_single(p, options) for p in patterns]
+        elif path == "batch":
+            results = asyncio.run(find._try_batch_execute(patterns, options))
+            assert results is not None
+        else:
+            results = asyncio.run(find.execute(patterns, options))
+
+        expected = [[(600, 450, W, H)], [(100, 200, W, H)]]
+        assert [_boxes(result) for result in results] == expected[:count]
+
+    @pytest.mark.parametrize("icon_x, found", [(-700, [(100, 450, W, H)]), (-200, [])])
+    def test_only_the_first_region_on_the_monitor_is_searched(
+        self, make_find, pattern, icon_x, found
+    ):
+        find = make_find(FakeScreen([(icon_x, 550)], self.MONITORS))
+        first, second = Region(-800, 500, 200, 200), Region(-300, 500, 200, 200)
+        options = self._options(pattern, SearchRegions([self.PRIMARY, first, second]))
+
+        result = find._execute_single(pattern, options)
+
+        assert _boxes(result) == found
+        assert "error" not in (result.debug_data or {})
+
+    @pytest.mark.parametrize("path", ["single", "batch"])
+    def test_region_reaching_over_from_another_monitor_comes_last(
+        self, make_find, pattern, path
+    ):
+        find = make_find(FakeScreen([(-200, 550)], self.MONITORS))
+        # A maximized window starts a few pixels outside its monitor
+        maximized = Region(-8, 100, 1000, 700)
+        options = self._options(pattern, SearchRegions([maximized, self.LEFT]))
+
+        if path == "single":
+            result = find._execute_single(pattern, options)
+        else:
+            [result] = asyncio.run(find._try_batch_execute([pattern], options))
+
+        assert _boxes(result) == [(600, 450, W, H)]
+
+    def test_region_reaching_over_is_searched_when_it_is_the_only_one(
+        self, make_find, pattern
+    ):
+        find = make_find(FakeScreen([(-200, 550)], self.MONITORS))
+        reaching = Region(-300, 500, 1000, 200)
+        options = self._options(pattern, SearchRegions([reaching]))
+
+        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+
+    def test_region_covering_the_monitor_beats_a_later_small_one(
+        self, make_find, pattern
+    ):
+        find = make_find(FakeScreen([(-200, 550)], self.MONITORS))
+        # Its centre is on the primary monitor
+        desktop, small = Region(-800, 0, 1800, 900), Region(-800, 100, 100, 100)
+        options = self._options(pattern, SearchRegions([desktop, small]))
+
+        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+
+    def test_region_reaching_down_from_the_monitor_above_comes_last(
+        self, make_find, pattern
+    ):
+        monitors = ((0, 0, 1000, 900), (0, 900, 1000, 900))
+        find = make_find(FakeScreen([(600, 1300)], monitors))
+        above, below = Region(0, 0, 1000, 908), Region(0, 900, 1000, 900)
+        options = self._options(pattern, SearchRegions([above, below]))
+
+        assert _boxes(find._execute_single(pattern, options)) == [(600, 400, W, H)]
+
+    @pytest.mark.parametrize("source", ["state_image", "pattern"])
+    def test_only_missing_regions_search_the_whole_monitor(
+        self, make_find, pattern, source
+    ):
+        find = make_find(FakeScreen([(-200, 550)], self.MONITORS))
+        options = self._options(pattern, SearchRegions([None]), source)
+
+        assert options.search_region is None
+        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+
+    def test_missing_regions_are_skipped(self, pattern):
+        regions = SearchRegions([None, self.PRIMARY, None, self.LEFT])
+
+        options = self._options(pattern, regions)
+
+        assert options.search_region == self.PRIMARY
+        assert options.fallback_search_regions == [self.LEFT]
+
+    def test_fixed_region_has_no_fallback(self, make_find, pattern):
+        find = make_find(FakeScreen([(-200, 550)], self.MONITORS))
+        regions = SearchRegions([self.LEFT])
+        regions.fixed_region = self.PRIMARY
+
+        result = find._execute_single(pattern, self._options(pattern, regions))
+
+        assert not result.found
+        assert "does not overlap the captured screen" in result.debug_data["error"]
+
+    def test_no_region_on_the_captured_screen_is_an_error(self, make_find, pattern):
+        find = make_find(FakeScreen([(-200, 550)], self.MONITORS))
+        elsewhere = Region(200, 200, 100, 100)
+        options = self._options(pattern, SearchRegions([self.PRIMARY, elsewhere]))
+
+        result = find._execute_single(pattern, options)
+
+        assert not result.found
+        assert result.debug_data["error"] == (
+            f"Search region {self.PRIMARY} or {elsewhere} does not overlap the captured screen"
+        )
+
+    def test_primary_monitor_alone_uses_its_own_region(self, make_find, pattern):
+        screen = FakeScreen([(600, 550)], self.MONITORS)
+        screen.config.enable_multi_monitor = False
+        find = make_find(screen)
+        regions = SearchRegions([self.LEFT, self.PRIMARY])
+
+        options = self._options(pattern, regions, monitor_index=None)
+
+        assert _boxes(find._execute_single(pattern, options)) == [(600, 550, W, H)]
+
+    def test_regions_relative_to_the_monitor_have_no_fallbacks(self, pattern):
+        pattern.search_regions = SearchRegions([self.PRIMARY, self.LEFT])
+        given = {"x": 500, "y": 400, "width": 200, "height": 200}
+        search_options = SearchOptions.model_validate({"searchRegions": [given] * 2})
+        ctx = CascadeContext(None, pattern, None, None, monitor_index=1)
+        json_ctx = CascadeContext(search_options, pattern, None, None, monitor_index=1)
+
+        explicit = build_find_options(ctx, explicit_search_region=REGION)
+
+        assert explicit.fallback_search_regions == []
+        assert build_find_options(json_ctx).fallback_search_regions == []
 
 
 class TestFallbacks:

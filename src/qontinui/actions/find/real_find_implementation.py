@@ -129,20 +129,23 @@ class RealFindImplementation:
     def _apply_search_region(
         self, frame: np.ndarray, options: FindOptions
     ) -> tuple[np.ndarray, Region | None]:
-        """Crop a captured frame to the search region.
+        """Crop a captured frame to the first search region that lies on it.
+
+        A region that has its centre on the frame, or covers the centre of the
+        frame, comes before one that only reaches onto it from another monitor.
 
         Args:
             frame: Whole captured frame
-            options: Find options. The region is relative to the monitor if one
-                is given and search_region_is_absolute is not set, and absolute
-                otherwise.
+            options: Find options. Its regions are relative to the monitor if
+                one is given and search_region_is_absolute is not set, and
+                absolute otherwise.
 
         Returns:
             Tuple of (image to search, part of the frame it covers). The part is
             None for the whole frame.
 
         Raises:
-            ValueError: If the region does not overlap the frame
+            ValueError: If no search region overlaps the frame
         """
         if options.search_region is None:
             return frame, None
@@ -153,15 +156,28 @@ class RealFindImplementation:
             )
         else:
             origin_x, origin_y = 0, 0
-        cropped = crop_to_region(
-            frame, options.search_region.offset(-origin_x, -origin_y)
-        )
-        if cropped is None:
-            raise ValueError(
-                f"Search region {options.search_region} does not overlap "
-                "the captured screen"
+
+        frame_height, frame_width = frame.shape[:2]
+
+        def only_reaches_over(region: Region) -> bool:
+            x = region.x + region.width / 2
+            y = region.y + region.height / 2
+            centred_on_frame = 0 <= x < frame_width and 0 <= y < frame_height
+            covers_centre = (
+                abs(x - frame_width / 2) < region.width / 2
+                and abs(y - frame_height / 2) < region.height / 2
             )
-        return cropped
+            return not (centred_on_frame or covers_centre)
+
+        regions = [options.search_region, *options.fallback_search_regions]
+        on_frame = [region.offset(-origin_x, -origin_y) for region in regions]
+        for region in sorted(on_frame, key=only_reaches_over):
+            cropped = crop_to_region(frame, region)
+            if cropped is not None:
+                return cropped
+
+        tried = " or ".join(str(region) for region in regions)
+        raise ValueError(f"Search region {tried} does not overlap the captured screen")
 
     def _preprocess_image(self, image: np.ndarray, options: FindOptions) -> np.ndarray:
         """Apply image preprocessing based on FindOptions.
