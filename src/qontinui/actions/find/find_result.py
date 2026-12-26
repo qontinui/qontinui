@@ -21,6 +21,10 @@ class FindResult:
     - Sorting: sort_by_similarity(), sort_by_position()
     - Filtering: filter_by_similarity(), filter_by_region(), filter()
     - Queries: best, worst, first, last, nearest_to(), farthest_from()
+
+    `limit_reached` is True if a search for all matches stopped at its
+    limit. There are then more matches on the screen than in `matches`, and
+    `match_count` is not the whole count.
     """
 
     matches: Matches = field(default_factory=Matches)
@@ -28,6 +32,7 @@ class FindResult:
     pattern_name: str = ""
     duration_ms: float = 0.0
     debug_data: dict[str, Any] | None = None
+    limit_reached: bool = False
 
     @property
     def best_match(self) -> Match | None:
@@ -41,5 +46,5 @@ class FindResult:
 
     @property
     def match_count(self) -> int:
-        """Get number of matches found."""
+        """Get number of matches found (not all of them if limit_reached)."""
         return len(self.matches)

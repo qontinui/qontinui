@@ -40,6 +40,8 @@ class ImageMatcher(ABC):
         Returns:
             List of Match objects found. Empty list if no matches meet threshold.
             Matches are sorted by similarity score (highest first).
+            A matcher that limits how much it examines returns a MatchList, whose
+            limit_reached says that there may be more matches than are listed.
 
         Raises:
             ImageProcessingError: If image conversion or matching fails

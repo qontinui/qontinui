@@ -7,6 +7,7 @@ significantly with higher-scoring matches.
 from typing import Protocol
 
 from ...model.element import Region
+from ..match_list import MatchList, is_cut_short
 from .match_filter import MatchFilter
 
 
@@ -31,12 +32,16 @@ def merge_areas[M: LocatedMatch](per_area: list[list[M]], find_all: bool) -> lis
         Merged matches, those of a single area unchanged. An element that two
         overlapping areas both found, perhaps cut off in one of them, appears
         once. Of equally good matches, the one of the earlier area comes first.
+        If the search of any area stopped at a limit, limit_reached is set.
     """
     if len(per_area) == 1:
         return per_area[0]
 
     merged = NMSFilter().filter([m for matches in per_area for m in matches])
-    return merged if find_all else merged[:1]
+    return MatchList(
+        merged if find_all else merged[:1],
+        any(is_cut_short(matches) for matches in per_area),
+    )
 
 
 class NMSFilter(MatchFilter):

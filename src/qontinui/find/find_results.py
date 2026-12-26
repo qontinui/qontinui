@@ -32,6 +32,9 @@ class FindResults:
     screenshot: Any | None = None  # Screenshot used for finding
     method: str = "template"  # Finding method used
     metadata: dict[str, Any] = field(default_factory=dict)
+    # True if the search stopped at a limit (its own, or max_matches), so there
+    # may be more matches on the screen than in this result
+    limit_reached: bool = False
 
     @property
     def success(self) -> bool:
@@ -56,7 +59,7 @@ class FindResults:
         """Number of matches found.
 
         Returns:
-            Number of matches
+            Number of matches. If limit_reached, the screen may hold more.
         """
         return self.matches.size()
 
@@ -107,6 +110,7 @@ class FindResults:
             screenshot=self.screenshot,
             method=self.method,
             metadata={**self.metadata, "filtered_similarity": min_similarity},
+            limit_reached=self.limit_reached,
         )
 
     def filter_by_region(self, region: Region) -> FindResults:
@@ -127,6 +131,7 @@ class FindResults:
             screenshot=self.screenshot,
             method=self.method,
             metadata={**self.metadata, "filtered_region": region},
+            limit_reached=self.limit_reached,
         )
 
     def remove_overlapping(self, overlap_threshold: float = 0.5) -> FindResults:
@@ -147,6 +152,7 @@ class FindResults:
             screenshot=self.screenshot,
             method=self.method,
             metadata={**self.metadata, "overlap_removed": True},
+            limit_reached=self.limit_reached,
         )
 
     def with_pattern(self, pattern: Pattern) -> FindResults:
@@ -167,6 +173,7 @@ class FindResults:
             screenshot=self.screenshot,
             method=self.method,
             metadata=self.metadata,
+            limit_reached=self.limit_reached,
         )
 
     def __str__(self) -> str:

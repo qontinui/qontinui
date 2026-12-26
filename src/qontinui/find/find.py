@@ -21,6 +21,7 @@ from ..model.search_regions import SearchRegions
 from .filters import merge_areas
 from .find_results import FindResults
 from .match import Match
+from .match_list import MatchList, is_cut_short
 from .matches import Matches
 
 # Type alias for search regions
@@ -256,6 +257,7 @@ class Find:
         # Create Matches collection
         found, sources = await self._search_regions_for(self._target, options)
         matches = Matches(found)
+        limit_reached = is_cut_short(found)
 
         # Sort matches if configured
         if self._sort_by == "similarity":
@@ -270,6 +272,7 @@ class Find:
                 matches = Matches([first_match])
         elif self._max_matches < matches.size():
             matches = Matches(matches.to_list()[: self._max_matches])
+            limit_reached = True
 
         duration = time.time() - start_time
 
@@ -280,6 +283,7 @@ class Find:
             duration=duration,
             screenshot=None,  # Screenshot is handled internally by FindAction
             method=self._method,
+            limit_reached=limit_reached,
         )
 
     async def _search_regions_for(
@@ -293,9 +297,10 @@ class Find:
 
         Returns:
             Tuple of (matches from all regions, search region that each came
-            from, keyed by the match's id()). An element that two overlapping
-            regions both found appears once. A mock find has no screen to
-            search, so it runs once, in the first region.
+            from, keyed by the match's id()). The matches are a MatchList with
+            limit_reached set if any search stopped at its limit. An element
+            that two overlapping regions both found appears once. A mock find
+            has no screen to search, so it runs once, in the first region.
         """
         if isinstance(self._search_region, SearchRegions):
             regions = self._search_region.regions
@@ -316,7 +321,7 @@ class Find:
             converted = self._convert_matches(result.matches.to_list())
             if region is not None:
                 sources.update((id(match), region) for match in converted)
-            per_region.append(converted)
+            per_region.append(MatchList(converted, result.limit_reached))
 
         return merge_areas(per_region, options.find_all), sources
 
@@ -367,7 +372,8 @@ class Find:
         """Find all matches.
 
         Returns:
-            Matches collection
+            Matches collection. Only the result of execute() says whether the
+            search stopped at a limit (FindResults.limit_reached).
         """
         results = await self.find_all(True).execute()
         return results.matches

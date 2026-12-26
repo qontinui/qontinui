@@ -46,9 +46,11 @@ class TemplateMatchBackend(DetectionBackend):
             config: Keys used: ``min_confidence``, ``find_all``, ``search_region``.
 
         Returns:
-            List of DetectionResult sorted by confidence.
+            List of DetectionResult sorted by confidence. If the matcher
+            stopped at its limit, each has metadata["limit_reached"] = True.
         """
         from ...model.element import Pattern
+        from ..match_list import is_cut_short
 
         if not isinstance(needle, Pattern):
             logger.debug("TemplateMatchBackend: needle is not a Pattern, skipping")
@@ -84,6 +86,9 @@ class TemplateMatchBackend(DetectionBackend):
                     height=region.height,
                     confidence=m.confidence,
                     backend_name=self.name,
+                    metadata=(
+                        {"limit_reached": True} if is_cut_short(matches) else {}
+                    ),
                 )
             )
 

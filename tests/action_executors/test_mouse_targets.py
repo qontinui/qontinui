@@ -26,7 +26,8 @@ from qontinui.action_executors.keyboard import KeyboardActionExecutor
 from qontinui.action_executors.mouse import MouseActionExecutor
 from qontinui.action_executors.vision import VisionActionExecutor
 from qontinui.actions.action_result import ActionResult, ActionResultBuilder
-from qontinui.actions.find import FindAction
+from qontinui.actions.find import FindAction, FindResult
+from qontinui.actions.find.matches import Matches
 from qontinui.actions.find.mock_find_implementation import MockFindImplementation
 from qontinui.config import Action, get_typed_config
 from qontinui.coordinates import CoordinateService
@@ -135,6 +136,7 @@ class Rig:
         self.searches: list[tuple[str, float]] = []
         self.on_screen: dict[str, ModelMatch] | None = None
         self.errors: dict[str, str] = {}  # images whose search fails, and why
+        self.cut_short: set[str] = set()
         self.a11y_clicks: list[Any] = []
         self.highlights: list[tuple[int, int]] = []
         self.context: Any = SimpleNamespace(
@@ -243,10 +245,11 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Rig:
         error = rig.errors.get(pattern.name)
         if error:
             match = None
-        return SimpleNamespace(
+        return FindResult(
             found=match is not None,
-            matches=[] if match is None else [match],
+            matches=Matches([] if match is None else [match]),
             debug_data={"error": error} if error else None,
+            limit_reached=pattern.name in rig.cut_short,
         )
 
     async def a11y_click(result: Any, _hal: Any) -> Any:
@@ -450,6 +453,18 @@ def test_the_strategy_decides_when_both_images_are_on_screen(
         assert found_at(rig) == point
     else:
         assert rig.mouse.moves == [clicked(point)]
+
+
+@pytest.mark.parametrize("strategy", ["FIRST", "BEST"])
+@pytest.mark.parametrize("cut_short", [False, True])
+def test_a_find_says_that_its_search_was_cut_short(
+    rig: Rig, strategy: str, cut_short: bool
+):
+    rig.on_screen = {"desktop": match_at(300, 400)}
+    rig.cut_short = {"desktop"} if cut_short else set()
+    target = plain_image("off-screen", "desktop", strategy=strategy)
+    assert rig.run("FIND", target=target) is True
+    assert rig.context.last_action_result.limit_reached is cut_short
 
 
 @FIND_AND_CLICK

@@ -261,6 +261,7 @@ class TargetResolver:
                     ActionResultBuilder()
                     .with_success(True)
                     .with_monitor_index(best_monitor)
+                    .with_limit_reached(best_result.limit_reached)
                 )
                 for match_obj in best_result.matches:
                     # Set search_image from the Pattern that was used
@@ -313,6 +314,7 @@ class TargetResolver:
                         ActionResultBuilder()
                         .with_success(True)
                         .with_monitor_index(monitor)
+                        .with_limit_reached(find_result.limit_reached)
                     )
                     for match_obj in find_result.matches:
                         # Set search_image from the Pattern that was used

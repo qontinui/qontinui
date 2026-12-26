@@ -100,6 +100,7 @@ class ActionChainExecutor:
         # Copy final state to the builder
         for match in current_result.matches:
             result_builder.add_match(match)
+        result_builder.with_limit_reached(current_result.limit_reached)
         result_builder.with_success(current_result.is_success)
         if current_result.duration:
             result_builder.with_timing(duration=current_result.duration)

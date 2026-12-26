@@ -5,6 +5,7 @@ Supports both masked and unmasked template matching with automatic
 method selection based on mask presence.
 """
 
+import logging
 import math
 from typing import Any
 
@@ -16,7 +17,17 @@ from ...model.element import Location, Pattern, Region
 from ...model.match import Match as MatchObject
 from ...util.common.template_checks import is_unscorable
 from ..match import Match
+from ..match_list import MatchList
 from .image_matcher import ImageMatcher
+
+logger = logging.getLogger(__name__)
+
+# Most matches one search for all of them returns, best first. A search that
+# leaves any out returns a MatchList with limit_reached set.
+MAX_MATCHES = 1000
+
+# How many positions are compared with the matches found so far in one step
+POSITIONS_PER_STEP = 4096
 
 
 class TemplateMatcher(ImageMatcher):
@@ -89,7 +100,9 @@ class TemplateMatcher(ImageMatcher):
             search_region: Optional region to search in as (x, y, width, height)
 
         Returns:
-            List of Match objects sorted by similarity (highest first)
+            List of Match objects sorted by similarity (highest first). It is a
+            MatchList: its limit_reached is True if find_all stopped at
+            MAX_MATCHES and there are more.
 
         Raises:
             ImageProcessingError: If image conversion or matching fails
@@ -129,7 +142,8 @@ class TemplateMatcher(ImageMatcher):
 
         Returns:
             Tuple of (matches, debug_data):
-            - matches: List of Match objects sorted by similarity (highest first)
+            - matches: List of Match objects sorted by similarity (highest first),
+              a MatchList with limit_reached as in find_matches
             - debug_data: Debug information dict or None if collect_debug=False
 
         Raises:
@@ -420,7 +434,7 @@ class TemplateMatcher(ImageMatcher):
         offset: tuple[int, int],
         find_all: bool,
         similarity: float,
-    ) -> list[Match]:
+    ) -> MatchList[Match]:
         """Extract match objects from OpenCV result array.
 
         Args:
@@ -432,26 +446,32 @@ class TemplateMatcher(ImageMatcher):
             similarity: Minimum similarity threshold
 
         Returns:
-            List of Match objects sorted by similarity (highest first)
+            List of Match objects sorted by similarity (highest first), with
+            limit_reached set if there are more than MAX_MATCHES
         """
         template_height, template_width = template_shape[:2]
         offset_x, offset_y = offset
 
         matches_list: list[Match] = []
+        limit_reached = False
 
         if find_all:
-            # Find all matches above threshold
-            locations = np.where(result >= similarity)
+            positions, limit_reached = self._find_positions(
+                result, similarity, template_width, template_height
+            )
+            if limit_reached:
+                logger.warning(
+                    "Pattern '%s' has more than %d matches at similarity %s; "
+                    "only the best ones are returned",
+                    pattern.name,
+                    MAX_MATCHES,
+                    similarity,
+                )
 
-            for pt in zip(*locations[::-1], strict=False):  # Switch x and y
-                score = result[pt[1], pt[0]]
-
-                # Skip non-finite scores (NaN, inf)
-                if not math.isfinite(float(score)):
-                    continue
-
-                x = int(pt[0]) + offset_x
-                y = int(pt[1]) + offset_y
+            for row, column in positions:
+                score = result[row, column]
+                x = column + offset_x
+                y = row + offset_y
 
                 # Calculate center of the match region for target location
                 center_x = x + template_width // 2
@@ -468,10 +488,6 @@ class TemplateMatcher(ImageMatcher):
                 )
                 matches_list.append(Match(match_obj))
 
-            # Apply Non-Maximum Suppression to remove overlapping matches
-            if len(matches_list) > 1:
-                matches_list = self._apply_nms(matches_list, self.nms_overlap_threshold)
-
             # Final filter to ensure all matches meet threshold
             matches_list = [m for m in matches_list if m.similarity >= similarity]
 
@@ -480,9 +496,6 @@ class TemplateMatcher(ImageMatcher):
             min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
 
             # DEBUG: Log what we found
-            import logging
-
-            logger = logging.getLogger(__name__)
             logger.info(
                 f"[MATCH_DEBUG] find_all=False: max_val={max_val}, similarity={similarity}, passes={max_val >= similarity}"
             )
@@ -531,80 +544,97 @@ class TemplateMatcher(ImageMatcher):
         # Sort by similarity (highest first)
         matches_list.sort(key=lambda m: m.similarity, reverse=True)
 
-        return matches_list
+        return MatchList(matches_list, limit_reached)
 
-    def _apply_nms(self, matches: list[Match], overlap_threshold: float) -> list[Match]:
-        """Apply Non-Maximum Suppression to remove overlapping matches.
+    def _find_positions(
+        self,
+        result: np.ndarray,
+        similarity: float,
+        template_width: int,
+        template_height: int,
+    ) -> tuple[list[tuple[int, int]], bool]:
+        """Find the matching positions that do not overlap a better one.
 
-        Uses IoU (Intersection over Union) to determine overlap.
-        Keeps matches with highest similarity scores.
+        Takes the best position, rules out every position that overlaps it by
+        more than nms_overlap_threshold, takes the best of the rest, and so on.
+        All matches of a search have the size of the template, so whether two
+        overlap depends only on the distance between them. That is worked out
+        once and marked on a map of the positions, which keeps this fast where
+        millions of positions match.
 
         Args:
-            matches: List of matches to filter
-            overlap_threshold: IoU threshold for considering matches as overlapping
-                             Range: 0.0 (no overlap) to 1.0 (full overlap)
+            result: Score map (0-1 range, higher is better)
+            similarity: Minimum similarity threshold
+            template_width: Width of the template
+            template_height: Height of the template
 
         Returns:
-            Filtered list of non-overlapping matches
+            Tuple of (positions, limit_reached):
+            - positions: (row, column) by descending score. Equal scores keep
+              their order from top left to bottom right.
+            - limit_reached: True if there are more than the MAX_MATCHES returned
         """
-        if not matches:
-            return matches
+        # NaN and infinite scores are no matches
+        rows, columns = np.nonzero(np.isfinite(result) & (result >= similarity))
+        if len(rows) == 0:
+            return [], False
+        order = np.argsort(-result[rows, columns], kind="stable")
+        rows, columns = rows[order], columns[order]
 
-        # Sort by score descending
-        sorted_matches = sorted(matches, key=lambda m: m.similarity, reverse=True)
+        # No two positions are further apart than the score map is large
+        reach_y = min(template_height, result.shape[0])
+        reach_x = min(template_width, result.shape[1])
+        overlapping = self._overlapping_distances(
+            template_width, template_height, reach_x, reach_y
+        )
+        # The map has a margin, so that marking needs no clipping at the edges
+        height, width = overlapping.shape
+        ruled_out = np.zeros(
+            (result.shape[0] + height - 1, result.shape[1] + width - 1), dtype=bool
+        )
 
-        kept_matches: list[Match] = []
-        for match in sorted_matches:
-            # Skip matches without regions
-            if match.region is None:
-                continue
-
-            # Check if this match overlaps with any kept match
-            should_keep = True
-            for kept in kept_matches:
-                # Skip kept matches without regions
-                if kept.region is None:
-                    continue
-
-                # Calculate IoU (Intersection over Union)
-                iou = self._calculate_iou(match.region, kept.region)
-
-                if iou > overlap_threshold:
-                    should_keep = False
+        positions: list[tuple[int, int]] = []
+        for start in range(0, len(rows), POSITIONS_PER_STEP):
+            step_rows = rows[start : start + POSITIONS_PER_STEP]
+            step_columns = columns[start : start + POSITIONS_PER_STEP]
+            while True:
+                free = ~ruled_out[
+                    step_rows + reach_y - 1, step_columns + reach_x - 1
+                ]
+                step_rows, step_columns = step_rows[free], step_columns[free]
+                if len(step_rows) == 0:
                     break
+                if len(positions) == MAX_MATCHES:
+                    return positions, True
+                row, column = int(step_rows[0]), int(step_columns[0])
+                positions.append((row, column))
+                ruled_out[row : row + height, column : column + width] |= overlapping
+                step_rows, step_columns = step_rows[1:], step_columns[1:]
+        return positions, False
 
-            if should_keep:
-                kept_matches.append(match)
-
-        return kept_matches
-
-    def _calculate_iou(self, region1: Region, region2: Region) -> float:
-        """Calculate Intersection over Union (IoU) between two regions.
+    def _overlapping_distances(
+        self, width: int, height: int, reach_x: int, reach_y: int
+    ) -> np.ndarray:
+        """Work out at which distances two matches overlap too much.
 
         Args:
-            region1: First region
-            region2: Second region
+            width: Width of both matches
+            height: Height of both matches
+            reach_x: Distances below this are worked out, at most the width
+            reach_y: Distances below this are worked out, at most the height
 
         Returns:
-            IoU value between 0.0 (no overlap) and 1.0 (identical)
+            Boolean array of shape (2 * reach_y - 1, 2 * reach_x - 1). Its centre
+            stands for the same position, and a neighbouring element for one
+            pixel further. True where the intersection over union (IoU) of the
+            two matches is above nms_overlap_threshold.
         """
-        # Calculate intersection rectangle
-        x1 = max(region1.x, region2.x)
-        y1 = max(region1.y, region2.y)
-        x2 = min(region1.x + region1.width, region2.x + region2.width)
-        y2 = min(region1.y + region1.height, region2.y + region2.height)
-
-        # Check if there's an intersection
-        if x2 <= x1 or y2 <= y1:
-            return 0.0
-
-        # Calculate areas
-        intersection = (x2 - x1) * (y2 - y1)
-        area1 = region1.width * region1.height
-        area2 = region2.width * region2.height
-        union = area1 + area2 - intersection
-
-        return intersection / union if union > 0 else 0.0
+        shared_width = width - np.abs(np.arange(1 - reach_x, reach_x))
+        shared_height = height - np.abs(np.arange(1 - reach_y, reach_y))
+        intersection = np.outer(shared_height, shared_width)
+        union = 2 * width * height - intersection
+        overlapping: np.ndarray = intersection / union > self.nms_overlap_threshold
+        return overlapping
 
     def _collect_debug_data(
         self,

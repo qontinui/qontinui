@@ -21,6 +21,7 @@ import numpy as np
 
 from ...config.framework_settings import FrameworkSettings
 from ...find.filters import merge_areas
+from ...find.match_list import MatchList, is_cut_short
 from ...find.matchers.template_matcher import TemplateMatcher
 from ...find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
 from ...find.search_frame import crop_to_region, is_inside
@@ -505,6 +506,7 @@ class RealFindImplementation:
                         "capture_ms": capture_ms,
                         "total_patterns": len(patterns),
                     },
+                    limit_reached=is_cut_short(raw_matches_list) and options.find_all,
                 )
 
                 await asyncio.to_thread(
@@ -628,6 +630,7 @@ class RealFindImplementation:
             debug_data: dict[str, Any] | None = None
             cache_hit = False
             healed = False
+            limit_reached = False
 
             if options.use_cache:
                 matches, cache_hit = self._try_cache_lookup(
@@ -683,6 +686,7 @@ class RealFindImplementation:
                 matches, debug_data = self._match_crops(
                     searched_pattern, fitting_crops, options, collect_debug
                 )
+                limit_reached = is_cut_short(matches)
                 matching_end_time = time.time()
                 matching_duration = matching_end_time - matching_start_time
 
@@ -711,6 +715,7 @@ class RealFindImplementation:
                     cascade_matches = merge_areas(per_crop, options.find_all)
                     if cascade_matches:
                         matches = cascade_matches
+                        limit_reached = is_cut_short(cascade_matches)
                         if debug_data is None:
                             debug_data = {}
                         debug_data["source"] = "cascade"
@@ -817,6 +822,7 @@ class RealFindImplementation:
                 pattern_name=pattern.name,
                 duration_ms=duration_ms,
                 debug_data=debug_data if collect_debug else None,
+                limit_reached=limit_reached,
             )
 
         except Exception as e:
@@ -856,7 +862,9 @@ class RealFindImplementation:
             collect_debug: Whether to collect debug data
 
         Returns:
-            Tuple of (matches, debug data if collected), in frame coordinates
+            Tuple of (matches, debug data if collected), in frame coordinates. The
+            matches have limit_reached set if the search of any crop stopped at
+            its limit.
         """
         per_crop: list[list[ModelMatch]] = []
         debug_per_crop: list[dict[str, Any]] = []
@@ -898,7 +906,7 @@ class RealFindImplementation:
                 matches.append(
                     ModelMatch(score=score, target=target, name=pattern.name)
                 )
-            per_crop.append(matches)
+            per_crop.append(MatchList(matches, is_cut_short(raw_matches)))
 
         return (
             merge_areas(per_crop, options.find_all),
@@ -1453,7 +1461,8 @@ class RealFindImplementation:
                 for all of it. Returned matches use full frame coordinates.
 
         Returns:
-            List of ModelMatch from cascade (empty if all backends failed).
+            List of ModelMatch from cascade (empty if all backends failed), with
+            limit_reached set if the backend stopped at its limit.
         """
         if self._cascade_detector is None:
             return []
@@ -1516,7 +1525,9 @@ class RealFindImplementation:
                 matches.append(match)
 
             matches.sort(key=lambda m: m.score, reverse=True)
-            return matches
+            return MatchList(
+                matches, any(dr.metadata.get("limit_reached") for dr in results)
+            )
 
         except Exception as e:
             logger.debug(f"[CASCADE] Cascade fallback failed: {e}")

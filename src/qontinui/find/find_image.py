@@ -11,6 +11,7 @@ from ..model.element import Image, Location, Region
 from .find import Find
 from .find_results import FindResults
 from .match import Match
+from .match_list import MatchList, is_cut_short
 from .matches import Matches
 
 
@@ -226,16 +227,18 @@ class FindImage(Find):
         """Find all matches as a list.
 
         Returns:
-            List of all matches
+            List of all matches, a MatchList with limit_reached set if the
+            search stopped at a limit
         """
         results = await self.find_all(True).execute()
-        return results.matches.to_list()
+        return MatchList(results.matches, results.limit_reached)
 
     async def count_matches(self) -> int:
         """Count number of matches.
 
         Returns:
-            Number of matches found
+            Number of matches found. Only the result of execute() says whether
+            the search stopped at a limit (FindResults.limit_reached).
         """
         results = await self.find_all(True).execute()
         return results.count
@@ -273,6 +276,7 @@ class FindImage(Find):
         # Create Matches collection
         found, sources = await self._search_regions_for(self._target, options)
         matches = Matches(found)
+        limit_reached = is_cut_short(found)
 
         # Sort matches if configured
         if self._sort_by == "similarity":
@@ -287,6 +291,7 @@ class FindImage(Find):
                 matches = Matches([first_match])
         elif self._max_matches < matches.size():
             matches = Matches(matches.to_list()[: self._max_matches])
+            limit_reached = True
 
         duration = time.time() - start_time
 
@@ -297,6 +302,7 @@ class FindImage(Find):
             duration=duration,
             screenshot=None,
             method=self._method,
+            limit_reached=limit_reached,
         )
 
     async def highlight_matches(self, duration: float = 2.0) -> "FindImage":

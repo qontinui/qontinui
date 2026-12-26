@@ -86,6 +86,9 @@ class ActionResult:
     in_screen_coordinates: bool = False
     """True when the matches are absolute screen points and need no translation."""
 
+    limit_reached: bool = False
+    """True when a search stopped at its limit, so there may be more matches."""
+
     @property
     def is_success(self) -> bool:
         """Check if action was successful.
@@ -100,7 +103,7 @@ class ActionResult:
         """Get the number of matches.
 
         Returns:
-            Count of matches
+            Count of matches (not all of them if limit_reached)
         """
         return len(self.matches)
 
@@ -159,6 +162,7 @@ class ActionResultBuilder:
         self._end_time: datetime | None = None
         self._monitor_index: int | None = None
         self._in_screen_coordinates = False
+        self._limit_reached = False
 
     @property
     def action_config(self) -> ActionConfig | None:
@@ -384,6 +388,19 @@ class ActionResultBuilder:
             self._in_screen_coordinates = True
         return self
 
+    def with_limit_reached(self, limit_reached: bool = True) -> ActionResultBuilder:
+        """Record whether a search for the matches stopped at its limit.
+
+        Args:
+            limit_reached: True if there may be more matches than were added
+
+        Returns:
+            Self for method chaining
+        """
+        with self._lock:
+            self._limit_reached = limit_reached
+        return self
+
     def build(self) -> ActionResult:
         """Build immutable ActionResult.
 
@@ -417,6 +434,7 @@ class ActionResultBuilder:
                 action_config=self._action_config,
                 monitor_index=self._monitor_index,
                 in_screen_coordinates=self._in_screen_coordinates,
+                limit_reached=self._limit_reached,
             )
 
 

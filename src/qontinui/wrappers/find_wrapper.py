@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from ..actions.find import FindAction, FindOptions
 from ..actions.find.find_result import FindResult
+from ..find.match_list import MatchList
 from ..model.element.region import Region
 from .base import BaseWrapper
 
@@ -106,13 +107,14 @@ class FindWrapper(BaseWrapper):
             similarity: Optional similarity threshold override
 
         Returns:
-            List of Match objects (empty if none found)
+            List of Match objects (empty if none found), a MatchList with
+            limit_reached set if the search stopped at its limit
         """
         options = _find_options(search_region, similarity, find_all=True)
 
         logger.debug(f"FindWrapper.find_all: {pattern.name}")
         result = await self.find_action.find(pattern, options)
-        return result.matches.to_list()
+        return MatchList(result.matches, result.limit_reached)
 
     async def wait_for(
         self,

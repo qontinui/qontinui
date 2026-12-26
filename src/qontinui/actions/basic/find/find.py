@@ -124,6 +124,7 @@ class Find(ActionInterface):
             )
             results = await find_state_images(self.find_action, state_images, options)
 
+            matches.with_limit_reached(any(result.limit_reached for result in results))
             for result in results:
                 if result.found:
                     for match in result.matches:

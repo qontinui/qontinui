@@ -31,7 +31,8 @@ async def find_state_images(
         One result per StateImage, in order. Where several of its images match
         the same place the best match is kept. If nothing was found and an image
         could not be searched, debug_data["error"] says why, and the reason is
-        logged.
+        logged. limit_reached is set if the search for any image stopped at its
+        limit.
     """
     return list(
         await asyncio.gather(
@@ -69,4 +70,5 @@ async def _find_state_image(
         pattern_name=state_image.get_name(),
         duration_ms=max((result.duration_ms for result in results), default=0.0),
         debug_data={"error": "; ".join(errors)} if errors and not matches else None,
+        limit_reached=any(result.limit_reached for result in results),
     )

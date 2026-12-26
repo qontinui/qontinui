@@ -48,9 +48,12 @@ class BatchTemplateMatchBackend(DetectionBackend):
             config: Keys used: ``min_confidence``, ``search_region``.
 
         Returns:
-            List of DetectionResult sorted by confidence.
+            List of DetectionResult sorted by confidence. If the matcher
+            stopped at its limit for a pattern, the results of that pattern
+            have metadata["limit_reached"] = True.
         """
         from ...model.element import Pattern
+        from ..match_list import is_cut_short
 
         # Accept single pattern or list
         if isinstance(needle, Pattern):
@@ -94,6 +97,9 @@ class BatchTemplateMatchBackend(DetectionBackend):
                         confidence=match.similarity,
                         backend_name=self.name,
                         label=label,
+                        metadata=(
+                            {"limit_reached": True} if is_cut_short(matches) else {}
+                        ),
                     )
                 )
 

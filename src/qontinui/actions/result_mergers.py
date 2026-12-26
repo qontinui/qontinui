@@ -44,6 +44,9 @@ class ResultMerger:
         if source:
             for match in source.matches:
                 builder.add_match(match)
+        builder.with_limit_reached(
+            target.limit_reached or bool(source and source.limit_reached)
+        )
 
         # Preserve other target fields
         if target.text:
@@ -90,6 +93,8 @@ class ResultMerger:
         # Preserve all matches from target
         for match in target.matches:
             builder.add_match(match)
+
+        builder.with_limit_reached(target.limit_reached)
 
         # Merge text fields (source overrides target if present)
         if source and source.text:
@@ -156,6 +161,7 @@ class ResultMerger:
             builder.add_match(match)
         for match in source.matches:
             builder.add_match(match)
+        builder.with_limit_reached(target.limit_reached or source.limit_reached)
 
         # Merge text fields (source overrides target if present)
         if source.text:

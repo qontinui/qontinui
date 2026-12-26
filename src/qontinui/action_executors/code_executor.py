@@ -691,6 +691,7 @@ class CodeExecutor(ActionExecutorBase):
             ],
             "monitor_index": action_result.monitor_index,
             "in_screen_coordinates": action_result.in_screen_coordinates,
+            "limit_reached": action_result.limit_reached,
         }
 
     def _create_safe_import(self, project_root: str | None = None) -> Any:

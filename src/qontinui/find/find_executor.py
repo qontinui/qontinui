@@ -15,6 +15,7 @@ from ..model.match import Match as MatchObject
 from ..model.search_regions import SearchRegions
 from .filters import MatchFilter, merge_areas
 from .match import Match
+from .match_list import MatchList, is_cut_short
 from .matchers.image_matcher import ImageMatcher
 from .screenshot.screenshot_provider import ScreenshotProvider
 from .search_frame import crop_to_region, is_inside
@@ -195,6 +196,8 @@ class FindExecutor:
         Returns:
             List of Match objects sorted by similarity (highest first).
             Empty list if no matches meet the criteria.
+            If a search stopped at its limit, this is a MatchList whose
+            limit_reached is True: there may be more matches than are listed.
 
         Raises:
             ValueError: If pattern is None or has no pixel data
@@ -330,7 +333,9 @@ class FindExecutor:
             matches.append(Match(match_obj))
 
         matches.sort(key=lambda m: m.similarity, reverse=True)
-        return matches
+        return MatchList(
+            matches, any(dr.metadata.get("limit_reached") for dr in detection_results)
+        )
 
     def _search_areas(
         self, screenshot: Any, search_region: Region | SearchRegions | None
@@ -398,7 +403,7 @@ class FindExecutor:
                     f"Filter {type(filter_instance).__name__} raised unexpected error: {e}"
                 ) from e
 
-        return result
+        return MatchList(result, is_cut_short(matches))
 
     def add_filter(self, match_filter: MatchFilter) -> None:
         """Add a filter to the executor's filter chain.
