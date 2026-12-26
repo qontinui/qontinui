@@ -3,15 +3,12 @@
 Abstract base class for OCR engine implementations.
 """
 
-import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 import numpy as np
 
 from .......model.element.region import Region
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -25,6 +22,23 @@ class OCRResult:
     confidence: float
     region: Region
     word_boxes: list[tuple[str, Region]] | None = None
+    """The words that make up the text when joined with spaces, if known."""
+
+
+def allowed_characters(whitelist: str, blacklist: str) -> str:
+    """Get the characters of a whitelist that a blacklist does not forbid.
+
+    Raises:
+        ValueError: If both are given and no character remains, since an engine
+            would take the empty list for "all characters"
+    """
+    allowed = "".join(char for char in whitelist if char not in blacklist)
+    if whitelist and not allowed:
+        raise ValueError(
+            f"The blacklist {blacklist!r} forbids every character of the "
+            f"whitelist {whitelist!r}"
+        )
+    return allowed
 
 
 class BaseOCREngine(ABC):
@@ -59,15 +73,10 @@ class BaseOCREngine(ABC):
             confidence_threshold: Minimum confidence for results
 
         Returns:
-            List of OCR results with text, confidence, and regions
+            List of OCR results with text, confidence, and regions. Empty only
+            if the engine ran and recognised nothing.
+
+        Raises:
+            OCRError: If the engine is not installed or could not run
         """
         pass
-
-    def _log_ocr_error(self, engine_name: str, error: Exception) -> None:
-        """Log OCR error in a consistent format.
-
-        Args:
-            engine_name: Name of the OCR engine
-            error: Exception that occurred
-        """
-        logger.error(f"{engine_name} OCR failed: {error}")

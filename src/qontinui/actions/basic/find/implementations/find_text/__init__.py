@@ -16,6 +16,7 @@ from .text_matchers import (
                           FuzzyMatcher,
                           RegexMatcher,
                           StartsWithMatcher,
+                          TextOccurrence,
 )
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "PaddleOCREngine",
     # Text matchers
     "BaseMatcher",
+    "TextOccurrence",
     "ExactMatcher",
     "ContainsMatcher",
     "StartsWithMatcher",

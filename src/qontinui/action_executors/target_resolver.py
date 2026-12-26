@@ -22,6 +22,7 @@ from ..config import (
     StateImageTarget,
     StateLocationTarget,
     StateRegionTarget,
+    TextTarget,
 )
 from ..find.match import Match as FindMatch
 from ..model.element import Location, Pattern, Region
@@ -79,6 +80,7 @@ class TargetResolver:
     - Convert RegionTarget to ActionResult with single match at region center
     - Retrieve cached ActionResult for "Last Find Result"
     - Find ImageTarget images through FindAction
+    - Find TextTarget texts through text_search
     """
 
     def __init__(self, context: Any):
@@ -124,7 +126,8 @@ class TargetResolver:
             ValueError: If the target type is not supported, the target is not
                 registered or configured, a registered region has no area, or there is no last
                 find result
-            VisualSearchError: If no image was found and one could not be searched for
+            VisualSearchError: If no image was found and one could not be searched for,
+                or the screen could not be read for a text
         """
         logger.debug(f"locate() called with target_config type: {type(target_config)}")
         logger.debug(f"  target_config value: {target_config}")
@@ -150,6 +153,12 @@ class TargetResolver:
         elif isinstance(target_config, StateImageTarget):
             logger.debug("  Routing to _resolve_state_image_target()")
             return await self._resolve_state_image_target(target_config)
+        elif isinstance(target_config, TextTarget):
+            from .text_search import locate_text
+
+            return await locate_text(
+                target_config, getattr(self.context, "monitor_index", None)
+            )
         else:
             raise ValueError(f"Unsupported target type: {type(target_config)}")
 

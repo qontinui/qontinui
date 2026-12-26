@@ -3,14 +3,12 @@
 Handles image preprocessing operations to improve OCR accuracy.
 """
 
-import logging
 from typing import Any
 
 import numpy as np
 
+from ......model.element.region import Region
 from ...options.text_find_options import TextPreprocessing
-
-logger = logging.getLogger(__name__)
 
 
 class ImagePreprocessor:
@@ -27,7 +25,16 @@ class ImagePreprocessor:
         Args:
             preprocessing: List of preprocessing operations to apply
             scale_factor: Image scaling factor (>1.0 upscales, <1.0 downscales)
+
+        Raises:
+            ValueError: If an operation is not implemented, or the scaling
+                factor is not above 0
         """
+        for operation in preprocessing:
+            if operation == TextPreprocessing.DESKEW:
+                raise ValueError("DESKEW preprocessing is not implemented")
+        if not scale_factor > 0:
+            raise ValueError(f"scale_factor must be above 0, not {scale_factor}")
         self.preprocessing = preprocessing
         self.scale_factor = scale_factor
 
@@ -78,11 +85,24 @@ class ImagePreprocessor:
         elif operation == TextPreprocessing.ENHANCE:
             return self._enhance_contrast(image)
 
-        elif operation == TextPreprocessing.DESKEW:
-            logger.warning("Deskew preprocessing not yet implemented")
-            return image
-
         return image
+
+    def to_source(self, region: Region) -> Region:
+        """Convert a region of the preprocessed image to the source image.
+
+        Args:
+            region: Region found in the preprocessed image
+
+        Returns:
+            The same region in the image that was given to preprocess(), at
+            least one pixel in size
+        """
+        left, top = region.x / self.scale_factor, region.y / self.scale_factor
+        width = region.width / self.scale_factor
+        height = region.height / self.scale_factor
+        return Region(
+            round(left), round(top), max(1, round(width)), max(1, round(height))
+        )
 
     def _to_grayscale(self, image: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
         """Convert image to grayscale.
@@ -171,6 +191,6 @@ class ImagePreprocessor:
         """
         import cv2
 
-        width = int(image.shape[1] * scale_factor)
-        height = int(image.shape[0] * scale_factor)
+        width = max(1, int(image.shape[1] * scale_factor))
+        height = max(1, int(image.shape[0] * scale_factor))
         return cv2.resize(image, (width, height), interpolation=cv2.INTER_CUBIC)

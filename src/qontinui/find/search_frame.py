@@ -5,11 +5,88 @@ Regions, matches and cached locations then all use the coordinates of that
 frame, whether or not a search region was given.
 """
 
-from typing import Any
+from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
+import cv2
 import numpy as np
 
 from ..model.element import Region
+
+if TYPE_CHECKING:
+    from .screenshot.pure_actions_provider import PureActionsScreenshotProvider
+
+type Crop = tuple[np.ndarray, Region | None]
+"""Image to search, and the part of the captured frame it covers (None for all)."""
+
+
+def to_bgr(screenshot: Any) -> np.ndarray:
+    """A captured screen as a BGR array. Arrays are BGR already, PIL images RGB(A)."""
+    if isinstance(screenshot, np.ndarray):
+        return screenshot
+    return cv2.cvtColor(np.array(screenshot.convert("RGB")), cv2.COLOR_RGB2BGR)
+
+
+def crop_to_search_regions(
+    frame: np.ndarray,
+    regions: list[Region],
+    screenshot_provider: PureActionsScreenshotProvider,
+    monitor_index: int | None,
+    *,
+    regions_are_absolute: bool = False,
+) -> list[Crop]:
+    """Crop a captured frame to every search region that overlaps it.
+
+    A region that has its centre on the frame, or covers the centre of the
+    frame, comes before one that only reaches onto it from another monitor.
+
+    Args:
+        frame: Whole captured frame
+        regions: Search regions. They are relative to the monitor if one is
+            given and regions_are_absolute is not set, and absolute otherwise.
+        screenshot_provider: Provider that captured the frame
+        monitor_index: Monitor that was captured (None = all monitors)
+        regions_are_absolute: Whether the regions are absolute on a monitor too
+
+    Returns:
+        One crop per region on the frame, or the whole frame if there are
+        no regions.
+
+    Raises:
+        ValueError: If no search region overlaps the frame
+    """
+    if not regions:
+        return [(frame, None)]
+
+    if monitor_index is None or regions_are_absolute:
+        origin_x, origin_y = screenshot_provider.frame_origin(monitor_index)
+    else:
+        origin_x, origin_y = 0, 0
+
+    frame_height, frame_width = frame.shape[:2]
+
+    def only_reaches_over(region: Region) -> bool:
+        x = region.x + region.width / 2
+        y = region.y + region.height / 2
+        centred_on_frame = 0 <= x < frame_width and 0 <= y < frame_height
+        covers_centre = (
+            abs(x - frame_width / 2) < region.width / 2
+            and abs(y - frame_height / 2) < region.height / 2
+        )
+        return not (centred_on_frame or covers_centre)
+
+    on_frame = [region.offset(-origin_x, -origin_y) for region in regions]
+    crops: list[Crop] = []
+    for region in sorted(on_frame, key=only_reaches_over):
+        cropped = crop_to_region(frame, region)
+        if cropped is not None:
+            crops.append(cropped)
+    if crops:
+        return crops
+
+    tried = " or ".join(str(region) for region in regions)
+    raise ValueError(f"Search region {tried} does not overlap the captured screen")
 
 
 def crop_to_region(frame: Any, region: Region) -> tuple[Any, Region] | None:

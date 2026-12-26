@@ -6,6 +6,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .......exceptions import OCRError
 from .......model.element.region import Region
 from .base_ocr_engine import BaseOCREngine, OCRResult
 
@@ -57,15 +58,21 @@ class PaddleOCREngine(BaseOCREngine):
             confidence_threshold: Minimum confidence (0.0-1.0)
 
         Returns:
-            List of OCR results
-        """
-        if not self.is_available():
-            logger.debug("PaddleOCR not available")
-            return []
+            List of OCR results, one per line of text
 
+        Raises:
+            OCRError: If PaddleOCR is not installed, does not know the
+                language, or fails
+        """
         try:
             from paddleocr import PaddleOCR
+        except ImportError as e:
+            raise OCRError(
+                f"PaddleOCR is not available ({e}). "
+                "Install it with: pip install qontinui[omniparser]"
+            ) from e
 
+        try:
             # Loading the models is slow, so keep one pipeline per language.
             # The document steps rotate and warp the image, which would move
             # the text away from its place on the screen.
@@ -81,35 +88,31 @@ class PaddleOCREngine(BaseOCREngine):
             if image.ndim == 2:
                 image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
 
-            # Parse results
-            ocr_results = []
-            for page in self._pipelines[language].predict(image):
-                for text, confidence, polygon in zip(
-                    page["rec_texts"],
-                    page["rec_scores"],
-                    page["rec_polys"],
-                    strict=True,
-                ):
-                    if confidence < confidence_threshold:
-                        continue
-
-                    # polygon is [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
-                    xs = [int(point[0]) for point in polygon]
-                    ys = [int(point[1]) for point in polygon]
-                    text_region = Region(
-                        min(xs) + region.x,
-                        min(ys) + region.y,
-                        max(xs) - min(xs),
-                        max(ys) - min(ys),
-                    )
-                    ocr_results.append(
-                        OCRResult(
-                            text=text, confidence=float(confidence), region=text_region
-                        )
-                    )
-
-            return ocr_results
-
+            pages = list(self._pipelines[language].predict(image))
         except Exception as e:
-            self._log_ocr_error("PaddleOCR", e)
-            return []
+            raise OCRError(f"PaddleOCR failed with language '{language}': {e}") from e
+
+        ocr_results = []
+        for page in pages:
+            for text, confidence, polygon in zip(
+                page["rec_texts"], page["rec_scores"], page["rec_polys"], strict=True
+            ):
+                if confidence < confidence_threshold:
+                    continue
+
+                # polygon is [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
+                xs = [int(point[0]) for point in polygon]
+                ys = [int(point[1]) for point in polygon]
+                text_region = Region(
+                    min(xs) + region.x,
+                    min(ys) + region.y,
+                    max(xs) - min(xs),
+                    max(ys) - min(ys),
+                )
+                ocr_results.append(
+                    OCRResult(
+                        text=text, confidence=float(confidence), region=text_region
+                    )
+                )
+
+        return ocr_results

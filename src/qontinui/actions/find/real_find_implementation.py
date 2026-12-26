@@ -24,7 +24,7 @@ from ...find.filters import merge_areas
 from ...find.match_list import MatchList, is_cut_short
 from ...find.matchers.template_matcher import TemplateMatcher
 from ...find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
-from ...find.search_frame import crop_to_region, is_inside
+from ...find.search_frame import Crop, crop_to_search_regions, is_inside, to_bgr
 from ...model.element import Pattern, Region
 from ...model.match import Match as ModelMatch
 from ...reporting.events import EventType, emit_event
@@ -38,10 +38,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-type Crop = tuple[np.ndarray, Region | None]
-"""Image to search, and the part of the captured frame it covers (None for all)."""
-
-
 # The smallest size that healing tries, relative to the pattern
 _SMALLEST_HEALED_SCALE = 0.8
 
@@ -52,13 +48,6 @@ def _fits(pattern: Pattern, area: Region | None, scale: float = 1.0) -> bool:
         return True
     height, width = pattern.pixel_data.shape[:2]
     return bool(area.width >= int(width * scale) and area.height >= int(height * scale))
-
-
-def _to_bgr(screenshot: Any) -> np.ndarray:
-    """A captured screen as a BGR array. Arrays are BGR already, PIL images RGB(A)."""
-    if isinstance(screenshot, np.ndarray):
-        return screenshot
-    return cv2.cvtColor(np.array(screenshot.convert("RGB")), cv2.COLOR_RGB2BGR)
 
 
 class RealFindImplementation:
@@ -153,58 +142,14 @@ class RealFindImplementation:
     def _apply_search_regions(
         self, frame: np.ndarray, options: FindOptions
     ) -> list[Crop]:
-        """Crop a captured frame to every search region that overlaps it.
-
-        A region that has its centre on the frame, or covers the centre of the
-        frame, comes before one that only reaches onto it from another monitor.
-
-        Args:
-            frame: Whole captured frame
-            options: Find options. Its regions are relative to the monitor if
-                one is given and search_regions_are_absolute is not set, and
-                absolute otherwise.
-
-        Returns:
-            One crop per region on the frame, or the whole frame if there are
-            no regions.
-
-        Raises:
-            ValueError: If no search region overlaps the frame
-        """
-        regions = options.search_regions
-        if not regions:
-            return [(frame, None)]
-
-        if options.monitor_index is None or options.search_regions_are_absolute:
-            origin_x, origin_y = self.screenshot_provider.frame_origin(
-                options.monitor_index
-            )
-        else:
-            origin_x, origin_y = 0, 0
-
-        frame_height, frame_width = frame.shape[:2]
-
-        def only_reaches_over(region: Region) -> bool:
-            x = region.x + region.width / 2
-            y = region.y + region.height / 2
-            centred_on_frame = 0 <= x < frame_width and 0 <= y < frame_height
-            covers_centre = (
-                abs(x - frame_width / 2) < region.width / 2
-                and abs(y - frame_height / 2) < region.height / 2
-            )
-            return not (centred_on_frame or covers_centre)
-
-        on_frame = [region.offset(-origin_x, -origin_y) for region in regions]
-        crops: list[Crop] = []
-        for region in sorted(on_frame, key=only_reaches_over):
-            cropped = crop_to_region(frame, region)
-            if cropped is not None:
-                crops.append(cropped)
-        if crops:
-            return crops
-
-        tried = " or ".join(str(region) for region in regions)
-        raise ValueError(f"Search region {tried} does not overlap the captured screen")
+        """Crop a captured frame to the search regions of the find options."""
+        return crop_to_search_regions(
+            frame,
+            options.search_regions,
+            self.screenshot_provider,
+            options.monitor_index,
+            regions_are_absolute=options.search_regions_are_absolute,
+        )
 
     def _preprocess_image(self, image: np.ndarray, options: FindOptions) -> np.ndarray:
         """Apply image preprocessing based on FindOptions.
@@ -411,7 +356,7 @@ class RealFindImplementation:
             capture_ms = (time.time() - start_time) * 1000
 
             # Converted here, so that the matcher does not do it for every area
-            screenshot_array = _to_bgr(screenshot)
+            screenshot_array = to_bgr(screenshot)
             areas = [
                 area
                 for _, area in self._apply_search_regions(screenshot_array, options)
@@ -618,7 +563,7 @@ class RealFindImplementation:
             )
 
             # Arrays are BGR everywhere below, like pattern pixel data
-            screenshot_array = _to_bgr(screenshot)
+            screenshot_array = to_bgr(screenshot)
 
             # Everything that searches gets these crops of the frame
             crops = self._apply_search_regions(screenshot_array, options)

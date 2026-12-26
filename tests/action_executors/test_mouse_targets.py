@@ -89,7 +89,6 @@ UNRESOLVED = [
     pytest.param(region("no-such-monitor"), id="invalid-monitor"),
     pytest.param(image(), id="no-images"),
     pytest.param(image("off-screen"), id="image-not-on-screen"),
-    pytest.param({"type": "text", "text": "OK"}, id="text"),
     pytest.param(
         {"type": "stateString", "stateId": "s", "stringIds": ["x"]}, id="state-string"
     ),
@@ -814,7 +813,6 @@ class TestLastFindResult:
         location("unknown"),
         image(),
         image("unknown"),
-        {"type": "text", "text": "OK"},
         LAST,
     ],
 )

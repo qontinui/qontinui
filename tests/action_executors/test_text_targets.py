@@ -1,0 +1,640 @@
+"""FIND, VANISH and mouse actions locate text on the screen.
+
+The capture and the OCR packages are fakes; no screen is read and no engine runs.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from qontinui.action_executors import text_search
+from qontinui.config.framework_settings import FrameworkSettings
+from qontinui.exceptions import ActionExecutionError
+
+from .test_mouse_targets import HERE, LAST, PRIMARY, Rig, desktop, rig, state_model
+
+__all__ = ["desktop", "rig", "state_model"]
+
+FRAME = (1000, 1500)  # height and width of every captured frame
+ORIGINS = {None: (-1920, 0), 0: (-1920, 700), 1: (0, 0)}  # of the desktop fixture
+
+
+@functools.cache
+def position_frame() -> np.ndarray:
+    """A BGR frame whose pixels tell their own position, so a crop does too."""
+    y, x = np.indices(FRAME)
+    return np.dstack([x % 256, y % 256, x // 256 * 16 + y // 256]).astype(np.uint8)
+
+
+class Screen:
+    """What is written on each monitor, and the OCR packages that read it."""
+
+    def __init__(self) -> None:
+        self.frame = position_frame()
+        self.scaled = False
+        self.lines: dict[int | None, list[tuple[Any, ...]]] = {}
+        self.captured: list[int | None] = []
+        self.capture_error: str | None = None
+        self.ocr_error: str | None = None
+        self.loaded: list[tuple[str, str]] = []  # engine and language
+        self.options: list[Any] = []  # character lists or Tesseract configuration
+        self.images: list[np.ndarray] = []
+        self.threads: list[threading.Thread] = []
+
+    def write(
+        self,
+        text: str,
+        x: int,
+        y: int,
+        *,
+        width: int | None = None,
+        monitor: int | None = None,
+        confidence: float = 0.9,
+    ) -> None:
+        """Write a line, 10 pixels per character unless a width is given."""
+        line = (text, x, y, width or 10 * len(text), 20, confidence)
+        self.lines.setdefault(monitor, []).append(line)
+
+    # The capture
+
+    def capture(self, monitor: int | None = None) -> np.ndarray:
+        if self.capture_error:
+            raise RuntimeError(self.capture_error)
+        self.captured.append(monitor)
+        return self.frame
+
+    def frame_origin(self, monitor: int | None = None) -> tuple[int, int]:
+        return ORIGINS[monitor]
+
+    # The OCR packages
+
+    def read(self, image: np.ndarray, *, rgb: bool = False) -> list[tuple[Any, ...]]:
+        """The lines that are complete in the image, in its own coordinates."""
+        self.images.append(image)
+        self.threads.append(threading.current_thread())
+        if self.ocr_error:
+            raise RuntimeError(self.ocr_error)
+        height, width = image.shape[:2]
+        left = top = 0
+        scale = 1.0
+        if not self.scaled and (height, width) != FRAME:
+            b, g, r = (int(v) for v in (image[0, 0, ::-1] if rgb else image[0, 0]))
+            left, top = b + r // 16 * 256, g + r % 16 * 256
+        else:
+            scale = width / FRAME[1]
+        return [
+            (text, *(v * scale for v in (x - left, y - top, w, h)), confidence)
+            for text, x, y, w, h, confidence in self.lines.get(self.captured[-1], [])
+            if left <= x and x + w <= left + width / scale
+            if top <= y and y + h <= top + height / scale
+        ]
+
+    def easyocr(self) -> SimpleNamespace:
+        screen = self
+
+        class Reader:
+            def __init__(self, languages: list[str], verbose: bool) -> None:
+                if not set(languages) <= {"en", "fr"}:
+                    raise ValueError(f"{languages} is not supported")
+                screen.loaded.extend(("easyocr", language) for language in languages)
+
+            def readtext(self, image: Any, allowlist: Any, blocklist: Any) -> Any:
+                screen.options.append((allowlist, blocklist))
+                return [
+                    ([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], text, c)
+                    for text, x, y, w, h, c in screen.read(image)
+                ]
+
+        return SimpleNamespace(Reader=Reader)
+
+    def paddleocr(self) -> SimpleNamespace:
+        screen = self
+
+        class PaddleOCR:
+            def __init__(self, lang: str, **_options: Any) -> None:
+                screen.loaded.append(("paddleocr", lang))
+
+            def predict(self, image: Any) -> Any:
+                lines = screen.read(image)
+                return [
+                    {
+                        "rec_texts": [line[0] for line in lines],
+                        "rec_scores": [line[5] for line in lines],
+                        "rec_polys": [
+                            [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+                            for _, x, y, w, h, _ in lines
+                        ],
+                    }
+                ]
+
+        return SimpleNamespace(PaddleOCR=PaddleOCR)
+
+    def pytesseract(self) -> SimpleNamespace:
+        def image_to_data(image: Any, lang: str, config: str, output_type: str) -> Any:
+            self.loaded.append(("tesseract", lang))
+            self.options.append(config)
+            rows = []
+            for number, (text, x, y, _w, h, c) in enumerate(self.read(image, rgb=True)):
+                # The spaces are wider than the letters, so that an estimate from
+                # the characters differs from the word boxes
+                left = x
+                for word in text.split():
+                    rows.append(
+                        (word, c * 100, left, y, 10 * len(word), h, 1, 1, number)
+                    )
+                    left += 10 * len(word) + 50
+            names = "text conf left top width height block_num par_num line_num"
+            return {
+                name: [int(row[i]) if 0 < i else row[i] for row in rows]
+                for i, name in enumerate(names.split())
+            }
+
+        return SimpleNamespace(
+            image_to_data=image_to_data, Output=SimpleNamespace(DICT="dict")
+        )
+
+
+@pytest.fixture(autouse=True)
+def screen(monkeypatch: pytest.MonkeyPatch) -> Iterator[Screen]:
+    screen = Screen()
+    monkeypatch.setattr(text_search, "PureActionsScreenshotProvider", lambda: screen)
+    for package in ("easyocr", "paddleocr", "pytesseract"):
+        monkeypatch.setitem(sys.modules, package, getattr(screen, package)())
+    engines = (text_search._easyocr, text_search._paddleocr, text_search._tesseract)
+    for engine in engines:
+        engine.cache_clear()
+    yield screen
+    for engine in engines:
+        engine.cache_clear()
+
+
+@pytest.fixture
+def failures(rig: Rig) -> list[str]:
+    """What the failed actions reported."""
+    failures: list[str] = []
+    rig.context.emit_action_event = lambda _type, _id, ok, data: (
+        None if ok else failures.append(str(data))
+    )
+    return failures
+
+
+def text(wanted: str, *, regions: Any = None, **options: Any) -> dict[str, Any]:
+    target: dict[str, Any] = {"type": "text", "text": wanted}
+    if options:
+        target["textOptions"] = options
+    if regions:
+        names = ("x", "y", "width", "height")
+        target["searchOptions"] = {
+            "searchRegions": [dict(zip(names, r, strict=True)) for r in regions]
+        }
+    return target
+
+
+def found(rig: Rig, target: dict[str, Any]) -> list[tuple[str, int, int]]:
+    """What a FIND found: the recognised text and its centre in the frame."""
+    if not rig.run("FIND", target=target):
+        return []
+    return [
+        (match.match_object.ocr_text, match.x, match.y)
+        for match in rig.context.last_action_result.matches
+    ]
+
+
+def why_not(rig: Rig, target: dict[str, Any]) -> str:
+    """Why a click on the target failed."""
+    with pytest.raises(ActionExecutionError) as error:
+        rig.run("CLICK", target=target)
+    assert rig.mouse.log == []
+    return str(error.value)
+
+
+# Where the actions act
+
+
+def test_click_lands_on_the_text(rig: Rig, screen: Screen):
+    screen.write("Save as", 300, 400)
+    assert rig.run("CLICK", target=text("save as")) is True
+    assert rig.mouse.moves == [(335 - 1920, 410)]
+    assert ("down", HERE) in rig.mouse.log
+
+
+@pytest.mark.parametrize(
+    "monitor, point", [(0, (335 - 1920, 410 + 700)), (1, (335, 410))]
+)
+def test_the_context_s_monitor_is_searched(
+    rig: Rig, screen: Screen, monitor: int, point: tuple[int, int]
+):
+    rig.context.monitor_index = monitor
+    screen.write("Save as", 300, 400, monitor=monitor)
+    screen.write("Save as", 900, 900)
+    assert rig.run("CLICK", target=text("Save as")) is True
+    assert screen.captured == [monitor]
+    assert rig.mouse.moves == [point]
+
+
+def test_find_then_click_last_find_result(rig: Rig, screen: Screen):
+    rig.context.monitor_index = 0
+    screen.write("Save as", 300, 400, monitor=0)
+    assert rig.run("FIND", target=text("Save as")) is True
+    assert rig.run("CLICK", target=LAST) is True
+    assert rig.mouse.moves == [(335 - 1920, 1110)]
+
+
+@pytest.mark.parametrize(
+    "action_type, config",
+    [
+        ("DOUBLE_CLICK", {}),
+        ("RIGHT_CLICK", {}),
+        ("MOUSE_MOVE", {}),
+        ("MOUSE_DOWN", {}),
+        ("SCROLL", {"direction": "up"}),
+        ("HIGHLIGHT", {}),
+        ("TYPE", {"text": "hi"}),
+        ("DRAG", {"destination": {"x": 1, "y": 2}}),
+    ],
+)
+def test_every_action_reaches_the_text_or_does_nothing(
+    rig: Rig, screen: Screen, action_type: str, config: dict[str, Any]
+):
+    name = {"TYPE": "clickTarget", "DRAG": "source"}.get(action_type, "target")
+    config = config | {name: text("OK")}
+
+    assert rig.fails(action_type, **config)
+    assert (rig.mouse.log, rig.highlights, rig.typed) == ([], [], [])
+
+    screen.write("OK", 300, 400)
+    assert rig.run(action_type, **config) is True
+    point = (310 - 1920, 410)
+    acted = [e[1] if e[0] in ("down", "up") else e[1:] for e in rig.mouse.log]
+    assert (rig.highlights + [place for place in acted if place != HERE])[0] == point
+
+
+@pytest.mark.parametrize("engine", ["EASYOCR", "PADDLEOCR", "TESSERACT"])
+def test_two_matches_in_one_line_are_two_places(rig: Rig, screen: Screen, engine: str):
+    screen.write("Yes No Yes", 100, 200)
+    places = found(rig, text("yes", ocrEngine=engine))
+    # Tesseract says where the words are; the others only where the line is
+    second = 100 + 30 + 50 + 20 + 50 + 15 if engine == "TESSERACT" else 185
+    assert places == [("Yes", 115, 210), ("Yes", second, 210)]
+
+
+def test_a_match_over_two_words_covers_both(rig: Rig, screen: Screen):
+    screen.write("A Sign in B", 100, 200)
+    assert rig.run("FIND", target=text("sign in", ocrEngine="TESSERACT")) is True
+    [match] = rig.context.last_action_result.matches
+    region = match.region
+    assert (region.x, region.y, region.width, region.height) == (160, 200, 110, 20)
+
+
+def test_a_match_of_only_a_space(rig: Rig, screen: Screen):
+    screen.write("A B", 100, 200)
+    target = text(r"\s", matchType="REGEX", ocrEngine="TESSERACT")
+    # The words end at 110 and start at 160
+    assert found(rig, target) == [(" ", 134, 210)]
+
+
+def test_a_match_after_changed_characters(rig: Rig, screen: Screen):
+    # The ligature is one character wide, and the spaces are on the screen
+    screen.write("\ufb01le  S a v e", 100, 200)
+    expected = [("S a v e", 100 + 50 + 35, 210)]
+    assert found(rig, text("save", ignoreWhitespace=True)) == expected
+    assert found(rig, text("s a v e")) == expected
+    assert found(rig, text("file")) == [("\ufb01le", 115, 210)]
+
+
+def test_a_right_to_left_line_starts_on_the_right(rig: Rig, screen: Screen):
+    screen.write("\u05d0\u05d1 \u05d2\u05d3\u05d4", 100, 200)
+    assert found(rig, text("\u05d0\u05d1")) == [("\u05d0\u05d1", 150, 210)]
+
+
+def test_matches_are_ordered_by_score_then_place(rig: Rig, screen: Screen):
+    # The confidence of the OCR changes between runs, so it does not count
+    screen.write("Save as", 500, 600, confidence=0.99)
+    screen.write("Save as", 700, 300, confidence=0.6)
+    screen.write("Save as", 200, 300, confidence=0.7)
+    screen.write("Sove as", 100, 100, confidence=1.0)
+    assert found(rig, text("Save as", matchType="FUZZY")) == [
+        ("Save as", 235, 310),
+        ("Save as", 735, 310),
+        ("Save as", 535, 610),
+        ("Sove as", 135, 110),
+    ]
+
+
+# VANISH
+
+
+def test_vanish_waits_for_the_text_to_go(rig: Rig, screen: Screen):
+    screen.write("Loading", 300, 400)
+    assert rig.run("VANISH", target=text("Loading"), maxWaitTime=1) is False
+    screen.lines.clear()
+    assert rig.run("VANISH", target=text("Loading"), maxWaitTime=1) is True
+
+
+@pytest.mark.parametrize(
+    "break_it, reason",
+    [
+        (lambda s, m: setattr(s, "ocr_error", "out of memory"), "out of memory"),
+        (lambda s, m: setattr(s, "capture_error", "no display"), "no display"),
+        (lambda s, m: m.setitem(sys.modules, "easyocr", None), "pip install"),
+    ],
+    ids=["ocr", "capture", "package"],
+)
+def test_a_search_that_failed_is_not_a_missing_text(
+    rig: Rig,
+    screen: Screen,
+    failures: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    break_it: Callable[..., None],
+    reason: str,
+):
+    break_it(screen, monkeypatch)
+    assert rig.run("VANISH", target=text("OK"), maxWaitTime=1) is False
+    assert rig.run("FIND", target=text("OK")) is False
+    failures.append(why_not(rig, text("OK")))
+    assert len(failures) >= 3
+    for failure in failures:
+        assert "Could not tell whether the text 'OK' is on screen" in failure
+        assert reason in failure
+
+
+# The options
+
+
+@pytest.mark.parametrize(
+    "options, engine",
+    [
+        ({}, ("easyocr", "en")),
+        ({"language": "fr"}, ("easyocr", "fr")),
+        ({"ocrEngine": "TESSERACT"}, ("tesseract", "eng")),
+        ({"ocrEngine": "TESSERACT", "language": "fra"}, ("tesseract", "fra")),
+        ({"ocrEngine": "PADDLEOCR"}, ("paddleocr", "en")),
+        ({"ocrEngine": "PADDLEOCR", "language": "ch"}, ("paddleocr", "ch")),
+    ],
+)
+def test_the_engine_and_language(
+    rig: Rig, screen: Screen, options: dict[str, Any], engine: tuple[str, str]
+):
+    screen.write("OK", 300, 400)
+    assert found(rig, text("OK", **options)) == [("OK", 310, 410)]
+    assert screen.loaded == [engine]
+
+
+def test_a_language_the_engine_rejects(rig: Rig):
+    reason = why_not(rig, text("OK", language="eng"))
+    assert "EasyOCR failed with language 'eng'" in reason
+
+
+@pytest.mark.parametrize(
+    "options, passed",
+    [
+        ({}, (None, None)),
+        ({"whitelistChars": "OK"}, ("OK", None)),
+        ({"blacklistChars": "0"}, (None, "0")),
+        ({"whitelistChars": "OK0", "blacklistChars": "0"}, ("OK", None)),
+        ({"ocrEngine": "TESSERACT"}, "--psm 3 --oem 3"),
+        (
+            {"ocrEngine": "TESSERACT", "psmMode": 11, "oemMode": 1},
+            "--psm 11 --oem 1",
+        ),
+        (
+            {"ocrEngine": "TESSERACT", "whitelistChars": "OK"},
+            "--psm 3 --oem 3 -c tessedit_char_whitelist=OK",
+        ),
+        (
+            {"ocrEngine": "TESSERACT", "blacklistChars": "0"},
+            "--psm 3 --oem 3 -c tessedit_char_blacklist=0",
+        ),
+    ],
+)
+def test_the_options_of_the_engine(
+    rig: Rig, screen: Screen, options: dict[str, Any], passed: Any
+):
+    found(rig, text("OK", **options))
+    assert screen.options == [passed]
+
+
+@pytest.mark.parametrize("match_type", [None, "CONTAINS"])
+def test_a_part_of_a_line_matches(rig: Rig, screen: Screen, match_type: str | None):
+    screen.write("Accept Decline", 100, 200)
+    options = {"matchType": match_type} if match_type else {}
+    assert found(rig, text("decline", **options)) == [("Decline", 205, 210)]
+
+
+@pytest.mark.parametrize(
+    "wanted, options, places",
+    [
+        ("save", {"matchType": "EXACT"}, ["SAVE"]),
+        ("save", {"matchType": "STARTS_WITH"}, ["Save", "SAVE"]),
+        ("save", {"matchType": "ENDS_WITH"}, ["save", "SAVE"]),
+        ("Save", {"caseSensitive": True}, ["Save"]),
+        (r"s\w+e a\w", {"matchType": "REGEX"}, ["Save as"]),
+        (r"S\w+", {"matchType": "REGEX", "caseSensitive": True}, ["Save", "SAVE"]),
+        (r"x*", {"matchType": "FUZZY", "fuzzyThreshold": 1}, []),
+        ("Sove as", {"matchType": "FUZZY"}, ["Save as"]),
+        ("Sove as", {"matchType": "FUZZY", "fuzzyThreshold": 0.9}, []),
+        ("Sove as", {"matchType": "FUZZY", "editDistance": 0}, []),
+        ("Sove as", {"matchType": "FUZZY", "editDistance": 1}, ["Save as"]),
+        ("Saveas", {}, []),
+        ("Saveas", {"ignoreWhitespace": True}, ["Save as"]),
+        ("\uff33ave as", {}, ["Save as"]),
+        ("\uff33ave as", {"normalizeUnicode": False}, []),
+        ("Save\uff0ba", {"matchType": "REGEX"}, []),
+    ],
+)
+def test_how_the_text_is_matched(
+    rig: Rig, screen: Screen, wanted: str, options: dict[str, Any], places: list[str]
+):
+    screen.write("Save as", 100, 100)
+    screen.write("Do save", 100, 200)
+    screen.write("SAVE", 100, 300)
+    assert [place for place, _, _ in found(rig, text(wanted, **options))] == places
+
+
+def test_the_confidence_filters(rig: Rig, screen: Screen):
+    screen.write("OK", 100, 100, confidence=0.4)
+    screen.write("OK", 100, 200, confidence=0.6)
+    assert found(rig, text("OK")) == [("OK", 110, 210)]
+    assert len(found(rig, text("OK", confidenceThreshold=0.3))) == 2
+    assert found(rig, text("OK", confidenceThreshold=0.7)) == []
+
+
+@pytest.mark.parametrize("scale", [0.5, 2.0])
+@pytest.mark.parametrize("engine", ["EASYOCR", "TESSERACT"])
+def test_scaling_does_not_move_the_match(
+    rig: Rig, screen: Screen, scale: float, engine: str
+):
+    screen.scaled = True
+    screen.write("Save as", 300, 400)
+    target = text("save", scaleFactor=scale, ocrEngine=engine)
+    [(_, x, y)] = found(rig, target)
+    assert screen.images[-1].shape[:2] == (FRAME[0] * scale, FRAME[1] * scale)
+    # The fake words of Tesseract are 10 pixels per letter in the scaled image
+    assert (x, y) == (320 if engine == "EASYOCR" else 300 + 20 / scale, 410)
+
+
+@pytest.mark.parametrize(
+    "steps, dimensions, values",
+    [
+        (["NONE"], 3, None),
+        (["GRAYSCALE"], 2, None),
+        (["BINARIZE"], 2, [0, 255]),
+        (["GRAYSCALE", "DENOISE", "ENHANCE"], 2, None),
+    ],
+)
+def test_preprocessing(
+    rig: Rig, screen: Screen, steps: list[str], dimensions: int, values: Any
+):
+    screen.write("OK", 300, 400)
+    for engine in ("EASYOCR", "TESSERACT"):
+        target = text("OK", preprocessing=steps, ocrEngine=engine)
+        assert found(rig, target) == [("OK", 310, 410)]
+        image = screen.images[-1]
+        assert image.ndim == dimensions
+        assert values is None or np.unique(image).tolist() == values
+
+
+def test_tesseract_reads_rgb_and_the_others_bgr(rig: Rig, screen: Screen):
+    for engine in ("EASYOCR", "PADDLEOCR", "TESSERACT"):
+        found(rig, text("OK", ocrEngine=engine))
+    easyocr, paddleocr, tesseract = screen.images
+    assert np.array_equal(easyocr, screen.frame)
+    assert np.array_equal(paddleocr, screen.frame)
+    assert np.array_equal(tesseract, screen.frame[..., ::-1])
+
+
+@pytest.mark.parametrize(
+    "wanted, options, reason",
+    [
+        ("OK", {"ocrEngine": "NATIVE"}, "NATIVE is not implemented"),
+        ("OK", {"ocrEngine": "PADDLEOCR", "whitelistChars": "a"}, "PADDLEOCR takes no"),
+        ("OK", {"ocrEngine": "PADDLEOCR", "blacklistChars": "a"}, "PADDLEOCR takes no"),
+        ("OK", {"whitelistChars": "a", "blacklistChars": "ab"}, "forbids every"),
+        ("(", {"matchType": "REGEX"}, "Invalid regular expression"),
+        ("a*", {"matchType": "REGEX"}, "empty text"),
+        ("a", {"matchType": "REGEX", "ignoreWhitespace": True}, "ignore_whitespace"),
+        ("OK", {"fuzzyThreshold": 1.1}, "fuzzy_threshold"),
+        ("OK", {"fuzzyThreshold": -0.1}, "fuzzy_threshold"),
+        ("OK", {"editDistance": -1}, "edit_distance"),
+        ("OK", {"preprocessing": ["DESKEW"]}, "DESKEW"),
+        ("OK", {"preprocessing": ["SHARPEN"]}, "SHARPEN"),
+        ("OK", {"scaleFactor": 0}, "scale_factor"),
+        ("OK", {"psmMode": 6}, "psm_mode"),
+        ("OK", {"oemMode": 1, "ocrEngine": "PADDLEOCR"}, "oem_mode"),
+        ("OK", {"psmMode": 0, "ocrEngine": "TESSERACT"}, "recognises no text"),
+        ("OK", {"psmMode": 2, "ocrEngine": "TESSERACT"}, "recognises no text"),
+        ("OK", {"confidenceThreshold": 50}, "confidence_threshold"),
+        ("", {}, "empty"),
+        (" ", {"ignoreWhitespace": True}, "empty"),
+    ],
+)
+@pytest.mark.parametrize("mock", [False, True])
+def test_a_target_that_cannot_be_searched_for(
+    rig: Rig,
+    screen: Screen,
+    monkeypatch: pytest.MonkeyPatch,
+    wanted: str,
+    options: dict[str, Any],
+    reason: str,
+    mock: bool,
+):
+    monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", mock)
+    target = text(wanted, **options)
+    assert reason in why_not(rig, target)
+    assert rig.run("VANISH", target=target, maxWaitTime=1) is False
+    assert screen.captured == []
+
+
+@pytest.mark.parametrize("options", [{}, {"ocrEngine": "PADDLEOCR"}])
+def test_options_with_the_default_value_are_accepted(
+    rig: Rig, screen: Screen, options: dict[str, Any]
+):
+    screen.write("OK", 300, 400)
+    defaults = {"psmMode": 3, "oemMode": 3, "whitelistChars": "", "blacklistChars": ""}
+    assert found(rig, text("OK", **defaults, **options)) == [("OK", 310, 410)]
+
+
+# The search regions
+
+
+@pytest.mark.parametrize("engine", ["EASYOCR", "TESSERACT"])
+def test_a_search_region_of_a_monitor(rig: Rig, screen: Screen, engine: str):
+    rig.context.monitor_index = 0
+    screen.write("OK", 100, 100, monitor=0)
+    screen.write("OK", 700, 600, monitor=0)
+    target = text("OK", regions=[(600, 500, 400, 300)], ocrEngine=engine)
+    assert rig.run("CLICK", target=target) is True
+    assert screen.images[0].shape == (300, 400, 3)
+    assert rig.mouse.moves == [(710 - 1920, 610 + 700)]
+
+
+def test_a_search_region_without_a_monitor_is_absolute(rig: Rig, screen: Screen):
+    screen.write("OK", 100, 100)
+    screen.write("OK", 700, 600)
+    target = text("OK", regions=[(600 - 1920, 500, 400, 300)])
+    assert found(rig, target) == [("OK", 710, 610)]
+
+
+def test_a_match_in_two_search_regions_counts_once(rig: Rig, screen: Screen):
+    screen.write("Save as", 500, 400)
+    screen.write("Save as", 100, 400)
+    rig.context.monitor_index = 1
+    screen.lines[1] = screen.lines[None]
+    target = text("Save", regions=[(400, 300, 400, 300), (0, 300, 700, 300)])
+    assert found(rig, target) == [("Save", 120, 410), ("Save", 520, 410)]
+
+
+def test_a_search_region_off_the_screen_fails(rig: Rig):
+    reason = why_not(rig, text("OK", regions=[(9000, 0, 10, 10)]))
+    assert "does not overlap the captured screen" in reason
+
+
+def test_search_options_without_effect_are_named(
+    rig: Rig, screen: Screen, caplog: pytest.LogCaptureFixture
+):
+    screen.write("OK", 300, 400)
+    target = text("OK", regions=[(-1920, 0, 1000, 1000)])
+    with caplog.at_level(logging.WARNING, text_search.__name__):
+        assert found(rig, target) == [("OK", 310, 410)]
+        assert not caplog.records
+        target["searchOptions"] |= {"similarity": 0.8, "timeout": 5}
+        assert found(rig, target) == [("OK", 310, 410)]
+    [warning] = {record.getMessage() for record in caplog.records}
+    assert warning.endswith(": similarity, timeout")
+
+
+# The engine
+
+
+def test_the_engine_is_loaded_once_and_runs_in_a_worker(rig: Rig, screen: Screen):
+    for wanted in ("OK", "Cancel"):
+        assert rig.fails("CLICK", target=text(wanted))
+    assert screen.loaded == [("easyocr", "en")]
+    assert len(screen.images) == 2
+    assert threading.main_thread() not in screen.threads
+
+
+# Mock mode
+
+
+def test_a_mock_run_does_not_read_the_screen(
+    rig: Rig, screen: Screen, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", True)
+    rig.context.monitor_index = 1
+    [(shown, x, y)] = found(rig, text("OK", regions=[(100, 200, 100, 50)]))
+    assert shown == "OK"
+    assert 100 <= x <= 300 and 200 <= y <= 300
+    assert rig.run("CLICK", target=text("OK")) is True
+    [(x, y)] = rig.mouse.moves
+    assert 0 <= x < PRIMARY["width"] and 0 <= y < PRIMARY["height"]
+    assert screen.captured == [] and screen.loaded == []
