@@ -53,14 +53,15 @@ class FailureRules:
         """Whether the run goes on after this action failed as it did."""
         if not outcome.started:
             return False
-        if self._has_error_connection(action.id):
+        if self.has_error_connection(action.id):
             return True
         own = _continue_on_error(action)
         if own is not None:
             return own
         return outcome.goes_on or self.failure_strategy == "continue"
 
-    def _has_error_connection(self, action_id: str) -> bool:
+    def has_error_connection(self, action_id: str) -> bool:
+        """Whether a failure of the action has somewhere of its own to go on."""
         return self.connections is not None and any(
             self.connections.get_connections(action_id, "error")
         )

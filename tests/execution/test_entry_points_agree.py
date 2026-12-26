@@ -99,6 +99,10 @@ def oks(ids: str) -> dict[str, Spec]:
     return {i: ok() for i in ids.split()}
 
 
+BREAK = {"type": "BREAK", "config": {}}
+CONTINUE = {"type": "CONTINUE", "config": {}}
+GOES_ON = fails(continueOnError=True)
+
 LOOP_ACTIONS = {"l": loop("c", 2), "c": ok(), "z": ok()}
 
 EXPORTED_CASES = {
@@ -200,6 +204,59 @@ EXPORTED_CASES = {
     ),
     "listed LOOP": Case(
         LOOP_ACTIONS, {"l": "c", "c": "z"}, "l c c z", True, view="sequential"
+    ),
+    # The web app chains the children of an action between it and the next one
+    "a failed child of an IF that goes on, before the next action": Case(
+        {"if": if_(TRUE, "c", "", continueOnError=True), "c": fails(), "z": ok()},
+        {"if": "c", "c": "z"},
+        "if c z",
+        False,
+        view="sequential",
+    ),
+    "a failed child of a LOOP that goes on, before the next action": Case(
+        {"l": {**loop("c"), "continueOnError": True}, "c": fails(), "z": ok()},
+        {"l": "c", "c": "z"},
+        "l c z",
+        False,
+        view="sequential",
+    ),
+    "a caught child before the next action": Case(
+        {"try": try_("c", catchActions=["d"]), **oks("d z"), "c": fails()},
+        {"try": "d", "d": "c", "c": "z"},
+        "try c d z",
+        True,
+        view="sequential",
+    ),
+    "a failed child of a failed child before the next action": Case(
+        {
+            "if": if_(TRUE, "if2", "", continueOnError=True),
+            "if2": if_(TRUE, "c", ""),
+            "c": fails(),
+            "z": ok(),
+        },
+        {"if": "if2", "if2": "c", "c": "z"},
+        "if if2 c z",
+        False,
+        view="sequential",
+    ),
+    "the branch of a child that failed before its parent went on": Case(
+        {
+            "if": if_(TRUE, "if2", "", continueOnError=True),
+            "if2": if_(TRUE, "c", ""),
+            "c": fails(),
+            **oks("y z"),
+        },
+        {"if": "z", "if2.true": "y"},
+        "if if2 c z",
+        False,
+    ),
+    "the exit of a drawn LOOP that did not run": drawn(
+        Case(
+            {"if": if_(FALSE, "l", ""), "l": loop("c"), **oks("c z")},
+            {"if": "l|l", "l": "c|z"},
+            "if z",
+            True,
+        )
     ),
 }
 
@@ -482,6 +539,89 @@ CASES = EXPORTED_CASES | {
         True,
         tolerated=1,
     ),
+    "BREAK after a tolerated failure in a TRY without CATCH": Case(
+        {
+            "l": loop("t", 3, breakOnError=False),
+            "t": try_("c b"),
+            "c": GOES_ON,
+            "b": BREAK,
+            "z": ok(),
+        },
+        {"l": "z"},
+        "l t c b z",
+        True,
+        tolerated=1,
+    ),
+    "CONTINUE after a tolerated failure in a TRY without CATCH": Case(
+        {
+            "l": loop("t", 2, breakOnError=False),
+            "t": try_("c b"),
+            "c": GOES_ON,
+            "b": CONTINUE,
+            "z": ok(),
+        },
+        {"l": "z"},
+        "l t c b t c b z",
+        True,
+        tolerated=2,
+    ),
+    "BREAK after a failure in an earlier iteration": Case(
+        {
+            "l": loop("c b", 3),
+            "c": {**fails_when("i == 0"), "continueOnError": True},
+            "b": {
+                "type": "BREAK",
+                "config": {"condition": {"type": "expression", "expression": "i == 1"}},
+            },
+        },
+        {},
+        "l c b c b",
+        False,
+    ),
+    "BREAK after the loop": Case(
+        {"l": loop("c"), "c": ok(), "b": BREAK, "z": ok()},
+        {"l": "b", "b": "z"},
+        "l c c b",
+        False,
+    ),
+    "an IF that failed before its BREAK": Case(
+        {
+            "l": loop("if", 3, breakOnError=False),
+            "if": if_(TRUE, "c b", ""),
+            "c": GOES_ON,
+            "b": BREAK,
+            "h": ok(),
+        },
+        {"if.error": "h"},
+        "l if c b h",
+        True,
+        tolerated=1,
+    ),
+    "an IF with a tolerated failure before its BREAK": Case(
+        {
+            "l": loop("if", 3),
+            "if": if_(TRUE, "m b", ""),
+            "m": loop("c", 1, breakOnError=False),
+            "c": fails(),
+            "b": BREAK,
+        },
+        {},
+        "l if m c b",
+        True,
+        tolerated=1,
+    ),
+    "breakOnError after a failure that goes on": Case(
+        {"l": loop("c", breakOnError=True), "c": GOES_ON, "z": ok()},
+        {"l": "z"},
+        "l c",
+        False,
+    ),
+    "a TRY without CATCH": Case(
+        {"try": try_("c"), "c": fails(), "z": ok()}, {"try": "z"}, "try c", False
+    ),
+    "a cycle beside a failure that ends the run": Case(
+        {"a": fails(), **oks("b d")}, {"b": "d", "d": "b"}, "a", False
+    ),
 }
 
 
@@ -535,13 +675,13 @@ def _run_by_json_runner(path: str, workflow_id: str = "wf") -> Verdict:
     runner = JSONRunner(path)
     assert runner.load_configuration()
     summaries = []
-    execute_workflow = runner.execute_workflow
+    execute = runner._execute
 
     def keep_summary(*args: Any, **kwargs: Any) -> Spec:
-        summaries.append(execute_workflow(*args, **kwargs))
+        summaries.append(execute(*args, **kwargs))
         return summaries[-1]
 
-    runner.execute_workflow = keep_summary  # type: ignore[method-assign]
+    runner._execute = keep_summary  # type: ignore[method-assign]
     success = runner.run(workflow_id)
     return Verdict(success, len(summaries[0]["tolerated_errors"]))
 

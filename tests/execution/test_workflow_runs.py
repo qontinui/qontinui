@@ -35,10 +35,10 @@ Spec = dict[str, Any]
 def workflow(
     workflow_id: str, connections: Spec | None = None, **actions: Spec
 ) -> Spec:
-    routes = {
-        source: {kind: [[{"action": target, "type": "main", "index": 0}]]}
-        for (source, kind), target in (connections or {}).items()
-    }
+    routes: Spec = {}
+    for (source, kind), target in (connections or {}).items():
+        route = [[{"action": target, "type": "main", "index": 0}]]
+        routes.setdefault(source, {})[kind] = route
     return {
         "id": workflow_id,
         "name": workflow_id,
@@ -202,6 +202,28 @@ def test_a_loop_body_drawn_to_another_action_is_refused(load: Load, ran: list[st
     assert not {"l", "z"} & set(ran)
 
 
+@pytest.mark.parametrize("signal", ["BREAK", "CONTINUE"])
+def test_a_loop_that_is_over_cannot_be_signalled(
+    load: Load, ran: list[str], signal: str
+):
+    late = {"type": signal, "config": {}}
+    runner = load(
+        workflow(
+            "wf",
+            {("l", "main"): "late", ("late", "main"): "z"},
+            l=loop("c", 1),
+            c=ok(),
+            late=late,
+            z=ok(),
+        )
+    )
+
+    [error] = summary_of(runner)["errors"]
+
+    assert f"{signal} is not inside a loop" in error["error"]
+    assert "z" not in ran
+
+
 # Repetition
 
 
@@ -263,6 +285,27 @@ def test_a_repeated_workflow_succeeds_only_if_its_runs_did(
     assert ran.count("c") == runs
     assert summary["success"] is success
     assert len(summary["tolerated_errors"]) == tolerated
+
+
+@pytest.mark.parametrize("repetition, runs", [({}, 1), ({"untilSuccess": True}, 3)])
+@pytest.mark.parametrize("strategy", ["stop", "continue"])
+def test_a_repeated_workflow_with_an_error_route_goes_only_there(
+    load: Load, ran: list[str], strategy: str, repetition: Spec, runs: int
+):
+    runner = load(
+        workflow(
+            "wf",
+            {("rep", "error"): "h", ("rep", "main"): "z"},
+            rep=call("called", maxRepeats=2, **repetition),
+            h=ok(),
+            z=ok(),
+        ),
+        workflow("called", c=fails()),
+        settings={"execution": {"failureStrategy": strategy}},
+    )
+
+    assert not summary_of(runner)["success"]
+    assert [i for i in ran if i != "rep"] == ["c"] * runs + ["h"]
 
 
 # Workflows that call themselves

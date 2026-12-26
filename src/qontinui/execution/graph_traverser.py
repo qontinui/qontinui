@@ -126,9 +126,11 @@ class GraphTraverser:
         ends, or goes on with "main" and the branch, as FailureRules decides.
 
         A control-flow action is also followed by what the actions it ran lead to,
-        each by how its last run ended. An action that such a parent runs is never a
-        step of its own; a connection that leads to one its parent did not run goes on
-        to what that one leads to. Each action is a step at most once, so a cycle ends.
+        each by how its last run ended. One that failed leads to its "main" too when
+        the run goes on after the parent, whose failure or success is what counts. An
+        action that such a parent runs is never a step of its own; a connection that
+        leads to one its parent did not run goes on to what that one leads to. Each
+        action is a step at most once, so a cycle ends.
 
         Args:
             run_action: Runs one action and tells how it ended
@@ -213,7 +215,7 @@ class GraphTraverser:
             action_id = queue.popleft()
             if action_id in unrun:
                 unrun.remove(action_id)
-                queue.extend(self._resolver.targets(action_id, "main"))
+                queue.extend(self._next_steps(action_id))
             if action_id in reached:
                 continue
             reached.add(action_id)
@@ -224,30 +226,38 @@ class GraphTraverser:
                 logger.info(f"The run ends after action '{action_id}' failed")
                 return False
             unrun -= _children_run(outcome)
-            queue.extend(self._followers(action_id, outcome, goes_on=True))
+            queue.extend(self._followers(action_id, outcome))
         return True
 
+    def _next_steps(self, action_id: str) -> list[str]:
+        """The actions that come after one however it ended, or if it did not run."""
+        followers = self._resolver.targets(action_id, "main")
+        if self.action_map[action_id].type == "LOOP":
+            followers += self._resolver.targets(action_id, LOOP_EXIT)
+        return followers
+
     def _followers(
-        self, action_id: str, outcome: "ActionOutcome", goes_on: bool
+        self, action_id: str, outcome: "ActionOutcome", goes_on: bool = True
     ) -> list[str]:
         """The actions that come after one, by how it ended.
 
         Args:
             action_id: The action that ran
             outcome: How it ended
-            goes_on: Whether the run went on if it failed
+            goes_on: Whether its failure let the actions after it run. A child whose
+                failure did not is followed only because the run goes on after its
+                parent, so not along the branch it chose
         """
-        if not outcome.success:
-            handlers = self._resolver.targets(action_id, "error")
-            if handlers or not goes_on:
-                return handlers
+        if not outcome.success and (
+            handlers := self._resolver.targets(action_id, "error")
+        ):
+            return handlers
 
-        outputs = ["main", "success"] if outcome.success else ["main"]
-        if outcome.branch:
+        followers = self._next_steps(action_id)
+        outputs = ["success"] if outcome.success else []
+        if outcome.branch and goes_on:
             outputs.append(outcome.branch)
-        elif self.action_map[action_id].type == "LOOP":
-            outputs.append(LOOP_EXIT)
-        followers = [i for o in outputs for i in self._resolver.targets(action_id, o)]
+        followers += [i for o in outputs for i in self._resolver.targets(action_id, o)]
 
         for child_id, run in outcome.children.items():
             if child_id in self.action_map:

@@ -220,7 +220,8 @@ class NavigationActionExecutor(ActionExecutorBase):
         Returns:
             How the action ended. Without untilSuccess it succeeds if every run does;
             a failed run ends the repetition unless the run goes on after such a
-            failure. With untilSuccess the failures before the success are tolerated.
+            failure, past this action and not at an error connection of it. With
+            untilSuccess the failures before the success are tolerated.
 
         Raises:
             ActionExecutionError: If workflow_id is missing or unknown
@@ -291,7 +292,7 @@ class NavigationActionExecutor(ActionExecutorBase):
             tolerated.extend(outcome.tolerated)
             if not outcome.success:
                 failed_runs.append((run_num, outcome))
-                if not until_success and not self._goes_on_after(action, outcome):
+                if not until_success and not self._repeats_after(action, outcome):
                     break
             elif until_success:
                 break
@@ -327,9 +328,11 @@ class NavigationActionExecutor(ActionExecutorBase):
             tolerated=tuple(tolerated),
         )
 
-    def _goes_on_after(self, action: Action, outcome: ActionOutcome) -> bool:
+    def _repeats_after(self, action: Action, outcome: ActionOutcome) -> bool:
         rules = active_rules.get() or FailureRules.of(self.context.config)
-        return rules.goes_on_after(action, outcome)
+        return not rules.has_error_connection(action.id) and rules.goes_on_after(
+            action, outcome
+        )
 
     async def _execute_workflow_once(
         self,
