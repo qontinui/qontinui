@@ -154,3 +154,79 @@ def test_has_text_does_not_read_the_screen_for_a_missing_element() -> None:
 def test_unsearchable_error_is_exported() -> None:
     assert "UnsearchableTemplateError" in verification.__all__
     assert issubclass(verification.UnsearchableTemplateError, verification.VisionError)
+
+
+BLANK = np.full((40, 40, 3), 200, dtype=np.uint8)
+# One stray pixel: not a single colour, but the same blank to the eye
+NEARLY_BLANK = BLANK.copy()
+NEARLY_BLANK[0, 0] = 180
+BOTH_ORDERS = pytest.mark.parametrize(
+    "first, second",
+    [(BLANK, NEARLY_BLANK), (NEARLY_BLANK, BLANK)],
+    ids=["blank_first", "nearly_blank_first"],
+)
+
+
+@BOTH_ORDERS
+def test_comparator_matches_blank_and_nearly_blank_in_either_order(
+    first: np.ndarray, second: np.ndarray
+) -> None:
+    result = TemplateMatchComparator().compare(
+        _fingerprint("a"), _fingerprint("b"), first, second
+    )
+
+    assert result.is_match
+
+
+@BOTH_ORDERS
+def test_builder_merges_blank_and_nearly_blank_in_either_order(
+    first: np.ndarray, second: np.ndarray
+) -> None:
+    builder = ImageMatchingStateMachineBuilder(screenshots_dir=Path("."))
+    builder.tracked_images = [
+        TrackedImage(
+            id=name,
+            name=name,
+            source_bbox={"x": 0, "y": 0, "w": 40, "h": 40},
+            source_screenshot_id=name,
+            image_data=image,
+        )
+        for name, image in (("first", first), ("second", second))
+    ]
+
+    builder.deduplicate_tracked_images()
+
+    assert len(builder.tracked_images) == 1
+
+
+@BOTH_ORDERS
+def test_region_consistency_does_not_depend_on_which_frame_is_blank(
+    first: np.ndarray, second: np.ndarray
+) -> None:
+    score = StateBuilder()._check_region_consistency([first, second], (0, 0, 40, 40))
+
+    assert score > 0.99
+
+
+@pytest.mark.parametrize("small_first", [True, False], ids=["small_first", "big_first"])
+def test_builder_merges_a_nearly_blank_image_into_a_larger_blank_one(
+    small_first: bool,
+) -> None:
+    images = [NEARLY_BLANK, np.full((60, 60, 3), 200, dtype=np.uint8)]
+    if not small_first:
+        images.reverse()
+    builder = ImageMatchingStateMachineBuilder(screenshots_dir=Path("."))
+    builder.tracked_images = [
+        TrackedImage(
+            id=str(index),
+            name=str(index),
+            source_bbox={"x": 0, "y": 0, "w": image.shape[1], "h": image.shape[0]},
+            source_screenshot_id=str(index),
+            image_data=image,
+        )
+        for index, image in enumerate(images)
+    ]
+
+    builder.deduplicate_tracked_images()
+
+    assert len(builder.tracked_images) == 1

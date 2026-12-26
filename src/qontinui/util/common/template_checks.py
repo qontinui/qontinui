@@ -23,7 +23,10 @@ def is_unscorable(template: np.ndarray, method: int = cv2.TM_CCOEFF_NORMED) -> b
 def flat_similarity(
     region: np.ndarray, template: np.ndarray, tolerance: int = 10
 ) -> float:
-    """How alike an image is to a single-colour one, which correlation cannot score.
+    """How alike two images are when either is a single colour.
+
+    Correlation cannot score such a pair. The answer does not depend on which
+    of the two is passed first.
 
     The share of pixels with the same colour, or 0.0 when more than one in a
     hundred differ: a mostly empty element with a label is not a blank one.

@@ -466,7 +466,7 @@ class StateBuilder:
             region_gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
 
             # Compute similarity using normalized cross-correlation
-            if is_unscorable(template_gray):
+            if is_unscorable(template_gray) or is_unscorable(region_gray):
                 max_val = flat_similarity(region_gray, template_gray)
             else:
                 result = cv2.matchTemplate(
