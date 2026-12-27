@@ -14,7 +14,7 @@ from typing import Any, cast
 import numpy as np
 from PIL import Image
 
-from .._sam3 import sam3_installed
+from .._sam3 import CHECKPOINT, REPOSITORY, find_checkpoint, sam3_installed
 from ..exceptions import OCRError
 from ..logging import get_logger
 from ..semantic.description import BasicDescriptionGenerator, DescriptionGenerator
@@ -27,6 +27,11 @@ logger = get_logger(__name__)
 
 
 HAS_SAM3 = sam3_installed()
+"""Whether the packages SAM3 needs are installed, not whether it runs.
+
+Without a GPU or the weights, segments are contours all the same. Ask
+SegmentVectorizer.uses_sam3 what the segments of a vectorizer come from.
+"""
 
 
 class MatchingStrategy(StrEnum):
@@ -146,8 +151,9 @@ class SegmentVectorizer:
         """Initialize segment vectorizer.
 
         Args:
-            sam3_checkpoint: Path to SAM3 checkpoint. SAM3 must then load; without
-                it, segments are contours when SAM3 does not load.
+            sam3_checkpoint: Path to SAM3 checkpoint. SAM3 must then load. Without
+                it, the one on this computer is used, and segments are contours when
+                there is none or SAM3 does not load. Never downloads the SAM3 weights.
             clip_model: CLIP model identifier for embeddings
             description_generator: Optional custom description generator
             enable_ocr: Whether to enable OCR text extraction
@@ -170,7 +176,7 @@ class SegmentVectorizer:
 
         logger.info(
             "segment_vectorizer_initialized",
-            sam3_available=HAS_SAM3,
+            sam3_installed=HAS_SAM3,
             clip_model=clip_model,
             ocr_enabled=enable_ocr,
         )
@@ -187,10 +193,15 @@ class SegmentVectorizer:
     def sam3_processor(self) -> SAM3Processor | None:
         """Lazy-load SAM3 processor, None if it does not load and was not asked for."""
         if self._sam3_processor is None and not self._sam3_failed:
-            logger.info("loading_sam3_processor", checkpoint=self.sam3_checkpoint)
+            checkpoint = self.sam3_checkpoint or find_checkpoint()
+            logger.info("loading_sam3_processor", checkpoint=checkpoint)
             try:
+                if checkpoint is None:
+                    raise FileNotFoundError(
+                        f"No {CHECKPOINT} from {REPOSITORY} on this computer"
+                    )
                 self._sam3_processor = SAM3Processor(
-                    checkpoint_path=self.sam3_checkpoint,
+                    checkpoint_path=checkpoint,
                     description_generator=self._description_generator,
                 )
             except Exception as e:
@@ -202,6 +213,11 @@ class SegmentVectorizer:
             # vectorize_segment reads the text, for every kind of segmentation
             self._sam3_processor.configure(ProcessorConfig(enable_ocr=False))
         return self._sam3_processor
+
+    @property
+    def uses_sam3(self) -> bool:
+        """Whether segments come from SAM3, not from contours. Loads SAM3 to find out."""
+        return self.sam3_processor is not None
 
     def vectorize_segment(
         self,

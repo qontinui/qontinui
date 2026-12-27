@@ -9,7 +9,7 @@ Warning:
     APIs are not stable and should not be relied upon in production code.
 
 Key Areas:
-    - Advanced machine learning models (SAM, YOLO, transformers)
+    - Advanced machine learning models (YOLO, transformers)
     - Novel detection algorithms
     - Performance optimization experiments
     - Alternative state representation approaches

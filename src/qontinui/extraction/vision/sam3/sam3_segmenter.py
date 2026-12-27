@@ -231,7 +231,12 @@ class SAM3Segmenter:
         by_box: dict[tuple[int, int, int, int], dict[str, Any]] = {}
         for x, y in grid_points(width, height, self.config.points_per_side):
             segment = self._sam3.segment_point(x, y)
-            if segment is None or segment.box in by_box:
+            if (
+                segment is None
+                or segment.score < self.config.pred_iou_thresh
+                or segment.stability < self.config.stability_score_thresh
+                or segment.box in by_box
+            ):
                 continue
             by_box[segment.box] = {
                 "bbox": segment.box,

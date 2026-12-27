@@ -139,7 +139,6 @@ Constructs complete state objects from detected elements and regions.
 Contains cutting-edge detection algorithms and research implementations.
 
 **Key features:**
-- SAM (Segment Anything Model) integration
 - YOLO object detection
 - Vision transformers
 - Novel detection algorithms
@@ -430,7 +429,6 @@ Comprehensive examples demonstrating:
 ### Experimental Detection Lab
 
 New `experimental/` module with cutting-edge algorithms:
-- SAM (Segment Anything Model) integration
 - Hybrid detection strategies
 - Color-based segmentation
 - Edge detection variants
