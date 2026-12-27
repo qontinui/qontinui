@@ -196,7 +196,7 @@ class PatternFindOptionsBuilder(BaseFindOptionsBuilder["PatternFindOptionsBuilde
                 original.match_fusion_options.to_builder().build()
             )
         else:
-            self.strategy = Strategy.FIRST
+            self.strategy = Strategy.ALL
             self.do_on_each = DoOnEach.FIRST
             self.match_fusion_options = MatchFusionOptions.builder().build()
 

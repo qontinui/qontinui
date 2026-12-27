@@ -796,10 +796,10 @@ def test_search_options_without_effect_are_named(
     with caplog.at_level(logging.WARNING, TEXT_SEARCH):
         assert found(rig, target) == [("OK", 310, 410)]
         assert not caplog.records
-        target["searchOptions"] |= {"similarity": 0.8, "minMatches": 5}
+        target["searchOptions"] |= {"similarity": 0.8, "maxMatchesToActOn": 5}
         assert found(rig, target) == [("OK", 310, 410)]
     [warning] = {record.getMessage() for record in caplog.records}
-    assert warning.endswith(": min_matches, similarity")
+    assert warning.endswith(": max_matches_to_act_on, similarity")
 
 
 # The engine

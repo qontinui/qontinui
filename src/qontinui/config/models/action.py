@@ -107,12 +107,15 @@ class Action(BaseModel):
             if config_class:
                 config_class.model_validate(self.config)
         except ValidationError as e:
-            # Each kind of target that was tried is part of the place
+            # Each kind of target that was tried is part of the place. Only options
+            # that contradict each other are no fault of one place
             problems = {
                 ".".join(str(p) for p in problem["loc"] if not str(p)[:1].isupper())
-                + f": {problem['msg']}"
+                + (": " if problem["loc"] else "")
+                + problem["msg"]
                 for problem in e.errors()
-                if {"searchOptions", "search_options"} & set(problem["loc"])
+                if not problem["loc"]
+                or {"searchOptions", "search_options"} & set(problem["loc"])
             }
             if problems:
                 raise ValueError(

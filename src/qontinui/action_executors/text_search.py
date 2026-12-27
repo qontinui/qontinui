@@ -53,6 +53,7 @@ from ..find.screenshot.pure_actions_provider import PureActionsScreenshotProvide
 from ..find.search_frame import crop_to_search_regions, to_bgr
 from ..model.element import Location, Region
 from ..model.match import Match as ModelMatch
+from .search_options import enough_matches
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import State
@@ -398,7 +399,8 @@ async def locate_text(
         variables: Values for the ${name} references in the text
 
     Returns:
-        ActionResult with every occurrence, or None if the text is not on screen
+        ActionResult with every occurrence, or None if the text is not on screen,
+        or less often than minMatches
 
     Raises:
         ValueError: If the target cannot be searched for, or uses a variable that
@@ -410,7 +412,7 @@ async def locate_text(
     text = _with_values(target.text, variables, regex)
     search = TextSearch(target.model_copy(update={"text": text}))
     matches = await search.find(monitor)
-    if not matches:
+    if not enough_matches(matches, target.search_options):
         return None
     return _result(matches).with_monitor_index(monitor).build()
 
@@ -431,12 +433,14 @@ async def locate_state_strings(
 
     Returns:
         ActionResult with every occurrence of the first string that is on screen,
-        or of all of them with use_all. None if none of them is on screen.
+        or of all of them with use_all. None if none of them is on screen, or less
+        often than minMatches: the first string, or all together with use_all.
 
     Raises:
         ValueError: If the state or a string is not configured, has no text,
             uses a variable that has no value, or cannot be searched for
-        VisualSearchError: If no string was found and one could not be searched for
+        VisualSearchError: If the strings were not found and one could not be
+            searched for
     """
     state = states.get(target.state_id)
     if state is None:
@@ -463,11 +467,14 @@ async def locate_state_strings(
         if not matches:
             missing.append(f"string '{string_id}': not on screen")
             continue
-        found.append((searched_monitor, matches))
-        if not target.use_all:
+        if target.use_all:
+            found.append((searched_monitor, matches))
+        elif enough_matches(matches, target.search_options):
+            found = [(searched_monitor, matches)]
             break
 
-    if not found:
+    result = _one_result(found)
+    if result is None or not enough_matches(result.matches, target.search_options):
         if errors:
             raise VisualSearchError("; ".join(errors))
         return None
@@ -476,8 +483,15 @@ async def locate_state_strings(
             f"Not all strings of state '{state.name}' were found: "
             f"{'; '.join(missing + errors)}"
         )
+    return result
 
-    # A result has one coordinate space
+
+def _one_result(
+    found: list[tuple[int | None, list[FindMatch]]],
+) -> ActionResult | None:
+    """Put the matches of each monitor into a result, which has one coordinate space."""
+    if not found:
+        return None
     if len({searched_monitor for searched_monitor, _ in found}) == 1:
         [(only_monitor, _), *_] = found
         all_matches = [match for _, matches in found for match in matches]

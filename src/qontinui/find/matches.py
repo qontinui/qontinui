@@ -150,6 +150,18 @@ class Matches:
         MatchSorters.by_position(self._matches, top_to_bottom, left_to_right)
         return self
 
+    def sort_by_size(self, reverse: bool = True) -> "Matches":
+        """Sort matches by the area of their regions.
+
+        Args:
+            reverse: True for descending order (largest first)
+
+        Returns:
+            Self for chaining
+        """
+        MatchSorters.by_size(self._matches, reverse)
+        return self
+
     def filter_by_similarity(self, min_similarity: float) -> "Matches":
         """Filter matches by minimum similarity.
 

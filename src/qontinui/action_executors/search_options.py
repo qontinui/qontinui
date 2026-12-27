@@ -1,6 +1,10 @@
-"""Which search options have an effect on what is searched for."""
+"""What the search options of a target mean for what is searched for."""
+
+from collections.abc import Sequence
 
 from ..config.models.search import SearchOptions
+from ..find.filters import NMSFilter
+from ..find.match import Match
 
 _ON_STATES = {
     "capture_image",
@@ -43,10 +47,26 @@ def options_without_effect(
     if waits:
         # Without a timeout, a wait is over after the first look
         names -= {"timeout", "polling"} if options.timeout else {"timeout"}
+        if kind in ("image", "text"):
+            names -= {"min_matches"}
     unused = sorted(names - _WITH_EFFECT[kind])
-    strategy = options.strategy and options.strategy.value
-    if kind == "image" and strategy in ("ALL", "EACH"):
-        unused.append(f"the strategy {strategy}, which acts as FIRST")
     if not unused:
         return None
     return f"search options without effect: {', '.join(unused)}"
+
+
+def enough_matches(matches: Sequence[Match], options: SearchOptions | None) -> bool:
+    """Say whether there are as many matches as the minMatches of the options.
+
+    Args:
+        matches: Matches in the same coordinates, of which those that overlap
+            count as one
+        options: Search options of the target
+
+    Returns:
+        True if there are. Without minMatches, one match is enough
+    """
+    minimum = max(1, (options and options.min_matches) or 1)
+    if minimum == 1 or len(matches) < minimum:
+        return len(matches) >= minimum
+    return len(NMSFilter().filter(list(matches))) >= minimum

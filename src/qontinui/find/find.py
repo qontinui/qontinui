@@ -60,10 +60,7 @@ class Find:
         self._max_matches: int = 100
         self._find_all_mode: bool = False
         self._sort_by: str = "similarity"
-        self._cache_result: bool = False
-        self._use_cache: bool = False
         self._screenshot: Any | None = None
-        self._method = "template"  # Default matching method
 
         # The new system instance
         self._find_action = FindAction()
@@ -177,18 +174,6 @@ class Find:
         self._find_all_mode = find_all
         return self
 
-    def method(self, method: str) -> Find:
-        """Set matching method (fluent).
-
-        Args:
-            method: Matching method ('template', 'feature', 'ai')
-
-        Returns:
-            Self for chaining
-        """
-        self._method = method
-        return self
-
     def screenshot(self, screenshot: Any) -> Find:
         """Set the image to search instead of the screen (fluent).
 
@@ -210,36 +195,18 @@ class Find:
         """Set sort criteria for results (fluent).
 
         Args:
-            criteria: Sort criteria ('similarity', 'position', 'size')
+            criteria: Sort criteria: 'similarity' (best first), 'position' (from
+                top to bottom, then from left to right) or 'size' (largest first)
 
         Returns:
             Self for chaining
+
+        Raises:
+            ValueError: If the criteria are none of these
         """
+        if criteria not in ("similarity", "position", "size"):
+            raise ValueError(f"Unknown sort criteria: {criteria}")
         self._sort_by = criteria
-        return self
-
-    def cache_result(self, cache: bool = True) -> Find:
-        """Enable/disable result caching (fluent).
-
-        Args:
-            cache: True to cache results
-
-        Returns:
-            Self for chaining
-        """
-        self._cache_result = cache
-        return self
-
-    def use_cache(self, use: bool = True) -> Find:
-        """Enable/disable cache usage (fluent).
-
-        Args:
-            use: True to use cached results
-
-        Returns:
-            Self for chaining
-        """
-        self._use_cache = use
         return self
 
     async def execute(self) -> FindResults:
@@ -269,6 +236,8 @@ class Find:
             matches.sort_by_similarity()
         elif self._sort_by == "position":
             matches.sort_by_position()
+        elif self._sort_by == "size":
+            matches.sort_by_size()
 
         # Apply max matches limit
         if not self._find_all_mode and matches.size() > 0:
@@ -287,7 +256,6 @@ class Find:
             search_region=self._region_of(matches, sources),
             duration=duration,
             screenshot=self._screenshot,
-            method=self._method,
             limit_reached=limit_reached,
             metadata={"errors": errors} if errors else {},
         )
@@ -458,12 +426,11 @@ class Find:
     def __str__(self) -> str:
         """String representation."""
         target_name = self._target.name if self._target else "None"
-        return f"Find(target='{target_name}', method='{self._method}')"
+        return f"Find(target='{target_name}')"
 
     def __repr__(self) -> str:
         """Developer representation."""
         return (
             f"Find(target={self._target}, "
-            f"method='{self._method}', "
             f"similarity={self._min_similarity})"
         )
