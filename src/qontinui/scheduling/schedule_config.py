@@ -72,7 +72,7 @@ def next_cron_time(expression: str, after: datetime) -> datetime:
             first, again = _moments(times.get_next(datetime))
             while first < due:
                 if again > max(first, after):
-                    return min(again, due)
+                    return again
                 first, again = _moments(times.get_next(datetime))
         return due
     except (CroniterError, AttributeError, TypeError) as e:
