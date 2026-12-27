@@ -765,7 +765,18 @@ def test_parsing_accepts_a_cycle_that_an_inline_workflow_undoes():
     workflows = [workflow("wf", l=loop("m")), workflow("b", m=loop("l"), l=sets("b"))]
     with pytest.raises(ValueError, match="l -> m -> l"):
         parse(*workflows)
-    parse(*workflows, inlined=[workflow("c", m=sets("c"))])
+    config = parse(*workflows, inlined=[workflow("c", m=sets("c"))])
+    assert QontinuiConfig.model_validate(config).workflows == config.workflows
+
+
+def test_a_workflow_that_another_of_the_same_id_replaces_lends_no_action():
+    config = parse(
+        workflow("wf", c=sets("replaced")),
+        workflow("wf", l=loop("c")),
+        workflow("other", c=sets("other")),
+    )
+    running = config.workflow_map["wf"]
+    assert config.action_index.find("c", running) is config.workflows[2].actions[0]
 
 
 @pytest.mark.parametrize(
