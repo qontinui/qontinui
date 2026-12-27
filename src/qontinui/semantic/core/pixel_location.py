@@ -82,12 +82,13 @@ class PixelLocation:
         Returns:
             New PixelLocation instance
         """
-        pixels = set()
-        for y, row in enumerate(mask):
-            for x, value in enumerate(row):
-                if value:
-                    pixels.add(Point(x + offset_x, y + offset_y))
-        return cls(pixels=pixels)
+        ys, xs = np.nonzero(mask)
+        return cls(
+            pixels={
+                Point(x + offset_x, y + offset_y)
+                for x, y in zip(xs.tolist(), ys.tolist(), strict=True)
+            }
+        )
 
     @classmethod
     def from_rectangle(cls, x: int, y: int, width: int, height: int) -> PixelLocation:

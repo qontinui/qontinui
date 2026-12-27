@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from .state_memory import StateMemory
+from .state_memory import SpecialStateId, StateMemory
 
 if TYPE_CHECKING:
     from ..model.state import State
@@ -121,8 +121,6 @@ class AdjacentStates:
         adjacent.update(states_with_static_transitions)
 
         # Handle PREVIOUS state expansion
-        from ..statemanagement.state_memory import SpecialStateId
-
         previous_id = SpecialStateId.PREVIOUS
 
         if previous_id not in states_with_static_transitions:

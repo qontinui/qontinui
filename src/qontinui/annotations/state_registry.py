@@ -16,10 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from qontinui.model.transition.enhanced_joint_table import StateTransitionsJointTable
-from qontinui.model.transition.enhanced_state_transition import (
-    CodeStateTransition,
-    TaskSequenceStateTransition,
-)
+from qontinui.model.transition.enhanced_state_transition import CodeStateTransition
 from qontinui.state_exceptions import StateAlreadyExistsException, StateNotFoundException
 
 from .enhanced_state import get_state_metadata, is_state
@@ -270,11 +267,17 @@ class StateRegistry:
         Raises:
             RegistryFrozenError: If registry is frozen
             ValueError: If transition_class is not decorated with @transition_set
+                or has no execute method
         """
         metadata = get_transition_metadata(transition_class)
         if not metadata:
             raise ValueError(
                 f"{transition_class} is not decorated with @transition_set"
+            )
+        if not callable(getattr(transition_class, "execute", None)):
+            raise ValueError(
+                f"{transition_class} has no execute method, so the transition "
+                "has nothing to perform"
             )
 
         transition_name = metadata.name
@@ -330,29 +333,15 @@ class StateRegistry:
                     to_ids.add(self.state_ids[state_name])
 
         # Create transition instance
-        transition: CodeStateTransition | TaskSequenceStateTransition
-        if hasattr(transition_class, "execute"):
-            # Code-based transition
-            instance = transition_class()
-            transition = CodeStateTransition(
-                activate=to_ids if metadata.activate_all else set(),
-                exit=from_ids if metadata.exit_all else set(),
-                path_cost=metadata.path_cost,
-                stays_visible=metadata.stays_visible,
-                name=metadata.name,
-                description=metadata.description,
-                action=instance.execute if hasattr(instance, "execute") else None,
-            )
-        else:
-            # Task sequence transition (placeholder)
-            transition = TaskSequenceStateTransition(
-                activate=to_ids if metadata.activate_all else set(),
-                exit=from_ids if metadata.exit_all else set(),
-                path_cost=metadata.path_cost,
-                stays_visible=metadata.stays_visible,
-                name=metadata.name,
-                description=metadata.description,
-            )
+        transition = CodeStateTransition(
+            activate=to_ids if metadata.activate_all else set(),
+            exit=from_ids if metadata.exit_all else set(),
+            path_cost=metadata.path_cost,
+            stays_visible=metadata.stays_visible,
+            name=metadata.name,
+            description=metadata.description,
+            action=transition_class().execute,
+        )
 
         # Add to joint table
         for from_id in from_ids:

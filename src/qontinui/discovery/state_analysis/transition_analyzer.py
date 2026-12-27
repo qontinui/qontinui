@@ -58,25 +58,22 @@ class TransitionAnalyzer:
     transition graph. For each transition, it identifies:
     1. The StateImage that was clicked (outgoing action)
     2. The StateImages that appeared in the new state (incoming recognition)
-    3. Timing and visual change metrics
+    3. The time and frames of the change
     """
 
     def __init__(
         self,
         event_correlation_window_ms: int = 1000,
         click_proximity_threshold: int = 50,
-        min_visual_change_score: float = 0.1,
     ):
         """Initialize the transition analyzer.
 
         Args:
             event_correlation_window_ms: Maximum time window (ms) to correlate events with state changes
             click_proximity_threshold: Maximum distance (pixels) to match click with StateImage
-            min_visual_change_score: Minimum visual change score to consider a state change
         """
         self.event_correlation_window_ms = event_correlation_window_ms
         self.click_proximity_threshold = click_proximity_threshold
-        self.min_visual_change_score = min_visual_change_score
 
     def analyze_transitions(
         self,
@@ -164,13 +161,7 @@ class TransitionAnalyzer:
             # Step 4: Identify recognition images (which StateImages appeared in new state)
             recognition_ids = self.identify_recognition_images(to_state)
 
-            # Step 5: Calculate visual change metrics
-            visual_change_score = self._calculate_visual_change_score(
-                change_point, frames
-            )
-            optical_flow = self._estimate_optical_flow_magnitude(change_point, frames)
-
-            # Step 6: Build transition object
+            # Step 5: Build transition object
             transition_id = f"t_{i}_{from_state_id}_to_{to_state_id}"
 
             transition = Transition(
@@ -193,18 +184,14 @@ class TransitionAnalyzer:
                 },
                 # Incoming (Recognition)
                 recognition_images=recognition_ids,
-                recognition_confidence=0.85,
                 # Timing
                 timestamp=change_point.timestamp,
                 frame_before=change_point.frame_number,
                 frame_after=change_point.frame_number + 1,
-                duration_ms=self._estimate_transition_duration(change_point, frames),
                 # Metadata
                 metadata={
                     "auto_generated": True,
                     "verified": False,
-                    "optical_flow_magnitude": optical_flow,
-                    "visual_change_score": visual_change_score,
                 },
             )
 
@@ -420,63 +407,6 @@ class TransitionAnalyzer:
         )
 
         return closest_event
-
-    def _calculate_visual_change_score(
-        self, change_point: StateChangePoint, frames: list[Frame]
-    ) -> float:
-        """Calculate a visual change score for the transition.
-
-        This is a placeholder that returns a score based on the magnitude
-        of the state change. In a full implementation, this would analyze
-        the actual frame images to compute visual difference.
-
-        Args:
-            change_point: The state change point
-            frames: List of frames for visual analysis
-
-        Returns:
-            Visual change score between 0.0 and 1.0
-        """
-        # Simple heuristic: normalize based on number of states changed
-        magnitude = change_point.change_magnitude
-        score = min(1.0, magnitude / 5.0)
-        return score
-
-    def _estimate_optical_flow_magnitude(
-        self, change_point: StateChangePoint, frames: list[Frame]
-    ) -> float:
-        """Estimate the magnitude of optical flow during the transition.
-
-        This is a placeholder. In a full implementation, this would use
-        OpenCV to calculate actual optical flow between frames.
-
-        Args:
-            change_point: The state change point
-            frames: List of frames for optical flow analysis
-
-        Returns:
-            Estimated optical flow magnitude
-        """
-        # Placeholder: return a value based on visual change
-        return self._calculate_visual_change_score(change_point, frames) * 10.0
-
-    def _estimate_transition_duration(
-        self, change_point: StateChangePoint, frames: list[Frame]
-    ) -> int:
-        """Estimate the duration of the transition animation.
-
-        This is a placeholder. In a full implementation, this would analyze
-        multiple frames to detect when the visual change stabilizes.
-
-        Args:
-            change_point: The state change point
-            frames: List of frames for duration analysis
-
-        Returns:
-            Estimated transition duration in milliseconds
-        """
-        # Placeholder: assume 200ms for typical UI transitions
-        return 200
 
 
 class AutoTransitionBuilder:

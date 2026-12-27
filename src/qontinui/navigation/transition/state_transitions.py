@@ -5,9 +5,8 @@ Container for all transitions associated with a specific State.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Optional
 
-from ...model.transition.state_transition import StateTransition, StaysVisible, TaskSequence
+from ...model.transition.state_transition import StateTransition, StaysVisible
 
 
 @dataclass
@@ -46,11 +45,6 @@ class StateTransitions:
 
     transition_finish: StateTransition | None = None
     """Transition executed when arriving at this state."""
-
-    action_definition_transitions: dict[int, StateTransition] = field(
-        default_factory=dict
-    )
-    """Map of target state IDs to TaskSequence-based transitions."""
 
     transitions: list[StateTransition] = field(default_factory=list)
     """All outgoing transitions (for use at runtime)."""
@@ -118,14 +112,6 @@ class StateTransitions:
         """
         self.transitions.append(transition)
 
-        # If it's a TaskSequenceStateTransition, also add to lookup map
-        if (
-            hasattr(transition, "__class__")
-            and transition.__class__.__name__ == "TaskSequenceStateTransition"
-        ):
-            for state_id in transition.get_activate():
-                self.action_definition_transitions[state_id] = transition
-
     def add_transition_from_function(
         self, transition: Callable[[], bool], *to_states: str
     ) -> None:
@@ -143,23 +129,6 @@ class StateTransitions:
         code_transition.transition_function = transition
         code_transition.activate_names = set(to_states)
         self.add_transition(code_transition)
-
-    def get_action_definition(self, to_state: int) -> Optional["TaskSequence"]:
-        """Retrieve the TaskSequence for transitioning to a specific state.
-
-        Only returns a value if the transition is TaskSequence-based.
-
-        Args:
-            to_state: ID of the target state
-
-        Returns:
-            Optional containing TaskSequence if found and applicable
-        """
-        transition = self.get_transition_function_by_activated_state_id(to_state)
-        if not transition:
-            return None
-
-        return transition.get_task_sequence_optional()
 
     def __str__(self) -> str:
         """String representation for debugging."""

@@ -98,18 +98,6 @@ class StateObject(Protocol):
         """
         ...
 
-    def add_times_acted_on(self) -> None:
-        """Increment the times acted on counter."""
-        ...
-
-    def set_times_acted_on(self, times: int) -> None:
-        """Set the times acted on counter.
-
-        Args:
-            times: Number of times acted on
-        """
-        ...
-
 
 @dataclass
 class StateObjectMetadata:

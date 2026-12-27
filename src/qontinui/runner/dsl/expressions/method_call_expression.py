@@ -94,18 +94,15 @@ class MethodCallExpression(Expression):
         return result
 
     def evaluate(self, context: dict[str, Any]) -> Any:
-        """Evaluate the method call expression.
+        """Refuse: an expression cannot reach the objects it would call.
 
         Args:
             context: Variable context for evaluation
 
-        Returns:
-            The return value of the method call
+        Raises:
+            NotImplementedError: Always
         """
-        # Evaluate arguments
-        arg_values = [arg.evaluate(context) for arg in self.arguments]
-
-        # In a real implementation, this would look up the object/method
-        # and invoke it with the arguments
-        # For now, return a placeholder
-        return f"MethodCall({self.object}.{self.method}({arg_values}))"
+        target = f"{self.object}.{self.method}" if self.object else self.method
+        raise NotImplementedError(
+            f"Method call expressions are not supported: {target}() was not called"
+        )

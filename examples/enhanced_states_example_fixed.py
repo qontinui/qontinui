@@ -273,32 +273,36 @@ class CloseWorkspaceTransition:
 class InitializeToolbarTransition:
     """Runs automatically when ToolbarState is activated."""
 
-    def on_enter(self):
+    def execute(self) -> bool:
         print("Initializing toolbar...")
+        return True
 
 
 @incoming_transition(SidebarState, path_cost=0)
 class InitializeSidebarTransition:
     """Runs automatically when SidebarState is activated."""
 
-    def on_enter(self):
+    def execute(self) -> bool:
         print("Initializing sidebar panels...")
+        return True
 
 
 @incoming_transition(ContentState, path_cost=0)
 class InitializeContentTransition:
     """Runs automatically when ContentState is activated."""
 
-    def on_enter(self):
+    def execute(self) -> bool:
         print("Initializing content area...")
+        return True
 
 
 @incoming_transition(StatusBarState, path_cost=0)
 class InitializeStatusBarTransition:
     """Runs automatically when StatusBarState is activated."""
 
-    def on_enter(self):
+    def execute(self) -> bool:
         print("Initializing status bar...")
+        return True
 
 
 @transition_set(
@@ -401,10 +405,10 @@ def demonstrate_execution_flow():
     print("   a) Execute outgoing transition from MainMenuState")
     print("   b) Activate ALL 4 workspace states simultaneously")
     print("   c) Execute incoming transitions for EACH:")
-    print("      - InitializeToolbarTransition.on_enter()")
-    print("      - InitializeSidebarTransition.on_enter()")
-    print("      - InitializeContentTransition.on_enter()")
-    print("      - InitializeStatusBarTransition.on_enter()")
+    print("      - InitializeToolbarTransition.execute()")
+    print("      - InitializeSidebarTransition.execute()")
+    print("      - InitializeContentTransition.execute()")
+    print("      - InitializeStatusBarTransition.execute()")
     print("   d) Hide MainMenuState (stays_visible=FALSE)")
     print("   e) Update state memory with new active set")
 

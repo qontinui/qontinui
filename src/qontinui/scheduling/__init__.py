@@ -12,12 +12,10 @@ from .schedule_config import (
 )
 from .scheduled_task import ScheduledTask, TaskPriority, TaskStatus
 from .scheduler_executor import SchedulerExecutor
-from .state_scheduler import StateScheduler
 from .state_tracker import StateTracker
 from .task_executor import TaskExecutor
 
 __all__ = [
-    "StateScheduler",
     "ScheduledTask",
     "TaskPriority",
     "TaskStatus",

@@ -4,7 +4,7 @@ Maintains the runtime memory of active States in the framework.
 """
 
 import logging
-from enum import Enum
+from enum import Enum, IntEnum
 from typing import Optional
 
 from ..actions.action_result import ActionResult
@@ -27,6 +27,16 @@ class StateMemoryEnum(Enum):
 
     EXPECTED = "EXPECTED"
     """States anticipated to become active after transitions."""
+
+
+class SpecialStateId(IntEnum):
+    """IDs that stand for a role rather than for one state."""
+
+    UNKNOWN = -1
+    PREVIOUS = -2
+    CURRENT = -3
+    EXPECTED = -4
+    NULL = -5
 
 
 class StateMemory:

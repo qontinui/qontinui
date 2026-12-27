@@ -109,21 +109,6 @@ class StateLocation:
             return ""
         return self.owner_state.name if hasattr(self.owner_state, "name") else ""
 
-    def set_times_acted_on(self, times: int) -> None:
-        """Set times acted on count.
-
-        Args:
-            times: Number of times acted on
-
-        Note:
-            This is a legacy method for compatibility. ActionHistory now uses
-            add_record() to track individual actions rather than a simple counter.
-            This method does nothing in the current implementation.
-        """
-        # ActionHistory no longer uses a simple counter
-        # Individual action records are tracked via add_record()
-        pass
-
     def __str__(self) -> str:
         """String representation."""
         state_name = self.owner_state.name if self.owner_state else "None"

@@ -30,22 +30,18 @@ class TransitionAnalyzerStage:
         self,
         event_correlation_window_ms: int = 1000,
         click_proximity_threshold: int = 50,
-        min_visual_change_score: float = 0.1,
     ):
         """Initialize the TransitionAnalyzerStage.
 
         Args:
             event_correlation_window_ms: Maximum time window to correlate events
             click_proximity_threshold: Maximum distance to match click with StateImage
-            min_visual_change_score: Minimum visual change score for transitions
         """
         self.event_correlation_window_ms = event_correlation_window_ms
         self.click_proximity_threshold = click_proximity_threshold
-        self.min_visual_change_score = min_visual_change_score
         self.analyzer = TransitionAnalyzer(
             event_correlation_window_ms=event_correlation_window_ms,
             click_proximity_threshold=click_proximity_threshold,
-            min_visual_change_score=min_visual_change_score,
         )
 
     def analyze_transitions(
@@ -97,7 +93,6 @@ class TransitionAnalyzerStage:
             parameters={
                 "event_correlation_window_ms": self.event_correlation_window_ms,
                 "click_proximity_threshold": self.click_proximity_threshold,
-                "min_visual_change_score": self.min_visual_change_score,
             },
             success=success,
             error=error,
