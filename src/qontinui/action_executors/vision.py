@@ -12,6 +12,7 @@ from ..config.schema import Action
 from ..exceptions import ActionExecutionError
 from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
 from .registry import register_executor
+from .search_options import options_without_effect
 from .target_resolver import TargetResolver
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,11 @@ class VisionActionExecutor(ActionExecutorBase):
             logger.debug("STEP 1: Calling target_resolver.resolve()")
             logger.debug(f"  Target resolver type: {type(self.target_resolver)}")
             logger.debug(f"  Target config being passed: {typed_config.target}")
+
+            if not hasattr(typed_config.target, "search_options") and (
+                ignored := options_without_effect(typed_config.search_options, "place")
+            ):
+                self.context.warn_once(f"FIND '{action.id}': {ignored}")
 
             # Resolve target to ActionResult
             result = await self.target_resolver.resolve(

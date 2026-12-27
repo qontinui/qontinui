@@ -13,7 +13,12 @@ _ON_STATES = {
 _ON_IMAGES = _ON_STATES | {"max_matches", "polling", "strategy", "timeout"}
 _ON_TEXTS = {"max_matches", "polling", "search_regions", "timeout"}
 
-_WITH_EFFECT = {"image": _ON_IMAGES, "state": _ON_STATES, "text": _ON_TEXTS}
+_WITH_EFFECT = {
+    "image": _ON_IMAGES,
+    "state": _ON_STATES,
+    "text": _ON_TEXTS,
+    "place": set[str](),
+}
 
 
 def options_without_effect(options: SearchOptions | None, kind: str) -> str | None:
@@ -21,7 +26,8 @@ def options_without_effect(options: SearchOptions | None, kind: str) -> str | No
 
     Args:
         options: Options of a target or action
-        kind: What is searched for: "image", "state" (its images) or "text"
+        kind: What is searched for: "image", "state" (its images), "text"
+            or "place", which is not searched for
 
     Returns:
         What to log about them, or None if every option has an effect

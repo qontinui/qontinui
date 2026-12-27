@@ -17,6 +17,7 @@ from PIL import Image
 from qontinui import navigation_api
 from qontinui.actions.find import FindAction, FindOptions
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
+from qontinui.config import FindActionConfig
 from qontinui.config.framework_settings import get_settings
 from qontinui.json_executor import JSONRunner
 from qontinui.json_executor.config_parser import ConfigParser
@@ -154,7 +155,9 @@ def searches(monkeypatch: pytest.MonkeyPatch) -> list[FindOptions]:
 def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """The seconds of every wait, none of which takes any time."""
     seen: list[float] = []
-    monkeypatch.setattr(TimeWrapper, "wait", lambda _self, seconds, _stop=None: seen.append(seconds))
+    monkeypatch.setattr(
+        TimeWrapper, "wait", lambda _self, seconds, _stop=None: seen.append(seconds)
+    )
     return seen
 
 
@@ -405,6 +408,53 @@ def test_find_state_names_the_options_that_it_ignores(
     [warning] = [m for m in caplog.messages if "without effect" in m]
     assert warning.endswith(": max_matches, strategy")
     assert {search.similarity for search in searches} == {0.8}
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"type": "coordinates", "coordinates": {"x": 5, "y": 6}},
+        {"type": "region", "region": {"x": 1, "y": 2, "width": 3, "height": 4}},
+        {"type": "stateRegion", "regionId": "place"},
+        {"type": "stateLocation", "locationId": "spot"},
+        {"type": "lastFindResult"},
+    ],
+    ids=lambda target: target["type"],
+)
+def test_a_find_that_does_not_search_names_the_options_beside_its_target(
+    run: Run, caplog: pytest.LogCaptureFixture, target: Spec
+):
+    options = {"similarity": 0.8, "pattern": {"useEdges": True}}
+    with caplog.at_level("WARNING", "qontinui.action_executors"):
+        run(action("FIND", target=target, searchOptions=options))
+    [warning] = [m for m in caplog.messages if "without effect" in m]
+    assert warning.startswith("FIND ")
+    assert warning.endswith(": pattern.use_edges, similarity")
+
+
+def test_the_options_of_a_target_and_beside_it_complete_each_other():
+    target = {
+        **BUTTON_TARGET,
+        "searchOptions": {
+            "pattern": {"useEdges": False, "useGrayscale": True},
+            "polling": {"interval": 100},
+        },
+    }
+    find = FindActionConfig.model_validate(
+        {
+            "target": target,
+            "searchOptions": {
+                "similarity": 0.8,
+                "pattern": {"useEdges": True, "scaleInvariant": True},
+                "polling": {"interval": 200, "maxAttempts": 3},
+            },
+        }
+    )
+    assert find.target.search_options.model_dump(exclude_none=True, by_alias=True) == {
+        "similarity": 0.8,
+        "pattern": {"useEdges": False, "useGrayscale": True, "scaleInvariant": True},
+        "polling": {"interval": 100, "maxAttempts": 3},
+    }
 
 
 @pytest.mark.parametrize("beside", [False, True], ids=["in the target", "beside it"])

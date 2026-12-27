@@ -461,15 +461,10 @@ class SchedulerExecutor:
             entry = activity.entry
             with self._changed:
                 entry.iterations += attempt == 0
-                self._note_retry(activity, attempt)
+                self._gate.expect_retry(activity.stop)
             record = self._record(entry.schedule, "running", entry.iterations)
             self._finish(entry, record, "failed", str(e))
             return "failed"
-
-    def _note_retry(self, activity: _Activity, attempt: int) -> None:
-        """Let a stop of the runner reach the retry too, if a failure has one."""
-        if attempt < activity.entry.schedule.max_retries:
-            self._gate.expect_retry(activity.stop)
 
     def _run_in_turn(self, activity: _Activity, attempt: int) -> str | None:
         entry = activity.entry
@@ -529,7 +524,8 @@ class SchedulerExecutor:
                 return None
             if attempt == 0:
                 entry.iterations += 1
-            self._note_retry(activity, attempt)
+            # A stop of the runner also ends the wait for a retry
+            self._gate.expect_retry(activity.stop)
         logger.info(f"Schedule {schedule.id} runs workflow {schedule.workflow_id}")
         record = self._record(schedule, "running", entry.iterations)
         began = time.monotonic()

@@ -258,8 +258,9 @@ and HIGHLIGHT) and the `clickTarget` of TYPE wait this way. VANISH ignores the t
 of its target and waits for `maxWaitTime`. FIND_STATE and conditions look once.
 
 The targets `image`, `stateImage`, `text` and `stateString` have `searchOptions`. Those
-of a FIND action are for its target, whose own come first. Options that are not valid, such
-as a negative `maxMatches`, are refused when the configuration is loaded.
+of a FIND action are for its target, whose own come first, option by option, also within
+`pattern`. Options that are not valid, such as a negative `maxMatches`, are refused when the
+configuration is loaded.
 
 Images, texts and the strings of a state are searched for in the same way by actions,
 conditions and loops. `similarity` and `recognition.defaultThreshold` compare images only: how
@@ -287,7 +288,7 @@ has none.
   strategies `ALL` and `EACH`, and in `pattern` all but `useGrayscale`, `useEdges` and
   `scaleInvariant`; for a text or the strings of a state all but `searchRegions`,
   `maxMatches`, `timeout` and `polling`; for FIND_STATE those of an image, `timeout`,
-  `polling`, `searchStrategy` and `maxMatches`.
+  `polling`, `searchStrategy` and `maxMatches`; for a FIND of any other target all of them.
 - The whole screen is searched for a state image or pattern if one of its regions is
   linked to another image. Regions that the web extraction wrote do not limit a search
   either. The log says so in both cases.
