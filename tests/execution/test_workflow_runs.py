@@ -92,7 +92,7 @@ def summary_of(runner: JSONRunner, workflow_id: str = "wf") -> Spec:
 
 # Why a run failed
 
-DIVISION = "division by zero"
+DIVISION = "ZeroDivisionError"
 
 
 @pytest.mark.parametrize(
