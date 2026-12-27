@@ -141,9 +141,11 @@ except ActionValidationError as e:
   `expression`, the `clipboard`, or with `ocr` the text on the screen. `ocr` reads the text in
   the best match of the source's `target`, for which it waits as FIND does, or on the whole
   screen without one. Of a `text` or `stateString` target it is the text that was found, for
-  example the digits that a `REGEX` matches, not the rest of the line. Without any text the
-  value is empty. Lines read with a confidence below 0.5 are left out, which the log says. A
-  target that is not there or a screen that cannot be read, as in a mock run, fails the action
+  example the digits that a `REGEX` matches, not the rest of the line. The same holds for a
+  `lastFindResult` of a text search: it gives the text as that search read it, also if the
+  screen has changed since. Without any text the value is empty. Lines read with a confidence
+  below 0.5 are left out, which the log says. A target that is not there or a screen that
+  cannot be read, as in a mock run, fails the action
 - **GET_VARIABLE** - Get a variable value
 - **SORT** - Sort a collection
 - **FILTER** - Filter a collection
