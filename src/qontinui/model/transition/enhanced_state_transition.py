@@ -11,6 +11,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+import numpy as np
+
 
 class StaysVisible(Enum):
     """Visibility behavior after transition."""
@@ -275,13 +277,14 @@ class CodeStateTransition(StateTransition):
                 return result
 
             # Execute the action
-            outcome: bool | None = None
+            outcome: Any = None
             if self.action_with_context:
                 outcome = self.action_with_context(context)
             elif self.action:
                 outcome = self.action()
 
-            if outcome is False:
+            # A comparison of numpy values gives numpy's own False
+            if isinstance(outcome, bool | np.bool_) and not outcome:
                 result.add_error(f"The action of transition '{self.name}' returned False")
                 self.record_failure()
                 return result

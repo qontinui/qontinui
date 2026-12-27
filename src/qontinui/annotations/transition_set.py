@@ -58,8 +58,9 @@ def transition_set(
     activation pattern where transitions can activate multiple
     states simultaneously.
 
-    The class needs an execute method that performs the transition. If it returns
-    False or raises, the transition failed and no state changes.
+    The class needs an execute method that performs the transition. If that of an
+    outgoing transition returns False or raises, the transition failed and no state
+    changes.
 
     Args:
         from_states: State(s) this transition originates from.
@@ -172,7 +173,9 @@ def outgoing_transition(
     Example:
         @outgoing_transition(MainMenuState, [ToolbarState, SidebarState])
         class OpenToolsTransition:
-            pass
+            def execute(self) -> bool:
+                # Open the tools and say whether that worked
+                return True
     """
     return transition_set(
         from_states=from_state,
