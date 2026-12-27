@@ -298,6 +298,63 @@ def test_a_setting_without_effect_says_so(
         assert "effect" not in caplog.text and "acts as" not in caplog.text
 
 
+PLACE = {
+    "id": "place",
+    "name": "Place",
+    "bounds": {"x": 0, "y": 0, "width": 40, "height": 30},
+    "referenceImageId": "menu-image",
+    "position": {"percentW": 0.5, "percentH": 0.5},
+}
+
+
+@pytest.mark.parametrize("level", ["stateImage", "pattern"])
+@pytest.mark.parametrize("shown, x", [(True, 250), (False, 400)])
+@pytest.mark.parametrize(
+    "search",
+    [
+        action("CLICK", target=STATE_IMAGE_TARGET),
+        action("CLICK", target={"type": "stateRegion", "regionId": "place"}),
+        action(
+            "LOOP",
+            loopType="FOREACH",
+            collection={"type": "matches", "target": STATE_IMAGE_TARGET},
+            actions=["inside"],
+        ),
+        action(
+            "IF",
+            condition={"type": "image_exists", "imageId": "menu-image"},
+            thenActions=["inside"],
+        ),
+        action("FIND_STATE", stateIds=["menu"]),
+    ],
+    ids=["click", "place", "foreach", "condition", "find-state"],
+)
+def test_every_search_keeps_to_the_regions_of_the_image(
+    run: Run, mouse: FakeInput, search: Spec, shown: bool, x: int, level: str
+):
+    region = {"id": "r", "name": "r", "x": x, "y": 150, "width": 100, "height": 100}
+    pattern = {"id": "p", "imageId": "button"}
+    limited: Spec = {"patterns": [pattern]}
+    (limited if level == "stateImage" else pattern)["searchRegions"] = [region]
+    start, menu = states(**limited)
+    has_body = search["type"] in ("LOOP", "IF")
+
+    runner = run(
+        search,
+        *([click("inside", 7)] if has_body else []),
+        states=[start, {**menu, "regions": [PLACE]}],
+        workflow_runs=False,
+    )
+    succeeded = runner.run("wf")
+
+    if has_body:
+        assert succeeded
+        assert mouse.clicks == [(7, 7)] * shown
+    else:
+        assert succeeded is shown
+        assert mouse.clicks == [BUTTON_CENTRE] * (shown and search["type"] == "CLICK")
+
+
 def test_the_options_that_an_image_search_ignores_are_named(
     run: Run, caplog: pytest.LogCaptureFixture
 ):
