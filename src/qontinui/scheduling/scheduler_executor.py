@@ -470,8 +470,6 @@ class SchedulerExecutor:
         """Let a stop of the runner reach the retry too, if a failure has one."""
         if attempt < activity.entry.schedule.max_retries:
             self._gate.expect_retry(activity.stop)
-        else:
-            self._gate.forget_retry(activity.stop)
 
     def _run_in_turn(self, activity: _Activity, attempt: int) -> str | None:
         entry = activity.entry

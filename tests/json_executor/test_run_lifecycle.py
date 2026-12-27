@@ -640,6 +640,47 @@ def test_a_stop_cancels_the_retry_of_a_schedule(
     runner.cleanup()
 
 
+@pytest.mark.parametrize("retries", [0, 1])
+def test_there_is_nothing_to_stop_after_a_schedule(load: Load, retries: int):
+    def fail() -> None:
+        raise ValueError("no")
+
+    runner = load(
+        steps(function("fails", fail)),
+        schedules=scheduled("wf", maxRetries=retries, retryDelaySeconds=0),
+    )
+    execute(runner, "wf")
+
+    assert eventually(lambda: len(records(runner)) == 1 + retries)
+    assert eventually(lambda: not runner.request_stop())
+    runner.cleanup()
+
+
+def test_a_stop_cancels_the_retry_after_a_run_that_does_not_end(
+    load: Load, impatient: None, ran: list[tuple[str, bool]]
+):
+    slow = Slow()
+    runner = load(
+        steps(slow.action),
+        steps(click("other", 2), workflow_id="second"),
+        schedules=scheduled("second", maxRetries=1, retryDelaySeconds=1.5),
+    )
+    run = InBackground(lambda: runner.run("wf"))
+    assert slow.started.wait(SOON)
+    runner.request_stop()
+    execute(runner, "second")
+    assert eventually(lambda: [status for status, _ in records(runner)] == ["failed"])
+
+    runner.request_stop()
+    slow.end.set()
+    run.result()
+    time.sleep(2)
+
+    assert [action_id for action_id, _ in ran] == ["slow"]
+    assert len(records(runner)) == 1
+    runner.cleanup()
+
+
 LONG = 1000 * SOON  # Milliseconds
 
 
