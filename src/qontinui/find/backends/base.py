@@ -97,7 +97,7 @@ class DetectionBackend(ABC):
     """Abstract base class for detection backends.
 
     Each backend wraps an existing detection mechanism (template matching,
-    feature matching, OCR, accessibility, vision LLM) behind a uniform
+    feature matching, OCR, vision LLM) behind a uniform
     interface. Backends report their estimated cost so the CascadeDetector
     can order them cheapest-first.
     """
@@ -112,7 +112,7 @@ class DetectionBackend(ABC):
             needle: What to search for (image, text, selector, etc.).
             haystack: Where to search (screenshot image).
             config: Detection configuration with keys like:
-                - needle_type: str (template, text, accessibility_id, etc.)
+                - needle_type: str (template, text, description, etc.)
                 - min_confidence: float
                 - find_all: bool
                 - search_region: tuple[int, int, int, int] | None
@@ -132,8 +132,7 @@ class DetectionBackend(ABC):
         """Whether this backend can handle the given needle type.
 
         Args:
-            needle_type: Type of needle (template, text, accessibility_id,
-                        role, label, description).
+            needle_type: Type of needle (template, text, description).
 
         Returns:
             True if this backend supports the needle type.

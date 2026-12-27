@@ -1,6 +1,7 @@
 """Tests for backends requiring injected dependencies.
 
-Verifies OCRBackend, VisionLLMBackend with mocked dependencies. Also tests OmniParser auto-unload.
+Verifies OCRBackend and VisionLLMBackend with mocked dependencies. Also tests
+OmniParser auto-unload.
 """
 
 from __future__ import annotations

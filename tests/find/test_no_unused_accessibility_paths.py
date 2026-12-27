@@ -1,7 +1,7 @@
 """The cascade finds pictures; accessibility targets go through AccessibilitySession.
 
-The cascade's accessibility backends could be reached only by passing it an
-accessibility capture, which no caller did.
+The cascade's accessibility backends needed an accessibility capture, which no
+production caller passed.
 """
 
 from __future__ import annotations
