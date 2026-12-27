@@ -77,6 +77,8 @@ _INTO_FRAME_JS = """function(x, y) {
   ];
 }"""
 
+_HAS_ARRIVED_JS = "function(x, y) { return this.hasArrived(x, y); }"
+
 # Whether a press at a point of its frame reaches the element, or the control it is
 # a part of
 _IS_HIT_JS = """function(x, y) {
@@ -123,6 +125,43 @@ _IS_HIT_JS = """function(x, y) {
     + "[role=tab]"
   );
   return control ? contains(control, hit) : contains(hit, element);
+}"""
+
+# How long the mouse may take to arrive in the document of an element, and how long to
+# wait before it is moved there again
+_MOUSE_ARRIVES_S = 5.0
+_MOVE_AGAIN_S = 0.02
+
+# Notes the moves of the mouse that reach a document. Runs in a world of
+# its own, so the page does not see it. A page can keep some events from it, not all.
+# Ends by itself should no one be left to end it.
+_WATCH_MOUSE_JS = """(() => {
+  const names = ["pointerrawupdate", "pointermove", "mousemove"];
+  let last = null;
+  const note = event => {
+    if (event.isTrusted) last = [event.clientX, event.clientY];
+  };
+  const stop = () => {
+    for (const name of names) removeEventListener(name, note, true);
+  };
+  for (const name of names) {
+    addEventListener(name, note, {capture: true, passive: true});
+  }
+  setTimeout(stop, 60000);
+  return {
+    stop,
+    hasArrived: (x, y) => {
+      const there = last && Math.abs(last[0] - x) <= 2 && Math.abs(last[1] - y) <= 2;
+      last = null;
+      return !!there;
+    },
+  };
+})()"""
+
+# Whether a frame is at a point. The mouse is reported inside that frame then.
+_IS_ON_FRAME_JS = """function(x, y) {
+  const hit = this.getRootNode().elementFromPoint(x, y);
+  return !!hit && ["IFRAME", "FRAME", "OBJECT", "EMBED"].includes(hit.nodeName);
 }"""
 
 # DOM.focus refuses a component that passes the focus on to a field inside it
@@ -364,6 +403,8 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
                 except Exception as e:
                     logger.debug("Failed to persist CDP refs: %s", e)
 
+        if self._frames:
+            self._frames.close()
         if self._connection:
             await self._connection.close()
             self._connection = None
@@ -494,7 +535,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         # An element that is not in the tree was added later, or is kept from it
         missing = (frame_elements - read) | self._page_frames.unread
         missing = {element for element in missing if str(element) in by_name}
-        if missing and await self._page_frames.are_shown(missing):
+        if self._page_frames.is_incomplete or (
+            missing and await self._page_frames.are_shown(missing)
+        ):
             logger.debug("A frame of the page could not be read")
             self.is_partial = True
         return root
@@ -1016,16 +1059,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         center_x, center_y = point
 
         try:
-            # Perform mouse click sequence: move -> mousePressed -> mouseReleased
-            # First move to the location
-            await self._cdp.send(
-                "Input.dispatchMouseEvent",
-                {
-                    "type": "mouseMoved",
-                    "x": center_x,
-                    "y": center_y,
-                },
-            )
+            if not await self._move_onto(element, dom_node, owners, center_x, center_y):
+                logger.error(f"The mouse did not reach {ref}")
+                return False
 
             # The page may have shown something for the mouse
             if not await self._is_hit(element, owners, center_x, center_y):
@@ -1062,6 +1098,46 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         except Exception as e:
             logger.error(f"Click failed for {ref}: {e}")
             return False
+
+    async def _move_onto(
+        self, element: _Handle, dom_node: DomNode, owners: list[DomNode], x: int, y: int
+    ) -> bool:
+        """Move the mouse to a point of an element, and see that it arrives there.
+
+        For a moment after something scrolled, the browser sends the mouse to the frame
+        that was at the point before. A press would then reach that one.
+        """
+        session = element.session
+        document = self._page_frames.document_of[dom_node]
+        answer = await self._cdp.send(
+            "Runtime.evaluate",
+            {
+                "expression": _WATCH_MOUSE_JS,
+                "contextId": await self._page_frames.world_of(document, session),
+                "objectGroup": _OF_SNAPSHOT,
+            },
+            session=session,
+        )
+        watch = _Handle(str(answer["result"]["objectId"]), session)
+        try:
+            async with asyncio.timeout(_MOUSE_ARRIVES_S):
+                while True:
+                    await self._cdp.send(
+                        "Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y}
+                    )
+                    inside = await self._inside_frame(owners, x, y)
+                    if inside is None:
+                        return False
+                    if await self._call(
+                        watch, _HAS_ARRIVED_JS, *inside
+                    ) or await self._call(element, _IS_ON_FRAME_JS, *inside):
+                        return True
+                    await asyncio.sleep(_MOVE_AGAIN_S)
+        except TimeoutError:
+            return False
+        finally:
+            stop = {"objectId": watch.id, "functionDeclaration": "function() { this.stop(); }"}
+            self._cdp.tell("Runtime.callFunctionOn", stop, session)
 
     async def _release(self, group: str) -> None:
         """Let the page and its frames forget what a group of handles stands for."""
@@ -1214,17 +1290,26 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
     ) -> bool:
         """Check that a press at a point of the page reaches an element."""
         try:
-            # One by one: a script cannot look out of a frame of another origin
-            for owner in owners:
-                shown_in = await self._handle_of(owner)
-                point = await self._call(shown_in, _INTO_FRAME_JS, x, y)
-                if point is None:
-                    return False
-                x, y = point
-            return await self._call(element, _IS_HIT_JS, x, y) is True
+            inside = await self._inside_frame(owners, x, y)
+            return (
+                inside is not None
+                and await self._call(element, _IS_HIT_JS, *inside) is True
+            )
         except (RuntimeError, KeyError) as e:
             logger.error(f"Could not check what is at ({x}, {y}): {e}")
             return False
+
+    async def _inside_frame(
+        self, owners: list[DomNode], x: float, y: float
+    ) -> Point | None:
+        """Convert a point of the page to one in a frame, or None if that is covered."""
+        # One by one: a script cannot look out of a frame of another origin
+        for owner in owners:
+            point = await self._call(await self._handle_of(owner), _INTO_FRAME_JS, x, y)
+            if point is None:
+                return None
+            x, y = point
+        return x, y
 
     async def type_by_ref(
         self,

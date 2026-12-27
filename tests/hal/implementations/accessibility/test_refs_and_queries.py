@@ -132,6 +132,9 @@ class FakeConnection(CdpConnection):
     ) -> dict[str, Any]:
         return await self._answers.answer(method, params or {})
 
+    def tell(self, method: str, params: dict[str, Any], session: Any) -> None:
+        self._answers.sent.append((method, params))
+
 
 class FrameSocket:
     """A browser with frames of other sites, that answers all but some commands."""
@@ -226,6 +229,10 @@ class FakePage(CDPAccessibilityCapture):
         if method == "DOM.getBoxModel":
             box = [0, 0, 300, 0, 300, 150, 0, 150]
             return {"model": {"content": box, "border": box, "width": 300, "height": 150}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 1}
+        if method == "Runtime.evaluate":
+            return {"result": {"objectId": "mouse"}}
         if method == "DOM.resolveNode":
             return {"object": {"objectId": str(params["backendNodeId"])}}
         if method == "Runtime.callFunctionOn":
@@ -233,6 +240,8 @@ class FakePage(CDPAccessibilityCapture):
                 return {"result": {"value": None}}
             if params["functionDeclaration"] == cdp_capture._WATCH_INPUT_JS:
                 return {"result": {"objectId": "watch"}}
+            if params["functionDeclaration"] == cdp_capture._HAS_ARRIVED_JS:
+                return {"result": {"value": True}}
             if params["functionDeclaration"] in (cdp_capture._SELECT_JS, cdp_capture._CENTER_JS):
                 return {"result": {}}
             if params["objectId"] == "watch":
@@ -743,7 +752,7 @@ class TestConnection:
         await asyncio.sleep(0.01)
         [outer, inner] = connection.frame_sessions
         assert (outer.parent, inner.parent) == (connection.page, outer)
-        await connection.wait_until_ready(inner, 1)
+        await connection.wait_until_ready(inner)
         assert connection.session_of("frame inner") is inner
 
         asked = [

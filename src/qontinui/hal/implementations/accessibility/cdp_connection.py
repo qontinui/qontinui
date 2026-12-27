@@ -132,19 +132,16 @@ class CdpConnection:
                 return session
         raise RuntimeError(_GONE)
 
-    async def wait_until_ready(
-        self, session: CdpSession, timeout: float | None
-    ) -> None:
-        """Wait until a session can be asked.
+    async def wait_until_ready(self, session: CdpSession) -> None:
+        """Wait until a session can be asked, for as long as that takes.
 
         Raises:
-            RuntimeError: If it is not ready in time; it is then silent
+            RuntimeError: If it ends before
         """
         if not session.is_ready and session.reviving:
-            await asyncio.wait([session.reviving], timeout=timeout)
+            await asyncio.wait([session.reviving])
         if not session.is_ready:
-            self._silence(session)
-            raise RuntimeError(_SILENT)
+            raise RuntimeError(_GONE)
 
     def tell(self, method: str, params: dict[str, Any], session: CdpSession) -> None:
         """Send a command without waiting for its answer."""
@@ -167,6 +164,7 @@ class CdpConnection:
         *,
         session: CdpSession | None = None,
         timeout: float | None = None,
+        patient: bool = False,
     ) -> dict[str, Any]:
         """Send a command and wait for its answer.
 
@@ -177,19 +175,20 @@ class CdpConnection:
             params: Method parameters
             session: Which process to ask; None for the page's own
             timeout: How long to wait for the answer; None for the usual time
+            patient: Also ask a frame that is silent, and do not take it for that
 
         Raises:
             CdpError: If the browser answers with an error
             RuntimeError: If there is no answer to be had
         """
         session = session or self.page
-        if session.is_silent:
+        if session.is_silent and not patient:
             raise RuntimeError(_SILENT)
         try:
             return await self._ask(method, params, session, timeout)
         except TimeoutError as e:
-            if session is not self.page:
-                self._silence(session)
+            if session is not self.page and not patient:
+                self.silence(session)
             raise RuntimeError(f"CDP command timeout: {method}") from e
 
     async def _ask(
@@ -228,7 +227,7 @@ class CdpConnection:
     def _has(self, session: CdpSession) -> bool:
         return session is self.page or session.id in self._frames
 
-    def _silence(self, session: CdpSession) -> None:
+    def silence(self, session: CdpSession) -> None:
         """Ask a frame no more until it answers again."""
         session.is_silent = True
         if session.reviving is None and self._has(session):
@@ -314,7 +313,7 @@ class CdpConnection:
                 self._forget(frame_gone)
         elif method == "Inspector.targetCrashed" and session is not self.page:
             session.is_ready = False
-            self._silence(session)
+            self.silence(session)
             self._give_up([p for p in self._pending.values() if p.session is session], _SILENT)
         elif method == "Page.frameAttached":
             self.home_of[params["frameId"]] = session
