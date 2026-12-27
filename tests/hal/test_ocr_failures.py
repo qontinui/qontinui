@@ -27,7 +27,8 @@ from qontinui.locators.strategies import ScreenContext, SemanticTextStrategy
 from qontinui.rag import segment_vectorizer
 from qontinui.rag.runtime import FindOptions, OCRFilter, ProjectDefaults, RuntimeElementFinder
 from qontinui.rag.segment_vectorizer import SegmentVectorizer
-from qontinui.semantic.processors import ProcessorManager, ocr_processor, sam3_processor
+from qontinui.semantic.processors import ProcessorManager, ocr_processor
+from qontinui.semantic.processors import sam3_processor as sam3_module
 from qontinui.text_reading import is_installed, read_text, read_text_in
 from qontinui.vision.environment.discovery import GUIEnvironmentDiscovery
 from qontinui.vision.verification.assertions.unsearchable import report_unsearchable
@@ -336,9 +337,9 @@ class TestSegments:
             segment=lambda: {"masks": [mask]},
             segment_from_point=lambda _x, _y: {"masks": [mask]},
         )
-        monkeypatch.setattr(sam3_processor, "HAS_SAM3", False)
-        processor = sam3_processor.SAM3Processor()
-        monkeypatch.setattr(sam3_processor, "HAS_SAM3", True)
+        monkeypatch.setattr(sam3_module, "HAS_SAM3", False)
+        processor = sam3_module.SAM3Processor()
+        monkeypatch.setattr(sam3_module, "HAS_SAM3", True)
         processor.processor = core
         return processor
 
