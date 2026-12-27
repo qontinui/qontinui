@@ -188,7 +188,7 @@ class TargetResolver:
         time = self.context.time
         start = time.now()
         looks = 0
-        reported = ""
+        reported: set[str] = set()
         while True:
             failure: VisualSearchError | None = None
             # A look shows the screen as it was when the look started
@@ -199,8 +199,8 @@ class TargetResolver:
                     return result
             except VisualSearchError as error:
                 failure = error
-                if str(error) != reported:
-                    reported = str(error)
+                if str(error) not in reported:
+                    reported.add(str(error))
                     logger.warning(f"A look for the target failed: {error}")
             looks += 1
 
