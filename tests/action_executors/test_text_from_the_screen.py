@@ -29,10 +29,10 @@ from .test_mouse_targets import (
     rig,
     state_model,
 )
-from .test_text_targets import Screen, screen, text
+from .test_text_targets import SAVE, Screen, screen, state_string, strings, text
 from .test_waiting_for_targets import Clock, clock
 
-__all__ = ["clock", "desktop", "rig", "screen", "state_model"]
+__all__ = ["clock", "desktop", "rig", "screen", "state_model", "strings"]
 
 
 @pytest.fixture(autouse=True)
@@ -119,9 +119,52 @@ def test_the_last_find_result_can_be_read(rig: Rig, screen: Screen):
 def test_a_text_is_read_as_its_options_say(rig: Rig, screen: Screen):
     screen.write("Total 12", 300, 400)
     target = text(r"\d+", matchType="REGEX", ocrEngine="PADDLEOCR", language="fr")
-    screen.lines[None].append(("12", 360, 400, 20, 20, 0.9))
     assert read(rig, target) == "12"
     assert set(screen.loaded) == {("paddleocr", "fr")}
+
+
+@pytest.mark.parametrize(
+    "wanted, options, value",
+    [
+        (r"\d+", {"matchType": "REGEX"}, "12"),
+        ("total", {"matchType": "CONTAINS"}, "Total"),
+        ("tal 1", {}, "tal 1"),
+    ],
+)
+def test_the_text_that_a_search_found_is_not_read_again(
+    rig: Rig, screen: Screen, wanted: str, options: dict[str, Any], value: str
+):
+    screen.write("Total 12", 300, 400)
+    assert read(rig, text(wanted, **options)) == value
+    assert screen.captured == [None]
+
+
+def test_the_string_of_a_state_that_was_found_is_read(
+    rig: Rig, screen: Screen, strings: Any
+):
+    strings(SAVE)
+    screen.write("Please Save it", 300, 400)
+    assert read(rig, state_string("save")) == "Save"
+    assert screen.captured == [None]
+
+
+def test_the_last_text_that_was_found_is_read(rig: Rig, screen: Screen):
+    screen.write("Total 12", 300, 400)
+    assert rig.run("FIND", target=text(r"\d+", matchType="REGEX")) is True
+    assert read(rig, LAST) == "12"
+
+
+def test_lines_that_are_left_out_are_logged(
+    rig: Rig, screen: Screen, caplog: pytest.LogCaptureFixture
+):
+    screen.write("sure", 300, 100, confidence=0.5)
+    assert read(rig) == "sure"
+    assert "threshold" not in caplog.text
+    screen.write("doubtful", 300, 200, confidence=0.49)
+    screen.write("a guess", 300, 300, confidence=0.1)
+    assert read(rig) == "sure"
+    assert "lacks 2 of 3 lines" in caplog.text
+    assert "below the threshold of 0.5" in caplog.text
 
 
 def test_the_target_is_waited_for(rig: Rig, screen: Screen, clock: Clock):
@@ -156,10 +199,14 @@ def test_a_screen_that_cannot_be_read_is_not_an_empty_text(
     assert not rig.context.variable_context.exists("read")
 
 
-def test_a_mock_run_has_no_text_to_read(rig: Rig, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("target", [None, text("Total")], ids=["screen", "text"])
+def test_a_mock_run_has_no_text_to_read(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, target: dict[str, Any] | None
+):
     monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", True)
     with pytest.raises(ActionExecutionError, match="a mock run has no screen"):
-        set_from_screen(rig)
+        set_from_screen(rig, target)
+    assert not rig.context.variable_context.exists("read")
 
 
 def test_a_target_that_is_not_there_fails(rig: Rig, screen: Screen):

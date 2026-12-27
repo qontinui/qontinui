@@ -427,36 +427,39 @@ def _as_text(lines: list[OCRResult]) -> str:
     )
 
 
-async def read_text(
-    monitor: int | None,
-    region: Region | None = None,
-    options: TextSearchOptions | None = None,
-) -> str:
+async def read_text(monitor: int | None, region: Region | None = None) -> str:
     """Read the text on the screen.
+
+    Lines that were read with too little confidence are left out, with a warning.
 
     Args:
         monitor: Monitor to read (None = all monitors)
         region: Absolute region to read in, None for the whole monitor
-        options: How to read, as for a search for a text
 
     Returns:
         The lines from top to bottom, empty if there is no text
 
     Raises:
-        ValueError: If an option is invalid or cannot be honoured by the engine
-        VisualSearchError: If the screen could not be captured or read, as in a mock
-            run, which has none
+        VisualSearchError: If the screen could not be captured or read
     """
-    reader = _ScreenReader(_Settings.of(options))
-    if FrameworkSettings.get_instance().core.mock:
-        raise VisualSearchError("Could not read the text: a mock run has no screen")
+    settings = _Settings.of(None)
+    threshold = settings.confidence_threshold
+    # The engine would leave out lines without a word
+    reader = _ScreenReader(replace(settings, confidence_threshold=0))
     try:
         areas = await asyncio.to_thread(
             reader.read, monitor, [region] if region else [], are_absolute=True
         )
     except Exception as e:
         raise VisualSearchError(f"Could not read the text on the screen: {e}") from e
-    return _as_text([line for lines in areas for line in lines])
+    lines = [line for area in areas for line in area]
+    sure = [line for line in lines if line.confidence >= threshold]
+    if dropped := len(lines) - len(sure):
+        logger.warning(
+            f"The text read from the screen lacks {dropped} of {len(lines)} lines, "
+            f"whose confidence is below the threshold of {threshold}"
+        )
+    return _as_text(sure)
 
 
 async def locate_text(

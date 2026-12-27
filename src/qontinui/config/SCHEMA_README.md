@@ -140,8 +140,10 @@ except ActionValidationError as e:
 - **SET_VARIABLE** - Set a variable to a `value`, or to what its `valueSource` gives: an
   `expression`, the `clipboard`, or with `ocr` the text on the screen. `ocr` reads the text in
   the best match of the source's `target`, for which it waits as FIND does, or on the whole
-  screen without one. A text target is read as its `textOptions` say. Without any text the
-  value is empty; a target that is not there or a screen that cannot be read fails the action
+  screen without one. Of a `text` or `stateString` target it is the text that was found, for
+  example the digits that a `REGEX` matches, not the rest of the line. Without any text the
+  value is empty. Lines read with a confidence below 0.5 are left out, which the log says. A
+  target that is not there or a screen that cannot be read, as in a mock run, fails the action
 - **GET_VARIABLE** - Get a variable value
 - **SORT** - Sort a collection
 - **FILTER** - Filter a collection
@@ -264,7 +266,8 @@ action can take as much longer as that search does. A stop of the run ends the w
 at once. A `timeout` or `polling` that is out of range fails the action.
 
 FIND, the mouse actions (clicks, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, SCROLL, DRAG
-and HIGHLIGHT), the `clickTarget` of TYPE and a FOREACH loop over matches wait this way.
+and HIGHLIGHT), the `clickTarget` of TYPE, the `target` of a SET_VARIABLE with the source
+`ocr` and a FOREACH loop over matches wait this way.
 A FIND of a region or location of a state waits for the image that it is linked to.
 VANISH ignores the timeout of its target and waits for `maxWaitTime`, where 0 is a single
 look. FIND_STATE and conditions look once.
@@ -487,7 +490,7 @@ nothing more specific is given:
 | Setting | Effect |
 |---------|--------|
 | `execution.failureStrategy` | See above |
-| `execution.defaultRetryCount` | How often a failed action without a `retryCount` of its own is tried again, if its failed attempt had no effect: searches, waits and screenshots, and mouse and `TYPE` actions whose target was not found, unless the action waited for it with a `timeout`. Any other action, such as `SHELL`, `CODE_BLOCK` or `AI_PROMPT`, is tried again only by a `retryCount` of its own |
+| `execution.defaultRetryCount` | How often a failed action without a `retryCount` of its own is tried again, if its failed attempt had no effect: searches, waits and screenshots, and mouse and `TYPE` actions and `SET_VARIABLE` with the source `ocr` whose target was not found, unless the action waited for it with a `timeout`. Any other action, such as `SHELL`, `CODE_BLOCK` or `AI_PROMPT`, is tried again only by a `retryCount` of its own |
 | `execution.actionDelay` | Milliseconds between two actions |
 | `execution.executionMode` | `"mock"` keeps every action off the real screen, mouse, keyboard and shell |
 | `execution.headless` | `true` opens no windows of our own |
