@@ -12,13 +12,12 @@ is much smaller than the DOM and ideal for AI-driven automation.
 """
 
 import asyncio
-import json
 import logging
 import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple
 
 from qontinui_schemas.accessibility import (
     AccessibilityBackend,
@@ -32,6 +31,16 @@ from qontinui_schemas.accessibility import (
     AccessibilityState,
 )
 
+from qontinui.hal.implementations.accessibility.cdp_connection import (
+    CdpConnection,
+    CdpSession,
+)
+from qontinui.hal.implementations.accessibility.cdp_frames import (
+    DomNode,
+    Frame,
+    PageFrames,
+    Point,
+)
 from qontinui.hal.implementations.accessibility.ref_manager import RefManager
 from qontinui.hal.interfaces.accessibility_capture import IAccessibilityCapture
 
@@ -44,6 +53,9 @@ _CDP_ROLES = {
     "image": AccessibilityRole.IMG.value,
     "RootWebArea": AccessibilityRole.DOCUMENT.value,
 }
+
+# Chromium's roles for <iframe> elements
+_FRAME_ROLES = {"Iframe", "IframePresentational"}
 
 # Groups of handles of the page: those used with one snapshot, and those of the field
 # that was typed into last
@@ -204,6 +216,13 @@ _CENTER_JS = """function() {
 _ALONG_LABEL = (0.5, 0.1, 0.9, 0.25, 0.75)
 
 
+class _Handle(NamedTuple):
+    """A page's handle of one of its objects, known only in the session that made it."""
+
+    id: str
+    session: CdpSession
+
+
 class CDPAccessibilityCapture(IAccessibilityCapture):
     """CDP-based accessibility capture implementation.
 
@@ -226,25 +245,18 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             config: Accessibility configuration. If None, uses defaults.
         """
         self._config = config or AccessibilityConfig()
-        self._ws: Any = None  # aiohttp WebSocket connection
         self._session: Any = None  # aiohttp ClientSession
         self._ws_url: str | None = None
-        self._message_id: int = 0
-        self._pending_responses: dict[int, asyncio.Future[dict[str, Any]]] = {}
-        # Mouse and key events the page has not answered. It answers one that
-        # opened an alert only when the alert closes.
-        self._pending_input: set[int] = set()
-        self._dialog_is_open = False
+        self._connection: CdpConnection | None = None
+        self._frames: PageFrames | None = None
+        # Processes that hold handles for a group
+        self._holding: dict[str, set[CdpSession]] = {}
         # The page's handle of the element typed into last; it outlives the element
-        self._typed_into: str | None = None
+        self._typed_into: _Handle | None = None
         self._ref_manager = RefManager()
         self._current_snapshot: AccessibilitySnapshot | None = None
-        self._receive_task: asyncio.Task[None] | None = None
-        # Map ref -> backendDOMNodeId for bounds retrieval and interaction
-        self._ref_to_backend_node_id: dict[str, int] = {}
-        # DOM node id -> its frame and the document the frame showed. A later
-        # document may use the same id for another element.
-        self._document_of: dict[str, tuple[str, str]] = {}
+        # Map ref -> DOM node for bounds retrieval and interaction
+        self._ref_to_backend_node_id: dict[str, DomNode] = {}
         self._persistence_dir = Path.home() / ".qontinui" / "cdp_refs"
 
     async def connect(
@@ -319,15 +331,11 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
 
             async with asyncio.timeout(timeout):
                 # The tree of a large page is larger than the default limit
-                self._ws = await self._session.ws_connect(self._ws_url, max_msg_size=0)
+                socket = await self._session.ws_connect(self._ws_url, max_msg_size=0)
 
-            # Start message receive task
-            self._receive_task = asyncio.create_task(self._receive_messages())
-
-            # Enable required CDP domains
-            await self._send_command("Accessibility.enable")
-            await self._send_command("DOM.enable")
-            await self._send_command("Page.enable")
+            self._connection = CdpConnection(socket)
+            self._frames = PageFrames(self._connection)
+            await self._connection.start()
 
             logger.info(f"Connected to CDP: {selected_target.get('url', 'unknown')}")
             return True
@@ -356,25 +364,18 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
                 except Exception as e:
                     logger.debug("Failed to persist CDP refs: %s", e)
 
-        if self._receive_task:
-            self._receive_task.cancel()
-            try:
-                await self._receive_task
-            except asyncio.CancelledError:
-                pass
-            self._receive_task = None
-
-        if self._ws:
-            await self._ws.close()
-            self._ws = None
+        if self._connection:
+            await self._connection.close()
+            self._connection = None
+            self._frames = None
+            self._holding.clear()
+            self._typed_into = None
 
         if self._session:
             await self._session.close()
             self._session = None
 
         self._ws_url = None
-        self._pending_responses.clear()
-        self._dialog_is_open = False
         self._ref_to_backend_node_id.clear()
 
     def is_connected(self) -> bool:
@@ -383,7 +384,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         Returns:
             True if connected
         """
-        return self._ws is not None and not self._ws.closed
+        return self._connection is not None and self._connection.is_open
 
     def _ref_persistence_path(self) -> Path | None:
         """Get the persistence file path for the current target's refs."""
@@ -395,101 +396,17 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         ).strip()[:80]
         return self._persistence_dir / f"{safe}.json"
 
-    async def _send_command(
-        self,
-        method: str,
-        params: dict[str, Any] | None = None,
-        timeout: float = 30.0,
-    ) -> dict[str, Any]:
-        """Send CDP command and wait for response.
-
-        Args:
-            method: CDP method name
-            params: Method parameters
-            timeout: Response timeout
-
-        Returns:
-            Response result
-
-        Raises:
-            RuntimeError: If not connected or command fails
-        """
-        if not self.is_connected():
+    @property
+    def _cdp(self) -> CdpConnection:
+        if self._connection is None:
             raise RuntimeError("Not connected to CDP")
-        if self._dialog_is_open:
-            if (params or {}).get("type") in ("mouseReleased", "keyUp"):
-                return {}  # the press before it was already acted on
-            raise RuntimeError("The page waits for an open dialog, such as an alert")
+        return self._connection
 
-        self._message_id += 1
-        msg_id = self._message_id
-
-        message = {"id": msg_id, "method": method}
-        if params:
-            message["params"] = params
-
-        # Create future for response
-        future: asyncio.Future[dict[str, Any]] = (
-            asyncio.get_event_loop().create_future()
-        )
-        self._pending_responses[msg_id] = future
-        if method.startswith("Input."):
-            self._pending_input.add(msg_id)
-
-        try:
-            await self._ws.send_json(message)
-            async with asyncio.timeout(timeout):
-                result = await future
-                return result
-        except TimeoutError as e:
-            raise RuntimeError(f"CDP command timeout: {method}") from e
-        finally:
-            self._pending_responses.pop(msg_id, None)
-            self._pending_input.discard(msg_id)
-
-    async def _receive_messages(self) -> None:
-        """Background task to receive CDP messages."""
-        import aiohttp
-
-        try:
-            async for msg in self._ws:
-                if msg.type == aiohttp.WSMsgType.TEXT:
-                    data = json.loads(msg.data)
-
-                    # Handle response
-                    if "id" in data:
-                        msg_id = data["id"]
-                        future = self._pending_responses.get(msg_id)
-                        if future and not future.done():
-                            if "error" in data:
-                                future.set_exception(
-                                    RuntimeError(
-                                        data["error"].get("message", "CDP error")
-                                    )
-                                )
-                            else:
-                                future.set_result(data.get("result", {}))
-                    elif data.get("method") == "Page.javascriptDialogOpening":
-                        self._dialog_is_open = True
-                        for msg_id in self._pending_input:
-                            future = self._pending_responses[msg_id]
-                            if not future.done():
-                                future.set_result({})
-                    elif data.get("method") == "Page.javascriptDialogClosed":
-                        self._dialog_is_open = False
-
-                elif msg.type == aiohttp.WSMsgType.ERROR:
-                    logger.error(f"WebSocket error: {self._ws.exception()}")
-                    break
-
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            logger.error(f"Receive error: {e}")
-        finally:
-            for future in self._pending_responses.values():
-                if not future.done():
-                    future.set_exception(RuntimeError("The CDP connection was lost"))
+    @property
+    def _page_frames(self) -> PageFrames:
+        if self._frames is None:
+            raise RuntimeError("Not connected to CDP")
+        return self._frames
 
     async def capture_tree(
         self,
@@ -511,7 +428,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
 
         # Clear ref to backend node ID mapping for new capture
         self._ref_to_backend_node_id.clear()
-        self._document_of.clear()
+        self._page_frames.document_of.clear()
         self.is_partial = False
         await self._release(_OF_SNAPSHOT)
 
@@ -524,7 +441,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         )
 
         # Get page info
-        page_info = await self._send_command("Page.getNavigationHistory")
+        page_info = await self._cdp.send("Page.getNavigationHistory")
         current_entry = None
         entries = page_info.get("entries", [])
         current_index = page_info.get("currentIndex", 0)
@@ -559,62 +476,61 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
     async def _capture_frames(self, config: AccessibilityConfig) -> AccessibilityNode:
         """Read the tree of the page, with those of its frames inside it."""
         # Before the trees: an element of a document that comes later is not used
-        page = (await self._send_command("Page.getFrameTree"))["frameTree"]
-        root, unread = await self._capture_frame(page["frame"], config)
-        by_dom_id = {n.automation_id: n for n in _walk(root) if n.automation_id}
-        waiting = list(page.get("childFrames", []))
-        while waiting:
-            entry = waiting.pop(0)
-            frame_id = entry["frame"]["id"]
+        page, *frames = await self._page_frames.read()
+        root, frame_elements = await self._capture_frame(page, config)
+        frame_elements |= self._page_frames.unread
+        by_name = {n.automation_id: n for n in _walk(root) if n.automation_id}
+        read: set[DomNode] = set()
+        for frame in frames:
+            assert frame.owner is not None
+            parent = by_name.get(str(frame.owner))
+            if parent is None:
+                continue  # the page keeps the frame from its accessibility tree
             try:
-                owner = await self._send_command(
-                    "DOM.getFrameOwner", {"frameId": frame_id}
-                )
-                dom_id = str(owner["backendNodeId"])
-                parent = by_dom_id.get(dom_id)
-                if parent is None:
-                    continue  # the frame is not shown
-                frame_root, unread_inside = await self._capture_frame(
-                    entry["frame"], config
-                )
+                frame_root, inside = await self._capture_frame(frame, config)
             except RuntimeError as e:
                 if not self.is_connected():
                     raise
-                logger.debug(f"Frame {frame_id} could not be read: {e}")
-                self.is_partial = True
+                logger.debug(f"Frame {frame.document.frame_id} was not read: {e}")
+                frame_elements.add(frame.owner)
                 continue
             parent.children.append(frame_root)
-            by_dom_id.update(
+            by_name.update(
                 {n.automation_id: n for n in _walk(frame_root) if n.automation_id}
             )
-            unread = (unread - {dom_id}) | unread_inside
-            waiting.extend(entry.get("childFrames", []))
-        if unread:
-            # Frames of other sites live in processes this connection cannot read
-            logger.warning(f"{len(unread)} frame(s) of the page could not be read")
+            read.add(frame.owner)
+            frame_elements |= inside
+        for element in frame_elements - read:
+            if str(element) in by_name and await self._page_frames.is_shown(element):
+                logger.debug(f"The frame in {element} could not be read")
+                self.is_partial = True
         return root
 
     async def _capture_frame(
-        self, frame: dict[str, Any], config: AccessibilityConfig
-    ) -> tuple[AccessibilityNode, set[str]]:
-        """Read one frame's tree; also returns the DOM ids of the frames in it."""
-        params: dict[str, Any] = {"frameId": frame["id"]}
+        self, frame: Frame, config: AccessibilityConfig
+    ) -> tuple[AccessibilityNode, set[DomNode]]:
+        """Read one frame's tree; also returns the elements in it that show frames."""
+        params: dict[str, Any] = {"frameId": frame.document.frame_id}
         if config.max_depth:
             params["depth"] = config.max_depth
-        result = await self._send_command("Accessibility.getFullAXTree", params)
+        result = await self._cdp.send(
+            "Accessibility.getFullAXTree",
+            params,
+            session=self._cdp.session_of(frame.root),
+        )
         ax_nodes = result.get("nodes", [])
         if not ax_nodes:
             raise RuntimeError("No accessibility nodes returned")
         node_index = {n["nodeId"]: n for n in ax_nodes if n.get("nodeId")}
-        document = (frame["id"], frame["loaderId"])
+        frame_elements = set()
         for ax_node in ax_nodes:
-            self._document_of[str(ax_node.get("backendDOMNodeId"))] = document
-        inner = {
-            str(n.get("backendDOMNodeId"))
-            for n in ax_nodes
-            if n.get("role", {}).get("value") == "Iframe"
-        }
-        return self._convert_ax_node(ax_nodes[0], node_index, config), inner
+            if number := ax_node.get("backendDOMNodeId"):
+                node = DomNode(number, frame.root)
+                self._page_frames.document_of[node] = frame.document
+                if ax_node.get("role", {}).get("value") in _FRAME_ROLES:
+                    frame_elements.add(node)
+        root = self._convert_ax_node(ax_nodes[0], node_index, config, frame.root)
+        return root, frame_elements
 
     def _try_restore_persisted_refs(self, snapshot: AccessibilitySnapshot) -> None:
         """Try to re-resolve persisted ref fingerprints against a new tree.
@@ -645,6 +561,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         ax_node: dict[str, Any],
         node_index: dict[str, dict[str, Any]],
         config: AccessibilityConfig,
+        root: str | None,
     ) -> AccessibilityNode:
         """Convert CDP AX node to our model.
 
@@ -652,6 +569,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             ax_node: CDP accessibility node
             node_index: Index of all nodes by ID
             config: Capture configuration
+            root: Frame at the top of the node's process, as in DomNode
 
         Returns:
             AccessibilityNode
@@ -685,10 +603,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         # Determine if interactive
         is_interactive = self._is_interactive(role, state, properties)
 
-        # Store backendDOMNodeId for later interaction (bounds, click, focus, etc.)
-        # We store it in automation_id field temporarily; will be moved to internal mapping
-        backend_dom_node_id = ax_node.get("backendDOMNodeId")
-        automation_id_str = str(backend_dom_node_id) if backend_dom_node_id else None
+        # Names the DOM node, for bounds and interaction
+        number = ax_node.get("backendDOMNodeId")
+        automation_id = str(DomNode(number, root)) if number else None
 
         # Process children
         children: list[AccessibilityNode] = []
@@ -704,7 +621,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
                     child_props = child_ax.get("properties", [])
                     if self._is_hidden(child_props):
                         continue
-                children.append(self._convert_ax_node(child_ax, node_index, config))
+                children.append(
+                    self._convert_ax_node(child_ax, node_index, config, root)
+                )
 
         return AccessibilityNode(
             ref="",  # Will be assigned by RefManager
@@ -715,7 +634,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             bounds=None,  # Bounds will be fetched on-demand via _get_bounds_for_node
             state=state,
             is_interactive=is_interactive,
-            automation_id=automation_id_str,  # Store backendDOMNodeId here temporarily
+            automation_id=automation_id,
             children=children,
         )
 
@@ -834,28 +753,29 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         return False
 
     def _build_ref_to_backend_node_mapping(self, node: AccessibilityNode) -> None:
-        """Build mapping from ref to backendDOMNodeId by walking the tree.
+        """Build mapping from ref to DOM node by walking the tree.
 
         Args:
             node: Current node to process
+
+        Raises:
+            ValueError: If a node has a name that this capture did not give it
         """
-        # If node has a ref and automation_id (which stores backendDOMNodeId)
         if node.ref and node.automation_id:
-            try:
-                backend_node_id = int(node.automation_id)
-                self._ref_to_backend_node_id[node.ref] = backend_node_id
-            except ValueError:
-                pass  # Not a valid backend node ID
+            self._ref_to_backend_node_id[node.ref] = DomNode.parse(node.automation_id)
 
         # Process children
         for child in node.children:
             self._build_ref_to_backend_node_mapping(child)
 
-    async def _get_bounds_of(self, node: dict[str, Any]) -> AccessibilityBounds | None:
-        """Get bounds for a node using CDP DOM.getBoxModel.
+    async def _get_bounds_of(
+        self, node: dict[str, Any], root: str | None
+    ) -> AccessibilityBounds | None:
+        """Get the bounds of a node in the page using CDP DOM.getBoxModel.
 
         Args:
             node: What names the DOM node in a CDP command
+            root: Frame at the top of the node's process, as in DomNode
 
         Returns:
             AccessibilityBounds if available, None otherwise
@@ -865,7 +785,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
 
         try:
             # Use DOM.getBoxModel to get the element's bounding box
-            result = await self._send_command("DOM.getBoxModel", node)
+            result = await self._cdp.send(
+                "DOM.getBoxModel", node, session=self._cdp.session_of(root)
+            )
 
             model = result.get("model")
             if not model:
@@ -876,10 +798,14 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
                 if not quad or len(quad) < 8:
                     continue
                 # The 4 corners: [x1, y1, x2, y2, x3, y3, x4, y4]
-                x = int(min(quad[0::2]))
-                y = int(min(quad[1::2]))
-                width = int(max(quad[0::2]) - x)
-                height = int(max(quad[1::2]) - y)
+                corners = await self._page_frames.to_page(
+                    list(zip(quad[0::2], quad[1::2], strict=True)), root
+                )
+                xs, ys = zip(*corners, strict=True)
+                x = int(min(xs))
+                y = int(min(ys))
+                width = int(max(xs) - x)
+                height = int(max(ys) - y)
                 if width > 0 and height > 0:
                     return AccessibilityBounds(x=x, y=y, width=width, height=height)
 
@@ -896,44 +822,51 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             ref: Reference ID
 
         Returns:
-            AccessibilityBounds if available, None otherwise
+            AccessibilityBounds in the page if available, None otherwise
         """
-        backend_node_id = self._ref_to_backend_node_id.get(ref)
-        if not backend_node_id:
+        node = self._ref_to_backend_node_id.get(ref)
+        if node is None:
             return None
 
-        bounds = await self._get_bounds_of({"backendNodeId": backend_node_id})
-        if bounds is None and (label := await self._label_of(backend_node_id)):
-            bounds = await self._get_bounds_of({"objectId": label})
-        return bounds
+        bounds = await self._get_bounds_of({"backendNodeId": node.number}, node.root)
+        if bounds is not None:
+            return bounds
+        try:
+            label = await self._label_of(await self._handle_of(node))
+        except RuntimeError as e:
+            logger.debug(f"{node} is gone: {e}")
+            return None
+        if label is None:
+            return None
+        return await self._get_bounds_of({"objectId": label.id}, node.root)
 
     async def get_identity_by_ref(self, ref: str) -> str | None:
         """Name an element by its DOM node, which outlives a snapshot."""
-        dom_id = self._ref_to_backend_node_id.get(ref)
+        dom_node = self._ref_to_backend_node_id.get(ref)
         node = await self.get_node_by_ref(ref)
-        if dom_id is None or node is None:
+        if dom_node is None or node is None:
             return None
-        document = self._document_of[str(dom_id)]
-        return f"{dom_id} {node.role.value} {node.name} {document}"
+        document = tuple(self._page_frames.document_of[dom_node])
+        return f"{dom_node} {node.role.value} {node.name} {document}"
 
-    async def _frames_to(self, backend_node_id: int) -> list[str] | None:
-        """Get the frames from the page down to the one that holds a DOM node.
+    async def _hold(
+        self, dom_node: DomNode, group: str = _OF_SNAPSHOT
+    ) -> tuple[_Handle, list[DomNode]]:
+        """Get a handle of the element that was captured as a DOM node.
 
         Returns:
-            Frame ids, or None when the frame no longer shows the node's document
+            The handle, and the elements that show the frames from the page down to it
+
+        Raises:
+            RuntimeError: If the element is gone
         """
-        document = self._document_of.get(str(backend_node_id))
-        page = await self._send_command("Page.getFrameTree")
-        waiting: list[tuple[dict[str, Any], list[str]]] = [(page["frameTree"], [])]
-        while waiting:
-            entry, above = waiting.pop()
-            frame = entry["frame"]
-            path = [*above, frame["id"]]
-            if (frame["id"], frame["loaderId"]) == document:
-                return path
-            waiting.extend((child, path) for child in entry.get("childFrames", []))
-        logger.error("The page has left the document of the element")
-        return None
+        # In this order: when its document is still shown after the handle was made, the
+        # handle is not of a later document that uses the same number
+        handle = await self._handle_of(dom_node, group)
+        owners = await self._page_frames.owners_to(dom_node)
+        if owners is None:
+            raise RuntimeError("The page has left the document of the element")
+        return handle, owners
 
     async def get_node_by_ref(self, ref: str) -> AccessibilityNode | None:
         """Get a node by its ref ID.
@@ -1084,15 +1017,13 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             return False
 
         # A press outside the viewport reaches nothing
-        backend_node_id = self._ref_to_backend_node_id.get(ref)
-        if not backend_node_id:
+        dom_node = self._ref_to_backend_node_id.get(ref)
+        if dom_node is None:
             logger.warning(f"No backend node ID for ref: {ref}")
             return False
         try:
-            frames = await self._frames_to(backend_node_id)
-            if frames is None:
-                return False
-            point = await self._point_on(backend_node_id, frames)
+            element, owners = await self._hold(dom_node)
+            point = await self._point_on(element, dom_node.root, owners)
         except RuntimeError as e:
             logger.error(f"Could not get the position of {ref}: {e}")
             return False
@@ -1104,7 +1035,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         try:
             # Perform mouse click sequence: move -> mousePressed -> mouseReleased
             # First move to the location
-            await self._send_command(
+            await self._cdp.send(
                 "Input.dispatchMouseEvent",
                 {
                     "type": "mouseMoved",
@@ -1114,12 +1045,12 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             )
 
             # The page may have shown something for the mouse
-            if not await self._is_hit(backend_node_id, frames, center_x, center_y):
+            if not await self._is_hit(element, owners, center_x, center_y):
                 logger.error(f"{ref} was covered when the mouse came to it")
                 return False
 
             # Mouse down
-            await self._send_command(
+            await self._cdp.send(
                 "Input.dispatchMouseEvent",
                 {
                     "type": "mousePressed",
@@ -1131,7 +1062,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             )
 
             # Mouse up
-            await self._send_command(
+            await self._cdp.send(
                 "Input.dispatchMouseEvent",
                 {
                     "type": "mouseReleased",
@@ -1150,30 +1081,37 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             return False
 
     async def _release(self, group: str) -> None:
-        """Let the page forget what a group of handles stands for."""
-        await self._send_command("Runtime.releaseObjectGroup", {"objectGroup": group})
+        """Let the page and its frames forget what a group of handles stands for."""
+        params = {"objectGroup": group}
+        for session in self._holding.pop(group, set()) - {self._cdp.page}:
+            try:
+                await self._cdp.send(
+                    "Runtime.releaseObjectGroup", params, session=session, timeout=5.0
+                )
+            except RuntimeError as e:
+                logger.debug(f"The handles of a frame were not released: {e}")
+        await self._cdp.send("Runtime.releaseObjectGroup", params)
 
-    async def _label_of(self, dom_id: int) -> str | None:
-        """Get the page's handle of the label that operates a DOM node, if one does."""
+    async def _label_of(self, element: _Handle) -> _Handle | None:
+        """Get the page's handle of the label that operates an element, if one does."""
         try:
-            return await self._call_for_handle(await self._handle_of(dom_id), _LABEL_JS)
+            return await self._call_for_handle(element, _LABEL_JS)
         except RuntimeError as e:
-            logger.debug(f"Could not look for a label of {dom_id}: {e}")
+            logger.debug(f"Could not look for a label: {e}")
             return None
 
     async def _point_on(
-        self, dom_id: int, frames: list[str]
+        self, element: _Handle, root: str | None, owners: list[DomNode]
     ) -> tuple[int, int] | None:
         """Scroll to an element, and get a point where a press reaches it.
 
         Args:
-            dom_id: The element
-            frames: Frames from the page down to the one that holds the element
+            element: The page's handle of the element
+            root: Frame at the top of the element's process, as in DomNode
+            owners: Elements that show the frames from the page down to the element
         """
-        nodes: list[tuple[str, tuple[float, ...]]] = [
-            (await self._handle_of(dom_id), (0.5,))
-        ]
-        if label := await self._label_of(dom_id):
+        nodes: list[tuple[_Handle, tuple[float, ...]]] = [(element, (0.5,))]
+        if label := await self._label_of(element):
             nodes.append((label, _ALONG_LABEL))
         # Scrolling only if needed leaves an element under a fixed header, and the
         # middle of a tall one out of view
@@ -1181,64 +1119,83 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             for handle, along in nodes:
                 if center:
                     await self._call(handle, _CENTER_JS)
-                point = await self._hit_along(handle, along, dom_id, frames)
+                point = await self._hit_along(handle, along, element, root, owners)
                 if point is not None:
                     return point
         return None
 
     async def _hit_along(
-        self, handle: str, along: tuple[float, ...], dom_id: int, frames: list[str]
+        self,
+        handle: _Handle,
+        along: tuple[float, ...],
+        element: _Handle,
+        root: str | None,
+        owners: list[DomNode],
     ) -> tuple[int, int] | None:
         """Get a point on an element or its label where a press reaches the element.
 
         Args:
             handle: The page's handle of the element or its label
             along: Where to try, as parts of the width
-            dom_id: The element
-            frames: Frames from the page down to the one that holds the element
+            element: The page's handle of the element
+            root: Frame at the top of the element's process, as in DomNode
+            owners: Elements that show the frames from the page down to the element
+
+        Returns:
+            The point in the page
         """
-        node = {"objectId": handle}
+        node = {"objectId": handle.id}
         try:
-            await self._send_command("DOM.scrollIntoViewIfNeeded", node)
+            await self._cdp.send(
+                "DOM.scrollIntoViewIfNeeded", node, session=handle.session
+            )
             # One quad per line of a link that wraps, where the middle is not the link
-            quads = await self._send_command("DOM.getContentQuads", node)
+            quads = await self._cdp.send(
+                "DOM.getContentQuads", node, session=handle.session
+            )
         except RuntimeError as e:
-            logger.debug(f"{dom_id} has no position: {e}")
+            logger.debug(f"The element has no position: {e}")
             return None
         for x1, y1, x2, y2, x3, y3, x4, y4 in quads.get("quads", []):
             for part in along:
-                x = int((x1 + x4) / 2 * (1 - part) + (x2 + x3) / 2 * part)
-                y = int((y1 + y4) / 2 * (1 - part) + (y2 + y3) / 2 * part)
-                if await self._is_hit(dom_id, frames, x, y):
+                inside: Point = (
+                    (x1 + x4) / 2 * (1 - part) + (x2 + x3) / 2 * part,
+                    (y1 + y4) / 2 * (1 - part) + (y2 + y3) / 2 * part,
+                )
+                at = await self._page_frames.scroll_to(inside, root)
+                x, y = int(at[0]), int(at[1])
+                if await self._is_hit(element, owners, x, y):
                     return x, y
         return None
 
-    async def _handle_of(self, dom_id: int, group: str = _OF_SNAPSHOT) -> str:
+    async def _handle_of(
+        self, dom_node: DomNode, group: str = _OF_SNAPSHOT
+    ) -> _Handle:
         """Get the page's handle of a DOM node.
 
         The page keeps the node, and all that is asked for with the handle, until
         the group is released.
         """
-        resolved = await self._send_command(
-            "DOM.resolveNode", {"backendNodeId": dom_id, "objectGroup": group}
+        session = self._cdp.session_of(dom_node.root)
+        self._holding.setdefault(group, set()).add(session)
+        resolved = await self._cdp.send(
+            "DOM.resolveNode",
+            {"backendNodeId": dom_node.number, "objectGroup": group},
+            session=session,
         )
-        return str(resolved["object"]["objectId"])
+        return _Handle(str(resolved["object"]["objectId"]), session)
 
-    async def _ask(
-        self, dom_id: int, function: str, *arguments: float | str
-    ) -> Any:
-        """Call a function of the page on a DOM node."""
-        return await self._call(await self._handle_of(dom_id), function, *arguments)
-
-    async def _call_for_handle(self, handle: str, function: str) -> str | None:
+    async def _call_for_handle(self, handle: _Handle, function: str) -> _Handle | None:
         """Like _call, but get a handle of the answer, or None for null."""
-        answer = await self._send_command(
+        answer = await self._cdp.send(
             "Runtime.callFunctionOn",
-            {"objectId": handle, "functionDeclaration": function},
+            {"objectId": handle.id, "functionDeclaration": function},
+            session=handle.session,
         )
-        return cast(str | None, answer["result"].get("objectId"))
+        object_id = answer["result"].get("objectId")
+        return None if object_id is None else _Handle(object_id, handle.session)
 
-    async def _insert(self, text: str, field: str) -> bool:
+    async def _insert(self, text: str, field: _Handle) -> bool:
         """Send text to the selection, and tell whether the document of a field took it.
 
         A number field takes no letters, for example, and a field with a length
@@ -1247,7 +1204,8 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         """
         watch = await self._call_for_handle(field, _WATCH_INPUT_JS)
         assert watch is not None
-        await self._send_command("Input.insertText", {"text": text})
+        # The page passes it on to the frame that has the focus
+        await self._cdp.send("Input.insertText", {"text": text})
         try:
             taken = await self._call(watch, _TOOK_JS, text)
         except RuntimeError as e:
@@ -1257,34 +1215,35 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             logger.error("The field of the page did not take all of the text")
         return bool(taken)
 
-    async def _call(self, handle: str, function: str, *arguments: float | str) -> Any:
+    async def _call(
+        self, handle: _Handle, function: str, *arguments: float | str
+    ) -> Any:
         """Call a function of the page on what a handle stands for."""
-        answer = await self._send_command(
+        answer = await self._cdp.send(
             "Runtime.callFunctionOn",
             {
-                "objectId": handle,
+                "objectId": handle.id,
                 "functionDeclaration": function,
                 "arguments": [{"value": argument} for argument in arguments],
                 "returnByValue": True,
             },
+            session=handle.session,
         )
         return answer["result"].get("value")
 
     async def _is_hit(
-        self, backend_node_id: int, frames: list[str], x: float, y: float
+        self, element: _Handle, owners: list[DomNode], x: float, y: float
     ) -> bool:
-        """Check that a press at a point of the viewport reaches an element."""
+        """Check that a press at a point of the page reaches an element."""
         try:
             # One by one: a script cannot look out of a frame of another origin
-            for frame_id in frames[1:]:
-                owner = await self._send_command(
-                    "DOM.getFrameOwner", {"frameId": frame_id}
-                )
-                point = await self._ask(owner["backendNodeId"], _INTO_FRAME_JS, x, y)
+            for owner in owners:
+                shown_in = await self._handle_of(owner)
+                point = await self._call(shown_in, _INTO_FRAME_JS, x, y)
                 if point is None:
                     return False
                 x, y = point
-            return await self._ask(backend_node_id, _IS_HIT_JS, x, y) is True
+            return await self._call(element, _IS_HIT_JS, x, y) is True
         except (RuntimeError, KeyError) as e:
             logger.error(f"Could not check what is at ({x}, {y}): {e}")
             return False
@@ -1324,9 +1283,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         try:
             self._typed_into = None
             await self._release(_OF_TYPING)
-            field = await self._handle_of(
-                self._ref_to_backend_node_id[ref], _OF_TYPING
-            )
+            field, _ = await self._hold(self._ref_to_backend_node_id[ref], _OF_TYPING)
             if await self._call(field, _TAKES_TEXT_JS, False) is not True:
                 logger.error(f"{ref} takes no text")
                 return False
@@ -1361,12 +1318,10 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         """Press Enter where the focus of the page is."""
         key = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
         try:
-            await self._send_command(
+            await self._cdp.send(
                 "Input.dispatchKeyEvent", {"type": "keyDown", "text": "\r", **key}
             )
-            await self._send_command(
-                "Input.dispatchKeyEvent", {"type": "keyUp", **key}
-            )
+            await self._cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", **key})
         except Exception as e:
             logger.error(f"Pressing Enter in the page failed: {e}")
             return False
@@ -1382,14 +1337,13 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             True if focused successfully; False for an element that cannot take
             the focus, such as one behind a modal dialog
         """
-        backend_node_id = self._ref_to_backend_node_id.get(ref)
-        if not backend_node_id:
+        dom_node = self._ref_to_backend_node_id.get(ref)
+        if dom_node is None:
             logger.warning(f"No backend node ID for ref: {ref}")
             return False
         try:
-            if await self._frames_to(backend_node_id) is None:
-                return False
-            return await self._ask(backend_node_id, _FOCUS_JS) is True
+            element, _ = await self._hold(dom_node)
+            return await self._call(element, _FOCUS_JS) is True
         except Exception as e:
             logger.error(f"Could not focus {ref}: {e}")
             return False

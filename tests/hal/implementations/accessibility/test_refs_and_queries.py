@@ -23,6 +23,11 @@ from qontinui.hal.implementations.accessibility.atspi_capture import (
 from qontinui.hal.implementations.accessibility.cdp_capture import (
     CDPAccessibilityCapture,
 )
+from qontinui.hal.implementations.accessibility.cdp_connection import (
+    CdpConnection,
+    CdpError,
+)
+from qontinui.hal.implementations.accessibility.cdp_frames import DomNode, PageFrames
 from qontinui.hal.implementations.accessibility.ref_manager import RefManager
 from qontinui.hal.implementations.accessibility.rust_backend import RustBackendCapture
 
@@ -113,11 +118,28 @@ def ax(
     }
 
 
+class FakeConnection(CdpConnection):
+    """Passes the commands to a FakePage."""
+
+    is_open = True
+
+    def __init__(self, page: FakePage) -> None:
+        super().__init__(socket=None)
+        self._answers = page
+
+    async def send(
+        self, method: str, params: dict[str, Any] | None = None, **_: Any
+    ) -> dict[str, Any]:
+        return await self._answers.answer(method, params or {})
+
+
 class FakePage(CDPAccessibilityCapture):
     """Answers CDP commands for a page with the buttons 'A' (11) and 'B' (12)."""
 
     def __init__(self) -> None:
         super().__init__()
+        self._connection = FakeConnection(self)
+        self._frames = PageFrames(self._connection)
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.gone = False
         self.covered: list[int] = []
@@ -125,39 +147,44 @@ class FakePage(CDPAccessibilityCapture):
         self.takes_text = self.next_takes_text = True
         self.text_taken: bool | None = True
         self.focusable = True
-        self.frames: dict[str, list[dict[str, Any]]] = {}
+        self.child_frames: dict[str, list[dict[str, Any]]] = {}
         self.documents: dict[str, str] = {}
+        # The page shows another document once it has answered this
+        self.leaves_after = ""
         self.nodes: list[dict[str, Any]] = [
             ax("1", "main", children=["2", "3"]),
             ax("2", "button", "A", dom_id=11),
             ax("3", "button", "B", dom_id=12),
         ]
 
-    def is_connected(self) -> bool:
-        return True
-
     def _ref_persistence_path(self) -> Any:
         return "saved-refs" if self.saves_refs else None
 
-    async def _send_command(
-        self, method: str, params: dict[str, Any] | None = None, timeout: float = 30.0
-    ) -> dict[str, Any]:
-        params = params or {}
+    async def answer(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        answer = self._answer_to(method, params)
+        if self.leaves_after and self.leaves_after in (method, params.get("functionDeclaration")):
+            self.documents["page"] = "second"
+        return answer
+
+    def _answer_to(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self.sent.append((method, params))
         if method == "Accessibility.getFullAXTree":
             if params["frameId"] != "page":
-                return {"nodes": self.frames[params["frameId"]]}
+                return {"nodes": self.child_frames[params["frameId"]]}
             return {"nodes": self.nodes}
         if method == "Page.getFrameTree":
             page, *frames = [
                 {"frame": {"id": name, "loaderId": self.documents.get(name, "first")}}
-                for name in ("page", *self.frames)
+                for name in ("page", *self.child_frames)
             ]
             return {"frameTree": {**page, "childFrames": frames}}
         if method == "DOM.getFrameOwner":
             if params["frameId"] == "left":
-                raise RuntimeError("Frame with the given id was not found")
+                raise CdpError("Frame with the given id was not found")
             return {"backendNodeId": int(params["frameId"])}
+        if method == "DOM.getBoxModel":
+            box = [0, 0, 300, 0, 300, 150, 0, 150]
+            return {"model": {"content": box, "border": box, "width": 300, "height": 150}}
         if method == "DOM.resolveNode":
             return {"object": {"objectId": str(params["backendNodeId"])}}
         if method == "Runtime.callFunctionOn":
@@ -260,6 +287,26 @@ class TestPage:
         assert await page.type_by_ref("@e2", "secret") is False
         assert not [m for m, _ in page.sent if m.startswith(("Input.", "Runtime."))]
 
+    async def test_an_element_of_a_later_document_with_the_same_number_is_left_alone(self):
+        page = FakePage()
+        page.saves_refs = False
+        await page.capture_tree()
+        page.leaves_after = "DOM.resolveNode"
+        assert await page.click_by_ref("@e2") is False
+        page.documents = {}
+        page.leaves_after = cdp_capture._FOCUS_JS
+        assert await page.type_by_ref("@e2", "secret") is False
+        assert not [m for m, _ in page.sent if m.startswith("Input.")]
+
+    async def test_an_element_is_looked_up_once_for_a_click(self):
+        """Its number may stand for another element by the time of the press."""
+        page = FakePage()
+        page.saves_refs = False
+        await page.capture_tree()
+        page.sent.clear()
+        assert await page.click_by_ref("@e2")
+        assert [m for m, _ in page.sent].count("DOM.resolveNode") == 1
+
     @pytest.mark.parametrize(
         "documents, covered_frame, covered, pressed",
         [
@@ -280,7 +327,7 @@ class TestPage:
         page.saves_refs = False
         page.nodes[0]["childIds"].append("4")
         page.nodes.append(ax("4", "Iframe", dom_id=13))
-        page.frames = {"13": [ax("1", "button", "Inside", dom_id=21)]}
+        page.child_frames = {"13": [ax("1", "button", "Inside", dom_id=21)]}
         await page.capture_tree()
         [inside] = await page.find_nodes(AccessibilitySelector(name="Inside"))
         page.documents, page.covered = documents, covered
@@ -297,12 +344,23 @@ class TestPage:
         page.saves_refs = False
         page.nodes[0]["childIds"].append("4")
         page.nodes.append(ax("4", "Iframe", dom_id=13))
-        page.frames = {frame: [ax("1", "button", "Inside", dom_id=21)]}
+        page.child_frames = {frame: [ax("1", "button", "Inside", dom_id=21)]}
         await page.capture_tree()
         assert page.is_partial is partial
-        page.frames = {}
+        page.child_frames = {}
+        page.nodes[0]["childIds"].remove("4")
+        del page.nodes[3]
         await page.capture_tree()
         assert page.is_partial is False
+
+    @pytest.mark.parametrize("name", ["", "OK", "12@", "@F1"])
+    async def test_a_name_that_is_not_of_a_dom_node_is_an_error(self, name: str):
+        with pytest.raises(ValueError):
+            DomNode.parse(name)
+
+    @pytest.mark.parametrize("node, name", [(DomNode(12), "12"), (DomNode(12, "F1"), "12@F1")])
+    async def test_a_dom_node_is_known_by_its_name(self, node: DomNode, name: str):
+        assert (str(node), DomNode.parse(name)) == (name, node)
 
     async def test_an_image_has_the_role_img(self):
         page = FakePage()
@@ -320,8 +378,8 @@ class TestPage:
             point, border = [12, 12] * 4, [0, 0, 24, 0, 24, 24, 0, 24]
             return {"model": {"content": point, "border": border}}
 
-        monkeypatch.setattr(page, "_send_command", box)
-        bounds = await page._get_bounds_of({"backendNodeId": 11})
+        monkeypatch.setattr(page, "answer", box)
+        bounds = await page._get_bounds_of({"backendNodeId": 11}, None)
         assert bounds and (bounds.x, bounds.width, bounds.height) == (0, 24, 24)
 
     @pytest.mark.parametrize("focusable, takes_text", [(False, True), (True, False)])
@@ -467,9 +525,7 @@ class TestPageTree:
         page.nodes[1]["value"] = {"value": value}
         assert (await page.capture_tree()).root.children[0].value == text
 
-    async def test_the_elements_of_its_frames_are_in_the_tree(
-        self, caplog: pytest.LogCaptureFixture
-    ):
+    async def test_the_elements_of_its_frames_are_in_the_tree(self):
         page = FakePage()
         page.saves_refs = False
         page.nodes = [
@@ -478,8 +534,8 @@ class TestPageTree:
             ax("3", "Iframe", dom_id=30),
         ]
         # Node ids repeat between frames. 21 is a frame inside 20, 40 is not
-        # shown, and 30 is of another site, so the page does not list it.
-        page.frames = {
+        # shown, and 30 shows a frame that the page did not list.
+        page.child_frames = {
             "20": [ax("1", "RootWebArea", children=["2", "3"], dom_id=5),
                    ax("2", "button", "Inside", dom_id=6), ax("3", "Iframe", dom_id=21)],
             "21": [ax("1", "RootWebArea", children=["2"], dom_id=7), ax("2", "button", "Deep", dom_id=8)],
@@ -490,7 +546,7 @@ class TestPageTree:
         [first] = root.children[0].children
         [deep] = first.children[1].children[0].children
         assert (first.children[0].name, deep.name) == ("Inside", "Deep")
-        assert "1 frame(s) of the page could not be read" in caplog.text
+        assert page.is_partial
         assert await page.click_by_ref(deep.ref)
         assert page.pressed() == [805]
 
@@ -599,6 +655,9 @@ class TestConnection:
                 self.events: asyncio.Queue[Any] = asyncio.Queue()
                 self.sent: list[Any] = []
 
+            async def close(self) -> None:
+                self.closed = True
+
             async def send_json(self, message: Any) -> None:
                 self.sent.append(message.get("params", {}).get("type"))
                 if self.sent[-1] == "mousePressed":
@@ -616,20 +675,78 @@ class TestConnection:
             async def __anext__(self) -> Any:
                 return await self.events.get()
 
-        capture = CDPAccessibilityCapture()
-        socket = capture._ws = Socket()
-        receiving = asyncio.create_task(capture._receive_messages())
+        socket = Socket()
+        page = CdpConnection(socket)
+        await page.start()
+        socket.sent.clear()
         mouse = "Input.dispatchMouseEvent"
-        await capture._send_command(mouse, {"type": "mousePressed"}, timeout=1)
-        await capture._send_command(mouse, {"type": "mouseReleased"}, timeout=1)
+        await page.send(mouse, {"type": "mousePressed"}, timeout=1)
+        await page.send(mouse, {"type": "mouseReleased"}, timeout=1)
         with pytest.raises(RuntimeError, match="open dialog"):
-            await capture._send_command("Page.getFrameTree")
+            await page.send("Page.getFrameTree")
         assert socket.sent == ["mousePressed"]
 
         socket.tell({"method": "Page.javascriptDialogClosed"})
         await asyncio.sleep(0.01)
-        await capture._send_command(mouse, {"type": "mouseMoved"}, timeout=1)
-        receiving.cancel()
+        await page.send(mouse, {"type": "mouseMoved"}, timeout=1)
+        await page.close()
+
+    async def test_the_end_of_a_frame_ends_what_was_asked_of_it(self):
+        class Socket:
+            closed = False
+
+            def __init__(self) -> None:
+                self.events: asyncio.Queue[Any] = asyncio.Queue()
+
+            async def close(self) -> None:
+                self.closed = True
+
+            async def send_json(self, message: Any) -> None:
+                if message["method"] != "DOM.getDocument":
+                    session = {"sessionId": message["sessionId"]} if "sessionId" in message else {}
+                    self.tell({"id": message["id"], "result": {}, **session})
+
+            def tell(self, data: Any) -> None:
+                text = aiohttp.WSMsgType.TEXT
+                self.events.put_nowait(SimpleNamespace(type=text, data=json.dumps(data)))
+
+            def attach(self, name: str, kind: str = "iframe", **parent: str) -> None:
+                info = {"targetId": f"frame {name}", "type": kind}
+                params = {"sessionId": name, "targetInfo": info}
+                self.tell({"method": "Target.attachedToTarget", "params": params, **parent})
+
+            def __aiter__(self) -> Any:
+                return self
+
+            async def __anext__(self) -> Any:
+                return await self.events.get()
+
+        socket = Socket()
+        connection = CdpConnection(socket)
+        await connection.start()
+        socket.attach("worker", kind="worker")
+        socket.attach("outer")
+        socket.attach("inner", sessionId="outer")
+        await asyncio.sleep(0.01)
+        await connection.wait_for_frames(1)
+        [outer] = connection.children_of(connection.page)
+        [inner] = connection.children_of(outer)
+        assert connection.session_of("frame inner") is inner
+
+        asked = [
+            asyncio.create_task(connection.send("DOM.getDocument", session=session, timeout=5))
+            for session in (outer, inner)
+        ]
+        await asyncio.sleep(0.01)
+        socket.tell({"method": "Target.detachedFromTarget", "params": {"sessionId": "outer"}})
+        async with asyncio.timeout(1):
+            answers = await asyncio.gather(*asked, return_exceptions=True)
+        assert ["frame is gone" in str(answer) for answer in answers] == [True, True]
+        with pytest.raises(RuntimeError, match="frame is gone"):
+            await connection.send("DOM.getDocument", session=inner)
+        with pytest.raises(RuntimeError, match="frame is gone"):
+            connection.session_of("frame inner")
+        await connection.close()
 
     async def test_a_command_fails_at_once_when_the_connection_is_lost(self):
         class Socket:
@@ -646,12 +763,10 @@ class TestConnection:
                     await asyncio.sleep(0)
                 raise StopAsyncIteration
 
-        capture = CDPAccessibilityCapture()
-        capture._ws = Socket()
-        receiving = asyncio.create_task(capture._receive_messages())
+        page = CdpConnection(Socket())
         with pytest.raises(RuntimeError, match="connection was lost"):
-            await capture._send_command("Page.enable", timeout=5)
-        await receiving
+            await page.start()
+        assert not page.is_open
 
     async def test_a_runner_capture_that_fails_is_no_longer_connected(
         self, monkeypatch: pytest.MonkeyPatch

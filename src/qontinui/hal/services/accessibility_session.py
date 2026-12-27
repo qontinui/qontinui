@@ -211,8 +211,8 @@ class AccessibilitySession:
                 earlier snapshot cannot answer
 
         Returns:
-            The matching elements; none means that no part of the tree that can be
-            read holds one. Frames of other sites cannot be read and are only logged
+            The matching elements; none means that the tree was read, with every
+            frame that a page shows, and holds none
 
         Raises:
             ValueError: If the target cannot be looked for
