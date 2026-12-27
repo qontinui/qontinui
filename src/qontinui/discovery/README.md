@@ -501,7 +501,6 @@ state_construction/
 ### Experimental (NEW)
 ```
 experimental/
-├── sam3_detector.py          # SAM integration (245 lines)
 ├── hybrid_detector.py        # Hybrid strategies (198 lines)
 ├── consistency_detector.py   # Alt consistency (156 lines)
 └── ... (10+ experimental detectors)

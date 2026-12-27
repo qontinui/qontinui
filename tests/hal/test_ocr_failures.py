@@ -24,11 +24,10 @@ from qontinui.find.backends.omniparser_backend import OmniParserBackend
 from qontinui.hal.implementations.easyocr_engine import EasyOCREngine
 from qontinui.locators.multi_strategy import MultiStrategyLocator
 from qontinui.locators.strategies import ScreenContext, SemanticTextStrategy
-from qontinui.rag import segment_vectorizer
 from qontinui.rag.runtime import FindOptions, OCRFilter, ProjectDefaults, RuntimeElementFinder
 from qontinui.rag.segment_vectorizer import SegmentVectorizer
 from qontinui.semantic.processors import ProcessorManager, ocr_processor
-from qontinui.semantic.processors import sam3_processor as sam3_module
+from qontinui.semantic.processors.sam3_processor import SAM3Processor
 from qontinui.text_reading import is_installed, read_text, read_text_in
 from qontinui.vision.environment.discovery import GUIEnvironmentDiscovery
 from qontinui.vision.verification.assertions.unsearchable import report_unsearchable
@@ -38,6 +37,7 @@ from qontinui.vision.verification.dsl import ElementsVerifier
 from qontinui.vision.verification.expect import VisionExpect
 from qontinui.vision.verification.locators.region import RegionLocator
 from qontinui.vision.verification.locators.text import TextLocator
+from tests.sam3_stand_in import Sam3, rectangle
 
 PICTURE = Image.new("RGB", (60, 40))
 PIXELS = np.zeros((40, 60, 3), dtype=np.uint8)
@@ -329,19 +329,13 @@ class TestSegments:
     @pytest.fixture
     def sam(self, monkeypatch):
         """SAM3 that finds one segment."""
-        mask = np.zeros((40, 60), dtype=bool)
-        mask[5:25, 5:45] = True
-        core = SimpleNamespace(
-            set_image=lambda _image: None,
-            set_text_prompt=lambda _text: None,
-            segment=lambda: {"masks": [mask]},
-            segment_from_point=lambda _x, _y: {"masks": [mask]},
-        )
-        monkeypatch.setattr(sam3_module, "HAS_SAM3", False)
-        processor = sam3_module.SAM3Processor()
-        monkeypatch.setattr(sam3_module, "HAS_SAM3", True)
-        processor.processor = core
-        return processor
+        logits = rectangle(5, 5, 40, 20)
+        package = Sam3()
+        package.by_text = [(logits > 0, (5, 5, 45, 25), 0.9)]
+        package.at_point = lambda _x, _y: [(logits, 0.9)]
+        for name, module in package.modules.items():
+            monkeypatch.setitem(sys.modules, name, module)
+        return package
 
     @staticmethod
     def _vectorizer(enable_ocr=True):
@@ -354,22 +348,22 @@ class TestSegments:
 
     def test_sam3_reads_its_segments(self, monkeypatch, sam):
         monkeypatch.setitem(sys.modules, "pytesseract", tesseract("Save"))
-        assert [o.ocr_text for o in sam.process(PIXELS).objects] == ["Save"]
+        assert [o.ocr_text for o in SAM3Processor().process(PIXELS).objects] == ["Save"]
 
         monkeypatch.setitem(sys.modules, "pytesseract", tesseract(""))
-        assert [o.ocr_text for o in sam.process(PIXELS).objects] == [None]
-        assert "ocr_error" not in sam.process(PIXELS).objects[0].attributes
+        assert [o.ocr_text for o in SAM3Processor().process(PIXELS).objects] == [None]
+        assert "ocr_error" not in SAM3Processor().process(PIXELS).objects[0].attributes
 
     def test_sam3_keeps_the_segments_it_could_not_read(self, sam, no_tesseract, caplog):
         for prompt in (None, "a button"):
             caplog.clear()
-            [segment] = sam.process(PIXELS, prompt).objects
+            [segment] = SAM3Processor().process(PIXELS, prompt).objects
             assert segment.ocr_text is None
             assert no_tesseract in segment.attributes["ocr_error"]
             assert "Could not read the text of 1 of 1 segments" in caplog.text
 
     def test_the_vectorizer_gives_the_reason(self, monkeypatch, no_tesseract):
-        monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", False)
+        monkeypatch.setitem(sys.modules, "torch", None)
         framed = PIXELS.copy()
         framed[5:35, 5:55] = 255
         for picture in (PIXELS, framed):
@@ -380,8 +374,6 @@ class TestSegments:
     def test_the_vectorizer_gives_the_reason_for_a_sam3_segment(
         self, monkeypatch, sam, no_tesseract
     ):
-        monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", True)
-        monkeypatch.setattr(segment_vectorizer, "SAM3Processor", lambda **_kwargs: sam)
 
         with pytest.raises(OCRError, match=no_tesseract):
             self._vectorizer().vectorize_screenshot(PIXELS)
@@ -393,17 +385,12 @@ class TestSegments:
         assert (segment.mask == mask).all()
 
     def test_an_empty_mask_is_not_a_segment(self, monkeypatch, sam):
-        monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", True)
-        monkeypatch.setattr(segment_vectorizer, "SAM3Processor", lambda **_kwargs: sam)
-        nothing = {"masks": [np.zeros((40, 60), dtype=bool)]}
-        sam.processor.segment_from_point = lambda _x, _y: nothing
+        sam.at_point = lambda _x, _y: [(np.full((40, 60), -5.0), 0.9)]
 
         assert self._vectorizer(enable_ocr=False).vectorize_screenshot(PIXELS) == []
 
     def test_the_vectorizer_lets_sam3_read_nothing(self, monkeypatch, sam):
         # The vectorizer reads each segment itself, and only if it is asked to
-        monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", True)
-        monkeypatch.setattr(segment_vectorizer, "SAM3Processor", lambda **_kwargs: sam)
         monkeypatch.setitem(sys.modules, "pytesseract", None)
 
         assert SegmentVectorizer().sam3_processor.process(PIXELS).objects
@@ -412,7 +399,7 @@ class TestSegments:
     async def test_a_finder_without_ocr_does_not_filter_by_text(
         self, monkeypatch, enable_ocr
     ):
-        monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", False)
+        monkeypatch.setitem(sys.modules, "torch", None)
         element = SimpleNamespace(
             id="e",
             image_embedding=[1.0],

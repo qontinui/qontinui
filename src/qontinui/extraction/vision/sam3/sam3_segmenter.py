@@ -14,6 +14,14 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ...._sam3 import (
+    CHECKPOINT,
+    REPOSITORY,
+    Sam3Model,
+    find_checkpoint,
+    grid_points,
+    sam3_installed,
+)
 from ..models import BoundingBox, ExtractedStateImageCandidate, SAM3Config, SAM3SegmentResult
 
 logger = logging.getLogger(__name__)
@@ -24,7 +32,7 @@ class SAM3Segmenter:
     Segment Anything Model integration for UI element detection.
 
     Uses SAM's automatic mask generation to find UI element boundaries.
-    Falls back to SAM2/SAM if SAM3 is not available.
+    Falls back to the original SAM if SAM3 is not available.
     """
 
     def __init__(self, config: SAM3Config | None = None) -> None:
@@ -35,6 +43,7 @@ class SAM3Segmenter:
             config: SAM3 configuration. Uses defaults if not provided.
         """
         self.config = config or SAM3Config()
+        self._sam3: Sam3Model | None = None
         self._sam_model = None
         self._mask_generator = None
         self._sam_available = False
@@ -45,7 +54,7 @@ class SAM3Segmenter:
             self._try_load_sam()
 
     def _try_load_sam(self) -> None:
-        """Try to load SAM model (SAM3 first, then SAM2, then SAM)."""
+        """Try to load SAM model (SAM3 first, then the original SAM)."""
         # Try SAM3 first
         if self._try_load_sam3():
             return
@@ -57,46 +66,26 @@ class SAM3Segmenter:
         logger.warning("No SAM model available. Segmentation will be skipped.")
 
     def _try_load_sam3(self) -> bool:
-        """Try to load SAM3 model."""
+        """Try to load SAM3 from weights on this computer. Downloads nothing."""
+        if not sam3_installed():
+            logger.warning("SAM3 is not installed, trying the original SAM")
+            return False
+        checkpoint = find_checkpoint()
+        if checkpoint is None:
+            logger.warning(
+                f"No {CHECKPOINT} from {REPOSITORY} found, trying the original SAM"
+            )
+            return False
         try:
-            # Check for checkpoint
-            import os
-
-            import torch
-            from sam3.build_sam import build_sam3_image_model
-
-            checkpoint_paths = [
-                "checkpoints/sam3_hiera_large.pt",
-                os.path.expanduser("~/.cache/sam3/sam3_hiera_large.pt"),
-            ]
-
-            checkpoint = None
-            for path in checkpoint_paths:
-                if os.path.exists(path):
-                    checkpoint = path
-                    break
-
-            if checkpoint is None:
-                logger.debug("SAM3 checkpoint not found")
-                return False
-
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            self._sam_model = build_sam3_image_model(checkpoint, device=device)
-
-            from sam3 import Sam3Processor
-
-            self._mask_generator = Sam3Processor(self._sam_model)
-            self._sam_available = True
-            self._sam_version = "sam3"
-            logger.info(f"SAM3 loaded on {device}")
-            return True
-
-        except ImportError:
-            logger.debug("SAM3 not installed")
-            return False
+            self._sam3 = Sam3Model(checkpoint)
         except Exception as e:
-            logger.debug(f"Failed to load SAM3: {e}")
+            logger.warning(f"SAM3 did not load, trying the original SAM: {e}")
             return False
+
+        self._sam_available = True
+        self._sam_version = "sam3"
+        logger.info("SAM3 loaded")
+        return True
 
     def _try_load_sam_original(self) -> bool:
         """Try to load original SAM model."""
@@ -170,6 +159,9 @@ class SAM3Segmenter:
             Tuple of:
                 - List of SAM3SegmentResult
                 - Mask overlay image (debug visualization)
+
+        Raises:
+            Exception: Whatever the model raises. A failure is not an empty result.
         """
         if not self.config.enabled:
             return [], None
@@ -183,112 +175,72 @@ class SAM3Segmenter:
         # Convert BGR to RGB
         image_rgb = cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB)
 
-        try:
-            if self._sam_version == "sam3":
-                masks_data = self._segment_with_sam3(image_rgb)
-            else:
-                masks_data = self._segment_with_sam(image_rgb)
+        if self._sam_version == "sam3":
+            masks_data = self._segment_with_sam3(image_rgb)
+        else:
+            masks_data = self._segment_with_sam(image_rgb)
 
-            # Process masks into results
-            results: list[SAM3SegmentResult] = []
+        # Process masks into results
+        results: list[SAM3SegmentResult] = []
 
-            for mask_data in masks_data:
-                bbox = mask_data.get("bbox")
-                if bbox is None:
-                    continue
+        for mask_data in masks_data:
+            bbox = mask_data.get("bbox")
+            if bbox is None:
+                continue
 
-                x, y, w, h = (int(v) for v in bbox)
-                area = mask_data.get("area", w * h)
+            x, y, w, h = (int(v) for v in bbox)
+            area = mask_data.get("area", w * h)
 
-                # Filter by area
-                if area < self.config.min_mask_region_area:
-                    continue
-                if area > self.config.max_mask_region_area:
-                    continue
+            # Filter by area
+            if area < self.config.min_mask_region_area:
+                continue
+            if area > self.config.max_mask_region_area:
+                continue
 
-                self._result_counter += 1
-                result_id = f"sam_{self._result_counter:06d}"
+            self._result_counter += 1
+            result_id = f"sam_{self._result_counter:06d}"
 
-                # Get mask RLE for debug visualization
-                mask = mask_data.get("segmentation")
-                mask_rle = self._encode_mask_rle(mask) if mask is not None else None
+            # Get mask RLE for debug visualization
+            mask = mask_data.get("segmentation")
+            mask_rle = self._encode_mask_rle(mask) if mask is not None else None
 
-                result = SAM3SegmentResult(
-                    id=result_id,
-                    bbox=BoundingBox(x=x, y=y, width=w, height=h),
-                    mask_area=int(area),
-                    stability_score=float(mask_data.get("stability_score", 0.0)),
-                    predicted_iou=float(mask_data.get("predicted_iou", 0.0)),
-                    confidence=float(mask_data.get("stability_score", 0.0)),
-                    mask_rle=mask_rle,
-                )
-                results.append(result)
+            result = SAM3SegmentResult(
+                id=result_id,
+                bbox=BoundingBox(x=x, y=y, width=w, height=h),
+                mask_area=int(area),
+                stability_score=float(mask_data.get("stability_score", 0.0)),
+                predicted_iou=float(mask_data.get("predicted_iou", 0.0)),
+                confidence=float(mask_data.get("stability_score", 0.0)),
+                mask_rle=mask_rle,
+            )
+            results.append(result)
 
-            # Create debug overlay
-            overlay = self._create_mask_overlay(screenshot, masks_data)
+        # Create debug overlay
+        overlay = self._create_mask_overlay(screenshot, masks_data)
 
-            logger.info(f"SAM segmentation found {len(results)} segments")
+        logger.info(f"SAM segmentation found {len(results)} segments")
 
-            return results, overlay
-
-        except Exception as e:
-            logger.error(f"SAM segmentation failed: {e}")
-            return [], None
+        return results, overlay
 
     def _segment_with_sam3(self, image_rgb: np.ndarray) -> list[dict[str, Any]]:
-        """Segment using SAM3."""
-        assert self._mask_generator is not None, "SAM3 mask generator not loaded"
-        pil_image = Image.fromarray(image_rgb)
-        self._mask_generator.set_image(pil_image)
+        """Segment using SAM3, with a grid of points."""
+        assert self._sam3 is not None, "SAM3 not loaded"
+        self._sam3.set_image(Image.fromarray(image_rgb))
 
-        # Automatic segmentation using grid points
-        h, w = image_rgb.shape[:2]
-        grid_points = self.config.points_per_side
-        step_x = w // grid_points
-        step_y = h // grid_points
-
-        all_masks: list[dict[str, Any]] = []
-        seen_boxes: set[tuple[int, int, int, int]] = set()
-
-        for i in range(grid_points):
-            for j in range(grid_points):
-                x = step_x * i + step_x // 2
-                y = step_y * j + step_y // 2
-
-                try:
-                    assert self._mask_generator is not None
-                    results = self._mask_generator.segment_from_point(x, y)
-
-                    if results and "masks" in results and len(results["masks"]) > 0:
-                        mask = results["masks"][0]
-
-                        # Get bounding box from mask
-                        y_indices, x_indices = np.where(mask)
-                        if len(x_indices) == 0:
-                            continue
-
-                        x1, x2 = int(x_indices.min()), int(x_indices.max())
-                        y1, y2 = int(y_indices.min()), int(y_indices.max())
-
-                        # Deduplicate by bounding box
-                        box_key = (x1, y1, x2, y2)
-                        if box_key in seen_boxes:
-                            continue
-                        seen_boxes.add(box_key)
-
-                        mask_data = {
-                            "bbox": (x1, y1, x2 - x1, y2 - y1),
-                            "area": int(mask.sum()),
-                            "segmentation": mask,
-                            "stability_score": results.get("scores", [0.9])[0],
-                            "predicted_iou": results.get("scores", [0.9])[0],
-                        }
-                        all_masks.append(mask_data)
-
-                except Exception:
-                    continue
-
-        return all_masks
+        height, width = image_rgb.shape[:2]
+        by_box: dict[tuple[int, int, int, int], dict[str, Any]] = {}
+        for x, y in grid_points(width, height, self.config.points_per_side):
+            segment = self._sam3.segment_point(x, y)
+            if segment is None or segment.box in by_box:
+                continue
+            by_box[segment.box] = {
+                "bbox": segment.box,
+                "area": int(segment.mask.sum()),
+                "segmentation": segment.mask,
+                "stability_score": segment.stability,
+                "predicted_iou": segment.score,
+            }
+        return list(by_box.values())
 
     def _segment_with_sam(self, image_rgb: np.ndarray) -> list[dict[str, Any]]:
         """Segment using original SAM."""
