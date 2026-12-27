@@ -137,7 +137,11 @@ except ActionValidationError as e:
 
 ### Data Actions
 
-- **SET_VARIABLE** - Set a variable value
+- **SET_VARIABLE** - Set a variable to a `value`, or to what its `valueSource` gives: an
+  `expression`, the `clipboard`, or with `ocr` the text on the screen. `ocr` reads the text in
+  the best match of the source's `target`, for which it waits as FIND does, or on the whole
+  screen without one. A text target is read as its `textOptions` say. Without any text the
+  value is empty; a target that is not there or a screen that cannot be read fails the action
 - **GET_VARIABLE** - Get a variable value
 - **SORT** - Sort a collection
 - **FILTER** - Filter a collection

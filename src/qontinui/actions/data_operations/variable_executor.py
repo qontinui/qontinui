@@ -2,7 +2,7 @@
 
 This module provides the VariableExecutor class that handles variable get/set
 operations, including:
-- Multiple value sources (direct, expression, clipboard, OCR, target)
+- Multiple value sources (direct, expression, clipboard, text on the screen)
 - Type coercion
 - Multi-scope storage (local, global, process)
 - Safe expression evaluation
@@ -69,7 +69,10 @@ class VariableExecutor:
         logger.debug("Initialized VariableExecutor")
 
     def execute_set_variable(
-        self, action: Action, context: dict[str, Any]
+        self,
+        action: Action,
+        context: dict[str, Any],
+        screen_text: str | None = None,
     ) -> dict[str, Any]:
         """Execute SET_VARIABLE action.
 
@@ -77,12 +80,12 @@ class VariableExecutor:
         - Direct value: Explicit value in config
         - Expression: Evaluated Python expression
         - Clipboard: Contents from system clipboard (requires pyperclip)
-        - OCR: Text extracted via OCR (placeholder for future)
-        - Target: Value from screen target extraction (placeholder for future)
+        - OCR: Text on the screen, which the caller has read
 
         Args:
             action: Action configuration
             context: Execution context dictionary (updated with variable)
+            screen_text: Text that was read for the source "ocr"
 
         Returns:
             Dictionary with:
@@ -112,7 +115,7 @@ class VariableExecutor:
             logger.info(f"Setting variable '{config.variable_name}'")
 
             # Determine value from source
-            value = self._get_value_from_source(config)
+            value = self._get_value_from_source(config, screen_text)
 
             # Type coercion if specified
             if config.type:
@@ -138,7 +141,7 @@ class VariableExecutor:
             )
             return result
 
-        except (ValueError, NotImplementedError) as e:
+        except ValueError as e:
             logger.error(f"SET_VARIABLE failed: {e}", exc_info=True)
             return {
                 "success": False,
@@ -215,22 +218,24 @@ class VariableExecutor:
                 "variable_name": getattr(config, "variable_name", "unknown"),
             }
 
-    def _get_value_from_source(self, config: SetVariableActionConfig) -> Any:
+    def _get_value_from_source(
+        self, config: SetVariableActionConfig, screen_text: str | None
+    ) -> Any:
         """Get value from the configured source.
 
         Handles multiple value sources with priority:
         1. Direct value (config.value)
-        2. Value source (expression, clipboard, OCR, target)
+        2. Value source (expression, clipboard, OCR)
 
         Args:
             config: SET_VARIABLE action configuration
+            screen_text: Text that was read for the source "ocr"
 
         Returns:
             Value from the appropriate source
 
         Raises:
             ValueError: If no valid source specified or source configuration invalid
-            NotImplementedError: If OCR or target source requested
         """
         # Direct value has priority
         if config.value is not None:
@@ -246,9 +251,9 @@ class VariableExecutor:
             elif source_type == "clipboard":
                 return self._get_value_from_clipboard()
             elif source_type == "ocr":
-                return self._get_value_from_ocr(config)
-            elif source_type == "target":
-                return self._get_value_from_target(config)
+                if screen_text is None:
+                    raise ValueError("The text on the screen was not read")
+                return screen_text
             else:
                 raise ValueError(f"Unknown value source type: {source_type}")
 
@@ -295,39 +300,3 @@ class VariableExecutor:
         value_preview = value[:50] + "..." if len(value) > 50 else value
         logger.debug(f"Read from clipboard: {value_preview}")
         return value  # type: ignore[no-any-return]
-
-    def _get_value_from_ocr(self, config: SetVariableActionConfig) -> Any:
-        """Get value from OCR extraction (placeholder).
-
-        This is a placeholder for future integration with OCR engine.
-
-        Args:
-            config: Action configuration
-
-        Returns:
-            Never returns
-
-        Raises:
-            NotImplementedError: Always (feature not yet implemented)
-        """
-        raise NotImplementedError(
-            "OCR value source not yet implemented. Requires integration with OCR engine."
-        )
-
-    def _get_value_from_target(self, config: SetVariableActionConfig) -> Any:
-        """Get value from screen target extraction (placeholder).
-
-        This is a placeholder for future integration with find/match operations.
-
-        Args:
-            config: Action configuration
-
-        Returns:
-            Never returns
-
-        Raises:
-            NotImplementedError: Always (feature not yet implemented)
-        """
-        raise NotImplementedError(
-            "Target value source not yet implemented. Requires integration with find operations."
-        )

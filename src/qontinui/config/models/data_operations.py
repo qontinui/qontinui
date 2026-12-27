@@ -15,8 +15,9 @@ from .targets import TargetConfig
 class ValueSource(BaseModel):
     """Value source for SET_VARIABLE action."""
 
-    type: Literal["target", "expression", "ocr", "clipboard"]
+    type: Literal["expression", "ocr", "clipboard"]
     target: TargetConfig | None = None
+    """Where "ocr" reads the text, the whole screen if not given."""
     expression: str | None = None
 
 
