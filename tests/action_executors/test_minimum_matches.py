@@ -10,10 +10,13 @@ from typing import Any
 
 import pytest
 
+from qontinui.action_executors.search_options import enough_matches
 from qontinui.action_executors.vision import VisionActionExecutor
 from qontinui.actions.find import FindAction, FindResult
 from qontinui.actions.find.matches import Matches
-from qontinui.config import Action, get_typed_config
+from qontinui.config import Action, SearchOptions, get_typed_config
+from qontinui.find.filters import NMSFilter
+from qontinui.find.match import Match as FindMatch
 from qontinui.model.match import Match
 
 from .test_mouse_targets import (
@@ -125,6 +128,16 @@ def test_matches_at_the_same_place_count_once(
     }
     target = plain_image("desktop", "off-screen", strategy="ALL", minMatches=2)
     assert rig.run("FIND", target=target) is enough
+
+
+def test_counting_stops_when_there_are_enough(monkeypatch: pytest.MonkeyPatch):
+    compared: list[Any] = []
+    monkeypatch.setattr(
+        NMSFilter, "_calculate_iou", lambda _self, *pair: compared.append(pair) or 0.0
+    )
+    matches = [FindMatch(match_object=match_at(100 * i, 100)) for i in range(50)]
+    assert enough_matches(matches, SearchOptions(min_matches=2))
+    assert len(compared) == 1
 
 
 @pytest.mark.parametrize("strategy", ["FIRST", "BEST"])

@@ -69,4 +69,4 @@ def enough_matches(matches: Sequence[Match], options: SearchOptions | None) -> b
     minimum = max(1, (options and options.min_matches) or 1)
     if minimum == 1 or len(matches) < minimum:
         return len(matches) >= minimum
-    return len(NMSFilter().filter(list(matches))) >= minimum
+    return len(NMSFilter().filter(list(matches), limit=minimum)) >= minimum
