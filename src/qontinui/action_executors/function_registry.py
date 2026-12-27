@@ -40,8 +40,8 @@ logger = logging.getLogger(__name__)
 class FunctionContext:
     """Context passed to custom functions during execution.
 
-    The dicts are copies: a function sets variables by what it returns, which the
-    action's outputs assign to them.
+    The variables and the function's inputs are copies: a function sets variables by
+    what it returns, which the action's outputs assign to them.
 
     Attributes:
         variables: The variables of all scopes

@@ -3,7 +3,8 @@
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from pydantic import ValidationError
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 from .. import navigation_api
 from ..action_executors.registry import get_executor_class
 from ..config import Workflow, get_typed_config
-from ..config.mock_switches import use_headless_mode, use_mock_mode
+from ..config.mock_switches import real_run, use_headless_mode, use_mock_mode
 from ..config.models.action import ACTION_CONFIG_MAP
 from ..config_exceptions import NavigationConfigurationError
 from ..execution.graph_executor import GraphExecutor
@@ -20,6 +21,7 @@ from ..monitor.monitor_manager import MonitorManager
 from ..scheduling import SchedulerExecutor
 from .config_parser import ConfigParser, QontinuiConfig, read_config_file
 from .navigation_setup import NavigationSetup, TransitionWorkflowExecutor
+from .run_gate import RunGate
 from .state_executor import StateExecutor
 
 logger = logging.getLogger(__name__)
@@ -62,7 +64,8 @@ class JSONRunner:
 
     Note:
         A configuration with the execution mode "mock" keeps every action off the
-        real screen, mouse, keyboard and shell until cleanup().
+        real screen, mouse, keyboard and shell until cleanup(). No other one can run
+        until then, unless the whole process simulates.
     """
 
     def __init__(self, config_path: str | None = None) -> None:
@@ -76,7 +79,7 @@ class JSONRunner:
         self._navigation = NavigationSetup()
         self.monitor_index: int = 0  # Default to primary monitor
         self.monitor_manager = MonitorManager()
-        self._stop_event = threading.Event()
+        self._gate = RunGate()
         self._leave_mock_mode: Callable[[], None] | None = None
         self._leave_headless_mode: Callable[[], None] | None = None
 
@@ -106,7 +109,8 @@ class JSONRunner:
 
         Note:
             Loading a new configuration automatically cleans up any previous
-            configuration to avoid resource leaks.
+            configuration to avoid resource leaks. A run in progress is stopped and
+            waited for; it cannot load one itself.
         """
         path = config_path or self.config_path
         if not path:
@@ -120,61 +124,8 @@ class JSONRunner:
             config = parser.parse_config(data)
 
             # Only now, so a file that cannot be parsed leaves the old one usable
-            self.cleanup()
-            self.parser = parser
-            self.config = config
-            self.scheduler_executor = None
-
-            loaded = False
-            try:
-                if not self._validate_configuration():
-                    return False
-                if config.execution_settings.headless:
-                    self._leave_headless_mode = use_headless_mode()
-                if config.execution_settings.execution_mode == "mock":
-                    self._leave_mock_mode = use_mock_mode()
-                self._navigation.load(config, data)
-                self._warn_of_unusable_actions()
-                self.reset()
-                loaded = True
-            finally:
-                if not loaded:
-                    # The refused configuration must not run, and the old one is gone
-                    self._forget_configuration()
-
-            # Skip HAL pre-initialization to avoid blocking on Windows
-            # HAL backends will be lazily initialized on first use during execution
-            # This prevents freezing when loading configs after running automation
-            print("HAL backends will be initialized on first use")
-
-            # Initialize scheduler if schedules exist
-            if config.schedules:
-                print(
-                    f"Initializing scheduler with {len(config.schedules)} schedules..."
-                )
-                self.scheduler_executor = SchedulerExecutor(
-                    runner=self,
-                    state_executor=self.state_executor,
-                    schedules=config.schedules,
-                )
-                print("Scheduler initialized")
-
-            print("Configuration loaded successfully:")
-            print(f"  Version: {config.version}")
-            print(f"  Name: {config.metadata.get('name', 'Unnamed')}")
-            print(f"  States: {len(config.states)}")
-            # v2.0.0: workflows, v1.0.0: processes (property alias maintains compatibility)
-            print(f"  Workflows: {len(config.workflows)}")
-            # Count transitions from all states
-            transition_count = sum(
-                len(s.outgoing_transitions) + len(s.incoming_transitions)
-                for s in config.states
-            )
-            print(f"  Transitions: {transition_count}")
-            print(f"  Images: {len(config.images)}")
-            print(f"  Schedules: {len(config.schedules)}")
-
-            return True
+            with self._gate.closed():
+                return self._use(parser, config, data)
 
         except (FileNotFoundError, OSError) as e:
             print(f"Failed to load configuration file: {e}")
@@ -187,6 +138,66 @@ class JSONRunner:
         except (ValueError, KeyError, NavigationConfigurationError) as e:
             print(f"Invalid configuration format: {e}")
             return False
+        except RuntimeError as e:
+            print(f"The configuration cannot be loaded now: {e}")
+            return False
+
+    def _use(
+        self, parser: ConfigParser, config: QontinuiConfig, data: dict[str, Any]
+    ) -> bool:
+        """Replace the loaded configuration, and tell whether the new one is valid."""
+        self._release()
+        self.parser = parser
+        self.config = config
+        self.scheduler_executor = None
+
+        loaded = False
+        try:
+            if not self._validate_configuration():
+                return False
+            if config.execution_settings.headless:
+                self._leave_headless_mode = use_headless_mode()
+            if config.execution_settings.execution_mode == "mock":
+                self._leave_mock_mode = use_mock_mode(for_configuration=True)
+            self._navigation.load(config, data)
+            self._warn_of_unusable_actions()
+            self.reset()
+            loaded = True
+        finally:
+            if not loaded:
+                # The refused configuration must not run, and the old one is gone
+                self._forget_configuration()
+
+        # Skip HAL pre-initialization to avoid blocking on Windows
+        # HAL backends will be lazily initialized on first use during execution
+        # This prevents freezing when loading configs after running automation
+        print("HAL backends will be initialized on first use")
+
+        # Initialize scheduler if schedules exist
+        if config.schedules:
+            print(f"Initializing scheduler with {len(config.schedules)} schedules...")
+            self.scheduler_executor = SchedulerExecutor(
+                runner=self,
+                state_executor=self.state_executor,
+                schedules=config.schedules,
+            )
+            print("Scheduler initialized")
+
+        print("Configuration loaded successfully:")
+        print(f"  Version: {config.version}")
+        print(f"  Name: {config.metadata.get('name', 'Unnamed')}")
+        print(f"  States: {len(config.states)}")
+        # v2.0.0: workflows, v1.0.0: processes (property alias maintains compatibility)
+        print(f"  Workflows: {len(config.workflows)}")
+        # Count transitions from all states
+        transition_count = sum(
+            len(s.outgoing_transitions) + len(s.incoming_transitions)
+            for s in config.states
+        )
+        print(f"  Transitions: {transition_count}")
+        print(f"  Images: {len(config.images)}")
+        print(f"  Schedules: {len(config.schedules)}")
+        return True
 
     def reset(self, initial_state_ids: list[str] | None = None) -> StateExecutor:
         """Start over: without variables, and with only the initial states active.
@@ -302,14 +313,38 @@ class JSONRunner:
                     + "; ".join(problems)
                 )
 
-    def request_stop(self) -> None:
+    def request_stop(self) -> bool:
         """End the current run before its next action. Any thread may call this.
 
         The action that is running finishes. The next one, however deeply nested, does
         not start, and the run has failed.
+
+        Returns:
+            False if no run has begun, or it is over. A later one is not stopped.
         """
-        print("Stop requested - execution will stop before the next action")
-        self._stop_event.set()
+        stopping = self._gate.stop()
+        if stopping:
+            print("Stop requested - execution will stop before the next action")
+        else:
+            print("Stop requested, but nothing is running")
+        return stopping
+
+    @contextmanager
+    def _running(self) -> Iterator[threading.Event]:
+        """Run a workflow in the body of the with statement, and no other meanwhile.
+
+        Yields:
+            The event that asks the run to stop
+
+        Raises:
+            RuntimeError: If no workflow of the configuration can run now
+        """
+        with self._gate.run() as stop:
+            if not self.config:
+                raise RuntimeError("No configuration loaded")
+            simulated = self.config.execution_settings.execution_mode == "mock"
+            with nullcontext() if simulated else real_run():
+                yield stop
 
     def run(
         self,
@@ -325,22 +360,19 @@ class JSONRunner:
 
         Returns:
             False if an action failed, also when an error connection or the failure
-            strategy let the run go on, and if the workflow could not run or
-            request_stop ended it
+            strategy let the run go on, and if the workflow could not run, because
+            another one is running for example, or request_stop ended it
         """
-        if not self.config:
-            print("No configuration loaded")
-            return False
-
-        # Validate workflow exists (using process_map property alias for backward compatibility)
-        workflow = self.config.workflow_map.get(process_id)
-        if workflow is None:
-            print(f"Workflow '{process_id}' not found in configuration")
-            return False
-
-        print(f"\n=== Running workflow: {workflow.name} ===\n")
         try:
-            summary = self.execute_workflow(workflow, monitor_index=monitor_index)
+            with self._running() as stop:
+                assert self.config is not None
+                workflow = self.config.workflow_map.get(process_id)
+                if workflow is None:
+                    print(f"Workflow '{process_id}' not found in configuration")
+                    return False
+                print(f"\n=== Running workflow: {workflow.name} ===\n")
+                summary = self._execute(workflow, stop, monitor_index)
+                active_states = navigation_api.get_active_states()
         except KeyboardInterrupt:
             print("\n\nAutomation interrupted by user")
             return False
@@ -358,7 +390,7 @@ class JSONRunner:
         for failure in summary["tolerated_errors"]:
             print(f"Tolerated: {failure['action_id']} failed: {failure['error']}")
         print("\n=== Execution Complete ===")
-        print(f"Active states: {navigation_api.get_active_states()}")
+        print(f"Active states: {active_states}")
         return bool(summary["success"])
 
     def execute_workflow(
@@ -370,7 +402,8 @@ class JSONRunner:
     ) -> dict[str, Any]:
         """Run a workflow from its initial states and return its execution summary.
 
-        It sees no variables of a workflow run before it.
+        It sees no variables of a workflow run before it. If the one before was asked
+        to stop, this waits until it has.
 
         Args:
             workflow: Workflow of the loaded configuration
@@ -382,15 +415,33 @@ class JSONRunner:
             Summary of GraphExecutor.execute()
 
         Raises:
-            ValueError: If the workflow cannot be walked
+            ValueError: If the workflow cannot be walked, or is of another
+                configuration
+            RuntimeError: If no workflow can run now, because another one is running
+                for example
         """
-        self._stop_event.clear()
+        with self._running() as stop:
+            assert self.config is not None
+            if self.config.workflow_map.get(workflow.id) is not workflow:
+                raise ValueError(
+                    f"workflow '{workflow.name}' is not of the loaded configuration"
+                )
+            return self._execute(workflow, stop, monitor_index, timeout, hook)
+
+    def _execute(
+        self,
+        workflow: Workflow,
+        stop: threading.Event,
+        monitor_index: int | None = None,
+        timeout: float | None = None,
+        hook: ExecutionHook | None = None,
+    ) -> dict[str, Any]:
         action_executor = self.reset(workflow.initial_state_ids).action_executor
         if monitor_index is not None:
             # Of the new state executor, so not before the reset
             self.monitor_index = monitor_index
             self._configure_monitor(monitor_index)
-        action_executor.context.stop_event = self._stop_event
+        action_executor.context.stop_event = stop
         if timeout is not None:
             action_executor.context.deadline = time.monotonic() + timeout
 
@@ -502,8 +553,14 @@ class JSONRunner:
         return self.scheduler_executor.get_statistics()
 
     def cleanup(self):
-        """Give back what the configuration took. Nothing can run until another loads."""
-        # Stop scheduler if running
+        """Give back what the configuration took. Nothing can run until another loads.
+
+        A run in progress is stopped, and waited for. If it calls this itself, the
+        configuration is given back when it ends.
+        """
+        self._gate.when_stopped(self._release)
+
+    def _release(self) -> None:
         if self.scheduler_executor:
             try:
                 self.scheduler_executor.shutdown()
@@ -528,8 +585,9 @@ class JSONRunner:
         """Destructor to ensure cleanup on object destruction."""
         try:
             self.cleanup()
-        except (RuntimeError, OSError):
-            # OK to silently ignore cleanup errors in destructor
+        except (RuntimeError, OSError, ImportError):
+            # OK to silently ignore cleanup errors in destructor. At the end of the
+            # interpreter nothing can be imported any more
             pass
         # KeyboardInterrupt and SystemExit now propagate
 

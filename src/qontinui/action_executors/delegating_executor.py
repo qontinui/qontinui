@@ -285,7 +285,10 @@ class DelegatingActionExecutor:
         logger.debug(f"Retry config: retry_count={retry_count}")
 
         # Retry logic: initial attempt + retry_count additional attempts on failure
-        total_attempts = 1 + retry_count
+        handling = getattr(typed_config, "error_handling", None)
+        total_attempts = 1 + (
+            handling.retries_or(retry_count) if handling else retry_count
+        )
         logger.debug(f"Starting retry loop: total_attempts={total_attempts}")
 
         outcome = ActionOutcome(success=False)

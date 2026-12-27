@@ -26,14 +26,24 @@ class ErrorHandling(BaseModel):
 
     With on_error "fail" the action fails, and continue_on_error says whether the
     run goes on after it, as the one in the action's execution settings does.
+
+    With "retry" it is tried again up to retries times before it fails. Without
+    retries the retry count of the action's execution settings or else of the
+    configuration counts, but it is tried again at least once.
     """
 
     on_error: Literal["fail", "skip", "retry", "fallback"] = Field(alias="onError")
-    retries: int | None = None
+    retries: int | None = Field(None, ge=0)
     fallback_value: Any | None = Field(None, alias="fallbackValue")
     continue_on_error: bool | None = Field(None, alias="continueOnError")
 
     model_config = {"populate_by_name": True}
+
+    def retries_or(self, retry_count: int) -> int:
+        """How often to try again, where retry_count applies to actions in general."""
+        if self.on_error != "retry":
+            return retry_count
+        return max(1, retry_count) if self.retries is None else self.retries
 
 
 class CodeBlockActionConfig(BaseModel):

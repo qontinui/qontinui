@@ -212,6 +212,12 @@ Actions can target different types of screen elements:
 }
 ```
 
+A region or location of a state is where it was drawn. With a `referenceImageId` (a
+StateImage), and without `"fixed": true`, it is at its `position` in that image instead, by
+default the centre, moved by its `offsetX` and `offsetY`, wherever the image is found. If
+the image is found several times, its best match counts. The action fails if the image is
+not on screen.
+
 ### State String Target
 
 ```python
@@ -364,8 +370,18 @@ these that applies:
    `execution_settings`): `"continue"` goes on; `"stop"`, the default, ends the run, as do
    `"retry"` and `"pause"`.
 
-The same rules hold for the actions that a control-flow action runs. A workflow runs in
+The same rules hold for the actions that a control-flow action runs. When the run goes on
+after that action itself, a failed action inside it is also followed by its `main`
+connections. A `RUN_WORKFLOW` with `workflowRepetition` runs the workflow again after a
+failure only by rules 2 to 4, or with `untilSuccess`: its `error` connections are followed
+after the first failed run, or with `untilSuccess` after the last. A workflow runs in
 the same way whether the CLI, `JSONRunner` or a `RUN_WORKFLOW` action runs it.
+
+A `CODE_BLOCK` or `CUSTOM_FUNCTION` that fails, by running out of time for example, first
+follows its own `errorHandling`: `"skip"` goes on without its result, `"fallback"` takes
+`fallbackValue` for it, and `"retry"` tries again up to `retries` times. Without `retries`
+that is the action's `retryCount` or the configuration's, and at least once. What code
+changed before it failed is undone.
 
 ## Settings for the whole configuration
 

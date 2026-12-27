@@ -22,10 +22,12 @@ def run_with_time_limit[T](function: Callable[[], T], seconds: float, what: str)
         what: What the error says took too long
 
     Returns:
-        What the function returned. What it raised is raised here.
+        What the function returned. An Exception that it raised is raised here.
 
     Raises:
         TimeoutError: If the function took too long
+        RuntimeError: If it raised something else, such as SystemExit, which would
+            end this process or thread too
     """
     returned: list[T] = []
     raised: list[BaseException] = []
@@ -49,7 +51,10 @@ def run_with_time_limit[T](function: Callable[[], T], seconds: float, what: str)
                 ctypes.c_ulong(thread.ident), ctypes.py_object(_OutOfTime)
             )
     if raised and not isinstance(raised[0], _OutOfTime):
-        raise raised[0]
+        error = raised[0]
+        if isinstance(error, Exception):
+            raise error
+        raise RuntimeError(f"{type(error).__name__}: {error}") from error
     if not returned:
         raise TimeoutError(f"{what} exceeded {seconds}s timeout")
     return returned[0]

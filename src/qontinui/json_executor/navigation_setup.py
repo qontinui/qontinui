@@ -13,11 +13,11 @@ from ..action_executors.base import failure_reason
 from ..config import Action, Workflow
 from ..config.models.nesting import refuse_child_cycles
 from ..execution.coroutine_runner import run_coroutine_sync
-from ..model.element import Image
+from ..model.element import Image, Position
 
 if TYPE_CHECKING:
     from ..action_executors import DelegatingActionExecutor
-    from .config_parser import QontinuiConfig
+    from .config_parser import QontinuiConfig, StatePlace
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +115,7 @@ class NavigationSetup:
                     height=region.bounds.get("height", 0),
                     monitors=region.monitors,
                     name=region.name,
+                    **self._link(region),
                 )
                 registered = registry.get_region(region.id)
                 assert registered is not None
@@ -128,10 +129,23 @@ class NavigationSetup:
                     location.y,
                     monitors=location.monitors,
                     name=location.name,
+                    **self._link(location),
                 )
                 registered = registry.get_location(location.id)
                 assert registered is not None
                 self._locations[location.id] = registered
+
+    @staticmethod
+    def _link(place: "StatePlace") -> dict[str, Any]:
+        """What the registry keeps about the image that a place is linked to."""
+        at = place.position
+        return {
+            "reference_image_id": place.reference_image_id,
+            "position": at and Position(percent_w=at.percent_w, percent_h=at.percent_h),
+            "offset_x": place.offset_x,
+            "offset_y": place.offset_y,
+            "fixed": place.fixed,
+        }
 
     @staticmethod
     def _add_inline_workflow(config: "QontinuiConfig", workflow_id: str) -> None:
