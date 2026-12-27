@@ -86,7 +86,7 @@ class RuntimeExtractor(ABC):
 
         Establishes a connection to the running application for extraction.
         The connection method varies by platform:
-        - Web: Browser automation via Playwright/Selenium
+        - Web: Browser automation via Playwright
         - Desktop: Accessibility APIs, UI automation frameworks
         - Mobile: Appium, device bridges
 

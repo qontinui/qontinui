@@ -34,12 +34,8 @@ from .basic.mouse import (
 )
 from .basic.type import TypeOptions, TypeOptionsBuilder
 
-# Import wait options
-from .basic.wait.wait import WaitOptions
-
 # Import composite action options
 from .composite import DragOptions, DragOptionsBuilder
-from .composite.chains.action_chain import ActionChain
 
 # Import control flow
 from .control_flow import BreakLoop, ContinueLoop, ControlFlowExecutor
@@ -105,13 +101,10 @@ __all__ = [
     # Composite options
     "DragOptions",
     "DragOptionsBuilder",
-    "ActionChain",
     # Pure and fluent actions
     "PureActions",
     "FluentActions",
     "Actions",
-    # Wait options
-    "WaitOptions",
     # Control flow
     "ControlFlowExecutor",
     "BreakLoop",

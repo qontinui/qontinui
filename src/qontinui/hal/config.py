@@ -17,7 +17,6 @@ class InputBackend(Enum):
 
     PYNPUT = "pynput"
     NATIVE = "native"
-    SELENIUM = "selenium"
 
 
 class MatcherBackend(Enum):

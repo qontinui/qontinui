@@ -6,13 +6,13 @@ MIGRATION NOTE: This class now uses FindOptions image variant options
 to delegate image processing to the new FindAction system.
 """
 
+from dataclasses import replace
+
 from ..actions.find import FindOptions as NewFindOptions
 from ..model.element import Image, Location, Region
 from .find import Find
-from .find_results import FindResults
 from .match import Match
-from .match_list import MatchList, is_cut_short
-from .matches import Matches
+from .match_list import MatchList
 
 
 class FindImage(Find):
@@ -243,66 +243,15 @@ class FindImage(Find):
         results = await self.find_all(True).execute()
         return results.count
 
-    async def execute(self) -> FindResults:
-        """Execute the find operation with image variant options.
-
-        MIGRATION: This method overrides Find.execute() to add image
-        variant options (grayscale, edge detection, etc.) to FindOptions.
-
-        Returns:
-            FindResults with matches
-        """
-        if not self._target:
-            return FindResults.empty()
-
-        import time
-
-        start_time = time.time()
-
-        # Build FindOptions with image variant options
-        options = NewFindOptions(
-            similarity=self._min_similarity,
-            find_all=self._find_all_mode,
-            timeout=self._timeout,
-            collect_debug=True,
-            # Image variant options
+    def _find_options(self) -> NewFindOptions:
+        """Get the options of the find, with the image variants."""
+        return replace(
+            super()._find_options(),
             grayscale=self._use_grayscale,
             edge_detection=self._use_edges,
             scale_invariant=self._scale_invariant,
             rotation_invariant=self._rotation_invariant,
             color_tolerance=self._color_tolerance,
-        )
-
-        # Create Matches collection
-        found, sources = await self._search_regions_for(self._target, options)
-        matches = Matches(found)
-        limit_reached = is_cut_short(found)
-
-        # Sort matches if configured
-        if self._sort_by == "similarity":
-            matches.sort_by_similarity()
-        elif self._sort_by == "position":
-            matches.sort_by_position()
-
-        # Apply max matches limit
-        if not self._find_all_mode and matches.size() > 0:
-            first_match = matches.first
-            if first_match is not None:
-                matches = Matches([first_match])
-        elif self._max_matches < matches.size():
-            matches = Matches(matches.to_list()[: self._max_matches])
-            limit_reached = True
-
-        duration = time.time() - start_time
-
-        return FindResults(
-            matches=matches,
-            pattern=self._target,
-            search_region=self._region_of(matches, sources),
-            duration=duration,
-            screenshot=None,
-            method=self._method,
-            limit_reached=limit_reached,
         )
 
     async def highlight_matches(self, duration: float = 2.0) -> "FindImage":

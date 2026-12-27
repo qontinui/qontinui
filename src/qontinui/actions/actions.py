@@ -4,79 +4,56 @@ This is the main entry point for all actions in Qontinui applications.
 Mock vs live execution is determined by FrameworkSettings configuration.
 """
 
-import logging
-from typing import Any, cast
+from typing import Any
 
+from ..find.match import Match
+from ..mock.mock_mode_manager import MockModeManager
 from ..model.element import Location, Pattern, Region
+from ..wrappers.keyboard import Keyboard
+from ..wrappers.time_wrapper import TimeWrapper
+from .action import Action
 from .action_result import ActionResult, ActionResultBuilder
+from .basic.click.click_options import ClickOptionsBuilder
+from .basic.mouse.mouse_press_options import MouseButton, MousePressOptions
 from .find import FindAction, FindOptions
-from .fluent import FluentActions
-from .pure import PureActions
+from .find.find_options_builder import CascadeContext, cascade_search_regions
+from .object_collection import ObjectCollection, ObjectCollectionBuilder
 
-logger = logging.getLogger(__name__)
+POLL_SECONDS = 0.5
 
 
 class Actions:
-    """Unified action interface that automatically handles mock/live execution.
+    """Finds, clicks, types and drags, on the screen or in mock mode.
 
-    Following Brobot principles:
-    - Application code doesn't know if it's running mock or live
-    - Mock/live decision is made at the lowest action level (FindAction)
-    - All higher-level code is agnostic to execution mode
+    The finds and the input devices pick mock or live themselves, so an action does
+    the same steps in both, and in mock mode it also fails when its target is not
+    found.
     """
 
     def __init__(self) -> None:
-        """Initialize Actions with appropriate implementations."""
-        self.pure = PureActions()
-        self.fluent = FluentActions()
-
-        # FindAction handles mock/real routing internally
-        self._find_action: FindAction | None = None
-        self._mock_actions = None
-        self._mock_mode_checked = False
-
-    @property
-    def find_action(self) -> FindAction:
-        """Get FindAction instance (lazy initialization)."""
-        if self._find_action is None:
-            self._find_action = FindAction()
-        return self._find_action
-
-    def _ensure_mock_initialized(self):
-        """Lazy load mock implementations to avoid circular imports."""
-        if not self._mock_mode_checked:
-            self._mock_mode_checked = True
-            from ..mock import MockActions, MockModeManager
-
-            if MockModeManager.is_mock_mode():
-                self._mock_actions = MockActions()
-                logger.info("Actions initialized in MOCK mode")
-            else:
-                logger.info("Actions initialized in LIVE mode")
+        """Initialize Actions."""
+        self.find_action = FindAction()
+        self._action = Action()
 
     async def find(self, target: Pattern, region: Region | None = None) -> ActionResult:
         """Find a pattern on screen.
 
         Args:
             target: Pattern to find
-            region: Optional search region
+            region: Region to search instead of those the pattern is configured with
 
         Returns:
-            ActionResult with matches
+            ActionResult with matches, or with the reason if the search could not run
         """
-        from ..find.match import Match as FindMatch
+        regions = cascade_search_regions(CascadeContext(pattern=target), region)
+        options = regions.apply_to(FindOptions(find_all=False))
+        found = await self.find_action.find(target, options)
 
-        # FindAction handles mock/real routing internally
-        options = FindOptions(search_regions=[region] if region else [], find_all=False)
-        find_result = await self.find_action.find(target, options)
-
-        # Convert FindResult to ActionResult for compatibility
-        # Wrap model.Match into find.Match (which has action methods)
-        builder = ActionResultBuilder().with_success(find_result.found)
-        if find_result.found:
-            for match in find_result.matches:
-                wrapped_match = FindMatch(match_object=match)
-                builder.add_match(wrapped_match)
+        builder = ActionResultBuilder().with_success(found.found)
+        for match in found.matches:
+            builder.add_match(Match(match_object=match))
+        if found.debug_data and found.debug_data.get("error"):
+            builder.with_output_text(found.debug_data["error"])
         return builder.build()
 
     async def click(self, target: Any, button: str = "left") -> ActionResult:
@@ -84,54 +61,20 @@ class Actions:
 
         Args:
             target: Pattern, Location, Region, or coordinates to click
-            button: Mouse button to use
+            button: Mouse button to use: 'left', 'right' or 'middle'
 
         Returns:
             ActionResult
-        """
-        self._ensure_mock_initialized()
-        from ..mock import MockModeManager
 
-        if MockModeManager.is_mock_mode():
-            if self._mock_actions:
-                result: ActionResult = self._mock_actions.click(target, button)
-                return result
-            return ActionResultBuilder().with_success(True).build()
-        else:
-            # Live implementation
-            if isinstance(target, Pattern):
-                # Find pattern first, then click
-                find_result = await self.find(target)
-                if find_result.success and find_result.matches:
-                    match = find_result.matches[0]
-                    location = match.center
-                    return cast(
-                        ActionResult,
-                        self.pure.mouse_click(location.x, location.y, button),
-                    )
-                else:
-                    return (
-                        ActionResultBuilder()
-                        .with_success(False)
-                        .with_output_text("Pattern not found")
-                        .build()
-                    )
-            elif isinstance(target, Location):
-                return cast(
-                    ActionResult, self.pure.mouse_click(target.x, target.y, button)
-                )
-            elif isinstance(target, Region):
-                center = target.get_center()
-                return cast(
-                    ActionResult, self.pure.mouse_click(center.x, center.y, button)
-                )
-            else:
-                return (
-                    ActionResultBuilder()
-                    .with_success(False)
-                    .with_output_text(f"Unsupported target type: {type(target)}")
-                    .build()
-                )
+        Raises:
+            ValueError: If there is no such button
+        """
+        press = MousePressOptions.builder().set_button(_button(button)).build()
+        options = ClickOptionsBuilder().set_press_options(press).build()
+        place, reason = await self._place(target)
+        if place is None:
+            return _failure(reason)
+        return await self._action.perform(options, place)
 
     async def type(self, text: str, target: Any | None = None) -> ActionResult:
         """Type text, optionally at a target location.
@@ -143,28 +86,11 @@ class Actions:
         Returns:
             ActionResult
         """
-        self._ensure_mock_initialized()
-        from ..mock import MockModeManager
-
-        if MockModeManager.is_mock_mode():
-            if self._mock_actions:
-                result: ActionResult = self._mock_actions.type(text, target)
-                return result
-            return ActionResultBuilder().with_success(True).build()
-        else:
-            # Live implementation
-            if target:
-                click_result = await self.click(target)
-                if not click_result.success:
-                    return click_result
-
-            # Type the text
-            for char in text:
-                result = self.pure.type_character(char)  # type: ignore[assignment]
-                if not result.success:
-                    return result
-
-            return ActionResultBuilder().with_success(True).build()
+        if target is not None:
+            click_result = await self.click(target)
+            if not click_result.success:
+                return click_result
+        return await self._action.type_text(text)
 
     def key(self, key_name: str) -> ActionResult:
         """Press a key.
@@ -175,21 +101,16 @@ class Actions:
         Returns:
             ActionResult
         """
-        self._ensure_mock_initialized()
-        from ..mock import MockModeManager
-
-        if MockModeManager.is_mock_mode():
-            if self._mock_actions:
-                result: ActionResult = self._mock_actions.key(key_name)
-                return result
-            return ActionResultBuilder().with_success(True).build()
-        else:
-            # Live implementation
-
-            return cast(ActionResult, self.pure.key_press(key_name.lower()))
+        try:
+            pressed = Keyboard.press(key_name.lower())
+        except Exception as e:
+            return _failure(f"Could not press {key_name}: {e}")
+        if not pressed:
+            return _failure(f"The keyboard did not press {key_name}")
+        return _success()
 
     def wait(self, seconds: float) -> ActionResult:
-        """Wait for specified time.
+        """Wait for specified time. Mock mode only moves its own clock on.
 
         Args:
             seconds: Seconds to wait
@@ -197,17 +118,8 @@ class Actions:
         Returns:
             ActionResult
         """
-        self._ensure_mock_initialized()
-        from ..mock import MockModeManager
-
-        if MockModeManager.is_mock_mode():
-            # In mock mode, don't actually wait
-            logger.debug(f"[Mock] Wait {seconds}s")
-            return ActionResultBuilder().with_success(True).build()
-        else:
-            # Live implementation
-
-            return cast(ActionResult, self.pure.wait(seconds))
+        TimeWrapper().wait(seconds)
+        return _success()
 
     async def wait_for(self, target: Pattern, timeout: float = 5.0) -> ActionResult:
         """Wait for a pattern to appear.
@@ -219,31 +131,7 @@ class Actions:
         Returns:
             ActionResult
         """
-        self._ensure_mock_initialized()
-        from ..mock import MockModeManager
-
-        if MockModeManager.is_mock_mode():
-            # In mock mode, check if pattern would be found
-            find_result = await self.find(target)
-            return ActionResultBuilder().with_success(find_result.success).build()
-        else:
-            # Live implementation would poll for pattern
-            import time
-
-            start_time = time.time()
-
-            while time.time() - start_time < timeout:
-                find_result = await self.find(target)
-                if find_result.success:
-                    return ActionResultBuilder().with_success(True).build()
-                time.sleep(0.5)
-
-            return (
-                ActionResultBuilder()
-                .with_success(False)
-                .with_output_text(f"Pattern {target.name} not found after {timeout}s")
-                .build()
-            )
+        return await self._wait_until(target, True, timeout)
 
     async def wait_vanish(self, target: Pattern, timeout: float = 30.0) -> ActionResult:
         """Wait for a pattern to disappear.
@@ -253,35 +141,9 @@ class Actions:
             timeout: Timeout in seconds
 
         Returns:
-            ActionResult
+            ActionResult that also fails if the pattern could not be searched for
         """
-        self._ensure_mock_initialized()
-        from ..mock import MockModeManager
-
-        if MockModeManager.is_mock_mode():
-            # In mock mode, just return success
-            logger.debug(f"[Mock] Wait for {target.name} to vanish")
-            return ActionResultBuilder().with_success(True).build()
-        else:
-            # Live implementation would poll until pattern disappears
-            import time
-
-            start_time = time.time()
-
-            while time.time() - start_time < timeout:
-                find_result = await self.find(target)
-                if not find_result.success:
-                    return ActionResultBuilder().with_success(True).build()
-                time.sleep(0.5)
-
-            return (
-                ActionResultBuilder()
-                .with_success(False)
-                .with_output_text(
-                    f"Pattern {target.name} still visible after {timeout}s"
-                )
-                .build()
-            )
+        return await self._wait_until(target, False, timeout)
 
     async def drag(
         self, from_target: Any, to_target: Any, duration: float = 1.0
@@ -296,55 +158,77 @@ class Actions:
         Returns:
             ActionResult
         """
-        self._ensure_mock_initialized()
-        from ..mock import MockModeManager
+        from .composite.drag import DragOptionsBuilder
 
-        if MockModeManager.is_mock_mode():
-            if self._mock_actions:
-                result: ActionResult = self._mock_actions.drag(
-                    from_target, to_target, duration
-                )
-                return result
-            return ActionResultBuilder().with_success(True).build()
-        else:
-            # Live implementation
-            # Convert targets to locations
-            from_loc = await self._get_location(from_target)
-            to_loc = await self._get_location(to_target)
+        places = []
+        for target in (from_target, to_target):
+            place, reason = await self._place(target)
+            if place is None:
+                return _failure(reason)
+            places.append(place)
+        options = DragOptionsBuilder().set_move_duration(duration).build()
+        return await self._action.perform(options, *places)
 
-            if not from_loc or not to_loc:
-                return (
-                    ActionResultBuilder()
-                    .with_success(False)
-                    .with_output_text("Could not determine drag locations")
-                    .build()
-                )
+    async def _wait_until(
+        self, target: Pattern, visible: bool, timeout: float
+    ) -> ActionResult:
+        """Look for the pattern until it is, or is not, on the screen.
 
-            # Perform drag
+        Mock mode looks once: its screen does not change while an action waits.
+        """
+        clock = TimeWrapper()
+        deadline = clock.timestamp() + timeout
+        while True:
+            found = await self.find(target)
+            if not found.success and found.output_text:
+                reason = f"Could not search for {target.name}: {found.output_text}"
+            elif found.success is visible:
+                return _success()
+            else:
+                state = "not found" if visible else "still visible"
+                reason = f"Pattern {target.name} {state} after {timeout}s"
+            if MockModeManager.is_mock_mode() or clock.timestamp() >= deadline:
+                return _failure(reason)
+            clock.wait(POLL_SECONDS)
 
-            return cast(
-                ActionResult,
-                self.pure.mouse_drag(from_loc.x, from_loc.y, to_loc.x, to_loc.y, duration),  # type: ignore[attr-defined]
-            )
-
-    async def _get_location(self, target: Any) -> Location | None:
-        """Convert various target types to Location.
+    async def _place(self, target: Any) -> tuple[ObjectCollection | None, str]:
+        """Get the collection with the screen point of a target.
 
         Args:
             target: Pattern, Location, Region, or coordinates
 
         Returns:
-            Location or None
+            The collection, or None and the reason why there is no such point
         """
         if isinstance(target, Location):
-            return target
+            point = target
         elif isinstance(target, Region):
-            return target.get_center()
+            point = target.get_center()
         elif isinstance(target, Pattern):
-            find_result = await self.find(target)
-            if find_result.success and find_result.matches:
-                return cast(Location, find_result.matches[0].center)
+            found = await self.find(target)
+            if not found.success:
+                limited = not target.search_regions.is_empty()
+                absent = "not in its search regions" if limited else "not on the screen"
+                reason = found.output_text or absent
+                return None, f"Could not find {target.name}: {reason}"
+            point = found.matches[0].screen_point()
         elif isinstance(target, tuple | list) and len(target) == 2:
-            return Location(target[0], target[1])
+            point = Location(target[0], target[1])
+        else:
+            return None, f"Unsupported target type: {type(target).__name__}"
+        return ObjectCollectionBuilder().with_locations(point).build(), ""
 
-        return None
+
+def _button(name: str) -> MouseButton:
+    try:
+        return MouseButton[name.upper()]
+    except KeyError:
+        raise ValueError(f"Invalid button: {name}") from None
+
+
+def _success() -> ActionResult:
+    return ActionResultBuilder().with_success(True).build()
+
+
+def _failure(reason: str) -> ActionResult:
+    return ActionResultBuilder().with_success(False).with_output_text(reason).build()

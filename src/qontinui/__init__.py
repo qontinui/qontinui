@@ -54,7 +54,6 @@ from . import discovery, navigation_api, registry
 # importing on first touch.
 from .actions import (
     Action,
-    ActionChain,
     ActionConfig,
     ActionInterface,
     ActionResult,
@@ -66,7 +65,6 @@ from .actions import (
     PureActions,
     ScrollOptions,
     TypeOptions,
-    WaitOptions,
 )
 
 # Action Cache System
@@ -243,7 +241,6 @@ __all__ = [
     "PureActions",
     "FluentActions",
     "ActionResult",
-    "ActionChain",
     "Action",
     "ActionConfig",
     "ActionInterface",
@@ -252,7 +249,6 @@ __all__ = [
     "MouseMoveOptions",
     "TypeOptions",
     "ScrollOptions",
-    "WaitOptions",
     "FindOptions",
     # Primitives (Brobot-style)
     "MouseMove",

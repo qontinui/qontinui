@@ -257,32 +257,6 @@ class State:
         """List of incoming transitions to this state (verification workflows executed when entering)."""
         return self._transitions.incoming_transitions
 
-    def exists(self, timeout: float = 0.0) -> bool:
-        """Check if this state exists.
-
-        Args:
-            timeout: Maximum time to wait for state to exist
-
-        Returns:
-            True if state exists, False otherwise
-        """
-        # This is a placeholder implementation
-        # The actual implementation should check if state images are visible
-        return self.probability_exists > 0
-
-    def wait_for(self, timeout: float = 10.0) -> bool:
-        """Wait for this state to appear.
-
-        Args:
-            timeout: Maximum time to wait
-
-        Returns:
-            True if state appeared, False otherwise
-        """
-        # This is a placeholder implementation
-        # The actual implementation should wait for state images to be visible
-        return self.exists(timeout)
-
     # Delegation methods - Transitions
     def get_transitions_to(self, target_state: str) -> list[StateTransition]:
         """Get transitions to a specific target state.

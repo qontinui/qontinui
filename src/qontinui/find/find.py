@@ -14,6 +14,11 @@ from typing import Any
 
 from ..actions.find import FindAction
 from ..actions.find import FindOptions as NewFindOptions
+from ..actions.find.find_options_builder import (
+    CascadeContext,
+    CascadedRegions,
+    cascade_search_regions,
+)
 from ..config.framework_settings import FrameworkSettings
 from ..model.element import Image, Pattern, Region
 from ..model.match import Match as ModelMatch
@@ -120,7 +125,7 @@ class Find:
         return self
 
     def search_region(self, region: Region | SearchRegions) -> Find:
-        """Set search region (fluent).
+        """Set search region (fluent). It wins over the regions of the pattern.
 
         Args:
             region: Region to search within
@@ -185,10 +190,15 @@ class Find:
         return self
 
     def screenshot(self, screenshot: Any) -> Find:
-        """Set screenshot to search in (fluent).
+        """Set the image to search instead of the screen (fluent).
+
+        It is searched in mock mode too. The matches are relative to its top left,
+        so clicking on one only makes sense if it shows the whole virtual desktop.
+        So are the search regions, also those a pattern is configured with: for a
+        pattern whose regions belong to a monitor, give a screenshot of that monitor.
 
         Args:
-            screenshot: Screenshot image
+            screenshot: qontinui or PIL Image, or a BGR numpy array
 
         Returns:
             Self for chaining
@@ -239,23 +249,18 @@ class Find:
         The result is converted back to FindResults for backward compatibility.
 
         Returns:
-            FindResults with matches
+            FindResults with matches. If a search could not run, metadata["errors"]
+            says why.
         """
         if not self._target:
             return FindResults.empty()
 
         start_time = time.time()
 
-        # Build FindOptions for the new system
-        options = NewFindOptions(
-            similarity=self._min_similarity,
-            find_all=self._find_all_mode,
-            timeout=self._timeout,
-            collect_debug=True,  # Always collect debug for visual reporting
-        )
-
         # Create Matches collection
-        found, sources = await self._search_regions_for(self._target, options)
+        found, sources, errors = await self._search_regions_for(
+            self._target, self._find_options()
+        )
         matches = Matches(found)
         limit_reached = is_cut_short(found)
 
@@ -281,14 +286,25 @@ class Find:
             pattern=self._target,
             search_region=self._region_of(matches, sources),
             duration=duration,
-            screenshot=None,  # Screenshot is handled internally by FindAction
+            screenshot=self._screenshot,
             method=self._method,
             limit_reached=limit_reached,
+            metadata={"errors": errors} if errors else {},
+        )
+
+    def _find_options(self) -> NewFindOptions:
+        """Get the options of the find, without a search region."""
+        return NewFindOptions(
+            similarity=self._min_similarity,
+            find_all=self._find_all_mode,
+            timeout=self._timeout,
+            collect_debug=True,  # Always collect debug for visual reporting
+            image=self._screenshot,
         )
 
     async def _search_regions_for(
         self, target: Pattern, options: NewFindOptions
-    ) -> tuple[list[Match], dict[int, Region]]:
+    ) -> tuple[list[Match], dict[int, Region], list[str]]:
         """Run the find once for each search region and merge the matches.
 
         Args:
@@ -297,33 +313,43 @@ class Find:
 
         Returns:
             Tuple of (matches from all regions, search region that each came
-            from, keyed by the match's id()). The matches are a MatchList with
-            limit_reached set if any search stopped at its limit. An element
-            that two overlapping regions both found appears once. A mock find
-            has no screen to search, so it runs once, in the first region.
+            from, keyed by the match's id(), reasons why a region could not be
+            searched). The matches are a MatchList with limit_reached set if any
+            search stopped at its limit. An element that two overlapping regions
+            both found appears once. A mock find has no screen to search, so it
+            runs once, in the first region.
         """
-        if isinstance(self._search_region, SearchRegions):
-            regions = self._search_region.get_regions(fixed=True)
-        else:
-            regions = [self._search_region] if self._search_region else []
-
-        if FrameworkSettings.get_instance().core.mock:
+        where = self._where_to_search(target)
+        regions = where.regions
+        options = where.apply_to(options)
+        if options.image is None and FrameworkSettings.get_instance().core.mock:
             regions = regions[:1]
 
         per_region: list[list[Match]] = []
+        errors: list[str] = []
         sources: dict[int, Region] = {}
         searched: list[Region | None] = [*regions] or [None]
         for region in searched:
             result = await self._find_action.find(
                 target, replace(options, search_regions=[region] if region else [])
             )
+            if result.debug_data and result.debug_data.get("error"):
+                errors.append(result.debug_data["error"])
             # Convert new Match objects to old Match wrapper objects
             converted = self._convert_matches(result.matches.to_list())
             if region is not None:
                 sources.update((id(match), region) for match in converted)
             per_region.append(MatchList(converted, result.limit_reached))
 
-        return merge_areas(per_region, options.find_all), sources
+        return merge_areas(per_region, options.find_all), sources, errors
+
+    def _where_to_search(self, target: Pattern) -> CascadedRegions:
+        """Get the search regions of this find, else those of the pattern."""
+        if isinstance(self._search_region, Region):
+            return CascadedRegions([self._search_region])
+        if self._search_region is None or self._search_region.is_empty():
+            return cascade_search_regions(CascadeContext(pattern=target))
+        return CascadedRegions.stored(self._search_region)
 
     def _region_of(
         self, matches: Matches, sources: dict[int, Region]
@@ -341,9 +367,8 @@ class Find:
             The region the first match came from, else the first search region,
             or None if there is none
         """
-        if not isinstance(self._search_region, SearchRegions):
-            return self._search_region
-        regions = self._search_region.get_regions(fixed=True)
+        assert self._target is not None
+        regions = self._where_to_search(self._target).regions
         default = regions[0] if regions else None
         first = matches.first
         return default if first is None else sources.get(id(first), default)

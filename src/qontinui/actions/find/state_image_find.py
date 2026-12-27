@@ -96,12 +96,7 @@ def _by_search_regions(
         regions = cascade_search_regions(
             CascadeContext(pattern=pattern, state_image=state_image)
         )
-        own_options = replace(
-            options,
-            search_regions=regions.regions,
-            search_regions_are_absolute=regions.are_absolute,
-            search_regions_monitor=regions.monitor_index,
-        )
+        own_options = regions.apply_to(options)
         for group, group_options in groups:
             if (
                 group_options.search_regions == own_options.search_regions

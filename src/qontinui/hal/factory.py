@@ -197,10 +197,6 @@ class HALFactory:
                     cls._instances[cache_key] = KeyboardOperations(
                         keyboard.Controller()
                     )
-                elif backend == "selenium":
-                    raise NotImplementedError(
-                        "Selenium keyboard backend not yet implemented"
-                    )
                 elif backend == "native":
                     cls._instances[cache_key] = cls._get_native_keyboard_controller(
                         config
@@ -237,10 +233,6 @@ class HALFactory:
                     from .implementations.mouse_operations import MouseOperations
 
                     cls._instances[cache_key] = MouseOperations(mouse.Controller())
-                elif backend == "selenium":
-                    raise NotImplementedError(
-                        "Selenium mouse backend not yet implemented"
-                    )
                 elif backend == "native":
                     cls._instances[cache_key] = cls._get_native_mouse_controller(config)
                 else:

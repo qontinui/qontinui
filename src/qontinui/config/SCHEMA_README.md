@@ -150,7 +150,7 @@ except ActionValidationError as e:
 ### State Actions
 
 - **GO_TO_STATE** - Navigate to a specific state
-- **RUN_PROCESS** - Execute another process
+- **RUN_WORKFLOW** - Run another workflow
 - **SCREENSHOT** - Capture a screenshot
 
 ## Target Configuration

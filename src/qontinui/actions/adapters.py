@@ -4,8 +4,6 @@ This module uses the Facade pattern with composition, delegating to specialized
 adapters for mouse, keyboard, and screen operations following Single Responsibility Principle.
 """
 
-from typing import Any
-
 from .adapter_impl.adapter_result import AdapterResult
 from .adapter_impl.keyboard_adapter import KeyboardAdapter
 from .adapter_impl.mouse_adapter import MouseAdapter
@@ -129,38 +127,6 @@ class HALAdapter(ActionAdapter):
         mouse_adapter = HALMouseAdapter(input_controller, button_map)
         keyboard_adapter = HALKeyboardAdapter(input_controller)
         screen_adapter = HALScreenAdapter(screen_capture)
-
-        # Initialize with composition
-        super().__init__(mouse_adapter, keyboard_adapter, screen_adapter)
-
-
-class SeleniumAdapter(ActionAdapter):
-    """Selenium WebDriver backend adapter with pure actions.
-
-    Uses composition to delegate to specialized Selenium adapters for each concern.
-    """
-
-    def __init__(self, driver: Any) -> None:
-        """Initialize Selenium adapter with specialized sub-adapters.
-
-        Args:
-            driver: Selenium WebDriver instance
-        """
-        from .adapter_impl.keyboard_adapter import SeleniumKeyboardAdapter
-        from .adapter_impl.mouse_adapter import SeleniumMouseAdapter
-        from .adapter_impl.screen_adapter import SeleniumScreenAdapter
-
-        try:
-            from selenium.webdriver.common.action_chains import ActionChains
-
-            action_chains = ActionChains(driver)
-        except ImportError as e:
-            raise ImportError("Selenium not installed") from e
-
-        # Create specialized adapters
-        mouse_adapter = SeleniumMouseAdapter(driver, action_chains)
-        keyboard_adapter = SeleniumKeyboardAdapter(action_chains)
-        screen_adapter = SeleniumScreenAdapter(driver)
 
         # Initialize with composition
         super().__init__(mouse_adapter, keyboard_adapter, screen_adapter)

@@ -19,6 +19,7 @@ from qontinui.model.element import Image, Location, Pattern, Region
 from qontinui.model.match import Match
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
+from qontinui.wrappers.mouse import Mouse
 
 # A monitor left of the primary, so the virtual desktop starts at a negative x.
 LEFT = {"left": -1920, "top": 0, "width": 1920, "height": 1080}
@@ -98,15 +99,14 @@ async def test_find_without_any_variation_on_screen_does_not_succeed():
     assert not result.success
 
 
-async def test_move_mouse_moves_once_per_state_image():
-    class Wrapper:
-        def __init__(self) -> None:
-            self.moves: list[tuple[int, int]] = []
+async def test_move_mouse_moves_once_per_state_image(monkeypatch: pytest.MonkeyPatch):
+    moves: list[tuple[int, int]] = []
 
-        def move(self, location: Location) -> None:
-            self.moves.append((location.x, location.y))
+    def move(x: int, y: int, duration: float = 0.0) -> bool:
+        moves.append((x, y))
+        return True
 
-    wrapper = Wrapper()
+    monkeypatch.setattr(Mouse, "move", move)
     find_action = _FindAction(
         {
             "light": [_match(0, 0.85)],
@@ -120,11 +120,12 @@ async def test_move_mouse_moves_once_per_state_image():
     ok = _state_image("ok")
     ok.monitors = [1]
 
-    await MoveMouse(find_action=find_action, move_mouse_wrapper=wrapper).perform(
+    await MoveMouse(find_action=find_action).perform(
         result, _collection(_state_image("light", "dark"), ok)
     )
 
-    assert wrapper.moves == [(-1815, 5), (-1715, 5)]
+    assert result.build().success
+    assert moves == [(-1815, 5), (-1715, 5)]
 
 
 async def test_similar_state_images_are_both_found(monkeypatch: pytest.MonkeyPatch):
@@ -330,19 +331,21 @@ async def test_the_regions_of_the_state_image_are_for_variations_without_any():
     assert find_action.regions == [[TOP], [BOTTOM]]
 
 
-async def test_move_mouse_does_not_look_outside_the_regions():
-    class Wrapper:
-        def move(self, location: Location) -> None:
-            raise AssertionError(f"moved to {location}")
-
+async def test_move_mouse_does_not_look_outside_the_regions(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    moves: list[tuple[int, int]] = []
+    monkeypatch.setattr(Mouse, "move", lambda x, y, _duration: moves.append((x, y)))
     find_action = _FindAction()
     result = ActionResultBuilder(MouseMoveOptionsBuilder().build())
 
-    await MoveMouse(find_action=find_action, move_mouse_wrapper=Wrapper()).perform(
+    await MoveMouse(find_action=find_action).perform(
         result, _collection(_in_regions(light=TOP))
     )
 
     assert find_action.regions == [[TOP]]
+    assert not result.build().success
+    assert moves == []
 
 
 def test_the_regions_of_a_state_image_do_not_reach_a_shared_pattern():

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
 from .pure import ActionResult, PureActions
 
@@ -47,7 +47,7 @@ class ActionChain:
             if not result.success and self.stop_on_failure:
                 break
 
-        return cast(list[ActionResult], self.results)
+        return self.results
 
     def clear(self) -> "ActionChain":
         """Clear the action chain.
@@ -61,13 +61,17 @@ class ActionChain:
 
     @property
     def success(self) -> bool:
-        """Check if all actions succeeded.
+        """Check if every action of the chain ran and succeeded.
 
         Returns:
-            True if all actions succeeded
+            False if one failed or did not run, or there is nothing in the chain
         """
 
-        return cast(bool, all(r.success for r in self.results))
+        return (
+            bool(self.actions)
+            and len(self.results) == len(self.actions)
+            and all(result.success for result in self.results)
+        )
 
     @property
     def last_result(self) -> ActionResult | None:
@@ -132,10 +136,12 @@ class FluentActions:
 
         Returns:
             Self for chaining
+
+        Raises:
+            ValueError: If at() or move_to() gave no position
         """
-        if self._current_position:
-            x, y = self._current_position
-            self.chain.add(self.pure.mouse_click, x, y, button)
+        x, y = self._click_position()
+        self.chain.add(self.pure.mouse_click, x, y, button)
         return self
 
     def double_click(self, button: str = "left") -> "FluentActions":
@@ -146,12 +152,14 @@ class FluentActions:
 
         Returns:
             Self for chaining
+
+        Raises:
+            ValueError: If at() or move_to() gave no position
         """
-        if self._current_position:
-            x, y = self._current_position
-            self.chain.add(self.pure.mouse_click, x, y, button)
-            self.chain.add(self.pure.wait, 0.05)  # Small delay between clicks
-            self.chain.add(self.pure.mouse_click, x, y, button)
+        x, y = self._click_position()
+        self.chain.add(self.pure.mouse_click, x, y, button)
+        self.chain.add(self.pure.wait, 0.05)  # Small delay between clicks
+        self.chain.add(self.pure.mouse_click, x, y, button)
         return self
 
     def right_click(self) -> "FluentActions":
@@ -159,8 +167,16 @@ class FluentActions:
 
         Returns:
             Self for chaining
+
+        Raises:
+            ValueError: If at() or move_to() gave no position
         """
         return self.click("right")
+
+    def _click_position(self) -> tuple[int, int]:
+        if self._current_position is None:
+            raise ValueError("No position to click: call at() or move_to() first")
+        return self._current_position
 
     def mouse_down(self, button: str = "left") -> "FluentActions":
         """Add mouse down to chain.
@@ -300,7 +316,7 @@ class FluentActions:
         Returns:
             Self for chaining
         """
-        self.chain.add(self.pure.pause, milliseconds)  # type: ignore[attr-defined]
+        self.chain.add(self.pure.wait, milliseconds / 1000)
         return self
 
     def screenshot(
@@ -309,12 +325,12 @@ class FluentActions:
         """Add screenshot to chain.
 
         Args:
-            region: Optional region to capture
+            region: Optional (x, y, width, height) to capture
 
         Returns:
             Self for chaining
         """
-        self.chain.add(self.pure.capture_screen, region)  # type: ignore[attr-defined]
+        self.chain.add(self.pure.screenshot, region)
         return self
 
     def execute(self) -> list[ActionResult]:
@@ -324,7 +340,7 @@ class FluentActions:
             List of ActionResult objects
         """
 
-        return cast(list[ActionResult], self.chain.execute())
+        return self.chain.execute()
 
     def clear(self) -> "FluentActions":
         """Clear the action chain.
@@ -338,13 +354,13 @@ class FluentActions:
 
     @property
     def success(self) -> bool:
-        """Check if all actions succeeded.
+        """Check if every action of the chain ran and succeeded.
 
         Returns:
-            True if all actions succeeded
+            False if one failed or did not run, or there is nothing in the chain
         """
 
-        return cast(bool, self.chain.success)
+        return self.chain.success
 
     @property
     def results(self) -> list[ActionResult]:
@@ -353,7 +369,7 @@ class FluentActions:
         Returns:
             List of ActionResult objects
         """
-        return cast(list[ActionResult], self.chain.results)
+        return self.chain.results
 
 
 # Example usage following Brobot patterns:

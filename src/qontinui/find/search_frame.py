@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
+from PIL import Image as PILImage
 
-from ..model.element import Region
+from ..model.element import Image, Region
 
 if TYPE_CHECKING:
     from .screenshot.pure_actions_provider import PureActionsScreenshotProvider
@@ -21,33 +22,47 @@ type Crop = tuple[np.ndarray, Region | None]
 """Image to search, and the part of the captured frame it covers (None for all)."""
 
 
-def to_bgr(screenshot: Any) -> np.ndarray:
-    """A captured screen as a BGR array. Arrays are BGR already, PIL images RGB(A)."""
-    if isinstance(screenshot, np.ndarray):
-        return screenshot
-    return cv2.cvtColor(np.array(screenshot.convert("RGB")), cv2.COLOR_RGB2BGR)
+def to_bgr(picture: Any) -> np.ndarray:
+    """A picture as a BGR array. Arrays are BGR already, PIL images RGB(A).
+
+    Raises:
+        TypeError: If it is no picture
+        ValueError: If it is an Image without pixels
+    """
+    if isinstance(picture, np.ndarray):
+        return picture
+    if isinstance(picture, Image):
+        pixels = picture.get_mat_bgr()
+        if pixels is None:
+            raise ValueError(f"The image to search, {picture.name!r}, has no pixels")
+        return pixels
+    if isinstance(picture, PILImage.Image):
+        return cv2.cvtColor(np.array(picture.convert("RGB")), cv2.COLOR_RGB2BGR)
+    raise TypeError(f"Cannot search a {type(picture).__name__}: it is no image")
 
 
 def crop_to_search_regions(
     frame: np.ndarray,
     regions: list[Region],
-    screenshot_provider: PureActionsScreenshotProvider,
+    screenshot_provider: PureActionsScreenshotProvider | None,
     monitor_index: int | None,
     *,
     regions_are_absolute: bool = False,
     regions_monitor: int | None = None,
 ) -> list[Crop]:
-    """Crop a captured frame to every search region that overlaps it.
+    """Crop a captured frame, or an image, to every search region that overlaps it.
 
     A region that has its centre on the frame, or covers the centre of the
     frame, comes before one that only reaches onto it from another monitor.
 
     Args:
-        frame: Whole captured frame
+        frame: Whole captured frame, or image
         regions: Search regions. They are relative to regions_monitor if that is
             given, else to the captured monitor if there is one and
-            regions_are_absolute is not set, and absolute otherwise.
-        screenshot_provider: Provider that captured the frame
+            regions_are_absolute is not set, and absolute otherwise. An image has
+            no place on the screen: it stands for what the regions are relative
+            to, so its top left is their origin.
+        screenshot_provider: Provider that captured the frame, None for an image
         monitor_index: Monitor that was captured (None = all monitors)
         regions_are_absolute: Whether the regions are absolute on a monitor too
         regions_monitor: Monitor the regions belong to, whichever one was captured
@@ -67,17 +82,19 @@ def crop_to_search_regions(
         regions_monitor = monitor_index
     # Where the frame starts, in the coordinates of the regions
     origin_x, origin_y = 0, 0
-    if regions_monitor is None or regions_monitor != monitor_index:
+    if screenshot_provider and (
+        regions_monitor is None or regions_monitor != monitor_index
+    ):
         origin_x, origin_y = screenshot_provider.frame_origin(monitor_index)
-    if regions_monitor is not None and regions_monitor != monitor_index:
-        try:
-            monitor_x, monitor_y = screenshot_provider.frame_origin(regions_monitor)
-        except IndexError:
-            raise ValueError(
-                f"Search region {regions[0]} is on monitor {regions_monitor}, "
-                "which does not exist"
-            ) from None
-        origin_x, origin_y = origin_x - monitor_x, origin_y - monitor_y
+        if regions_monitor is not None:
+            try:
+                monitor_x, monitor_y = screenshot_provider.frame_origin(regions_monitor)
+            except IndexError:
+                raise ValueError(
+                    f"Search region {regions[0]} is on monitor {regions_monitor}, "
+                    "which does not exist"
+                ) from None
+            origin_x, origin_y = origin_x - monitor_x, origin_y - monitor_y
 
     frame_height, frame_width = frame.shape[:2]
 
@@ -101,7 +118,8 @@ def crop_to_search_regions(
         return crops
 
     tried = " or ".join(str(region) for region in regions)
-    raise ValueError(f"Search region {tried} does not overlap the captured screen")
+    searched = "captured screen" if screenshot_provider else "image"
+    raise ValueError(f"Search region {tried} does not overlap the {searched}")
 
 
 def crop_to_region(frame: Any, region: Region) -> tuple[Any, Region] | None:

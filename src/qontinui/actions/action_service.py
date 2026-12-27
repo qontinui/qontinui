@@ -8,7 +8,6 @@ MIGRATION NOTE: All find operations now use FindAction internally.
 
 import logging
 
-from ..actions.find import FindAction
 from .action_config import ActionConfig
 from .action_interface import ActionInterface
 from .basic.click.click import Click
@@ -19,13 +18,15 @@ from .basic.click.click_options import ClickOptions
 # Import basic actions
 from .basic.find.find import Find
 
-# Additional actions will be imported as they are implemented
 # Import find options
 from .basic.find.pattern_find_options import PatternFindOptions
+from .basic.mouse.mouse_move_options import MouseMoveOptions
+from .basic.mouse.move_mouse import MoveMouse
+from .basic.type.type_options import TypeOptions
+from .basic.type.type_text import TypeText
 
 # Import composite actions
-from .composite.process.run_process import RunProcess
-from .composite.process.run_process_options import RunProcessOptions
+from .composite.drag import Drag, DragOptions
 
 logger = logging.getLogger(__name__)
 
@@ -60,11 +61,11 @@ class ActionService:
 
         # Register basic actions
         self.register(ClickOptions, Click)
+        self.register(MouseMoveOptions, MoveMouse)
+        self.register(TypeOptions, TypeText)
 
         # Register composite actions
-        self.register(RunProcessOptions, RunProcess)
-
-        # Additional actions will be registered as they are implemented
+        self.register(DragOptions, Drag)
 
     def register(
         self, config_type: type[ActionConfig], action_type: type[ActionInterface]
@@ -103,47 +104,12 @@ class ActionService:
         # Get or create action instance
         if action_type not in self._action_instances:
             try:
-                # Create instance with default dependencies
-                # In a real implementation, this would use dependency injection
-                self._action_instances[action_type] = self._create_action_instance(
-                    action_type
-                )
+                self._action_instances[action_type] = action_type()
             except Exception as e:
                 logger.error(f"Failed to create action instance: {e}")
                 return None
 
         return self._action_instances[action_type]
-
-    def _create_action_instance(
-        self, action_type: type[ActionInterface]
-    ) -> ActionInterface:
-        """Create an action instance with dependencies.
-
-        Args:
-            action_type: The action class to instantiate
-
-        Returns:
-            The action instance
-        """
-        # Import here to avoid circular dependencies
-        from .basic.click.click import Click, SingleClickExecutor, TimeProvider
-        from .basic.find.find import Find
-
-        # For now, create with default constructor
-        # In a real implementation, this would inject proper dependencies
-        if action_type == Find:
-            # Find now delegates to FindAction internally
-            return Find(find_action=FindAction())
-        elif action_type == Click:
-            # Click only needs click-specific dependencies (no Find - it's atomic)
-            return Click(
-                options=None,
-                click_location_once=SingleClickExecutor(),
-                time=TimeProvider(),
-            )
-        else:
-            # Create with no-arg constructor
-            return action_type()
 
     def get_registered_types(self) -> dict[type[ActionConfig], type[ActionInterface]]:
         """Get all registered action mappings.

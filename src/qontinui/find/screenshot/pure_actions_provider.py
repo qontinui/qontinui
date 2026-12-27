@@ -3,6 +3,8 @@
 Captures screenshots using the HAL abstraction through PureActions.
 """
 
+from functools import cached_property
+
 from PIL import Image
 
 from ...hal.interfaces import IScreenCapture
@@ -24,11 +26,15 @@ class PureActionsScreenshotProvider(ScreenshotProvider):
             screen_capture: Optional screen capture interface.
                            If None, uses HAL factory default.
         """
-        if screen_capture is None:
-            from ...hal.factory import HALFactory
+        if screen_capture is not None:
+            self.screen = screen_capture
 
-            screen_capture = HALFactory.get_screen_capture()
-        self.screen = screen_capture
+    @cached_property
+    def screen(self) -> IScreenCapture:
+        """The screen capture, created when it is first needed."""
+        from ...hal.factory import HALFactory
+
+        return HALFactory.get_screen_capture()
 
     def capture(
         self, region: Region | None = None, monitor: int | None = None

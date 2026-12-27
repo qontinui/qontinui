@@ -3,69 +3,16 @@
 Types text to the window in focus.
 """
 
-from typing import Optional
-
-from ....model.state.state_string import StateString
+from ....wrappers.keyboard import Keyboard
 from ...action_interface import ActionInterface
 from ...action_result import ActionResultBuilder
 from ...action_type import ActionType
 from ...object_collection import ObjectCollection
 from .type_options import TypeOptions
 
-# Default type delay
-DEFAULT_TYPE_DELAY = 0.02
-
 
 class TypeText(ActionInterface):
-    """Types text to the window in focus in the Qontinui model-based GUI automation framework.
-
-    Port of TypeText from Qontinui framework class.
-
-    TypeText is a fundamental action in the Action Model (α) that enables keyboard input
-    simulation. It bridges the gap between high-level text input requirements and low-level
-    keyboard event generation, providing a reliable way to enter text into GUI applications
-    regardless of their underlying technology.
-
-    Key features:
-    - Focus-based Input: Types to whatever window or field currently has focus,
-      following standard GUI interaction patterns
-    - Configurable Timing: Supports custom delays between keystrokes to accommodate
-      different application response times
-    - Batch Processing: Can type multiple strings in sequence with configurable
-      pauses between them
-    - State-aware: Works with StateString objects that maintain context about
-      their owning states
-
-    Common use cases:
-    - Filling form fields during automated testing
-    - Entering search queries or commands
-    - Providing credentials during login sequences
-    - Interacting with text-based interfaces or terminals
-
-    The type delay mechanism is particularly important for handling applications that
-    process keystrokes asynchronously or have input validation that runs between keystrokes.
-    By adjusting the type delay through ActionOptions, automation scripts can adapt to
-    different application behaviors without modifying the core logic.
-
-    This action exemplifies the framework's approach to abstracting platform-specific
-    details while providing fine-grained control when needed. The underlying implementation
-    delegates to platform-specific wrappers while maintaining a consistent interface.
-    """
-
-    def __init__(
-        self,
-        text_typer: Optional["TextTyper"] = None,
-        time: Optional["TimeProvider"] = None,
-    ) -> None:
-        """Initialize TypeText action.
-
-        Args:
-            text_typer: Component that performs the actual typing
-            time: Time provider for delays
-        """
-        self.text_typer = text_typer
-        self.time = time
-        self._saved_type_delay = DEFAULT_TYPE_DELAY
+    """Types the strings of its object collections to the window in focus."""
 
     def get_action_type(self) -> ActionType:
         """Return the action type.
@@ -78,77 +25,53 @@ class TypeText(ActionInterface):
     async def perform(
         self, matches: ActionResultBuilder, *object_collections: ObjectCollection
     ) -> None:
-        """Type text strings from the object collections.
+        """Type every string of the collections, holding the modifiers.
 
         Args:
-            matches: The ActionResultBuilder containing configuration
-            object_collections: Collections containing StateString objects to type
+            matches: Holds the TypeOptions and takes the text typed
+            object_collections: Collections with the strings to type
 
         Raises:
-            ValueError: If matches does not contain TypeOptions configuration
+            ValueError: If matches has no TypeOptions
         """
-        # Get the configuration - expecting TypeOptions
-        action_config = matches.action_config
-        if not isinstance(action_config, TypeOptions):
+        options = matches.action_config
+        if not isinstance(options, TypeOptions):
             raise ValueError("TypeText requires TypeOptions configuration")
 
-        type_options = action_config
+        strings = [
+            state_string.get_string()
+            for collection in object_collections
+            for state_string in collection.state_strings
+        ]
+        if not strings:
+            matches.with_success(False).with_output_text(
+                "Nothing to type: no string was given"
+            )
+            return
 
-        # Save and set the type delay
-        self._saved_type_delay = DEFAULT_TYPE_DELAY
-        current_type_delay = type_options.get_type_delay()
-
-        if object_collections and len(object_collections) > 0:
-            strings = object_collections[0].state_strings
-            for i, state_string in enumerate(strings):
-                if self.text_typer:
-                    self.text_typer.type(state_string, type_options)
-                else:
-                    # Placeholder implementation
-                    print(
-                        f"Typing: {state_string.string} with delay {current_type_delay}"
-                    )
-
-                # Pause between typing different strings (except after the last one)
-                if i < len(strings) - 1:
-                    if self.time:
-                        self.time.wait(type_options.get_pause_after_end())
-
-        # Note: In Python we don't need to restore Settings.TypeDelay as we don't have global settings
-
-
-class TextTyper:
-    """Placeholder for TextTyper class.
-
-    Performs the actual text typing.
-    """
-
-    def type(self, state_string: StateString, type_options: TypeOptions) -> None:
-        """Type a state string.
-
-        Args:
-            state_string: The string to type
-            type_options: Configuration for typing
-        """
-        text = state_string.string
-        modifiers = type_options.get_modifiers()
-        delay = type_options.get_type_delay()
-
-        print(f"Typing '{text}' with modifiers '{modifiers}' and delay {delay}s")
-
-
-class TimeProvider:
-    """Placeholder for TimeProvider class.
-
-    Provides time and delay functionality.
-    """
-
-    def wait(self, seconds: float) -> None:
-        """Wait for specified duration.
-
-        Args:
-            seconds: Duration to wait
-        """
-        import time
-
-        time.sleep(seconds)
+        modifiers = [
+            name.strip().lower()
+            for name in options.get_modifiers().split("+")
+            if name.strip()
+        ]
+        held: list[str] = []
+        failed = ""
+        try:
+            for modifier in modifiers:
+                # Noted before the press: one that fails may have landed
+                held.append(modifier)
+                if not Keyboard.down(modifier):
+                    failed = f"The keyboard did not press {modifier}"
+                    break
+            for string in [] if failed else strings:
+                if not Keyboard.type(string, options.get_type_delay()):
+                    failed = "The keyboard did not type the text"
+                    break
+                matches.add_text(string)
+        finally:
+            for modifier in reversed(held):
+                if not Keyboard.up(modifier):
+                    failed = failed or f"The keyboard did not release {modifier}"
+        matches.with_success(not failed)
+        if failed:
+            matches.with_output_text(failed)

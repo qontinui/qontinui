@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from qontinui.model.match.match import Match
     from qontinui.model.state.state import State
 
 
@@ -39,25 +38,6 @@ class StateString:
         if self.name is None:
             # Use first few chars of string as name
             self.name = self.string[:20] if len(self.string) > 20 else self.string
-
-    def find_on_screen(self) -> list[Match]:
-        """Find this string on screen using OCR.
-
-        Returns:
-            List of matches where text was found
-        """
-        # This would use OCR to find text
-        # For now, return empty list as placeholder
-        return []
-
-    def exists_on_screen(self) -> bool:
-        """Check if string exists on screen.
-
-        Returns:
-            True if string is found
-        """
-        matches = self.find_on_screen()
-        return len(matches) > 0
 
     def get_string(self) -> str:
         """Get the string value.

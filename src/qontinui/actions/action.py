@@ -11,9 +11,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from ..model.state.state_image import StateImage
-    from .internal.execution.action_chain_executor import ActionChainExecutor
 
-from .action_chain_options import ActionChainOptions
+from ..model.element import Location, Region
 from .action_config import ActionConfig
 
 logger = logging.getLogger(__name__)
@@ -52,14 +51,11 @@ class Action:
         self,
         action_execution: ActionExecution | None = None,
         action_service: ActionService | None = None,
-        action_chain_executor: ActionChainExecutor | None = None,
     ) -> None:
         """Construct an Action instance with required dependencies.
 
-        Uses dependency injection to wire the action execution engine, service
-        layer, and chain executor. The ActionExecution handles the lifecycle management,
-        the ActionService provides the registry of available actions, and the
-        ActionChainExecutor handles chained action sequences.
+        ActionExecution handles the lifecycle and ActionService provides the
+        registered actions.
 
         If dependencies are not provided, creates default instances to ensure
         all actions go through proper lifecycle management.
@@ -67,12 +63,10 @@ class Action:
         Args:
             action_execution: Handles action lifecycle, timing, and cross-cutting concerns
             action_service: Provides access to registered action implementations
-            action_chain_executor: Handles execution of chained action sequences
         """
         # Use provided instances or create defaults
         self.action_execution = action_execution or ActionExecution()
         self.action_service = action_service or ActionService()
-        self.action_chain_executor = action_chain_executor
 
     async def perform(
         self, action_config: ActionConfig, *object_collections: ObjectCollection
@@ -115,30 +109,14 @@ class Action:
         for obj_coll in object_collections:
             obj_coll.reset_times_acted_on()
 
-        # Execute the chain when the config is an ActionChainOptions.
-        # execute_chain reads chained_actions / initial_action / strategy directly
-        # from the ActionChainOptions; the base ActionConfig.subsequent_actions list
-        # is independent and not consumed here.
-        if isinstance(action_config, ActionChainOptions):
-            if self.action_chain_executor:
-                return await self.action_chain_executor.execute_chain(
-                    action_config,
-                    ActionResultBuilder(),
-                    *object_collections,
-                )
-            else:
-                logger.warning(
-                    "Action chain executor not available for chained actions"
-                )
-                return ActionResultBuilder().build()
-
-        # Single action execution
         action = self.action_service.get_action(action_config)
         if action is None:
             logger.warning(
                 "Not a valid Action for %s", action_config.__class__.__name__
             )
-            return ActionResultBuilder().build()
+            return _failure(
+                f"No action is registered for {action_config.__class__.__name__}"
+            )
 
         # Always use action execution for lifecycle management
         return await self.action_execution.perform(
@@ -165,82 +143,42 @@ class Action:
         config = PatternFindOptionsBuilder().build()
         return await self.perform(config, collection)
 
-    async def click(self, *targets) -> ActionResult:
-        """Perform a Click action with default options on the specified targets.
+    async def click(self, *targets: StateImage | Region | Location) -> ActionResult:
+        """Click on every target: on the best match of a StateImage, at the centre
+        of a Region, at a Location.
 
-        This convenience method chains Find and Click for StateImages, or directly
-        clicks for Locations and Regions.
-
-        For StateImages: Chains Find -> Click (composite behavior)
-        For Locations/Regions: Direct atomic Click
+        Nothing is clicked unless every StateImage was found.
 
         Args:
-            targets: Variable number of targets (StateImages, Regions, Locations)
+            targets: What to click on
 
         Returns:
-            ActionResult indicating click success/failure
+            ActionResult with a match for each click, or the reason of the failure
         """
+        from ..model.state.state_image import StateImage
         from .basic.click.click_options import ClickOptionsBuilder
-        from .basic.find.pattern_find_options import PatternFindOptionsBuilder
         from .object_collection import ObjectCollectionBuilder
 
-        # Separate targets by type
-        state_images = []
-        locations = []
-        regions = []
-
+        builder = ObjectCollectionBuilder()
         for target in targets:
-            if hasattr(target, "__class__"):
-                if target.__class__.__name__ == "StateImage":
-                    state_images.append(target)
-                elif target.__class__.__name__ == "Region":
-                    regions.append(target)
-                elif target.__class__.__name__ == "Location":
-                    locations.append(target)
+            if isinstance(target, StateImage):
+                found = await self.find(target)
+                if not found.matches:
+                    reason = found.output_text or "not on the screen"
+                    return _failure(f"Could not find {target.name!r}: {reason}")
+                best = max(found.matches, key=lambda match: match.similarity)
+                point = found.to_screen(best)
+                builder.with_locations(Location(point.x, point.y))
+            elif isinstance(target, Region):
+                builder.with_locations(target.get_center())
+            elif isinstance(target, Location):
+                builder.with_locations(target)
+            else:
+                return _failure(f"Cannot click on a {type(target).__name__}")
+        return await self.perform(ClickOptionsBuilder().build(), builder.build())
 
-        # If we have StateImages, we need to chain Find -> Click
-        if state_images:
-            # First, find the images
-            image_collection = (
-                ObjectCollectionBuilder().with_images(*state_images).build()
-            )
-            find_config = PatternFindOptionsBuilder().build()
-            find_result = await self.perform(find_config, image_collection)
-
-            if not find_result.success or not find_result.matches:
-                # Find failed, return the find result
-                return find_result
-
-            # Now click on the found matches
-            # Build collection with matches and any direct locations/regions
-            click_builder = ObjectCollectionBuilder()
-            # Convert find.Match to model.Match objects
-            model_matches = [m.match_object for m in find_result.matches]
-            click_builder.with_match_objects_as_regions(*model_matches)
-            if locations:
-                click_builder.with_locations(*locations)
-            if regions:
-                click_builder.with_regions(*regions)
-
-            click_collection = click_builder.build()
-            click_config = ClickOptionsBuilder().build()
-            return await self.perform(click_config, click_collection)
-        else:
-            # No StateImages, just direct click on locations/regions
-            builder = ObjectCollectionBuilder()
-            if locations:
-                builder.with_locations(*locations)
-            if regions:
-                builder.with_regions(*regions)
-
-            collection = builder.build()
-            config = ClickOptionsBuilder().build()
-            return await self.perform(config, collection)
-
-    def type_text(self, text: str) -> ActionResult:
-        """Type the specified text using keyboard input.
-
-        This convenience method simplifies text input operations.
+    async def type_text(self, text: str) -> ActionResult:
+        """Type the specified text to the window in focus.
 
         Args:
             text: Text to type
@@ -248,13 +186,11 @@ class Action:
         Returns:
             ActionResult indicating typing success/failure
         """
+        from .basic.type.type_options import TypeOptionsBuilder
         from .object_collection import ObjectCollectionBuilder
 
-        ObjectCollectionBuilder().with_strings(text).build()
-        # Would need TypeOptions to be implemented
-        # config = TypeOptions()
-        # return self.perform(config, collection)
-        return ActionResultBuilder().build()  # Placeholder
+        collection = ObjectCollectionBuilder().with_strings(text).build()
+        return await self.perform(TypeOptionsBuilder().build(), collection)
 
     def execute(
         self, action_func: Callable[[], Any], target: Any | None = None
@@ -292,3 +228,7 @@ class Action:
 
         # Already an action_result.ActionResult
         return cast(ActionResult, result)
+
+
+def _failure(reason: str) -> ActionResult:
+    return ActionResultBuilder().with_success(False).with_output_text(reason).build()

@@ -77,7 +77,8 @@ class FindWrapper:
     ) -> list[FindResult]:
         """Find images using appropriate implementation.
 
-        Checks ExecutionMode and routes to mock or real.
+        Checks ExecutionMode and routes to mock or real. A search of options.image
+        is always real.
 
         Args:
             patterns: List of patterns to find
@@ -101,7 +102,8 @@ class FindWrapper:
             f"FindWrapper.find: {len(patterns)} patterns, mode={'MOCK' if is_mock else 'REAL'}"
         )
 
-        if is_mock:
+        # A given image needs no screen, so there is nothing to mock
+        if is_mock and options.image is None:
             results = await self.mock_implementation.execute(patterns, options)
         else:
             results = await self.real_implementation.execute(

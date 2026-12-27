@@ -19,7 +19,7 @@ Architecture:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from ...config.models.search import (
@@ -213,6 +213,15 @@ class CascadedRegions:
             search_regions.get_regions_for_search(),
             are_absolute=search_regions.monitor_index is None,
             monitor_index=search_regions.monitor_index,
+        )
+
+    def apply_to(self, options: FindOptions) -> FindOptions:
+        """A copy of the options that searches these regions."""
+        return replace(
+            options,
+            search_regions=self.regions,
+            search_regions_are_absolute=self.are_absolute,
+            search_regions_monitor=self.monitor_index,
         )
 
 

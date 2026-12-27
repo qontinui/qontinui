@@ -139,6 +139,12 @@ class RealFindImplementation:
         except Exception:
             return None
 
+    def _frame(self, options: FindOptions) -> Any:
+        """Get the picture to search: the given image, else the screen."""
+        if options.image is None:
+            return self.screenshot_provider.capture(monitor=options.monitor_index)
+        return to_bgr(options.image)
+
     def _apply_search_regions(
         self, frame: np.ndarray, options: FindOptions
     ) -> list[Crop]:
@@ -146,7 +152,7 @@ class RealFindImplementation:
         return crop_to_search_regions(
             frame,
             options.search_regions,
-            self.screenshot_provider,
+            self.screenshot_provider if options.image is None else None,
             options.monitor_index,
             regions_are_absolute=options.search_regions_are_absolute,
             regions_monitor=options.search_regions_monitor,
@@ -252,6 +258,12 @@ class RealFindImplementation:
         if max_concurrent < 1:
             raise ValueError(f"max_concurrent must be at least 1, not {max_concurrent}")
 
+        if options.image is not None:
+            # Cached locations are places on the screen
+            options = replace(
+                options, monitor_index=None, use_cache=False, store_in_cache=False
+            )
+
         logger.info(f"Executing find for {len(patterns)} patterns")
 
         # Try batch matching for multi-pattern searches
@@ -353,7 +365,7 @@ class RealFindImplementation:
 
         try:
             # Capture screenshot once
-            screenshot = self.screenshot_provider.capture(monitor=options.monitor_index)
+            screenshot = self._frame(options)
             capture_ms = (time.time() - start_time) * 1000
 
             # Converted here, so that the matcher does not do it for every area
@@ -547,10 +559,10 @@ class RealFindImplementation:
             # applied below, once, so that cached locations, matches and events
             # all use the coordinates of this frame.
             logger.debug(
-                f"[FIND_DEBUG] Calling screenshot_provider.capture(monitor={options.monitor_index})"
+                f"[FIND_DEBUG] Getting the frame to search (monitor={options.monitor_index})"
             )
             screenshot_start_time = time.time()
-            screenshot = self.screenshot_provider.capture(monitor=options.monitor_index)
+            screenshot = self._frame(options)
             screenshot_timestamp = screenshot_start_time  # Save for event emission
             screenshot_end_time = time.time()
             screenshot_duration = screenshot_end_time - screenshot_start_time
@@ -1545,6 +1557,12 @@ class RealFindImplementation:
                     height=loc.region[3] if loc.region else 1,
                 )
                 if result.strategy == HealingStrategy.UIA_SELECTOR:
+                    if options.image is not None:
+                        logger.warning(
+                            f"[HEALING_FAILED] '{description}' was found on the "
+                            "screen, not in the image to search"
+                        )
+                        return []
                     # The accessibility tree uses absolute screen coordinates
                     origin_x, origin_y = self.screenshot_provider.frame_origin(
                         options.monitor_index

@@ -117,6 +117,9 @@ class ActionExecution:
                     builder.with_success(custom_success)
                 except Exception as e:
                     logger.error(f"Success criteria evaluation failed: {e}")
+                    builder.with_success(False).with_output_text(
+                        f"Error: the success criteria failed: {e}"
+                    )
 
         return builder.build()
 

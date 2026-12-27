@@ -3,77 +3,35 @@
 Moves the mouse to one or more locations.
 """
 
-import logging
-from typing import Optional
-
-logger = logging.getLogger(__name__)
-
 from ....actions.find import FindAction, FindOptions
 from ....actions.find.state_image_find import find_state_images
 from ....coordinates import CoordinateService
 from ....model.element.location import Location
-from ....model.match.match import Match as ModelMatch
+from ....wrappers.mouse import Mouse
+from ....wrappers.time_wrapper import TimeWrapper
 from ...action_interface import ActionInterface
 from ...action_result import ActionResultBuilder
 from ...action_type import ActionType
 from ...object_collection import ObjectCollection
+from ...screen_points import point_match, screen_points
+from .mouse_move_options import MouseMoveOptions
 
 
 class MoveMouse(ActionInterface):
-    """Moves the mouse to one or more locations in the Qontinui model-based GUI automation framework.
+    """Moves the mouse to every object of its collections, one after the other.
 
-    Port of MoveMouse from Qontinui framework class.
-
-    MoveMouse is a fundamental action in the Action Model (α) that provides precise cursor
-    control for GUI automation. It bridges the gap between visual element identification and
-    physical mouse positioning, enabling complex interaction patterns including hover effects,
-    drag operations, and tooltip activation.
-
-    Movement patterns supported:
-    - Single Target: Direct movement to a specific location
-    - Multiple Targets: Sequential movement through multiple locations
-    - Pattern-based: Movement to visually identified elements
-    - Collection-based: Processing multiple ObjectCollections in sequence
-
-    Processing order:
-    - Within an ObjectCollection: Points are visited as recorded by Find operations
-      (Images → Matches → Regions → Locations)
-    - Between ObjectCollections: Processed in the order they appear in the parameters
-
-    Key features:
-    - Visual Integration: Uses Find to locate targets before movement
-    - Batch Processing: Can move through multiple locations in one action
-    - Timing Control: Configurable pauses between movements
-    - State Awareness: Updates framework's understanding of cursor position
-
-    Common use cases:
-    - Hovering over elements to trigger tooltips or dropdown menus
-    - Positioning cursor for subsequent click or drag operations
-    - Following paths through UI elements for gesture-based interactions
-    - Moving mouse away from active areas to prevent interference
-
-    In the model-based approach, MoveMouse actions contribute to the framework's spatial
-    understanding of the GUI. By tracking cursor movements, the framework can model hover
-    states, anticipate UI reactions, and optimize subsequent actions based on current
-    cursor position.
+    Within a collection the order is matches, regions (their centre), locations and
+    StateImages, which are looked for on the screen. Use it to hover over an element
+    or to move the mouse out of the way.
     """
 
-    def __init__(
-        self,
-        find_action: FindAction | None = None,
-        move_mouse_wrapper: Optional["MoveMouseWrapper"] = None,
-        time: Optional["TimeProvider"] = None,
-    ) -> None:
+    def __init__(self, find_action: FindAction | None = None) -> None:
         """Initialize MoveMouse action.
 
         Args:
-            find_action: FindAction for locating targets
-            move_mouse_wrapper: Wrapper for actual mouse movement
-            time: Time provider for delays
+            find_action: FindAction for locating StateImages
         """
         self.find_action = find_action or FindAction()
-        self.move_mouse_wrapper = move_mouse_wrapper
-        self.time = time
 
     def get_action_type(self) -> ActionType:
         """Return the action type.
@@ -86,104 +44,55 @@ class MoveMouse(ActionInterface):
     async def perform(
         self, matches: ActionResultBuilder, *object_collections: ObjectCollection
     ) -> None:
-        """Move mouse to locations specified in object collections.
+        """Move to every object, and succeed if every one of them was reached.
 
         Args:
-            matches: The ActionResultBuilder containing configuration and to populate with results
-            object_collections: Collections containing targets to move to
+            matches: Holds the MouseMoveOptions and takes a match for each point
+                moved to
+            object_collections: What to move to
+
+        Raises:
+            ValueError: If matches has no MouseMoveOptions
         """
-        # Local import to avoid circular dep through find.match → actions.
-        from ....find.match import Match as FindMatch
+        options = matches.action_config
+        if not isinstance(options, MouseMoveOptions):
+            raise ValueError("MoveMouse requires MouseMoveOptions configuration")
 
-        # Get the configuration - MouseMoveOptions or any ActionConfig is acceptable
-        # since MoveMouse mainly uses Find and basic timing
-        config = matches.action_config
+        duration = 0.0 if options.get_move_instantly() else options.get_move_speed()
+        pause = options.get_pause_after_end()
+        failures: list[str] = []
+        matches.with_screen_coordinates()
 
-        for obj_coll in object_collections:
-            # Check if we have locations directly - no need to find anything
-            state_locations = obj_coll.state_locations
-            if state_locations:
-                # Move directly to the locations without finding
-                for state_location in state_locations:
-                    location = state_location.location
-                    if self.move_mouse_wrapper:
-                        self.move_mouse_wrapper.move(location)
-                    matches.add_match(FindMatch(match_object=ModelMatch(target=location, score=1.0)))
+        def move(point: Location, score: float = 1.0) -> None:
+            if Mouse.move(point.x, point.y, duration):
+                matches.add_match(point_match(point, score))
+            else:
+                failures.append(f"The mouse did not move to ({point.x}, {point.y})")
 
-            # Check if we have regions
-            state_regions = obj_coll.state_regions
-            if state_regions:
-                # Move to center of regions without finding
-                for state_region in state_regions:
-                    location = state_region.get_search_region().get_center()
-                    if self.move_mouse_wrapper:
-                        self.move_mouse_wrapper.move(location)
-                    matches.add_match(FindMatch(match_object=ModelMatch(target=location, score=1.0)))
+        for index, collection in enumerate(object_collections):
+            if index and pause > 0:
+                TimeWrapper().wait(pause)
+            for point in screen_points(collection):
+                move(point)
 
-            # Only use find if we have images/patterns to search for
-            state_images = obj_coll.state_images
-            if state_images:
-                options = FindOptions(similarity=0.8)
-                results = await find_state_images(
-                    self.find_action, state_images, options
-                )
+            state_images = collection.state_images
+            results = await find_state_images(
+                self.find_action, state_images, FindOptions(similarity=0.8)
+            )
+            for state_image, result in zip(state_images, results, strict=True):
+                best = result.best_match
+                if best is None:
+                    reason = (result.debug_data or {}).get("error", "not on the screen")
+                    failures.append(f"Could not find {state_image.name!r}: {reason}")
+                    continue
+                target = best.target or best.center
+                place = CoordinateService.get_instance().to_screen(target.x, target.y)
+                move(Location(place.x, place.y), best.similarity)
 
-                service = CoordinateService.get_instance()
-                for result in results:
-                    if result.found and result.best_match:
-                        # All monitors were captured, so the match is relative to
-                        # the desktop, whichever monitor the image is on
-                        screen_point = service.to_screen(
-                            result.best_match.center.x, result.best_match.center.y
-                        )
-                        location = Location(screen_point.x, screen_point.y)
-                        if self.move_mouse_wrapper:
-                            self.move_mouse_wrapper.move(location)
-                        matches.add_match(
-                            FindMatch(
-                                match_object=ModelMatch(
-                                    target=location,
-                                    score=result.best_match.similarity,
-                                )
-                            )
-                        )
-
-            logger.debug("finished move")
-
-            # Pause between collections
-            if self.time and config:
-                pause = config.get_pause_after_end()
-                if pause > 0:
-                    self.time.wait(pause)
-
-
-class MoveMouseWrapper:
-    """Placeholder for MoveMouseWrapper class.
-
-    Wraps the actual mouse movement implementation.
-    """
-
-    def move(self, location: Location) -> None:
-        """Move mouse to location.
-
-        Args:
-            location: Target location
-        """
-        logger.debug("Moving mouse to %s", location)
-
-
-class TimeProvider:
-    """Placeholder for TimeProvider class.
-
-    Provides time and delay functionality.
-    """
-
-    def wait(self, seconds: float) -> None:
-        """Wait for specified duration.
-
-        Args:
-            seconds: Duration to wait
-        """
-        import time
-
-        time.sleep(seconds)
+        if not matches.matches and not failures:
+            failures.append(
+                "Nowhere to move to: no image, match, region or location was given"
+            )
+        matches.with_success(not failures)
+        if failures:
+            matches.with_output_text("; ".join(failures))

@@ -6,11 +6,6 @@ MIGRATION NOTE: This class now delegates to FindAction for actual pattern matchi
 The ActionInterface pattern is preserved for compatibility with the Brobot-style model.
 """
 
-import logging
-from typing import Any, Optional
-
-logger = logging.getLogger(__name__)
-
 from ....actions.find import FindAction
 from ....actions.find import FindOptions as NewFindOptions
 from ....actions.find.state_image_find import find_state_images
@@ -55,18 +50,12 @@ class Find(ActionInterface):
     enables the framework to maintain an accurate understanding of the current GUI state.
     """
 
-    def __init__(
-        self,
-        find_pipeline: Optional["FindPipeline"] = None,
-        find_action: FindAction | None = None,
-    ) -> None:
+    def __init__(self, find_action: FindAction | None = None) -> None:
         """Initialize Find action.
 
         Args:
-            find_pipeline: The pipeline that orchestrates the find process (legacy)
             find_action: The FindAction for actual pattern matching
         """
-        self.find_pipeline = find_pipeline
         self.find_action = find_action or FindAction()
 
     def get_action_type(self) -> ActionType:
@@ -125,40 +114,19 @@ class Find(ActionInterface):
             results = await find_state_images(self.find_action, state_images, options)
 
             matches.with_limit_reached(any(result.limit_reached for result in results))
+            errors: list[str] = []
             for result in results:
                 if result.found:
                     for match in result.matches:
                         matches.add_match(FindMatch(match_object=match))
+                elif result.debug_data and result.debug_data.get("error"):
+                    errors.append(result.debug_data["error"])
+
+            if errors:
+                matches.with_output_text("; ".join(errors))
 
         # Set success based on whether matches were found
         if matches.matches:
             matches.with_success(True)
         else:
             matches.with_success(False)
-
-
-class FindPipeline:
-    """Placeholder for FindPipeline class.
-
-    Orchestrates the entire find process including pattern matching,
-    state management, match fusion, and post-processing.
-    """
-
-    def execute(
-        self,
-        find_options: BaseFindOptions,
-        matches: ActionResultBuilder,
-        object_collections: tuple[Any, ...],
-    ) -> None:
-        """Execute the find pipeline.
-
-        Args:
-            find_options: Configuration for the find operation
-            matches: Result builder to populate
-            object_collections: Objects to find
-        """
-        # Placeholder implementation
-        logger.debug(
-            "Executing find with strategy: %s", find_options.get_find_strategy()
-        )
-        matches.with_success(False)
