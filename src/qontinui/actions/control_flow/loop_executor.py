@@ -464,7 +464,8 @@ class LoopExecutor:
         assert self.action_context is not None
         in_page = not result.has_screen_position
         self.action_context.update_last_action_result(result)
-        # So that a click without a target, and TYPE, mean this match too
+        # So that a click without a target means this match too. TYPE does as well,
+        # unless a field of a page was clicked before: it goes to that field.
         self.action_context.note_find(result, in_page)
         [match] = result.matches
         point = None if in_page else result.to_screen(match)

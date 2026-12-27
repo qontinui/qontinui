@@ -265,6 +265,9 @@ a `role`, a control comes before a heading or dialog of the same name.
   VANISH refuses it.
 - A FOREACH loop over page elements gives its iterator variable no `x` and `y`: they
   are None.
+- TYPE without a `clickTarget` goes to the page field that was clicked last, also after
+  a FIND and in a FOREACH loop over page elements. To type into each element of such a
+  loop, put a CLICK without a target before the TYPE.
 
 ## Search Options
 
