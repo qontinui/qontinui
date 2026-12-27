@@ -2,7 +2,9 @@
 
 import logging
 import threading
+from collections import deque
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
 
@@ -48,6 +50,38 @@ def test_a_value_that_contains_itself_and_a_lock():
     assert copied is not value
     assert copied[1] is copied
     assert copied[0] is value[0]
+
+
+def test_values_that_are_written_in_c_are_copied():
+    element = ElementTree.fromstring("<a><b/></a>")
+    copier = PrivateCopier()
+
+    copied = copier.copy({"element": element, "queue": deque([[1]])})
+    copied["element"].append(ElementTree.Element("c"))
+
+    assert len(element) == 1
+    assert len(copied["element"]) == 2
+    # Also where something beside it cannot be copied
+    beside = copier.copy([element, threading.Lock()])
+    assert beside[0] is copied["element"]
+
+
+def test_a_class_can_ask_for_what_was_copied_before():
+    class Node:
+        copies = 0
+
+        def __deepcopy__(self, memo: dict[int, Any]) -> Any:
+            if id(self) in memo:
+                return memo[id(self)]
+            Node.copies += 1
+            memo[id(self)] = Node()
+            return memo[id(self)]
+
+    node = Node()
+    copier = PrivateCopier()
+
+    assert copier.copy([node])[0] is copier.copy((node, [node]))[0]
+    assert Node.copies == 1
 
 
 def test_what_a_failed_attempt_left_is_not_used():
