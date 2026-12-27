@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING
 from ...config.models.search import (
     MatchAdjustment,
     PatternOptions,
-    PollingConfig,
     SearchOptions,
     SearchStrategy,
 )
@@ -361,45 +360,6 @@ def _cascade_debug(ctx: CascadeContext, explicit: bool | None) -> bool:
 
 # Advanced cascade functions for options not yet in FindOptions.
 # These are ready to use when FindOptions is expanded to include these fields.
-
-
-def _cascade_polling(
-    ctx: CascadeContext, explicit: PollingConfig | None
-) -> PollingConfig | None:
-    """Cascade polling configuration.
-
-    Priority:
-    1. Explicit parameter
-    2. SearchOptions.polling
-    3. Project config polling defaults
-    4. None (no polling)
-
-    Args:
-        ctx: Cascade context
-        explicit: Explicit override
-
-    Returns:
-        PollingConfig or None
-    """
-    from ...config.models.search import PollingConfig
-
-    # Priority 1: Explicit override
-    if explicit is not None:
-        return explicit
-
-    # Priority 2: SearchOptions from JSON config
-    if ctx.search_options and ctx.search_options.polling is not None:
-        return ctx.search_options.polling
-
-    # Priority 3: Project config defaults
-    if ctx.project_config and hasattr(ctx.project_config, "polling_interval"):
-        return PollingConfig(
-            interval=ctx.project_config.polling_interval,
-            max_attempts=getattr(ctx.project_config, "max_polling_attempts", None),
-        )
-
-    # Priority 4: No polling by default
-    return None
 
 
 def _cascade_pattern_options(

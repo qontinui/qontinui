@@ -1,0 +1,343 @@
+"""Actions wait for a target as long as the timeout of its search options says.
+
+The clock, the capture and the searches are fakes; no test really waits.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from qontinui.action_executors.control_flow import ControlFlowExecutorAdapter
+from qontinui.config import Action, get_typed_config
+from qontinui.exceptions import ActionExecutionError
+
+from .test_mouse_targets import (
+    Rig,
+    desktop,
+    image,
+    match_at,
+    plain_image,
+    rig,
+    state_model,
+)
+from .test_text_targets import Screen, screen, text
+
+__all__ = ["desktop", "rig", "screen", "state_model"]
+
+
+class Clock:
+    """Time that passes only by waiting."""
+
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+        self._calls = 0
+        self._events: list[tuple[float, Callable[[], None]]] = []
+
+    @property
+    def elapsed(self) -> float:
+        return round(sum(self.waits), 6)
+
+    def now(self) -> datetime:
+        return datetime(2026, 1, 1) + timedelta(seconds=self.elapsed)
+
+    def wait(self, seconds: float) -> None:
+        self._calls += 1
+        assert self._calls < 100, "waits for ever"
+        if seconds == 0:
+            return
+        self.waits.append(seconds)
+        for at, event in self._events:
+            if self.elapsed >= at:
+                event()
+
+    def at(self, seconds: float, event: Callable[[], None]) -> None:
+        """Let something happen when this time is reached."""
+        if seconds <= 0:
+            event()
+        else:
+            self._events.append((seconds, event))
+
+
+class Scene:
+    """A target that is not on the screen until it is shown."""
+
+    def __init__(self, rig: Rig, screen: Screen, clock: Clock) -> None:
+        self.rig, self.screen, self.clock = rig, screen, clock
+        rig.on_screen = {}
+
+    def target(self, **search_options: Any) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def show(self) -> None:
+        raise NotImplementedError
+
+    def break_search(self, broken: bool = True) -> None:
+        raise NotImplementedError
+
+    @property
+    def looks(self) -> int:
+        raise NotImplementedError
+
+
+class ImageScene(Scene):
+    def target(self, **search_options: Any) -> dict[str, Any]:
+        return plain_image("desktop", **search_options)
+
+    def show(self) -> None:
+        self.rig.on_screen = {"desktop": match_at(65, 72)}
+
+    def break_search(self, broken: bool = True) -> None:
+        self.rig.errors = {"desktop": "no capture"} if broken else {}
+
+    @property
+    def looks(self) -> int:
+        return len(self.rig.searches)
+
+
+class TextScene(Scene):
+    def target(self, **search_options: Any) -> dict[str, Any]:
+        target = text("OK")
+        if search_options:
+            target["searchOptions"] = search_options
+        return target
+
+    def show(self) -> None:
+        self.screen.write("OK", 300, 400)
+
+    def break_search(self, broken: bool = True) -> None:
+        self.screen.ocr_error = "no capture" if broken else None
+
+    @property
+    def looks(self) -> int:
+        return len(self.screen.captured)
+
+
+@pytest.fixture
+def clock(rig: Rig) -> Clock:
+    clock = Clock()
+    rig.context.time = clock
+    return clock
+
+
+@pytest.fixture(params=[ImageScene, TextScene], ids=["image", "text"])
+def scene(
+    request: pytest.FixtureRequest, rig: Rig, screen: Screen, clock: Clock
+) -> Scene:
+    scene: Scene = request.param(rig, screen, clock)
+    return scene
+
+
+def test_click_waits_until_the_target_appears(rig: Rig, clock: Clock, scene: Scene):
+    clock.at(1.0, scene.show)
+    assert rig.run("CLICK", target=scene.target(timeout=5000)) is True
+    assert len(rig.mouse.moves) == 1
+    assert "down" in [entry[0] for entry in rig.mouse.log]
+    assert scene.looks == 3
+    assert clock.waits[:2] == [0.5, 0.5]  # then the pauses of the click itself
+
+
+def test_find_waits_until_the_target_appears(rig: Rig, clock: Clock, scene: Scene):
+    recorded: list[Any] = []
+    rig.context.update_last_action_result = recorded.append
+    clock.at(1.0, scene.show)
+    assert rig.run("FIND", target=scene.target(timeout=5000)) is True
+    assert scene.looks == 3
+    [result] = recorded  # the misses before it are not recorded
+    assert len(result.matches) == 1
+
+
+def test_a_target_on_the_screen_is_not_waited_for(
+    rig: Rig, clock: Clock, scene: Scene
+):
+    scene.show()
+    assert rig.run("MOUSE_MOVE", target=scene.target(timeout=5000)) is True
+    assert (scene.looks, clock.waits) == (1, [])
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"timeout": 0},
+        {"polling": {"interval": 100, "maxAttempts": 5}},
+    ],
+    ids=["none", "zero", "polling-only"],
+)
+@pytest.mark.parametrize("action_type", ["CLICK", "FIND"])
+def test_without_a_timeout_the_screen_is_searched_once(
+    rig: Rig, clock: Clock, scene: Scene, action_type: str, options: dict[str, Any]
+):
+    clock.at(0.01, scene.show)
+    assert rig.fails(action_type, target=scene.target(**options))
+    assert (scene.looks, clock.waits) == (1, [])
+    assert rig.mouse.log == []
+
+
+@pytest.mark.parametrize(
+    "options, waits",
+    [
+        ({"timeout": 1000}, [0.5, 0.5]),
+        ({"timeout": 500}, [0.5]),
+        ({"timeout": 200}, [0.2]),
+        ({"timeout": 700}, [0.5, 0.2]),
+        ({"timeout": 300, "polling": {"interval": 100}}, [0.1, 0.1, 0.1]),
+        ({"timeout": 5000, "polling": {"maxAttempts": 3}}, [0.5, 0.5]),
+        ({"timeout": 5000, "polling": {"maxAttempts": 1}}, []),
+        ({"timeout": 500, "polling": {"maxAttempts": 9}}, [0.5]),
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("action_type", ["CLICK", "FIND"])
+def test_a_target_that_never_appears(
+    rig: Rig,
+    clock: Clock,
+    scene: Scene,
+    action_type: str,
+    options: dict[str, Any],
+    waits: list[float],
+):
+    assert rig.fails(action_type, target=scene.target(**options))
+    assert clock.waits == pytest.approx(waits)
+    assert scene.looks == len(waits) + 1
+    assert rig.mouse.log == []
+
+
+def test_a_target_that_appears_as_the_timeout_ends_is_found(
+    rig: Rig, clock: Clock, scene: Scene
+):
+    clock.at(0.7, scene.show)
+    assert rig.run("CLICK", target=scene.target(timeout=700)) is True
+
+
+def test_the_deadline_of_the_run_ends_the_wait(rig: Rig, clock: Clock, scene: Scene):
+    rig.context.is_past_deadline = lambda: clock.elapsed >= 1.0
+    clock.at(1.5, scene.show)
+    assert rig.fails("CLICK", target=scene.target(timeout=60_000))
+    assert (scene.looks, clock.elapsed) == (3, 1.0)
+
+
+@pytest.mark.parametrize(
+    "options, name",
+    [
+        ({"timeout": -1}, "timeout"),
+        ({"timeout": 100, "polling": {"interval": 0}}, "polling.interval"),
+        ({"timeout": 100, "polling": {"maxAttempts": 0}}, "polling.maxAttempts"),
+    ],
+    ids=["timeout", "interval", "attempts"],
+)
+def test_an_option_out_of_range_fails(
+    rig: Rig, scene: Scene, options: dict[str, Any], name: str
+):
+    scene.show()
+    with pytest.raises(ActionExecutionError, match=f"{name} must be at least"):
+        rig.run("CLICK", target=scene.target(**options))
+    assert rig.run("FIND", target=scene.target(**options)) is False
+    assert (scene.looks, rig.mouse.log) == (0, [])
+
+
+def test_a_target_that_is_configured_wrongly_is_not_waited_for(rig: Rig, clock: Clock):
+    with pytest.raises(ActionExecutionError, match="No image file"):
+        rig.run("CLICK", target=plain_image("unknown", timeout=5000))
+    assert clock.waits == []
+
+
+def test_a_look_that_failed_is_repeated(rig: Rig, clock: Clock, scene: Scene):
+    scene.show()
+    scene.break_search()
+    clock.at(0.5, lambda: scene.break_search(False))
+    assert rig.run("CLICK", target=scene.target(timeout=5000)) is True
+    assert scene.looks == 2
+
+
+def test_a_wait_that_ends_with_a_failed_look_says_so(
+    rig: Rig, clock: Clock, scene: Scene
+):
+    clock.at(1.0, scene.break_search)
+    with pytest.raises(ActionExecutionError, match="Could not tell whether"):
+        rig.run("CLICK", target=scene.target(timeout=1000))
+    assert scene.looks == 3
+
+
+def test_a_wait_that_ends_with_a_miss_forgets_an_earlier_failure(
+    rig: Rig, clock: Clock, scene: Scene
+):
+    scene.break_search()
+    clock.at(1.0, lambda: scene.break_search(False))
+    # A failed look would raise instead
+    assert rig.run("CLICK", target=scene.target(timeout=1000)) is False
+
+
+def test_vanish_looks_once_per_round(rig: Rig, clock: Clock, scene: Scene):
+    scene.show()
+    target = scene.target(timeout=60_000)
+    config = {"target": target, "maxWaitTime": 1000, "pollInterval": 500}
+    assert rig.run("VANISH", **config) is False
+    assert (scene.looks, clock.elapsed) == (2, 1.0)
+
+
+def test_vanish_does_not_wait_for_a_target_that_is_gone(
+    rig: Rig, clock: Clock, scene: Scene
+):
+    assert rig.run("VANISH", target=scene.target(timeout=60_000)) is True
+    assert (scene.looks, clock.waits) == (1, [])
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        {"type": "image_exists", "imageId": "desktop"},
+        {"type": "text_exists", "text": "OK"},
+    ],
+    ids=["image", "text"],
+)
+def test_a_condition_looks_once(
+    rig: Rig, screen: Screen, clock: Clock, condition: dict[str, Any]
+):
+    rig.on_screen = {}
+    action = Action(
+        id="if", type="IF", config={"condition": condition, "thenActions": []}
+    )
+    executor = ControlFlowExecutorAdapter(rig.context)
+    assert asyncio.run(executor.execute(action, get_typed_config(action))) is True
+    assert (len(rig.searches) + len(screen.captured), clock.waits) == (1, [])
+
+
+@pytest.mark.parametrize(
+    "target",
+    [image("desktop"), plain_image("desktop")],
+    ids=["state-image", "image"],
+)
+def test_find_waits_by_its_own_search_options(
+    rig: Rig, clock: Clock, target: dict[str, Any]
+):
+    on_screen = rig.on_screen = {}
+    clock.at(0.2, lambda: on_screen.update(desktop=match_at(65, 72)))
+    options = {"timeout": 5000, "polling": {"interval": 100}}
+    assert rig.run("FIND", target=target, searchOptions=options) is True
+    assert clock.waits == [0.1, 0.1]
+
+
+def test_the_options_of_the_target_go_before_those_of_the_find(rig: Rig, clock: Clock):
+    rig.on_screen = {}
+    target = plain_image("desktop", timeout=400, polling={"interval": 200})
+    own = {"timeout": 5000, "polling": {"interval": 100, "maxAttempts": 2}}
+    assert rig.run("FIND", target=target, searchOptions=own) is False
+    assert clock.waits == [0.2]  # only maxAttempts is the find's own
+
+
+def test_type_waits_for_the_target_it_clicks(rig: Rig, clock: Clock, scene: Scene):
+    clock.at(1.0, scene.show)
+    typed = rig.run("TYPE", text="hi", clickTarget=scene.target(timeout=5000))
+    assert typed is True
+    assert (scene.looks, rig.typed) == (3, ["hi"])
+
+
+def test_a_mock_context_without_a_clock_can_still_look_once(rig: Rig):
+    rig.context.time = SimpleNamespace()
+    assert rig.run("FIND", target=plain_image("desktop")) is True

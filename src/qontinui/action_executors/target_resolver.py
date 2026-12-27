@@ -11,7 +11,7 @@ otherwise relative to ``monitor_index`` (None = the virtual desktop).
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import registry
 from ..actions.action_result import ActionResult, ActionResultBuilder
@@ -20,6 +20,7 @@ from ..config import (
     ImageTarget,
     LastFindResultTarget,
     RegionTarget,
+    SearchOptions,
     StateImageTarget,
     StateLocationTarget,
     StateRegionTarget,
@@ -37,6 +38,8 @@ if TYPE_CHECKING:
     from ..json_executor.config_parser import State, StateImage
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_POLL_INTERVAL_MS = 500
 
 
 def _configured_similarity(
@@ -59,6 +62,47 @@ def _configured_similarity(
     return registry.limit_similarity(image_id, similarity)
 
 
+class _Wait(NamedTuple):
+    """How long to look for a target, and how often."""
+
+    timeout: float  # seconds, 0 for a single look
+    interval: float  # seconds
+    max_attempts: int | None
+
+    @classmethod
+    def configured(cls, *sources: SearchOptions | None) -> _Wait:
+        """Read the wait from search options.
+
+        Args:
+            sources: Search options, the first that sets a field decides it
+
+        Returns:
+            The wait. Without a timeout it is a single look
+
+        Raises:
+            ValueError: If a value is out of range
+        """
+
+        def first(name: str, lowest: int, values: list[int | None]) -> int | None:
+            value = next((v for v in values if v is not None), None)
+            if value is not None and value < lowest:
+                raise ValueError(f"{name} must be at least {lowest}, not {value}")
+            return value
+
+        given = [options for options in sources if options is not None]
+        polling = [options.polling for options in given if options.polling is not None]
+        timeout = first("timeout", 0, [options.timeout for options in given])
+        interval = first("polling.interval", 1, [p.interval for p in polling])
+        max_attempts = first(
+            "polling.maxAttempts", 1, [p.max_attempts for p in polling]
+        )
+        return cls(
+            timeout=(timeout or 0) / 1000,
+            interval=(interval or DEFAULT_POLL_INTERVAL_MS) / 1000,
+            max_attempts=max_attempts,
+        )
+
+
 class TargetResolver:
     """Resolves different target types into ActionResult objects.
 
@@ -78,7 +122,13 @@ class TargetResolver:
         """
         self.context = context
 
-    async def resolve(self, target_config: Any) -> ActionResult | None:
+    async def resolve(
+        self,
+        target_config: Any,
+        *,
+        wait: bool = False,
+        search_options: SearchOptions | None = None,
+    ) -> ActionResult | None:
         """Locate a target and record the outcome as the last action result.
 
         A target that is not found, or whose lookup raises, is recorded as None
@@ -86,19 +136,75 @@ class TargetResolver:
 
         Args:
             target_config: Target configuration
+            wait: Whether to wait for the target, instead of looking once
+            search_options: The action's own search options, see wait_for()
 
         Returns:
             ActionResult with matches or None if not found
         """
         result: ActionResult | None = None
         try:
-            result = await self.locate(target_config)
+            if wait:
+                result = await self.wait_for(target_config, search_options)
+            else:
+                result = await self.locate(target_config)
         finally:
             self.context.update_last_action_result(result)
         return result
 
+    async def wait_for(
+        self, target_config: Any, search_options: SearchOptions | None = None
+    ) -> ActionResult | None:
+        """Look for a target until it is found or its configured timeout has passed.
+
+        Without a timeout this is a single look. Otherwise it looks at least
+        once more when the timeout ends, unless polling.maxAttempts or the
+        deadline of the run ends the wait earlier. A look that failed counts as
+        a miss, since a later one can succeed.
+
+        Args:
+            target_config: Target configuration
+            search_options: The action's own search options. Their timeout and
+                polling apply where the target does not set them
+
+        Returns:
+            ActionResult with matches or None if not found
+
+        Raises:
+            ValueError: As for locate(), without waiting, or if the timeout or
+                the polling is out of range
+            VisualSearchError: If the last look could not tell whether the
+                target is on screen
+        """
+        wait = _Wait.configured(
+            getattr(target_config, "search_options", None), search_options
+        )
+        if not wait.timeout:
+            return await self.locate(target_config)
+
+        time = self.context.time
+        start = time.now()
+        looks = 0
+        while True:
+            failure: VisualSearchError | None = None
+            try:
+                result = await self.locate(target_config)
+                if result is not None:
+                    return result
+            except VisualSearchError as error:
+                failure = error
+            looks += 1
+
+            left = wait.timeout - (time.now() - start).total_seconds()
+            if left <= 0 or looks == wait.max_attempts or self.context.is_past_deadline():
+                logger.debug(f"Target not found in {looks} looks")
+                if failure is not None:
+                    raise failure
+                return None
+            time.wait(min(wait.interval, left))
+
     async def locate(self, target_config: Any) -> ActionResult | None:
-        """Locate a target without changing the last action result.
+        """Look for a target once, without changing the last action result.
 
         None means the target is not on screen, which VANISH reads as success.
         A target that cannot be looked for raises instead.
