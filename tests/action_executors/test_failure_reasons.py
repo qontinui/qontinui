@@ -8,6 +8,7 @@ import pytest
 
 from qontinui import navigation_api
 from qontinui.action_executors import DelegatingActionExecutor, accessibility_action
+from qontinui.action_executors.base import ActionOutcome
 from qontinui.config import Action
 
 from .test_mouse_targets import (
@@ -29,12 +30,16 @@ HERE = {"type": "currentPosition"}
 AT = {"type": "coordinates", "coordinates": {"x": 1, "y": 2}}
 
 
-def reason(rig: Rig, action_type: str, **config: Any) -> str:
+def outcome_of(rig: Rig, action_type: str, **config: Any) -> ActionOutcome:
     executor = DelegatingActionExecutor(SimpleNamespace(workflows=[]))
     rig.context.emit_action_event = executor.context.emit_action_event
     executor.context = rig.context
     action = Action(id="a1", type=action_type, config=config)
-    outcome = asyncio.run(executor.run_action(action))
+    return asyncio.run(executor.run_action(action))
+
+
+def reason(rig: Rig, action_type: str, **config: Any) -> str:
+    outcome = outcome_of(rig, action_type, **config)
     assert not outcome.success
     return str(outcome.error)
 
@@ -52,9 +57,11 @@ def test_a_target_that_is_not_there_is_named(rig: Rig, action_type: str, target:
 
 
 def test_a_button_is_released_although_the_target_is_not_there(rig: Rig):
-    reason(rig, "MOUSE_UP", target=image("off-screen"))
+    outcome = outcome_of(rig, "MOUSE_UP", target=image("off-screen"))
 
     assert [event for event, *_ in rig.mouse.log] == ["up"]
+    # So another attempt would not be the first
+    assert not outcome.did_nothing
 
 
 def test_a_target_that_does_not_vanish(rig: Rig):

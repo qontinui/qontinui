@@ -348,7 +348,7 @@ def test_no_repetition_starts_after_the_time_limit(
         return ActionOutcome(success=not until_success)
 
     monkeypatch.setattr(NavigationActionExecutor, "_execute_workflow_once", once)
-    monkeypatch.setattr(executor.context.time, "wait", waits.append)
+    monkeypatch.setattr(executor.context.time, "wait", lambda seconds, _stop: waits.append(seconds))
 
     outcome = asyncio.run(executor.run_action(action))
 

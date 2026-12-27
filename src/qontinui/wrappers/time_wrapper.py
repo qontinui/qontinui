@@ -81,12 +81,15 @@ class TimeWrapper(BaseWrapper):
             logger.debug("MockTime initialized")
         return self._mock_time
 
-    def wait(self, seconds: float, stop: threading.Event | None = None) -> None:
+    def wait(self, seconds: float, stop: threading.Event | None = None) -> bool:
         """Wait for specified duration.
 
         Args:
             seconds: Duration to wait in seconds
             stop: Ends the wait early when set
+
+        Returns:
+            False if the wait ended early
 
         Example:
             wrapper = TimeWrapper()
@@ -95,12 +98,13 @@ class TimeWrapper(BaseWrapper):
         if self.is_mock_mode():
             logger.debug(f"TimeWrapper.wait (MOCK): {seconds}s")
             self.mock_time.wait(seconds)
+            return True
         else:
             logger.debug(f"TimeWrapper.wait (REAL): {seconds}s")
             if stop is None:
                 time.sleep(seconds)
-            else:
-                stop.wait(seconds)
+                return True
+            return not stop.wait(seconds)
 
     def now(self) -> datetime:
         """Get current time.

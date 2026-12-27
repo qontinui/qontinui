@@ -303,7 +303,7 @@ class NavigationActionExecutor(ActionExecutorBase):
                     break
                 if delay_seconds > 0:
                     logger.debug(f"Waiting {delay_ms}ms before next run")
-                    self.context.time.wait(delay_seconds)
+                    self.context.time.wait(delay_seconds, self.context.stop_event)
 
         logger.info(f"Completed {run_num}/{total_runs} runs, {len(failed_runs)} failed")
         reasons = [

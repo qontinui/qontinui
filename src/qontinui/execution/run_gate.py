@@ -62,6 +62,7 @@ class RunGate:
         self.patience = patience
         self._turn: _Turn | None = None
         self._waiting_runs: list[threading.Event] = []
+        self._retries: set[threading.Event] = set()
         self._closers = 0
         self._is_closed = False
         self._at_end: Callable[[], None] | None = None
@@ -209,19 +210,28 @@ class RunGate:
             )
 
     def stop(self) -> bool:
-        """Ask the run in progress to stop, and those that wait for it not to begin.
+        """Ask the run in progress to stop, and those that wait not to begin.
 
         Returns:
             Whether there is any
         """
         with self.changed:
-            stops = list(self._waiting_runs)
+            stops = [*self._waiting_runs, *self._retries]
             if self._turn and self._turn.is_running:
                 stops.append(self._turn.stop)
             for stop in stops:
                 stop.set()
             self.changed.notify_all()
             return bool(stops)
+
+    def expect_retry(self, stop: threading.Event) -> None:
+        """Let stop() set this event too, until forget_retry()."""
+        with self.changed:
+            self._retries.add(stop)
+
+    def forget_retry(self, stop: threading.Event) -> None:
+        with self.changed:
+            self._retries.discard(stop)
 
     def is_inside(self) -> bool:
         """Whether the caller is part of the current turn."""

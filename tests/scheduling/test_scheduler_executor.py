@@ -1,6 +1,8 @@
 """The schedules of a configuration run its workflows as the file says."""
 
 import json
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -29,12 +31,14 @@ class FakeRunner:
         self.lasts = 0.0
         self.running = 0
         self.most_at_once = 0
+        self.stop: threading.Event | None = None
         self.on_run: Callable[[str], None] = lambda _workflow: None
 
     def run(
         self, workflow_id: str, timeout: float | None = None, stop: threading.Event | None = None
     ) -> bool:
         assert stop is not None
+        self.stop = stop
         self.running += 1
         self.most_at_once = max(self.most_at_once, self.running)
         self.starts.append(time.monotonic())
@@ -203,6 +207,29 @@ def test_shutdown_waits_for_the_running_workflow_and_is_final(runner: FakeRunner
         executor.start()
 
 
+def test_the_end_of_the_program_stops_the_running_workflow():
+    program = """
+import time
+from qontinui.scheduling import ScheduleConfig, SchedulerExecutor, TriggerType
+
+class Runner:
+    def run(self, workflow_id, timeout, stop):
+        print("began", flush=True)
+        stop.wait(20)
+        print("released", flush=True)
+
+every_hour = ScheduleConfig(
+    "s", "S", "wf", trigger_type=TriggerType.INTERVAL, interval_seconds=3600
+)
+SchedulerExecutor(Runner(), schedules=[every_hour]).start()
+time.sleep(0.5)
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True, timeout=60
+    )
+    assert done.stdout.split()[-2:] == ["began", "released"], done.stderr
+
+
 # Which schedules run
 
 
@@ -298,6 +325,52 @@ def test_the_interval_lies_between_starts_or_runs(
     assert least < (runner.starts[2] - runner.starts[0]) / 2 < most
 
 
+def test_a_fixed_rate_does_not_make_up_for_missed_starts(start: Start, runner: FakeRunner):
+    runner.lasts = 1
+
+    def next_ones_are_short(_workflow: str) -> None:
+        if len(runner.ran) > 1:
+            runner.lasts = 0
+
+    runner.on_run = next_ones_are_short
+    start(schedule(intervalSeconds=0.2))
+    assert eventually(lambda: len(runner.starts) >= 4)
+    assert runner.starts[3] - runner.starts[1] > 0.3
+
+
+def test_a_cron_time_during_a_run_is_left_out(start: Start, runner: FakeRunner):
+    runner.lasts = 1.3
+
+    def next_ones_are_short(_workflow: str) -> None:
+        if len(runner.ran) > 1:
+            runner.lasts = 0
+
+    runner.on_run = next_ones_are_short
+    start(schedule("TIME"))
+    assert eventually(lambda: len(runner.starts) >= 2)
+    # Not at once after the first run, but at the next full second
+    assert runner.starts[1] - runner.starts[0] > 1.6
+
+
+def test_a_cron_schedule_runs_from_its_start_time_until_its_end_time(
+    start: Start, runner: FakeRunner
+):
+    begins = datetime.now().replace(microsecond=0) + timedelta(seconds=2)
+    ends = begins + timedelta(seconds=1)
+
+    executor = start(
+        schedule("TIME", startTime=begins.isoformat(), endTime=ends.isoformat())
+    )
+
+    assert eventually(lambda: bool(runner.ran))
+    # Due at the end time next, for which it does not wait
+    assert eventually(lambda: threads() == [], 0.5)
+    assert datetime.now() < ends
+    assert len(runner.ran) == 1
+    [ended] = executor.get_all_schedules()
+    assert ended.next_execution is None
+
+
 def test_a_state_that_becomes_active_starts_a_schedule(
     start: Start, runner: FakeRunner, active: set[str]
 ):
@@ -315,6 +388,25 @@ def test_a_state_that_becomes_active_starts_a_schedule(
     active.add("Menu")
     assert eventually(lambda: len(runner.ran) == 2)
     assert set(statuses(executor)) == {"success"}
+
+
+def test_a_state_that_ended_before_the_beginning_starts_nothing(
+    start: Start, runner: FakeRunner, active: set[str]
+):
+    executor = start(
+        schedule("STATE", id="t", workflowId="follows", triggerState="Menu",
+                 initialDelaySeconds=0.5, stateCheckDelaySeconds=0.02),
+        schedule("MANUAL", id="m", workflowId="other"),
+    )
+    active.add("Menu")
+    executor.execute_schedule("m")
+    # The active states are looked at after this run
+    assert eventually(lambda: statuses(executor) == ["success"] and len(threads()) == 1)
+    active.clear()
+
+    time.sleep(0.7)
+
+    assert runner.ran == ["other"]
 
 
 def test_a_state_that_a_scheduled_run_activates_starts_a_schedule_at_once(
@@ -335,18 +427,26 @@ def test_a_state_that_a_scheduled_run_activates_starts_a_schedule_at_once(
 
 
 def test_workflows_run_one_at_a_time_by_priority(start: Start, runner: FakeRunner):
-    runner.lasts = 0.2
+    runner.lasts = LONG
+    waiting = ["9", "3", "7", "1", "8", "2", "6", "4"]
     executor = start(
-        *(schedule("MANUAL", id=str(p), workflowId=str(p), priority=p) for p in (1, 5, 9))
+        *(
+            schedule("MANUAL", id=str(p), workflowId=str(p), priority=p)
+            for p in range(1, 10)
+        )
     )
     executor.execute_schedule("5")
     assert eventually(lambda: runner.ran == ["5"])
+    for schedule_id in waiting:
+        executor.execute_schedule(schedule_id)
+    assert eventually(lambda: len(executor._waiting) == len(waiting))
 
-    executor.execute_schedule("9")
-    executor.execute_schedule("1")
+    runner.lasts = 0
+    assert runner.stop is not None
+    runner.stop.set()
 
-    assert eventually(lambda: len(runner.ran) == 3)
-    assert runner.ran == ["5", "1", "9"]
+    assert eventually(lambda: len(runner.ran) == 9)
+    assert runner.ran == ["5", *sorted(waiting)]
     assert runner.most_at_once == 1
 
 
@@ -429,6 +529,39 @@ def test_a_cron_schedule_with_an_end_time_without_zone_runs(start: Start, runner
     assert eventually(lambda: bool(runner.ran))
 
 
+def test_a_schedule_that_ends_while_it_waits_does_not_run(
+    start: Start, runner: FakeRunner
+):
+    runner.lasts = 0.8
+    ends = datetime.now() + timedelta(seconds=0.4)
+    executor = start(
+        schedule("MANUAL", id="long", workflowId="long"),
+        schedule("MANUAL", id="late", workflowId="late", endTime=ends.isoformat()),
+    )
+    executor.execute_schedule("long")
+    assert eventually(lambda: runner.ran == ["long"])
+    assert executor.execute_schedule("late")
+
+    assert eventually(lambda: threads() == [])
+    assert runner.ran == ["long"]
+
+
+def test_a_stop_while_the_states_are_looked_at_counts(runner: FakeRunner):
+    executor: SchedulerExecutor
+
+    def states() -> set[str]:
+        executor.stop()
+        return {"Menu"}
+
+    executor = SchedulerExecutor(
+        runner, states, [schedule("MANUAL", requiredStates=["Menu"])]
+    )
+    executor.execute_schedule("s")
+
+    assert eventually(lambda: threads() == [], 2)
+    assert runner.ran == []
+
+
 def test_a_run_over_its_time_limit_has_failed(start: Start, runner: FakeRunner):
     runner.lasts = 0.1
     executor = start(schedule("MANUAL", timeoutSeconds=0.05))
@@ -473,6 +606,40 @@ def test_no_failed_run_is_repeated_by_default(start: Start, runner: FakeRunner):
     start(schedule(maxIterations=1))
     assert eventually(lambda: threads() == [])
     assert runner.ran == ["wf"]
+
+
+def test_a_stopped_run_is_no_failure(start: Start, runner: FakeRunner):
+    runner.results = [False, True, True]
+
+    def stop_the_second(_workflow: str) -> None:
+        if len(runner.ran) == 2:
+            assert runner.stop is not None
+            runner.stop.set()
+
+    runner.on_run = stop_the_second
+    executor = start(
+        schedule(failureThreshold=2, stateRebuildDelaySeconds=LONG, maxRetries=0)
+    )
+    assert eventually(lambda: len(runner.starts) >= 3)
+    assert statuses(executor)[:2] == ["failed", "cancelled"]
+
+
+def test_a_run_that_is_stopped_after_its_time_limit_is_not_repeated(
+    start: Start, runner: FakeRunner
+):
+    runner.lasts = LONG
+    executor = start(
+        schedule("MANUAL", timeoutSeconds=0.1, maxRetries=1, retryDelaySeconds=0)
+    )
+    executor.execute_schedule("s")
+    assert eventually(lambda: runner.ran == ["wf"])
+    time.sleep(0.2)
+
+    assert runner.stop is not None
+    runner.stop.set()
+
+    assert eventually(lambda: threads() == [])
+    assert statuses(executor) == ["cancelled"]
 
 
 def test_a_schedule_pauses_after_too_many_failures(start: Start, runner: FakeRunner):

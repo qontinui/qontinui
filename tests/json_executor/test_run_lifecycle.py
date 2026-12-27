@@ -605,6 +605,93 @@ def test_either_stop_ends_the_run_of_a_schedule(
     runner.cleanup()
 
 
+@pytest.mark.parametrize("waits_for", ["the delay", "its turn"])
+def test_a_stop_cancels_the_retry_of_a_schedule(
+    load: Load, ran: list[tuple[str, bool]], waits_for: str
+):
+    def fail() -> None:
+        raise ValueError("no")
+
+    slow = Slow()
+    delay = 0.3 if waits_for == "its turn" else 1
+    runner = load(
+        steps(function("fails", fail)),
+        steps(slow.action, workflow_id="second"),
+        schedules=scheduled("wf", maxRetries=1, retryDelaySeconds=delay),
+    )
+    execute(runner, "wf")
+    assert eventually(lambda: [status for status, _ in records(runner)] == ["failed"])
+    other = None
+    if waits_for == "its turn":
+        other = InBackground(lambda: runner.run("second"))
+        assert slow.started.wait(SOON)
+        time.sleep(2 * delay)
+
+    assert runner.request_stop()
+    slow.end.set()
+    time.sleep(1.2)
+
+    assert [action_id for action_id, _ in ran].count("fails") == 1
+    # The schedule itself goes on
+    execute(runner, "wf")
+    assert eventually(lambda: len(records(runner)) == 2)
+    if other:
+        other.result()
+    runner.cleanup()
+
+
+LONG = 1000 * SOON  # Milliseconds
+
+
+@pytest.mark.parametrize(
+    "action_type, config",
+    [
+        ("WAIT", {"waitFor": "time", "duration": LONG}),
+        (
+            "VANISH",
+            {
+                "target": {"type": "image", "imageIds": ["button"]},
+                "maxWaitTime": LONG,
+                "pollInterval": LONG,
+            },
+        ),
+        (
+            "RUN_WORKFLOW",
+            {
+                "workflowId": "second",
+                "workflowRepetition": {
+                    "enabled": True,
+                    "maxRepeats": 2,
+                    "delay": LONG,
+                },
+            },
+        ),
+    ],
+)
+def test_a_stop_ends_a_wait(
+    load: Load, mouse: FakeInput, action_type: str, config: Spec
+):
+    wait = {"id": "wait", "type": action_type, "config": config}
+    began = threading.Event()
+    runner = load(
+        steps(function("began", began.set), wait),
+        steps(function("other", lambda: None), workflow_id="second"),
+    )
+    assert runner.config is not None
+    workflow = runner.config.workflow_map["wf"]
+    run = InBackground(lambda: runner.execute_workflow(workflow))
+    assert began.wait(SOON)
+    time.sleep(1)
+    stopped = time.monotonic()
+
+    assert runner.request_stop()
+    summary = run.result()
+
+    assert time.monotonic() - stopped < SOON / 4
+    assert not summary["success"]
+    assert "a stop was requested" in summary["errors"][0]["error"]
+
+
 def test_a_schedule_fails_when_a_stopped_run_does_not_end(load: Load, impatient: None):
     slow = Slow()
     runner = load(
