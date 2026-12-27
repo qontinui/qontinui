@@ -81,7 +81,6 @@ SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
 # From GitHub UI:
 Actions → Qontinui Nightly Tests → Run workflow
 Options:
-- Test suite: full, smoke, or regression
 - Send notification: yes/no
 ```
 
@@ -454,8 +453,6 @@ sleep 3  # Wait for Xvfb to start
 tests/
 ├── ci-test-config.json          # Fast CI tests
 ├── nightly-full-config.json     # Comprehensive nightly
-├── smoke-test-config.json       # Critical path only
-├── regression-test-config.json  # Regression suite
 └── visual-regression-config.json # Visual tests
 ```
 

@@ -60,7 +60,7 @@ class HomeTransitions:
         """Navigate from World state back to Home."""
         logger.info("Navigating from World to Home")
         # Click the back button in World state
-        return self.action.click(self.world_state.back_button).is_success()
+        return self.action.click(self.world_state.back_button).is_success
 
     @from_transition(
         from_state=IslandState, priority=1, description="Navigate from Island to Home"
@@ -69,7 +69,7 @@ class HomeTransitions:
         """Navigate from Island state back to Home."""
         logger.info("Navigating from Island to Home")
         # Click the home button in Island state
-        return self.action.click(self.island_state.home_button).is_success()
+        return self.action.click(self.island_state.home_button).is_success
 
     @to_transition(description="Verify arrival at Home state", required=True)
     def verify_arrival(self) -> bool:
@@ -77,10 +77,8 @@ class HomeTransitions:
         logger.info("Verifying arrival at Home state")
 
         # Check for presence of home-specific elements
-        found_world_button = self.action.find(self.home_state.world_button).is_success()
-        found_search_button = self.action.find(
-            self.home_state.search_button
-        ).is_success()
+        found_world_button = self.action.find(self.home_state.world_button).is_success
+        found_search_button = self.action.find(self.home_state.search_button).is_success
 
         if found_world_button or found_search_button:
             logger.info("Successfully confirmed Home state is active")
@@ -107,7 +105,7 @@ class WorldTransitions:
         """Navigate from Home state to World."""
         logger.info("Navigating from Home to World")
         # Click the world button in Home state
-        return self.action.click(self.home_state.world_button).is_success()
+        return self.action.click(self.home_state.world_button).is_success
 
     @from_transition(
         from_state=IslandState, priority=2, description="Navigate from Island to World"
@@ -116,7 +114,7 @@ class WorldTransitions:
         """Navigate from Island state to World."""
         logger.info("Navigating from Island to World")
         # Click the world navigation button in Island state
-        return self.action.click(self.island_state.world_button).is_success()
+        return self.action.click(self.island_state.world_button).is_success
 
     @to_transition(description="Verify arrival at World state", timeout=10)
     def verify_arrival(self) -> bool:
@@ -124,7 +122,7 @@ class WorldTransitions:
         logger.info("Verifying arrival at World state")
 
         # Check for the world map
-        if self.action.find(self.world_state.world_map).is_success():
+        if self.action.find(self.world_state.world_map).is_success:
             logger.info("Successfully confirmed World state is active")
             return True
         else:
@@ -148,7 +146,7 @@ class IslandTransitions:
         """Navigate from World state to Island."""
         logger.info("Navigating from World to Island")
         # Click on an island in the world map
-        return self.action.click(self.world_state.island_button).is_success()
+        return self.action.click(self.world_state.island_button).is_success
 
     @to_transition(description="Verify arrival at Island state", required=True)
     def verify_arrival(self) -> bool:
@@ -156,7 +154,7 @@ class IslandTransitions:
         logger.info("Verifying arrival at Island state")
 
         # Check for the island view
-        if self.action.find(self.island_state.island_view).is_success():
+        if self.action.find(self.island_state.island_view).is_success:
             logger.info("Successfully confirmed Island state is active")
             return True
         else:

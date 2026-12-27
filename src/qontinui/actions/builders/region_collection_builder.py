@@ -75,9 +75,9 @@ class RegionCollectionBuilder:
 
         for region in regions:
             if isinstance(region, Region):
-                # Convert Region to StateRegion
+                # A plain region is absolute, so its coordinates are of no monitor
                 state_region = StateRegion(
-                    region=region, name=getattr(region, "name", None)
+                    region=region, name=getattr(region, "name", None), monitors=[]
                 )
                 self.state_regions.append(state_region)
             elif isinstance(region, StateRegion):
@@ -117,15 +117,15 @@ class RegionCollectionBuilder:
                 # Split region into grid
                 grid_regions = self._create_grid_regions(region, rows, columns)
                 for grid_region in grid_regions:
-                    state_region = StateRegion(region=grid_region)
+                    state_region = StateRegion(region=grid_region, monitors=[])
                     self.state_regions.append(state_region)
             elif isinstance(region, StateRegion):
-                # Split state region's underlying region into grid
-                grid_regions = self._create_grid_regions(
-                    region.get_search_region(), rows, columns
-                )
+                # The cells are relative to the same monitor as the region
+                grid_regions = self._create_grid_regions(region.region, rows, columns)
                 for grid_region in grid_regions:
-                    state_region = StateRegion(region=grid_region)
+                    state_region = StateRegion(
+                        region=grid_region, monitors=list(region.monitors)
+                    )
                     self.state_regions.append(state_region)
         return self
 

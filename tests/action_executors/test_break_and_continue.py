@@ -13,6 +13,7 @@ from qontinui.action_executors.navigation import NavigationActionExecutor
 from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
 from qontinui.actions.control_flow.loop_executor import LoopExecutor
 from qontinui.config import Action, Workflow
+from qontinui.config.models.nesting import ActionIndex
 from qontinui.json_executor.config_parser import ExecutionSettings
 
 TRUE = {"type": "expression", "expression": "True"}
@@ -30,7 +31,7 @@ class Run:
         executor = DelegatingActionExecutor(
             SimpleNamespace(
                 workflows=workflows,
-                action_map={a.id: a for w in workflows for a in w.actions},
+                action_index=ActionIndex(workflows),
                 workflow_map={w.id: w for w in called},
                 execution_settings=ExecutionSettings(failure_strategy=strategy),
             )
@@ -366,7 +367,7 @@ def test_no_repetition_starts_after_the_time_limit(
         config={"workflowId": "w", "workflowRepetition": repetition},
     )
     executor = DelegatingActionExecutor(
-        SimpleNamespace(workflows=[], action_map={}, workflow_map={"w": called})
+        SimpleNamespace(action_index=ActionIndex(), workflow_map={"w": called})
     )
     runs, waits = [], []
 
@@ -401,8 +402,7 @@ def test_a_while_loop_ends_at_the_time_limit(monkeypatch: pytest.MonkeyPatch):
     wait = Action(id="w", type="SET_VARIABLE", config={"variableName": "w", "value": 1})
     executor = DelegatingActionExecutor(
         SimpleNamespace(
-            workflows=[SimpleNamespace(actions=[loop_action, wait])],
-            action_map={"loop": loop_action, "w": wait},
+            action_index=ActionIndex([SimpleNamespace(actions=[loop_action, wait])]),
             workflow_map={},
         )
     )
@@ -422,7 +422,7 @@ def test_a_while_loop_ends_at_the_time_limit(monkeypatch: pytest.MonkeyPatch):
 def test_no_retry_starts_after_the_time_limit(monkeypatch: pytest.MonkeyPatch):
     action = Action(id="a", type="WAIT", config={}, execution={"retryCount": 5})
     executor = DelegatingActionExecutor(
-        SimpleNamespace(workflows=[], action_map={}, workflow_map={})
+        SimpleNamespace(action_index=ActionIndex(), workflow_map={})
     )
     attempts = []
 

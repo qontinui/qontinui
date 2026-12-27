@@ -162,8 +162,8 @@ class ExecutionContext:
     # Once set, by any thread, no action starts, however deeply nested
     stop_event: threading.Event = field(default_factory=threading.Event)
 
-    # Names of the workflows under way, each called by the one before
-    workflow_calls: list[str] = field(default_factory=list)
+    # The workflows under way, each called by the one before
+    workflow_calls: list[Any] = field(default_factory=list)
 
     # Set once workflows are nested too deeply, which no error handling undoes:
     # going on would call them again at every level
@@ -181,6 +181,11 @@ class ExecutionContext:
         if message not in self.warnings_given:
             self.warnings_given.add(message)
             logger.warning(message)
+
+    @property
+    def running_workflow(self) -> Any | None:
+        """The innermost workflow under way, or None outside of any."""
+        return self.workflow_calls[-1] if self.workflow_calls else None
 
     @contextmanager
     def inside_workflow(
@@ -201,15 +206,16 @@ class ExecutionContext:
         name = workflow.name
         calls = self.workflow_calls
         if len(calls) >= MAX_NESTED_WORKFLOWS:
-            last_call = len(calls) - 1 - calls[::-1].index(name) if name in calls else 0
+            names = [call.name for call in calls]
+            last_call = len(names) - 1 - names[::-1].index(name) if name in names else 0
             self.nesting_error = ExecutionStoppedException(
                 f"workflows are nested more than {MAX_NESTED_WORKFLOWS} deep: "
-                + " -> ".join(f"'{call}'" for call in [*calls[last_call:], name])
+                + " -> ".join(f"'{call}'" for call in [*names[last_call:], name])
             )
             raise self.nesting_error
         variables = self.variable_context
         callers = variables.start_workflow(workflow.variables, arguments)
-        calls.append(name)
+        calls.append(workflow)
         try:
             yield
         finally:

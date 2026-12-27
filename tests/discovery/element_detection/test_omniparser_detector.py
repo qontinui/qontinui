@@ -12,11 +12,14 @@ Tests cover:
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call, patch
 
 import numpy as np
 import pytest
 
+from qontinui.discovery.element_detection import omniparser_detector
 from qontinui.discovery.element_detection.analysis_base import (
     AnalysisType,
     BoundingBox,
@@ -161,6 +164,118 @@ class TestOmniParserDetector:
         conf = OmniParserDetector._overall_confidence(mock_detected_elements)
         expected = (0.92 + 0.88 + 0.75) / 3
         assert abs(conf - expected) < 0.001
+
+
+class Loaded:
+    """Stand-ins for the libraries that download and run the models."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.yolo = MagicMock()
+        self.yolo_class = MagicMock(return_value=self.yolo)
+        self.processors = MagicMock()
+        self.models = MagicMock()
+        self.ocr_class = MagicMock()
+        self.torch = SimpleNamespace(
+            float16="float16",
+            float32="float32",
+            cuda=SimpleNamespace(is_available=lambda: False),
+        )
+        for name, module in {
+            "ultralytics": SimpleNamespace(YOLO=self.yolo_class),
+            "torch": self.torch,
+            "transformers": SimpleNamespace(
+                AutoProcessor=self.processors, AutoModelForCausalLM=self.models
+            ),
+        }.items():
+            monkeypatch.setitem(sys.modules, name, module)
+        monkeypatch.setattr(omniparser_detector, "EasyOCREngine", self.ocr_class)
+
+    @property
+    def caption_model(self) -> MagicMock:
+        """The model as it is after its move to the device."""
+        return self.models.from_pretrained.return_value.to.return_value
+
+
+@pytest.fixture
+def loaded(monkeypatch):
+    return Loaded(monkeypatch)
+
+
+def _detector(device: str) -> OmniParserDetector:
+    return OmniParserDetector(
+        settings=OmniParserSettings(
+            device=device, model_path="weights.pt", caption_model="captions"
+        )
+    )
+
+
+class TestEnsureLoaded:
+    @pytest.mark.parametrize(
+        "device, dtype, gpu", [("cpu", "float32", False), ("cuda", "float16", True)]
+    )
+    def test_loads_every_model_on_the_device(self, loaded, device, dtype, gpu):
+        detector = _detector(device)
+
+        detector._ensure_loaded()
+
+        loaded.yolo_class.assert_called_once_with("weights.pt")
+        assert loaded.yolo.to.call_args_list == ([call("cuda")] if gpu else [])
+        [ocr] = loaded.ocr_class.call_args_list
+        assert ocr.args[0].ocr_gpu_enabled is gpu
+        loaded.processors.from_pretrained.assert_called_once_with(
+            "captions", trust_remote_code=True
+        )
+        loaded.models.from_pretrained.assert_called_once_with(
+            "captions", torch_dtype=dtype, trust_remote_code=True
+        )
+        loaded.models.from_pretrained.return_value.to.assert_called_once_with(device)
+        loaded.caption_model.eval.assert_called_once_with()
+        assert detector._yolo_model is loaded.yolo
+        assert detector._ocr_engine is loaded.ocr_class.return_value
+        assert (
+            detector._caption_processor
+            is loaded.processors.from_pretrained.return_value
+        )
+        assert detector._caption_model is loaded.caption_model
+
+    def test_loads_them_once_until_they_are_unloaded(self, loaded):
+        detector = _detector("cpu")
+        for loads in (1, 2):
+            detector._ensure_loaded()
+            detector._ensure_loaded()
+            for load in (
+                loaded.yolo_class,
+                loaded.ocr_class,
+                loaded.processors.from_pretrained,
+                loaded.models.from_pretrained,
+            ):
+                assert load.call_count == loads
+            detector.unload()
+            assert not detector.is_loaded
+
+    def test_adds_what_a_detection_without_captions_left_out(self, loaded):
+        detector = _detector("cpu")
+        detector._ensure_yolo_loaded()
+        loaded.models.from_pretrained.assert_not_called()
+
+        detector._ensure_loaded()
+
+        assert loaded.yolo_class.call_count == 1
+        assert detector._caption_model is loaded.caption_model
+
+    def test_tries_again_after_a_failed_download(self, loaded):
+        detector = _detector("cpu")
+        model = loaded.models.from_pretrained.return_value
+        loaded.models.from_pretrained.side_effect = [OSError("no network"), model]
+
+        with pytest.raises(OSError, match="no network"):
+            detector._ensure_loaded()
+        assert detector._caption_model is None
+
+        detector._ensure_loaded()
+
+        assert detector._caption_model is loaded.caption_model
+        assert loaded.ocr_class.call_count == 1
 
 
 # ---------------------------------------------------------------------------

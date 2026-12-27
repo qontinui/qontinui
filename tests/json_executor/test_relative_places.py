@@ -165,11 +165,19 @@ def test_a_linked_location_without_a_position_is_named_once(
         {"percentW": 0.5},
         {"percentH": 0.5},
         {"percentW": 0.5, "position": CORNER},
+        {"position": {"percentW": 0.5}},
+        {"position": {"percentH": 0.5}},
     ],
 )
 def test_a_position_that_is_not_valid_is_refused(position: Spec):
     with pytest.raises(ValidationError):
         StateLocation.model_validate({"id": "l", "referenceImageId": "shown", **position})
+
+
+def test_an_empty_position_is_the_centre():
+    place = StateLocation.model_validate({"id": "l", "position": {}})
+    assert place.position is not None
+    assert (place.position.percent_w, place.position.percent_h) == (0.5, 0.5)
 
 
 @pytest.mark.parametrize("act", ["CLICK", "FIND"])

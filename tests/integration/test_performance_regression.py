@@ -1,19 +1,23 @@
 """Performance regression tests for qontinui fixes.
 
-Benchmarks key operations to ensure thread safety doesn't add >10% overhead
-and checks for memory usage issues.
+Counts the work that key operations do, so that neither thread safety nor the amount
+of data makes a single operation expensive, and checks for memory usage issues. The
+time that they take says as much about the load of the machine as about them.
 """
 
 import gc
 import threading
-import time
 import tracemalloc
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 
 from qontinui.actions.action_result import ActionResultBuilder
 from qontinui.annotations.enhanced_state import state
 from qontinui.annotations.state_registry import StateRegistry
+
+from .._work_counter import CountingLock, count_calls
 
 
 # Mock match for testing
@@ -29,253 +33,169 @@ class MockMatch:
         return f"MockMatch({self.name})"
 
 
+class CountingList(list[Any]):
+    """A list that counts how many of its elements are read one after the other."""
+
+    read = 0
+
+    def __iter__(self) -> Iterator[Any]:
+        for element in super().__iter__():
+            self.read += 1
+            yield element
+
+
+def calls_of(work: Callable[[], object]) -> int:
+    with count_calls() as calls:
+        work()
+    return calls.number
+
+
+def run_in_threads(work: Callable[[int], None], num_threads: int) -> None:
+    """Run work(0), work(1) and so on at once, and raise what any of them raised."""
+    errors: list[Exception] = []
+
+    def guarded(thread_id: int) -> None:
+        try:
+            work(thread_id)
+        except Exception as e:
+            errors.append(e)
+
+    threads = [
+        threading.Thread(target=guarded, args=(i,)) for i in range(num_threads)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise errors[0]
+
+
+def new_state(state_name: str) -> type:
+    @state(name=state_name)
+    class NewState:
+        pass
+
+    return NewState
+
+
+def filled_registry(num_states: int) -> StateRegistry:
+    registry = StateRegistry()
+    for i in range(num_states):
+        registry.register_state(new_state(f"state_{i}"))
+    return registry
+
+
 class TestActionResultPerformance:
     """Performance tests for ActionResult operations."""
 
-    def test_baseline_match_addition_performance(self):
-        """Baseline: Single-threaded match addition performance via builder."""
+    @pytest.mark.parametrize("num_matches", [100, 1000, 10000])
+    def test_adding_a_match_costs_the_same_however_many_there_are(
+        self, num_matches: int
+    ):
+        """Neither reads the matches before it nor copies them."""
         builder = ActionResultBuilder()
-        num_matches = 10000
+        held = builder._matches = CountingList()
+        new = [MockMatch(i, i * 2, f"match_{i}") for i in range(num_matches)]
 
-        start_time = time.time()
-
-        for i in range(num_matches):
-            match = MockMatch(i, i * 2, f"match_{i}")
+        first = calls_of(lambda: builder.add_match(new[0]))
+        for match in new[1:-1]:
             builder.add_match(match)
+        last = calls_of(lambda: builder.add_match(new[-1]))
 
-        elapsed = time.time() - start_time
+        assert last == first
+        assert builder._matches is held
+        assert held.read == 0
+        assert builder.build().matches == tuple(new)
 
-        result = builder.build()
-
-        # Baseline: should be very fast
-        assert len(result.matches) == num_matches
-        assert elapsed < 1.0, f"Baseline too slow: {elapsed:.3f}s"
-
-        print(f"Baseline: {num_matches} matches added in {elapsed:.3f}s")
-        print(f"Rate: {num_matches / elapsed:.0f} matches/sec")
-
-    def test_concurrent_match_addition_overhead(self):
-        """Measure overhead of concurrent builder match addition.
-
-        Each side takes the fastest of several rounds. The baseline lasts about
-        10 ms, so a single preemption of the threads can exceed the bound in one
-        round without the builder being slower.
-        """
-        num_threads = 10
+    @pytest.mark.parametrize("num_threads", [1, 2, 5, 10, 20, 50])
+    def test_adding_a_match_takes_the_lock_once(self, num_threads: int):
+        """However many threads add matches at the same time."""
         matches_per_thread = 1000
-        rounds = 5
-
-        def time_baseline() -> float:
-            builder = ActionResultBuilder()
-            start = time.perf_counter()
-            for i in range(num_threads * matches_per_thread):
-                builder.add_match(MockMatch(i, i, f"baseline_{i}"))
-            return time.perf_counter() - start
-
-        def time_concurrent() -> float:
-            builder = ActionResultBuilder()
-            errors: list[Exception] = []
-            lock = threading.Lock()
-
-            def add_matches(thread_id: int) -> None:
-                try:
-                    for i in range(matches_per_thread):
-                        builder.add_match(
-                            MockMatch(thread_id * 1000 + i, i, f"concurrent_{thread_id}_{i}")
-                        )
-                except Exception as e:
-                    with lock:
-                        errors.append(e)
-
-            threads = [threading.Thread(target=add_matches, args=(i,)) for i in range(num_threads)]
-            start = time.perf_counter()
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
-            elapsed = time.perf_counter() - start
-
-            # Verify correctness in every round
-            assert len(errors) == 0
-            assert len(builder.build().matches) == num_threads * matches_per_thread
-            return elapsed
-
-        baseline_time = min(time_baseline() for _ in range(rounds))
-        concurrent_time = min(time_concurrent() for _ in range(rounds))
-
-        # Calculate overhead
-        overhead_percent = ((concurrent_time - baseline_time) / baseline_time) * 100
-
-        print(f"Baseline time: {baseline_time:.3f}s")
-        print(f"Concurrent time: {concurrent_time:.3f}s")
-        print(f"Overhead: {overhead_percent:.1f}%")
-
-        # Thread safety should not add excessive overhead
-        # (Concurrent might even be faster due to parallelism, but with locks it's usually slower)
-        assert overhead_percent < 200, f"Too much overhead: {overhead_percent:.1f}%"
-
-    def test_result_property_access_performance(self):
-        """Test performance of property access on immutable result."""
         builder = ActionResultBuilder()
+        lock = builder._lock = CountingLock()  # type: ignore[assignment]
 
-        # Add some matches
-        for i in range(1000):
-            match = MockMatch(i, i, f"prop_{i}")
-            builder.add_match(match)
+        def add_matches(thread_id: int) -> None:
+            for i in range(matches_per_thread):
+                builder.add_match(MockMatch(thread_id, i, f"m_{thread_id}_{i}"))
 
-        result = builder.build()
+        run_in_threads(add_matches, num_threads)
 
-        # Measure property access
-        iterations = 10000
-        start_time = time.time()
+        total = num_threads * matches_per_thread
+        assert lock.taken == total
+        assert len({m.name for m in builder.build().matches}) == total
 
-        for _ in range(iterations):
+    def test_reading_a_result_costs_the_same_however_many_matches_it_has(self):
+        """Its properties give what is there, and build nothing."""
+
+        def read(result: Any) -> None:
             _ = result.matches
             _ = result.is_success
             _ = len(result.matches)
 
-        elapsed = time.time() - start_time
+        costs = []
+        for num_matches in (1, 1000):
+            builder = ActionResultBuilder()
+            for i in range(num_matches):
+                builder.add_match(MockMatch(i, i, f"prop_{i}"))
+            result = builder.build()
+            assert result.matches is result.matches
+            costs.append(calls_of(lambda result=result: read(result)))
 
-        print(f"Property access: {iterations} iterations in {elapsed:.3f}s")
-        print(f"Rate: {iterations / elapsed:.0f} accesses/sec")
-
-        # Should be fast
-        assert elapsed < 0.5, f"Property access too slow: {elapsed:.3f}s"
+        assert costs[0] == costs[1]
 
 
 class TestStateRegistryPerformance:
     """Performance tests for StateRegistry operations."""
 
-    def test_baseline_state_registration_performance(self):
-        """Baseline: Single-threaded state registration performance."""
-        registry = StateRegistry()
-        num_states = 1000
+    def test_registering_a_state_costs_the_same_however_many_there_are(self):
+        registry = filled_registry(1)
+        second, last = new_state("second"), new_state("last")
 
-        start_time = time.time()
+        early = calls_of(lambda: registry.register_state(second))
+        for i in range(1000):
+            registry.register_state(new_state(f"more_{i}"))
+        late = calls_of(lambda: registry.register_state(last))
 
-        for i in range(num_states):
+        assert late == early
+        assert len(registry.states) == 1003
 
-            @state(name=f"baseline_state_{i}")
-            class BaselineState:
-                pass
-
-            registry.register_state(BaselineState)
-
-        elapsed = time.time() - start_time
-
-        assert len(registry.states) == num_states
-        print(f"Baseline: {num_states} states registered in {elapsed:.3f}s")
-        print(f"Rate: {num_states / elapsed:.0f} states/sec")
-
-    def test_concurrent_registration_overhead(self):
-        """Measure overhead of concurrent state registration."""
+    def test_registering_a_state_takes_the_lock_once(self):
+        """However many threads register states at the same time."""
         num_threads = 10
         states_per_thread = 100
+        registry = StateRegistry()
+        lock = registry._lock = CountingLock()  # type: ignore[assignment]
 
-        # Baseline: single-threaded
-        registry_baseline = StateRegistry()
-        start_baseline = time.time()
+        def register_states(thread_id: int) -> None:
+            for i in range(states_per_thread):
+                registry.register_state(new_state(f"concurrent_{thread_id}_{i}"))
 
-        for i in range(num_threads * states_per_thread):
+        run_in_threads(register_states, num_threads)
 
-            @state(name=f"baseline_concurrent_{i}")
-            class BaselineConcurrentState:
-                pass
-
-            registry_baseline.register_state(BaselineConcurrentState)
-
-        baseline_time = time.time() - start_baseline
-
-        # Concurrent
-        registry_concurrent = StateRegistry()
-        errors: list[Exception] = []
-        lock = threading.Lock()
-
-        def register_states(thread_id: int):
-            try:
-                for i in range(states_per_thread):
-
-                    @state(name=f"concurrent_{thread_id}_{i}")
-                    class ConcurrentState:
-                        pass
-
-                    registry_concurrent.register_state(ConcurrentState)
-            except Exception as e:
-                with lock:
-                    errors.append(e)
-
-        start_concurrent = time.time()
-
-        threads = [
-            threading.Thread(target=register_states, args=(i,))
-            for i in range(num_threads)
-        ]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        concurrent_time = time.time() - start_concurrent
-
-        # Correctness invariants (the real point of the concurrent test):
-        # - no exceptions in any worker
-        # - every state landed in the registry
-        # - state-ID assignment was unique despite contention
-        assert len(errors) == 0
         total = num_threads * states_per_thread
-        assert len(registry_concurrent.states) == total
-        assert len(registry_concurrent.state_ids) == total
+        assert lock.taken == total
+        assert len(registry.states) == total
+        assert len(registry.state_ids) == total
         assert (
-            len(set(registry_concurrent.state_ids.values())) == total
+            len(set(registry.state_ids.values())) == total
         ), "concurrent registration produced duplicate state IDs"
 
-        # Wall-clock regression guard: the registry serializes registration
-        # under an RLock, so concurrent throughput cannot beat single-threaded
-        # throughput (pure contention overhead under the GIL — empirically
-        # 79-125% slower). The original `< 50%` bound was physically
-        # unachievable. Use a generous absolute ceiling instead so the test
-        # catches a true catastrophic regression (e.g. O(N^2) lock-acquire
-        # loops) without flaking on normal contention.
-        overhead_percent = ((concurrent_time - baseline_time) / baseline_time) * 100
-        print(f"Baseline time: {baseline_time:.3f}s")
-        print(f"Concurrent time: {concurrent_time:.3f}s")
-        print(f"Overhead: {overhead_percent:.1f}%")
+    def test_looking_up_a_state_costs_the_same_however_many_there_are(self):
+        costs = []
+        for num_states in (1, 1000):
+            registry = filled_registry(num_states)
+            name = f"state_{num_states - 1}"  # A search would come to it last
+            lock = registry._lock = CountingLock()  # type: ignore[assignment]
 
-        # 10x slowdown would indicate a real pathological regression.
-        assert concurrent_time < max(baseline_time * 10.0, 30.0), (
-            f"Concurrent registration regressed catastrophically: "
-            f"{concurrent_time:.3f}s vs baseline {baseline_time:.3f}s "
-            f"({overhead_percent:.1f}% overhead)"
-        )
+            def look_up(registry: StateRegistry = registry, name: str = name) -> None:
+                registry.get_state(name)
+                registry.get_state_id(name)
 
-    def test_state_lookup_performance(self):
-        """Test performance of state lookups."""
-        registry = StateRegistry()
+            costs.append(calls_of(look_up))
+            assert lock.taken == 2
 
-        # Pre-register states
-        for i in range(1000):
-
-            @state(name=f"lookup_perf_{i}")
-            class LookupState:
-                pass
-
-            registry.register_state(LookupState)
-
-        # Measure lookup performance
-        iterations = 10000
-        start_time = time.time()
-
-        for i in range(iterations):
-            _ = registry.get_state(f"lookup_perf_{i % 1000}")
-            _ = registry.get_state_id(f"lookup_perf_{i % 1000}")
-
-        elapsed = time.time() - start_time
-
-        print(f"State lookup: {iterations} lookups in {elapsed:.3f}s")
-        print(f"Rate: {iterations / elapsed:.0f} lookups/sec")
-
-        # Should be fast
-        assert elapsed < 1.0, f"Lookups too slow: {elapsed:.3f}s"
+        assert costs[0] == costs[1]
 
 
 class TestMemoryUsage:
@@ -406,91 +326,6 @@ class TestMemoryUsage:
         # dynamically-created classes in a module-level registry that persists
         # across iterations, so a few MB of legitimate retention is expected.
         assert growth_mb < 25, f"Possible memory leak: {growth_mb:.2f} MB growth"
-
-
-class TestScalabilityBenchmarks:
-    """Benchmark scalability with increasing load."""
-
-    def test_scalability_with_thread_count(self):
-        """Test how performance scales with thread count."""
-        results = []
-
-        for num_threads in [1, 2, 5, 10, 20, 50]:
-            builder = ActionResultBuilder()
-            matches_per_thread = 1000
-
-            def add_matches(
-                thread_id: int, bldr: ActionResultBuilder, mpt: int
-            ) -> None:
-                for i in range(mpt):
-                    match = MockMatch(thread_id * 1000 + i, i, f"scale_{thread_id}_{i}")
-                    bldr.add_match(match)
-
-            start_time = time.time()
-
-            threads = [
-                threading.Thread(
-                    target=add_matches, args=(i, builder, matches_per_thread)
-                )
-                for i in range(num_threads)
-            ]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
-
-            elapsed = time.time() - start_time
-            total_matches = num_threads * matches_per_thread
-            rate = total_matches / elapsed
-
-            results.append(
-                {
-                    "threads": num_threads,
-                    "time": elapsed,
-                    "matches": total_matches,
-                    "rate": rate,
-                }
-            )
-
-            print(
-                f"{num_threads} threads: {total_matches} matches in {elapsed:.3f}s ({rate:.0f} matches/sec)"
-            )
-
-        # Verify correctness for all runs
-        assert all(r["matches"] == r["threads"] * 1000 for r in results)
-
-    def test_scalability_with_data_size(self):
-        """Test how performance scales with data size."""
-        results = []
-
-        for num_matches in [100, 500, 1000, 5000, 10000]:
-            builder = ActionResultBuilder()
-
-            start_time = time.time()
-
-            for i in range(num_matches):
-                match = MockMatch(i, i, f"size_{i}")
-                builder.add_match(match)
-
-            elapsed = time.time() - start_time
-            # Guard against zero-duration runs (small N can complete sub-millisecond)
-            if elapsed <= 0:
-                elapsed = 1e-9
-            rate = num_matches / elapsed
-
-            results.append({"matches": num_matches, "time": elapsed, "rate": rate})
-
-            print(f"{num_matches} matches: {elapsed:.3f}s ({rate:.0f} matches/sec)")
-
-        # Performance should scale roughly linearly
-        # (rate should stay relatively constant); allow generous variance since
-        # small-N runs are dominated by per-call overhead
-        rates = [r["rate"] for r in results]
-        avg_rate = sum(rates) / len(rates)
-
-        for r in results:
-            deviation = abs(r["rate"] - avg_rate) / avg_rate * 100
-            assert deviation < 150, f"Rate deviation too large: {deviation:.1f}%"
 
 
 if __name__ == "__main__":

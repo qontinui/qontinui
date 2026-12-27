@@ -10,6 +10,7 @@ import pytest
 
 from qontinui.action_executors.delegating_executor import DelegatingActionExecutor
 from qontinui.config import Action
+from qontinui.config.models.nesting import ActionIndex
 
 TRUE = {"type": "expression", "expression": "True"}
 
@@ -33,8 +34,7 @@ def run(*start: str, **configs: tuple[str, dict[str, Any]]) -> tuple[list[str], 
     actions = {i: Action(id=i, type=t, config=c) for i, (t, c) in configs.items()}
     executor = DelegatingActionExecutor(
         SimpleNamespace(
-            workflows=[SimpleNamespace(actions=list(actions.values()))],
-            action_map=actions,
+            action_index=ActionIndex([SimpleNamespace(actions=list(actions.values()))]),
             workflow_map={},
         )
     )

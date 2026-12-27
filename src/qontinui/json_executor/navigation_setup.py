@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 from .. import navigation_api, registry
 from ..action_executors.base import failure_reason
 from ..config import Action, Workflow
-from ..config.models.nesting import refuse_child_cycles
 from ..execution.coroutine_runner import run_coroutine_sync
 from ..model.element import Image, Position
 
@@ -170,5 +169,5 @@ class NavigationSetup:
             }
         )
         config.workflow_map[workflow_id] = workflow
-        config.action_map.update({action.id: action for action in workflow.actions})
-        refuse_child_cycles(config.action_map.values())
+        config.action_index.add(workflow)
+        config.action_index.refuse_child_cycles()

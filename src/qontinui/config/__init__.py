@@ -182,7 +182,6 @@ from .workflow_utils import (  # detect_workflow_format,  # Not yet implemented;
                                     find_entry_points,
                                     find_exit_points,
                                     get_action_by_id,
-                                    get_action_output_count,
                                     get_connected_actions,
                                     get_initial_states_source,
                                     get_workflow_statistics,
@@ -342,7 +341,6 @@ __all__ = [
     "detect_orphans",
     # Workflow Utilities
     # "detect_workflow_format",  # Not yet implemented
-    "get_action_output_count",
     # "get_action_connection_types",  # Not yet implemented
     "has_merge_nodes",
     "find_entry_points",

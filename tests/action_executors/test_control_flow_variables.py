@@ -11,6 +11,7 @@ import pytest
 from qontinui.action_executors.delegating_executor import ActionOutcome, DelegatingActionExecutor
 from qontinui.actions.find import FindAction
 from qontinui.config import Action
+from qontinui.config.models.nesting import ActionIndex
 from qontinui.model.match import Match
 
 from .test_mouse_targets import (
@@ -61,8 +62,7 @@ class Run:
         }
         self.executor = DelegatingActionExecutor(
             SimpleNamespace(
-                workflows=[SimpleNamespace(actions=list(self.actions.values()))],
-                action_map=self.actions,
+                action_index=ActionIndex([SimpleNamespace(actions=list(self.actions.values()))]),
             )
         )
         self.variables = self.executor.variable_context
@@ -374,7 +374,7 @@ def test_foreach_searches_as_find_does(
     target = plain_image("button", **options)
     run = Run(loop=foreach_match(target), find=("FIND", {"target": target}))
     run.executor.context.config = SimpleNamespace(
-        **vars(rig.context.config) | {"action_map": run.actions}
+        **vars(rig.context.config) | {"action_index": run.executor.context.config.action_index}
     )
     screen = Screen(monkeypatch, run)
 
@@ -421,7 +421,7 @@ def test_foreach_acts_on_a_place_in_every_match_of_its_image(
     target = register_linked(kind, "button", offset_x=3)
     run = Run(loop=foreach_match(target, "click"), click=CLICK_IT)
     run.executor.context.config = SimpleNamespace(
-        **vars(rig.context.config) | {"action_map": run.actions}
+        **vars(rig.context.config) | {"action_index": run.executor.context.config.action_index}
     )
     run.executor.context.monitor_index = 1
     screen = Screen(monkeypatch, run, light=three())
@@ -451,7 +451,7 @@ def test_foreach_takes_every_match_of_a_state_image(
     target = {"type": "stateImage", "imageIds": ["button"], "searchOptions": options}
     run = Run(loop=foreach_match(target))
     run.executor.context.config = SimpleNamespace(
-        **vars(rig.context.config) | {"action_map": run.actions}
+        **vars(rig.context.config) | {"action_index": run.executor.context.config.action_index}
     )
     screen = Screen(monkeypatch, run, light=three())
     screen.limit_reached = iterations == 2  # As the error of the loop advises

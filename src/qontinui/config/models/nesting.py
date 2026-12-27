@@ -1,6 +1,6 @@
 """Which actions a control-flow action runs itself, as its children."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any, Protocol
 
 _CONTROL_FLOW_TYPES = {"IF", "LOOP", "SWITCH", "TRY_CATCH"}
@@ -32,6 +32,15 @@ class _Action(Protocol):
     def config(self) -> dict[str, Any]: ...
 
 
+class _Workflow(Protocol):
+    @property
+    def id(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def actions(self) -> Sequence[_Action]: ...
+
+
 def _listed_in(config: Any) -> Iterator[str]:
     if isinstance(config, list):
         for item in config:
@@ -59,17 +68,32 @@ def refuse_child_cycles(actions: Iterable[_Action]) -> None:
     Raises:
         ValueError: Names the actions along the first cycle
     """
-    if cycle := _find_child_cycle(actions):
+    by_id = {action.id: action for action in actions}
+    _refuse_cycles_from(by_id, by_id.get)
+
+
+def _refuse_cycles_from(
+    roots: Iterable[str], find: Callable[[str], _Action | None]
+) -> None:
+    if cycle := _find_child_cycle(roots, find):
         raise ValueError(f"Control-flow actions run each other: {' -> '.join(cycle)}")
 
 
-def _find_child_cycle(actions: Iterable[_Action]) -> list[str] | None:
+def _find_child_cycle(
+    roots: Iterable[str], find: Callable[[str], _Action | None]
+) -> list[str] | None:
     """The IDs along the first cycle, which starts and ends with the same one."""
-    children = {action.id: child_ids(action) for action in actions}
+
+    def children(action_id: str) -> Iterator[str]:
+        action = find(action_id)
+        return iter(child_ids(action) if action else ())
+
     done: set[str] = set()
-    for root in children:
+    for root in roots:
+        if root in done:
+            continue
         path = [root]
-        pending = [iter(children[root])]
+        pending = [children(root)]
         while pending:
             child = next(pending[-1], None)
             if child is None:
@@ -77,7 +101,61 @@ def _find_child_cycle(actions: Iterable[_Action]) -> list[str] | None:
                 done.add(path.pop())
             elif child in path:
                 return [*path[path.index(child) :], child]
-            elif child in children and child not in done:
+            elif child not in done:
                 path.append(child)
-                pending.append(iter(children[child]))
+                pending.append(children(child))
     return None
+
+
+class ActionIndex:
+    """The actions of all workflows of a configuration, by ID.
+
+    An ID is unique in its workflow only. An action that runs another one by ID means
+    that of the running workflow, or if this has none, that of the only other
+    workflow which has one.
+    """
+
+    def __init__(self, workflows: Iterable[_Workflow] = ()) -> None:
+        self._workflows: list[_Workflow] = []
+        self._found: dict[str, list[tuple[_Workflow, Any]]] = {}
+        for workflow in workflows:
+            self.add(workflow)
+
+    def add(self, workflow: _Workflow) -> None:
+        self._workflows.append(workflow)
+        for action_id, action in {a.id: a for a in workflow.actions}.items():
+            self._found.setdefault(action_id, []).append((workflow, action))
+
+    def find(self, action_id: str, running: _Workflow | None) -> Any | None:
+        """The action that an action of the running workflow means, or None.
+
+        Raises:
+            ValueError: Names the workflows, if several others have such an action
+        """
+        found = self._found.get(action_id, [])
+        for workflow, action in found:
+            if workflow is running:
+                return action
+        if len(found) > 1:
+            names = ", ".join(f"'{w.name}' ({w.id})" for w, _ in found)
+            raise ValueError(
+                f"the running workflow has no action '{action_id}', and several others "
+                f"have one: {names}"
+            )
+        return found[0][1] if found else None
+
+    def refuse_child_cycles(self) -> None:
+        """Refuse a workflow whose run would come to an action inside itself.
+
+        Raises:
+            ValueError: Names the actions along the first cycle
+        """
+        for workflow in self._workflows:
+
+            def find(action_id: str, running: _Workflow = workflow) -> _Action | None:
+                try:
+                    return self.find(action_id, running)
+                except ValueError:
+                    return None  # Running it fails, so it runs nothing
+
+            _refuse_cycles_from((action.id for action in workflow.actions), find)

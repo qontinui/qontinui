@@ -17,7 +17,7 @@ from pydantic import (
 )
 from qontinui_schemas.config.models import Category
 
-from ..config.models.nesting import refuse_child_cycles
+from ..config.models.nesting import ActionIndex
 from ..config.schema import Workflow
 from ..scheduling.schedule_config import ScheduleConfig
 from .constants import DEFAULT_SIMILARITY_THRESHOLD
@@ -410,12 +410,21 @@ class StateImage(BaseModel):
 
 
 class PositionInImage(BaseModel):
-    """Point of an image, as fractions of its size from the top left corner."""
+    """Point of an image, as fractions of its size from the top left corner.
+
+    A file gives both fractions, or none for the centre.
+    """
 
     percent_w: float = Field(default=0.5, ge=0.0, le=1.0, alias="percentW")
     percent_h: float = Field(default=0.5, ge=0.0, le=1.0, alias="percentH")
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def _refuse_half(self) -> Self:
+        if len(self.model_fields_set) == 1:
+            raise ValueError("percentW and percentH are only valid together")
+        return self
 
 
 class StatePlace(BaseModel):
@@ -1058,7 +1067,7 @@ class QontinuiConfig(BaseModel):
     # Runtime data
     image_directory: Path | None = None
     workflow_map: dict[str, Workflow] = Field(default_factory=dict)
-    action_map: dict[str, Any] = Field(default_factory=dict)
+    action_index: ActionIndex = Field(default_factory=ActionIndex, exclude=True)
     state_map: dict[str, State] = Field(default_factory=dict)
     image_map: dict[str, ImageAsset] = Field(default_factory=dict)
     schedule_map: dict[str, ScheduleConfig] = Field(default_factory=dict)
@@ -1091,8 +1100,8 @@ class QontinuiConfig(BaseModel):
 
     @model_validator(mode="after")
     def _refuse_child_cycles(self) -> "QontinuiConfig":
-        """A control-flow action finds its children in every workflow."""
-        refuse_child_cycles(self.action_map.values())
+        """A control-flow action finds its children in other workflows too."""
+        self.action_index.refuse_child_cycles()
         return self
 
     def model_post_init(self, __context: Any) -> None:
@@ -1101,13 +1110,9 @@ class QontinuiConfig(BaseModel):
 
         parser = WorkflowParser()
         self.workflow_map = parser.build_workflow_map(self.workflows)
-        # Flatten every action across all workflows by ID so control-flow
-        # executors can resolve nested action references (then/else/loop body).
-        self.action_map = {
-            action.id: action
-            for workflow in self.workflows
-            for action in workflow.actions
-        }
+        # Control-flow executors resolve nested action references (then/else/loop
+        # body) in it
+        self.action_index = ActionIndex(self.workflows)
         self.state_map = {s.id: s for s in self.states}
         self.schedule_map = {s.id: s for s in self.schedules}
         # Images only: a StateImage has several, one per pattern, so no single

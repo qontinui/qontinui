@@ -432,11 +432,17 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
         Raises:
             BreakLoop, ContinueLoop: For the loop that encloses the action
         """
-        action = self._get_action_by_id(action_id)
+        reason = "there is no such action"
+        try:
+            action = self.context.config.action_index.find(
+                action_id, self.context.running_workflow
+            )
+        except ValueError as e:
+            action, reason = None, str(e)
         if action is None:
             return {
                 "success": False,
-                "error": "there is no such action",
+                "error": reason,
                 "goes_on": self._tolerant
                 or self._rules().failure_strategy == "continue",
             }
@@ -465,18 +471,3 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
     def _rules(self) -> FailureRules:
         """The rules of the walk, or without one those of the configuration."""
         return active_rules.get() or FailureRules.of(self.context.config)
-
-    def _get_action_by_id(self, action_id: str) -> Action | None:
-        """Get action from config by ID.
-
-        Args:
-            action_id: Action ID to find
-
-        Returns:
-            Action model or None if not found
-        """
-        # Access action_map through context.config
-        if hasattr(self.context.config, "action_map"):
-            action_map = self.context.config.action_map
-            return action_map.get(action_id)  # type: ignore[no-any-return]
-        return None

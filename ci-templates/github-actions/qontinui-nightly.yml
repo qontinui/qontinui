@@ -10,10 +10,6 @@ on:
   workflow_dispatch:
     # Allow manual trigger
     inputs:
-      test-suite:
-        description: 'Test suite to run (full, smoke, regression)'
-        required: false
-        default: 'full'
       send-notification:
         description: 'Send notification on completion'
         type: boolean
@@ -48,35 +44,12 @@ jobs:
           mkdir -p .qontinui/test-results
           mkdir -p .qontinui/coverage
 
-          # Determine test suite
-          TEST_SUITE="${{ github.event.inputs.test-suite || 'full' }}"
-          echo "TEST_SUITE=$TEST_SUITE" >> $GITHUB_ENV
-
           # Configure for comprehensive testing
           echo "QONTINUI_LOG_LEVEL=DEBUG" >> $GITHUB_ENV
 
       - name: Run comprehensive test suite
         id: run-tests
         run: |
-          # Select test configuration based on suite
-          case "${{ env.TEST_SUITE }}" in
-            full)
-              CONFIG_FILE="./tests/nightly-full-config.json"
-              ;;
-            smoke)
-              CONFIG_FILE="./tests/smoke-test-config.json"
-              ;;
-            regression)
-              CONFIG_FILE="./tests/regression-test-config.json"
-              ;;
-            *)
-              CONFIG_FILE="./tests/nightly-full-config.json"
-              ;;
-          esac
-
-          echo "Running test suite: ${{ env.TEST_SUITE }}"
-          echo "Config file: $CONFIG_FILE"
-
           # Run with coverage
           poetry run pytest \
             --cov=qontinui \
@@ -91,7 +64,7 @@ jobs:
 
           # Also run Qontinui CLI tests
           poetry run python -m qontinui.cli test \
-            "$CONFIG_FILE" \
+            ./tests/nightly-full-config.json \
             --headless \
             --timeout 1200 \
             --output-dir .qontinui/test-results \
@@ -141,7 +114,6 @@ jobs:
             # Create detailed summary
             echo "## 🌙 Nightly Test Results" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "**Test Suite:** ${{ env.TEST_SUITE }}" >> $GITHUB_STEP_SUMMARY
             echo "**Date:** $(date -u +%Y-%m-%d)" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
@@ -199,10 +171,6 @@ jobs:
                     {
                       "type": "mrkdwn",
                       "text": "*Branch:*\n${{ github.ref_name }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Test Suite:*\n${{ env.TEST_SUITE }}"
                     },
                     {
                       "type": "mrkdwn",
