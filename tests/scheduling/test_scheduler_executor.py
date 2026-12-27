@@ -1,6 +1,7 @@
 """The schedules of a configuration run its workflows as the file says."""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -225,7 +226,12 @@ SchedulerExecutor(Runner(), schedules=[every_hour]).start()
 time.sleep(0.5)
 """
     done = subprocess.run(
-        [sys.executable, "-c", program], capture_output=True, text=True, timeout=60
+        [sys.executable, "-c", program],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        # pynput connects to the X server on import otherwise.
+        env={**os.environ, "PYNPUT_BACKEND": "dummy"},
     )
     assert done.stdout.split()[-2:] == ["began", "released"], done.stderr
 
