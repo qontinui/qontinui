@@ -11,6 +11,7 @@ from pydantic import (
     AliasChoices,
     BaseModel,
     Field,
+    ModelWrapValidatorHandler,
     PrivateAttr,
     field_validator,
     model_validator,
@@ -1098,11 +1099,24 @@ class QontinuiConfig(BaseModel):
             "recognition_settings": RecognitionSettings.collect(data),
         }
 
-    @model_validator(mode="after")
-    def _refuse_child_cycles(self) -> "QontinuiConfig":
-        """A control-flow action finds its children in other workflows too."""
-        self.action_index.refuse_child_cycles()
-        return self
+    @model_validator(mode="wrap")
+    @classmethod
+    def _refuse_child_cycles(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self]
+    ) -> Self:
+        """A control-flow action finds its children in other workflows too.
+
+        Those that transitions define inline are only known once navigation has loaded
+        them, and decide which action an ID means. With them, that is the time to check.
+        """
+        config = handler(data)
+        transitions = data.get("transitions") if isinstance(data, dict) else None
+        if not any(
+            isinstance(transition, dict) and transition.get("inlineWorkflows")
+            for transition in transitions or ()
+        ):
+            config.action_index.refuse_child_cycles()
+        return config
 
     def model_post_init(self, __context: Any) -> None:
         """Build lookup maps for efficient access."""

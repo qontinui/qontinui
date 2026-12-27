@@ -18,12 +18,15 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from qontinui.coordinates import CoordinateService
+from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.discovery.state_construction.state_builder import (
     FallbackElementIdentifier,
     FallbackNameGenerator,
     StateBuilder,
     TransitionInfo,
 )
+from qontinui.monitor import monitor_manager
 from tests.fixtures.screenshot_fixtures import (
     ElementSpec,
     SyntheticScreenshotGenerator,
@@ -379,6 +382,34 @@ class TestStateRegionsIdentification:
         state_regions = builder._identify_state_regions(screenshots)
 
         assert isinstance(state_regions, list)
+
+    @pytest.mark.parametrize(
+        "shown, origin",
+        [({}, (-1920, 700)), ({"monitor_index": 1}, (0, 0)), ({"monitor_index": None}, (-1920, 0))],
+        ids=["the first monitor", "the second monitor", "the virtual desktop"],
+    )
+    def test_a_region_is_where_the_screenshots_show_it(self, builder, monkeypatch, shown, origin):
+        """Its bounds are pixels of the screenshots, whatever part of the screen they show."""
+        size = {"width": 1920, "height": 1080}
+        first, second = {"left": -1920, "top": 700, **size}, {"left": 0, "top": 0, **size}
+        desktop = {"left": -1920, "top": 0, "width": 3840, "height": 1780}
+        service = CoordinateService.__new__(CoordinateService)
+        service._virtual_desktop = VirtualDesktopInfo.from_mss_monitors([desktop, first, second])
+        monkeypatch.setattr(CoordinateService, "_instance", service)
+        origins = [(-1920, 700), (0, 0)]
+        manager = Mock()
+        manager.to_global_coordinates = lambda x, y, i: (origins[i][0] + x, origins[i][1] + y)
+        monkeypatch.setattr(monitor_manager, "MonitorManager", lambda: manager)
+        screenshot, _ = create_dialog_screenshot()
+
+        state = builder.build_state_from_screenshots([screenshot] * 2, state_name="s", **shown)
+
+        assert state.state_regions
+        for region in state.state_regions:
+            x, y, w, h = region.metadata["bbox"]
+            on_screen = region.get_search_region()
+            assert (on_screen.x, on_screen.y) == (origin[0] + x, origin[1] + y)
+            assert (on_screen.width, on_screen.height) == (w, h)
 
     def test_generate_region_name(self, builder):
         """Test region name generation.

@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ...find.match import Match as FoundMatch
     from ...model.match import Match
     from ...model.state import StateImage, StateRegion
     from ..action_result import ActionResult
@@ -52,21 +53,36 @@ class MatchCollectionBuilder:
         self.matches = matches
         return self
 
-    def with_match_objects_as_regions(self, *matches: Match) -> MatchCollectionBuilder:
+    def with_match_objects_as_regions(
+        self, *matches: Match | FoundMatch
+    ) -> MatchCollectionBuilder:
         """Add match objects as regions.
 
         Args:
-            matches: Variable number of Match objects
+            matches: Variable number of Match objects. They are relative to the virtual
+                desktop, unless they say that they are in screen coordinates
 
         Returns:
             This builder for method chaining
         """
+        from ...coordinates import CoordinateService
+        from ...model.element import Region
         from ...model.state import StateRegion
 
         for match in matches:
             match_region = match.get_region()
             if match_region:
-                state_region = StateRegion(region=match_region, name="match_region")
+                if not getattr(match, "in_screen_coordinates", False):
+                    corner = CoordinateService.get_instance().to_screen(
+                        match_region.x, match_region.y
+                    )
+                    match_region = Region(
+                        corner.x, corner.y, match_region.width, match_region.height
+                    )
+                # Absolute now, so its coordinates are of no monitor
+                state_region = StateRegion(
+                    region=match_region, name="match_region", monitors=[]
+                )
                 self.state_regions_from_matches.append(state_region)
         return self
 

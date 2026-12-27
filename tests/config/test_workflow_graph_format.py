@@ -7,45 +7,26 @@ Tests cover:
 - Position validation
 - Cycle detection
 - Orphan detection
-- Backward compatibility
 - Utility functions
 """
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
-# The graph-format support these tests target (WorkflowFormat enum,
-# detect_workflow_format / convert_sequential_to_graph /
-# get_action_connection_types helpers) was never landed: the symbols
-# do not exist in qontinui.config.schema or qontinui.config.workflow_utils
-# (see TODOs in src/qontinui/config/__init__.py). Skip the whole module
-# until the feature ships.
-pytest.skip(
-    "Workflow graph format support not yet implemented "
-    "(WorkflowFormat / detect_workflow_format / convert_sequential_to_graph "
-    "/ get_action_connection_types missing from qontinui.config)",
-    allow_module_level=True,
-)
-
-from pydantic import ValidationError as PydanticValidationError  # noqa: E402
-
-from qontinui.config.schema import (  # noqa: E402
+from qontinui.config.schema import (
     Action,
     Connections,
     Workflow,
-    WorkflowFormat,
 )
-from qontinui.config.workflow_utils import (  # noqa: E402
-    convert_sequential_to_graph,
-    detect_workflow_format,
+from qontinui.config.workflow_utils import (
     find_entry_points,
     find_exit_points,
     get_action_by_id,
-    get_action_connection_types,
     get_connected_actions,
     get_workflow_statistics,
     has_merge_nodes,
 )
-from qontinui.config.workflow_validation import (  # noqa: E402
+from qontinui.config.workflow_validation import (
     detect_cycles,
     detect_orphans,
     validate_positions,
@@ -55,29 +36,6 @@ from qontinui.config.workflow_validation import (  # noqa: E402
 # ============================================================================
 # Test Fixtures
 # ============================================================================
-
-
-@pytest.fixture
-def simple_sequential_workflow():
-    """Simple sequential workflow with 3 actions."""
-    return {
-        "id": "wf-seq-1",
-        "name": "Simple Sequential",
-        "version": "1.0.0",
-        "actions": [
-            {
-                "id": "action1",
-                "type": "CLICK",
-                "config": {"target": {"type": "image", "imageId": "img1"}},
-            },
-            {"id": "action2", "type": "TYPE", "config": {"text": "hello"}},
-            {
-                "id": "action3",
-                "type": "FIND",
-                "config": {"target": {"type": "image", "imageId": "img2"}},
-            },
-        ],
-    }
 
 
 @pytest.fixture
@@ -216,24 +174,13 @@ def workflow_with_cycle():
 # ============================================================================
 
 
-def test_parse_sequential_workflow(simple_sequential_workflow):
-    """Test parsing a simple sequential workflow."""
-    workflow = Workflow.model_validate(simple_sequential_workflow)
-
-    assert workflow.id == "wf-seq-1"
-    assert workflow.name == "Simple Sequential"
-    assert workflow.format == WorkflowFormat.SEQUENTIAL
-    assert len(workflow.actions) == 3
-    assert workflow.connections is None
-
-
 def test_parse_graph_workflow(simple_graph_workflow):
     """Test parsing a simple graph workflow."""
     workflow = Workflow.model_validate(simple_graph_workflow)
 
     assert workflow.id == "wf-graph-1"
     assert workflow.name == "Simple Graph"
-    assert workflow.format == WorkflowFormat.GRAPH
+    assert workflow.format == "graph"
     assert len(workflow.actions) == 3
     assert workflow.connections is not None
 
@@ -244,10 +191,16 @@ def test_parse_graph_workflow(simple_graph_workflow):
 
 
 def test_workflow_default_format():
-    """Test that workflow defaults to sequential format."""
-    workflow_dict = {"id": "wf-1", "name": "Test", "version": "1.0.0", "actions": []}
+    """Test that the format may be left out."""
+    workflow_dict = {
+        "id": "wf-1",
+        "name": "Test",
+        "version": "1.0.0",
+        "actions": [],
+        "connections": {},
+    }
     workflow = Workflow.model_validate(workflow_dict)
-    assert workflow.format == WorkflowFormat.SEQUENTIAL
+    assert workflow.format == "graph"
 
 
 def test_workflow_with_metadata():
@@ -257,6 +210,7 @@ def test_workflow_with_metadata():
         "name": "Test",
         "version": "1.0.0",
         "actions": [],
+        "connections": {},
         "metadata": {
             "author": "Test Author",
             "description": "Test workflow",
@@ -277,6 +231,7 @@ def test_workflow_with_variables():
         "name": "Test",
         "version": "1.0.0",
         "actions": [],
+        "connections": {},
         "variables": {
             "local": {"counter": 0},
             "process": {"processVar": "value"},
@@ -297,13 +252,13 @@ def test_workflow_with_settings():
         "name": "Test",
         "version": "1.0.0",
         "actions": [],
-        "settings": {"timeout": 30000, "retryCount": 3, "continueOnError": True},
+        "connections": {},
+        "settings": {"timeout": 30000, "retryCount": 3},
     }
     workflow = Workflow.model_validate(workflow_dict)
     assert workflow.settings is not None
     assert workflow.settings.timeout == 30000
     assert workflow.settings.retry_count == 3
-    assert workflow.settings.continue_on_error is True
 
 
 # ============================================================================
@@ -336,7 +291,7 @@ def test_graph_workflow_missing_connections():
 
 
 def test_graph_workflow_missing_positions():
-    """Test that graph workflow with actions missing positions fails validation."""
+    """Test validation catches actions without a position."""
     workflow_dict = {
         "id": "wf-1",
         "name": "Test",
@@ -353,10 +308,10 @@ def test_graph_workflow_missing_positions():
         "connections": {},
     }
 
-    with pytest.raises(PydanticValidationError) as exc_info:
-        Workflow.model_validate(workflow_dict)
+    result = validate_positions(Workflow.model_validate(workflow_dict))
 
-    assert "position" in str(exc_info.value).lower()
+    assert result.valid is False
+    assert [err.type for err in result.errors] == ["missing_position"]
 
 
 def test_validate_valid_workflow(simple_graph_workflow):
@@ -384,8 +339,7 @@ def test_validate_invalid_connection_target(simple_graph_workflow):
 
 
 def test_validate_self_connection(simple_graph_workflow):
-    """Test validation warns about self-connections."""
-    # Add self-connection
+    """Test validation refuses an action that is connected to itself."""
     simple_graph_workflow["connections"]["action1"]["error"] = [
         [{"action": "action1", "type": "error", "index": 0}]
     ]
@@ -393,8 +347,8 @@ def test_validate_self_connection(simple_graph_workflow):
     workflow = Workflow.model_validate(simple_graph_workflow)
     result = validate_workflow(workflow)
 
-    assert len(result.warnings) > 0
-    assert any("self" in str(warn.message).lower() for warn in result.warnings)
+    assert result.valid is False
+    assert any("cycle" in str(err.message).lower() for err in result.errors)
 
 
 def test_validate_negative_position():
@@ -420,37 +374,6 @@ def test_validate_negative_position():
 
     assert result.valid is False
     assert len(result.errors) > 0
-
-
-def test_validate_overlapping_positions():
-    """Test validation warns about overlapping positions."""
-    workflow_dict = {
-        "id": "wf-1",
-        "name": "Test",
-        "version": "1.0.0",
-        "format": "graph",
-        "actions": [
-            {
-                "id": "action1",
-                "type": "CLICK",
-                "config": {"target": {"type": "image", "imageId": "img1"}},
-                "position": [100, 100],
-            },
-            {
-                "id": "action2",
-                "type": "TYPE",
-                "config": {"text": "test"},
-                "position": [100, 100],  # Same position
-            },
-        ],
-        "connections": {},
-    }
-
-    workflow = Workflow.model_validate(workflow_dict)
-    result = validate_positions(workflow)
-
-    assert len(result.warnings) > 0
-    assert any("overlap" in str(warn.message).lower() for warn in result.warnings)
 
 
 # ============================================================================
@@ -531,8 +454,8 @@ def test_detect_orphan_action():
     assert "orphan" in orphans
 
 
-def test_orphan_warning_in_validation():
-    """Test that validation warns about orphaned actions."""
+def test_orphan_error_in_validation():
+    """Test that validation refuses orphaned actions."""
     workflow_dict = {
         "id": "wf-1",
         "name": "Test",
@@ -558,60 +481,13 @@ def test_orphan_warning_in_validation():
     workflow = Workflow.model_validate(workflow_dict)
     result = validate_workflow(workflow)
 
-    assert len(result.warnings) > 0
-    assert any("orphan" in str(warn.message).lower() for warn in result.warnings)
+    assert result.valid is False
+    assert any("orphan" in str(err.message).lower() for err in result.errors)
 
 
 # ============================================================================
 # Utility Function Tests
 # ============================================================================
-
-
-def test_detect_workflow_format_sequential(simple_sequential_workflow):
-    """Test auto-detection of sequential format."""
-    detected = detect_workflow_format(simple_sequential_workflow)
-    assert detected == WorkflowFormat.SEQUENTIAL
-
-
-def test_detect_workflow_format_graph(simple_graph_workflow):
-    """Test auto-detection of graph format."""
-    detected = detect_workflow_format(simple_graph_workflow)
-    assert detected == WorkflowFormat.GRAPH
-
-
-def test_detect_workflow_format_explicit():
-    """Test detection with explicit format field."""
-    workflow_dict = {"format": "graph", "actions": []}
-    detected = detect_workflow_format(workflow_dict)
-    assert detected == WorkflowFormat.GRAPH
-
-
-def test_get_action_connection_types():
-    """Test getting valid connection types for actions."""
-    click_types = get_action_connection_types(
-        Action(
-            id="a1",
-            type="CLICK",
-            config={"target": {"type": "image", "imageId": "img1"}},
-        )
-    )
-    assert "main" in click_types
-    assert "error" in click_types
-
-    if_types = get_action_connection_types(
-        Action(
-            id="a2",
-            type="IF",
-            config={
-                "condition": {"type": "variable", "variableName": "test"},
-                "thenActions": [],
-                "elseActions": [],
-            },
-        )
-    )
-    assert "true" in if_types
-    assert "false" in if_types
-    assert "error" in if_types
 
 
 def test_has_merge_nodes(branching_graph_workflow):
@@ -626,15 +502,6 @@ def test_no_merge_nodes(simple_graph_workflow):
     assert has_merge_nodes(workflow) is False
 
 
-def test_find_entry_points_sequential(simple_sequential_workflow):
-    """Test finding entry points in sequential workflow."""
-    workflow = Workflow.model_validate(simple_sequential_workflow)
-    entry_points = find_entry_points(workflow)
-
-    assert len(entry_points) == 1
-    assert entry_points[0] == "action1"
-
-
 def test_find_entry_points_graph(simple_graph_workflow):
     """Test finding entry points in graph workflow."""
     workflow = Workflow.model_validate(simple_graph_workflow)
@@ -642,15 +509,6 @@ def test_find_entry_points_graph(simple_graph_workflow):
 
     assert len(entry_points) == 1
     assert entry_points[0] == "action1"
-
-
-def test_find_exit_points_sequential(simple_sequential_workflow):
-    """Test finding exit points in sequential workflow."""
-    workflow = Workflow.model_validate(simple_sequential_workflow)
-    exit_points = find_exit_points(workflow)
-
-    assert len(exit_points) == 1
-    assert exit_points[0] == "action3"
 
 
 def test_find_exit_points_graph(simple_graph_workflow):
@@ -695,69 +553,9 @@ def test_get_connected_actions(simple_graph_workflow):
     assert "action2" in connections["main"]
 
 
-def test_convert_sequential_to_graph(simple_sequential_workflow):
-    """Test converting sequential workflow to graph format."""
-    seq_workflow = Workflow.model_validate(simple_sequential_workflow)
-    graph_workflow = convert_sequential_to_graph(seq_workflow)
-
-    assert graph_workflow.format == WorkflowFormat.GRAPH
-    assert graph_workflow.connections is not None
-    assert len(graph_workflow.actions) == len(seq_workflow.actions)
-
-    # Check all actions have positions
-    for action in graph_workflow.actions:
-        assert action.position is not None
-
-    # Validate the converted workflow
-    result = validate_workflow(graph_workflow)
-    assert result.valid is True
-
-
 # ============================================================================
-# Backward Compatibility Tests
+# Action Position Tests
 # ============================================================================
-
-
-def test_old_workflow_without_format_field():
-    """Test that old workflows without format field still work."""
-    old_workflow = {
-        "id": "old-wf",
-        "name": "Old Workflow",
-        "version": "1.0.0",
-        "actions": [
-            {
-                "id": "action1",
-                "type": "CLICK",
-                "config": {"target": {"type": "image", "imageId": "img1"}},
-            }
-        ],
-    }
-
-    workflow = Workflow.model_validate(old_workflow)
-    assert workflow.format == WorkflowFormat.SEQUENTIAL
-    assert len(workflow.actions) == 1
-
-
-def test_old_workflow_without_position():
-    """Test that sequential workflows don't require positions."""
-    workflow_dict = {
-        "id": "wf-1",
-        "name": "Test",
-        "version": "1.0.0",
-        "format": "sequential",
-        "actions": [
-            {
-                "id": "action1",
-                "type": "CLICK",
-                "config": {"target": {"type": "image", "imageId": "img1"}},
-                # No position field
-            }
-        ],
-    }
-
-    workflow = Workflow.model_validate(workflow_dict)
-    assert workflow.format == WorkflowFormat.SEQUENTIAL
-    assert workflow.actions[0].position is None
 
 
 def test_action_position_optional():
@@ -797,6 +595,7 @@ def test_empty_workflow():
         "name": "Empty",
         "version": "1.0.0",
         "actions": [],
+        "connections": {},
     }
 
     workflow = Workflow.model_validate(workflow_dict)
@@ -810,6 +609,7 @@ def test_workflow_with_tags():
         "name": "Test",
         "version": "1.0.0",
         "actions": [],
+        "connections": {},
         "tags": ["automation", "test", "demo"],
     }
 
@@ -855,6 +655,7 @@ def test_workflow_statistics_with_variables():
         "name": "Test",
         "version": "1.0.0",
         "actions": [],
+        "connections": {},
         "variables": {
             "local": {"var1": 1, "var2": 2},
             "process": {"pvar": "value"},

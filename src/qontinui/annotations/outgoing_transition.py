@@ -26,7 +26,7 @@ def outgoing_transition(
         @outgoing_transition(from_state=MenuState, priority=1)
         def from_menu(self) -> bool:
             logger.info("Navigating from Menu (outgoing transition)")
-            return self.action.click(self.menu_state.pricing_button).is_success()
+            return self.action.click(self.menu_state.pricing_button).is_success
 
     Args:
         from_state: The source state class for this transition.
