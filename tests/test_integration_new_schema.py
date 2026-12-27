@@ -19,7 +19,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from qontinui.actions.control_flow import ControlFlowExecutor
-from qontinui.actions.data_operations import DataOperationsExecutor
+from qontinui.actions.data_operations import DataOperationsExecutor, VariableContext
 from qontinui.config import (
     Action,
     ClickActionConfig,
@@ -202,13 +202,16 @@ async def test_loop_execution():
 
     # Track executed actions
     executed_actions = []
+    variables = VariableContext()
 
-    async def mock_executor(action_id: str, variables: dict) -> dict:
-        executed_actions.append({"action_id": action_id, "variables": variables.copy()})
+    async def mock_executor(action_id: str) -> dict:
+        executed_actions.append(
+            {"action_id": action_id, "variables": variables.get_all_variables()}
+        )
         return {"success": True}
 
     # Create executor
-    executor = ControlFlowExecutor(action_executor=mock_executor)
+    executor = ControlFlowExecutor(mock_executor, variables)
 
     # Create loop action
     loop_action = Action(
@@ -246,7 +249,7 @@ async def test_if_else_execution():
 
     executed_actions = []
 
-    async def mock_executor(action_id: str, variables: dict) -> dict:
+    async def mock_executor(action_id: str) -> dict:
         executed_actions.append(action_id)
         return {"success": True}
 
@@ -265,13 +268,11 @@ async def test_if_else_execution():
         },
     )
 
-    # Test THEN branch. Variables must be supplied at construction time so
-    # they are wired into the executor's ExecutionContext (reassigning
-    # executor.variables after construction does not propagate).
+    # Test THEN branch
     print("\n  Testing THEN branch (condition true)...")
     executed_actions.clear()
     executor = ControlFlowExecutor(
-        action_executor=mock_executor, variables={"temperature": 25}
+        mock_executor, VariableContext({"temperature": 25})
     )
 
     result = await executor.execute_if(if_action)
@@ -289,7 +290,7 @@ async def test_if_else_execution():
     print("\n  Testing ELSE branch (condition false)...")
     executed_actions.clear()
     executor = ControlFlowExecutor(
-        action_executor=mock_executor, variables={"temperature": 15}
+        mock_executor, VariableContext({"temperature": 15})
     )
 
     result = await executor.execute_if(if_action)

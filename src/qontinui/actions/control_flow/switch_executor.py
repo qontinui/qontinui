@@ -9,9 +9,8 @@ from typing import Any
 
 from qontinui.actions.data_operations.evaluator import SafeEvaluator
 from qontinui.config import Action, SwitchActionConfig
-from qontinui.orchestration.execution_context import ExecutionContext
 
-from .condition_evaluator import ConditionEvaluator
+from .context import ControlFlowContext
 from .exceptions import BreakLoop, ContinueLoop
 
 logger = logging.getLogger(__name__)
@@ -22,14 +21,15 @@ class SwitchExecutor:
 
     This class handles switch-case branching logic, evaluating an expression
     and executing the appropriate action sequence based on the result.
-    It uses ConditionEvaluator for expression evaluation and delegates
-    action execution back to the ExecutionContext.
+    It uses SafeEvaluator for expression evaluation and delegates
+    action execution to the ControlFlowContext.
 
-    The executor maintains no state between executions - all state is
-    managed by the ExecutionContext.
+    The executor maintains no state between executions.
 
     Example:
-        >>> context = ExecutionContext({"status": "ready"})
+        >>> context = ControlFlowContext(
+        ...     VariableContext({"status": "ready"}), run_action
+        ... )
         >>> executor = SwitchExecutor(context)
         >>> switch_action = Action(
         ...     id='switch-1',
@@ -48,20 +48,14 @@ class SwitchExecutor:
         >>> print(result['matched_case'])  # 'ready'
     """
 
-    def __init__(
-        self, context: ExecutionContext, action_context: Any | None = None
-    ) -> None:
+    def __init__(self, context: ControlFlowContext) -> None:
         """Initialize the switch executor.
 
         Args:
-            context: ExecutionContext providing variable access, action execution,
-                    and state management
-            action_context: Execution context of the action executors, for image
-                conditions
+            context: Variables, and a way to run the nested actions
         """
         self.context = context
-        self.condition_evaluator = ConditionEvaluator(context, action_context)
-        logger.debug("SwitchExecutor initialized with context")
+        logger.debug("SwitchExecutor initialized")
 
     async def execute_switch(
         self, action: Action, config: SwitchActionConfig
@@ -138,7 +132,7 @@ class SwitchExecutor:
                 )
 
             # Execute the selected action sequence
-            exec_result = await self._execute_action_sequence(actions_to_execute)
+            exec_result = await self.context.run_actions(actions_to_execute)
             result["actions_executed"] = exec_result["actions_executed"]
             if isinstance(result["errors"], list):
                 result["errors"].extend(exec_result["errors"])
@@ -203,7 +197,7 @@ class SwitchExecutor:
         logger.debug("Evaluating SWITCH expression: %s", expression)
 
         # Create evaluation context with both namespaced and direct variable access
-        variables = self.context.variables
+        variables = self.context.variables.get_all_variables()
         eval_context = {"variables": variables, **variables}
 
         result = SafeEvaluator.safe_eval(expression, eval_context)
@@ -229,61 +223,3 @@ class SwitchExecutor:
         else:
             # Single value comparison
             return bool(expression_value == case_value)
-
-    async def _execute_action_sequence(self, action_ids: list[str]) -> dict[str, Any]:
-        """Execute a sequence of actions by ID via the context callback.
-
-        Passes the action_id STRING straight to the context's execute_action
-        callback (the legacy ControlFlowExecutor contract). The callback —
-        one layer up, supplied by the user — owns id→action resolution.
-
-        Args:
-            action_ids: List of action IDs to execute in sequence
-
-        Returns:
-            Dictionary containing:
-                - actions_executed: Number of actions executed
-                - errors: List of errors encountered during execution
-
-        Raises:
-            Any exceptions from action execution are caught and logged
-            as errors in the result dictionary.
-        """
-        errors_list: list[dict[str, Any]] = []
-        result: dict[str, Any] = {"actions_executed": 0, "errors": errors_list}
-
-        execute_action = getattr(self.context, "execute_action", None)
-        if execute_action is None:
-            logger.warning(
-                "No execute_action callback in context, skipping %d actions",
-                len(action_ids),
-            )
-            return result
-
-        for action_id in action_ids:
-            logger.debug("Executing action: %s", action_id)
-            try:
-                action_result = await execute_action(action_id)
-                success = action_result.get("success", True)
-                if not success:
-                    errors_list.append(
-                        {
-                            "action_id": action_id,
-                            "message": action_result.get("error", "Action failed"),
-                        }
-                    )
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
-            except (BreakLoop, ContinueLoop) as e:
-                e.errors = [*errors_list, *e.errors]
-                raise
-            except Exception as e:
-                logger.error("Action %s raised: %s", action_id, e, exc_info=True)
-                errors_list.append(
-                    {
-                        "action_id": action_id,
-                        "type": type(e).__name__,
-                        "message": str(e),
-                    }
-                )
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
-        return result

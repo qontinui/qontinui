@@ -133,6 +133,7 @@ class TargetResolver:
         self,
         target_config: Any,
         *,
+        find_all: bool | None = None,
         wait: bool = False,
         search_options: SearchOptions | None = None,
     ) -> ActionResult | None:
@@ -143,6 +144,8 @@ class TargetResolver:
 
         Args:
             target_config: Target configuration
+            find_all: Whether an image search returns every match. None leaves it to
+                the target's search options
             wait: Whether to wait for the target, instead of looking once
             search_options: The action's own search options, see wait_for()
 
@@ -152,15 +155,21 @@ class TargetResolver:
         result: ActionResult | None = None
         try:
             if wait:
-                result = await self.wait_for(target_config, search_options)
+                result = await self.wait_for(
+                    target_config, search_options, find_all=find_all
+                )
             else:
-                result = await self.locate(target_config)
+                result = await self.locate(target_config, find_all=find_all)
         finally:
             self.context.update_last_action_result(result)
         return result
 
     async def wait_for(
-        self, target_config: Any, search_options: SearchOptions | None = None
+        self,
+        target_config: Any,
+        search_options: SearchOptions | None = None,
+        *,
+        find_all: bool | None = None,
     ) -> ActionResult | None:
         """Look for a target until it is found or its configured timeout has passed.
 
@@ -174,6 +183,7 @@ class TargetResolver:
             target_config: Target configuration
             search_options: The action's own search options. Their timeout and
                 polling apply where the target does not set them
+            find_all: As for locate()
 
         Returns:
             ActionResult with matches or None if not found
@@ -188,7 +198,7 @@ class TargetResolver:
             getattr(target_config, "search_options", None), search_options
         )
         if not wait.timeout:
-            return await self.locate(target_config)
+            return await self.locate(target_config, find_all=find_all)
 
         time = self.context.time
         start = time.now()
@@ -199,7 +209,7 @@ class TargetResolver:
             # A look shows the screen as it was when the look started
             waited = (time.now() - start).total_seconds()
             try:
-                result = await self.locate(target_config)
+                result = await self.locate(target_config, find_all=find_all)
                 if result is not None:
                     return result
             except VisualSearchError as error:
@@ -222,7 +232,9 @@ class TargetResolver:
             if left > 0:
                 time.wait(min(wait.interval, left))
 
-    async def locate(self, target_config: Any) -> ActionResult | None:
+    async def locate(
+        self, target_config: Any, *, find_all: bool | None = None
+    ) -> ActionResult | None:
         """Look for a target once, without changing the last action result.
 
         None means the target is not on screen, which VANISH reads as success.
@@ -230,6 +242,8 @@ class TargetResolver:
 
         Args:
             target_config: Target configuration
+            find_all: Whether an image search returns every match. None leaves it to
+                the target's search options
 
         Returns:
             ActionResult with matches or None if not found
@@ -246,7 +260,7 @@ class TargetResolver:
 
         if isinstance(target_config, ImageTarget):
             logger.debug("  Routing to _resolve_image_target()")
-            return await self._resolve_image_target(target_config)
+            return await self._resolve_image_target(target_config, find_all=find_all)
         elif isinstance(target_config, CoordinatesTarget):
             logger.debug("  Routing to _resolve_coordinates_target()")
             return self._resolve_coordinates_target(target_config)
@@ -264,7 +278,9 @@ class TargetResolver:
             return await self._resolve_state_location_target(target_config)
         elif isinstance(target_config, StateImageTarget):
             logger.debug("  Routing to _resolve_state_image_target()")
-            return await self._resolve_state_image_target(target_config)
+            return await self._resolve_state_image_target(
+                target_config, find_all=find_all
+            )
         elif isinstance(target_config, TextTarget):
             from .text_search import locate_text
 
@@ -286,7 +302,10 @@ class TargetResolver:
             raise ValueError(f"Unsupported target type: {type(target_config)}")
 
     async def _resolve_image_target(
-        self, target: ImageTarget, owner_state_name: str | None = None
+        self,
+        target: ImageTarget,
+        owner_state_name: str | None = None,
+        find_all: bool | None = None,
     ) -> ActionResult | None:
         """Resolve ImageTarget with full options cascade.
 
@@ -299,6 +318,8 @@ class TargetResolver:
         Args:
             target: ImageTarget with image_ids and search options
             owner_state_name: Name of the state the images identify, if any
+            find_all: Whether an image search returns every match. None leaves it to
+                the target's search options
 
         Returns:
             ActionResult with found matches or None
@@ -368,7 +389,7 @@ class TargetResolver:
                     project_config=project_config,
                     monitor_index=monitor,
                 )
-                options = build_find_options(ctx)
+                options = build_find_options(ctx, explicit_find_all=find_all)
                 logger.debug(
                     f"    Finding pattern {pattern.name} with similarity={options.similarity}, monitor={options.monitor_index}"
                 )
@@ -429,7 +450,7 @@ class TargetResolver:
                     project_config=project_config,
                     monitor_index=monitor,
                 )
-                options = build_find_options(ctx)
+                options = build_find_options(ctx, explicit_find_all=find_all)
                 logger.debug(
                     f"      Using cascaded options: similarity={options.similarity}, timeout={options.timeout}, monitor={options.monitor_index}"
                 )
@@ -896,7 +917,7 @@ class TargetResolver:
         return self._configured_position_result(find_match, monitors)
 
     async def _resolve_state_image_target(
-        self, target: StateImageTarget
+        self, target: StateImageTarget, find_all: bool | None = None
     ) -> ActionResult | None:
         """Resolve StateImageTarget by converting to ImageTarget and using same logic.
 
@@ -906,6 +927,8 @@ class TargetResolver:
 
         Args:
             target: StateImageTarget with state_id and image_ids
+            find_all: Whether an image search returns every match. None leaves it to
+                the target's search options
 
         Returns:
             ActionResult with found matches or None if not found
@@ -929,5 +952,5 @@ class TargetResolver:
 
         # Use the existing image target resolution which handles StateImage expansion
         return await self._resolve_image_target(
-            image_target, owner_state_name=target.state_name
+            image_target, owner_state_name=target.state_name, find_all=find_all
         )

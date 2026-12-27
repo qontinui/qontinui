@@ -30,12 +30,15 @@ class VariableContext:
         'bob'
     """
 
-    def __init__(self) -> None:
-        """Initialize empty variable contexts for all scopes."""
-        self.local_vars: dict[str, Any] = {}
+    def __init__(self, local_vars: dict[str, Any] | None = None) -> None:
+        """Initialize the scopes, empty except for the given variables.
+
+        Args:
+            local_vars: Initial variables of the local scope, which are copied
+        """
+        self.local_vars: dict[str, Any] = dict(local_vars or {})
         self.process_vars: dict[str, Any] = {}
         self.global_vars: dict[str, Any] = {}
-        logger.debug("Initialized VariableContext with empty scopes")
 
     def set(self, name: str, value: Any, scope: str = "local") -> None:
         """Set a variable in the specified scope.

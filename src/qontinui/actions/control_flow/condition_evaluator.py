@@ -8,9 +8,9 @@ import logging
 import re
 from typing import Any
 
+from qontinui.actions.data_operations import VariableContext
 from qontinui.actions.data_operations.evaluator import SafeEvaluator
 from qontinui.config import ConditionConfig
-from qontinui.orchestration.execution_context import ExecutionContext
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +80,10 @@ class ConditionEvaluator:
     - image_vanished: Check if an image is NOT found on screen
     - text_exists: Check if text is found on screen
 
-    The evaluator uses an ExecutionContext to access variables and maintain
-    execution state during condition evaluation.
+    Variables are read when a condition is evaluated, so it sees every change.
 
     Example:
-        >>> context = ExecutionContext({"counter": 5})
-        >>> evaluator = ConditionEvaluator(context)
+        >>> evaluator = ConditionEvaluator(VariableContext({"counter": 5}))
         >>> condition = ConditionConfig(
         ...     type="variable",
         ...     variable_name="counter",
@@ -97,18 +95,18 @@ class ConditionEvaluator:
     """
 
     def __init__(
-        self, context: ExecutionContext, action_context: Any | None = None
+        self, variables: VariableContext, action_context: Any | None = None
     ) -> None:
         """Initialize the condition evaluator.
 
         Args:
-            context: ExecutionContext providing variable access and state management
+            variables: Variables the conditions read
             action_context: Execution context of the action executors, which image
                 conditions search with
         """
-        self.context = context
+        self.variables = variables
         self.action_context = action_context
-        logger.debug("ConditionEvaluator initialized with context")
+        logger.debug("ConditionEvaluator initialized")
 
     async def evaluate_condition(self, condition: ConditionConfig) -> bool:
         """Evaluate a condition and return boolean result.
@@ -172,13 +170,13 @@ class ConditionEvaluator:
             raise ValueError("Variable condition requires 'variable_name'")
 
         var_name = condition.variable_name
-        if not self.context.has_variable(var_name):
+        if not self.variables.exists(var_name):
             logger.warning(
                 "Variable '%s' not found in context, treating as None", var_name
             )
             var_value = None
         else:
-            var_value = self.context.get_variable(var_name)
+            var_value = self.variables.get(var_name)
 
         expected = condition.expected_value
         operator = condition.operator or "=="
@@ -225,7 +223,7 @@ class ConditionEvaluator:
         logger.debug("Evaluating expression: %s", expression)
 
         # Create evaluation context with both namespaced and direct variable access
-        variables = self.context.variables
+        variables = self.variables.get_all_variables()
         eval_context = {"variables": variables, **variables}
 
         # SafeEvaluator surfaces a mix of error types (ValueError for unsafe ops /

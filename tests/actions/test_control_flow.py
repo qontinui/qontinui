@@ -10,6 +10,7 @@ import pytest
 
 from qontinui.actions.control_flow import BreakLoop, ContinueLoop, ControlFlowExecutor
 from qontinui.actions.control_flow.condition_evaluator import compare_values
+from qontinui.actions.data_operations import VariableContext
 from qontinui.config import Action
 
 # ============================================================================
@@ -17,16 +18,26 @@ from qontinui.config import Action
 # ============================================================================
 
 
+async def succeed(action_id: str) -> dict[str, Any]:
+    """Run a nested action that does nothing."""
+    return {"success": True}
+
+
 @pytest.fixture
 def mock_action_executor():
-    """Create a mock action executor that tracks calls."""
+    """Create a mock action executor that tracks calls.
+
+    Calls are recorded with the variables of its "variables" attribute at the time.
+    """
     executed_actions = []
 
-    async def executor(action_id: str, variables: dict[str, Any]) -> dict[str, Any]:
-        executed_actions.append({"action_id": action_id, "variables": variables.copy()})
+    async def executor(action_id: str) -> dict[str, Any]:
+        variables = executor.variables.get_all_variables()  # type: ignore
+        executed_actions.append({"action_id": action_id, "variables": variables})
         return {"success": True}
 
     executor.executed_actions = executed_actions  # type: ignore
+    executor.variables = VariableContext()  # type: ignore
     return executor
 
 
@@ -34,7 +45,7 @@ def mock_action_executor():
 def failing_action_executor():
     """Create a mock action executor that fails."""
 
-    async def executor(action_id: str, variables: dict[str, Any]) -> dict[str, Any]:
+    async def executor(action_id: str) -> dict[str, Any]:
         return {"success": False, "error": "Mock action failed"}
 
     return executor
@@ -44,7 +55,7 @@ def failing_action_executor():
 def break_action_executor():
     """Create a mock action executor that raises BreakLoop on specific action."""
 
-    async def executor(action_id: str, variables: dict[str, Any]) -> dict[str, Any]:
+    async def executor(action_id: str) -> dict[str, Any]:
         if action_id == "break-action":
             raise BreakLoop("Test break")
         return {"success": True}
@@ -56,7 +67,7 @@ def break_action_executor():
 def continue_action_executor():
     """Create a mock action executor that raises ContinueLoop on specific action."""
 
-    async def executor(action_id: str, variables: dict[str, Any]) -> dict[str, Any]:
+    async def executor(action_id: str) -> dict[str, Any]:
         if action_id == "continue-action":
             raise ContinueLoop("Test continue")
         return {"success": True}
@@ -71,7 +82,9 @@ def continue_action_executor():
 
 async def test_for_loop_basic(mock_action_executor):
     """Test basic FOR loop execution."""
-    executor = ControlFlowExecutor(action_executor=mock_action_executor)
+    executor = ControlFlowExecutor(
+        mock_action_executor, mock_action_executor.variables
+    )
 
     action = Action(
         id="loop-1",
@@ -121,7 +134,7 @@ async def test_for_loop_multiple_actions(mock_action_executor):
 
 async def test_for_loop_no_iterations():
     """Test FOR loop with zero iterations."""
-    executor = ControlFlowExecutor()
+    executor = ControlFlowExecutor(succeed)
 
     action = Action(
         id="loop-1",
@@ -252,21 +265,15 @@ async def test_for_loop_continue(continue_action_executor):
 # ============================================================================
 
 
-async def test_while_loop_variable_condition(mock_action_executor):
+async def test_while_loop_variable_condition():
     """Test WHILE loop with variable condition."""
-    executor = ControlFlowExecutor(
-        action_executor=mock_action_executor, variables={"counter": 0}
-    )
+    variables = VariableContext({"counter": 0})
 
-    # Mock executor that increments counter
-    async def incrementing_executor(
-        action_id: str, variables: dict[str, Any]
-    ) -> dict[str, Any]:
-        variables["counter"] = variables.get("counter", 0) + 1
-        await mock_action_executor(action_id, variables)
+    async def incrementing_executor(action_id: str) -> dict[str, Any]:
+        variables.set("counter", variables.get("counter") + 1)
         return {"success": True}
 
-    executor.action_executor = incrementing_executor
+    executor = ControlFlowExecutor(incrementing_executor, variables)
 
     action = Action(
         id="loop-1",
@@ -287,23 +294,18 @@ async def test_while_loop_variable_condition(mock_action_executor):
 
     assert result["success"] is True
     assert result["iterations_completed"] == 5
-    assert executor.variables["counter"] == 5
+    assert variables.get("counter") == 5
 
 
-async def test_while_loop_expression_condition(mock_action_executor):
+async def test_while_loop_expression_condition():
     """Test WHILE loop with expression condition."""
-    executor = ControlFlowExecutor(
-        action_executor=mock_action_executor, variables={"x": 0}
-    )
+    variables = VariableContext({"x": 0})
 
-    async def incrementing_executor(
-        action_id: str, variables: dict[str, Any]
-    ) -> dict[str, Any]:
-        variables["x"] = variables.get("x", 0) + 2
-        await mock_action_executor(action_id, variables)
+    async def incrementing_executor(action_id: str) -> dict[str, Any]:
+        variables.set("x", variables.get("x") + 2)
         return {"success": True}
 
-    executor.action_executor = incrementing_executor
+    executor = ControlFlowExecutor(incrementing_executor, variables)
 
     action = Action(
         id="loop-1",
@@ -319,13 +321,13 @@ async def test_while_loop_expression_condition(mock_action_executor):
 
     assert result["success"] is True
     assert result["iterations_completed"] == 5
-    assert executor.variables["x"] == 10
+    assert variables.get("x") == 10
 
 
 async def test_while_loop_max_iterations_safety():
     """Test WHILE loop respects max_iterations safety limit."""
     # Create an always-true condition
-    executor = ControlFlowExecutor(variables={"always_true": True})
+    executor = ControlFlowExecutor(succeed, variables=VariableContext({"always_true": True}))
 
     action = Action(
         id="loop-1",
@@ -352,7 +354,7 @@ async def test_while_loop_max_iterations_safety():
 
 async def test_while_loop_false_initially():
     """Test WHILE loop that never executes."""
-    executor = ControlFlowExecutor(variables={"value": 10})
+    executor = ControlFlowExecutor(succeed, variables=VariableContext({"value": 10}))
 
     action = Action(
         id="loop-1",
@@ -383,8 +385,9 @@ async def test_while_loop_false_initially():
 async def test_foreach_loop_variable_collection(mock_action_executor):
     """Test FOREACH loop with variable collection."""
     items = ["apple", "banana", "cherry"]
+    mock_action_executor.variables.set("fruits", items)
     executor = ControlFlowExecutor(
-        action_executor=mock_action_executor, variables={"fruits": items}
+        mock_action_executor, mock_action_executor.variables
     )
 
     action = Action(
@@ -410,7 +413,9 @@ async def test_foreach_loop_variable_collection(mock_action_executor):
 
 async def test_foreach_loop_range_collection(mock_action_executor):
     """Test FOREACH loop with range collection."""
-    executor = ControlFlowExecutor(action_executor=mock_action_executor)
+    executor = ControlFlowExecutor(
+        mock_action_executor, mock_action_executor.variables
+    )
 
     action = Action(
         id="loop-1",
@@ -435,7 +440,7 @@ async def test_foreach_loop_range_collection(mock_action_executor):
 
 async def test_foreach_loop_empty_collection():
     """Test FOREACH loop with empty collection."""
-    executor = ControlFlowExecutor(variables={"empty_list": []})
+    executor = ControlFlowExecutor(succeed, variables=VariableContext({"empty_list": []}))
 
     action = Action(
         id="loop-1",
@@ -457,7 +462,7 @@ async def test_foreach_loop_max_iterations_limit(mock_action_executor):
     """Test FOREACH loop respects max_iterations."""
     items = list(range(100))
     executor = ControlFlowExecutor(
-        action_executor=mock_action_executor, variables={"numbers": items}
+        action_executor=mock_action_executor, variables=VariableContext({"numbers": items})
     )
 
     action = Action(
@@ -486,7 +491,7 @@ async def test_foreach_loop_max_iterations_limit(mock_action_executor):
 async def test_if_then_true_condition(mock_action_executor):
     """Test IF action with true condition executes THEN branch."""
     executor = ControlFlowExecutor(
-        action_executor=mock_action_executor, variables={"value": 10}
+        action_executor=mock_action_executor, variables=VariableContext({"value": 10})
     )
 
     action = Action(
@@ -520,7 +525,7 @@ async def test_if_then_true_condition(mock_action_executor):
 async def test_if_else_false_condition(mock_action_executor):
     """Test IF action with false condition executes ELSE branch."""
     executor = ControlFlowExecutor(
-        action_executor=mock_action_executor, variables={"value": 3}
+        action_executor=mock_action_executor, variables=VariableContext({"value": 3})
     )
 
     action = Action(
@@ -554,7 +559,7 @@ async def test_if_else_false_condition(mock_action_executor):
 async def test_if_no_else_branch(mock_action_executor):
     """Test IF action without else branch."""
     executor = ControlFlowExecutor(
-        action_executor=mock_action_executor, variables={"value": 3}
+        action_executor=mock_action_executor, variables=VariableContext({"value": 3})
     )
 
     action = Action(
@@ -582,7 +587,7 @@ async def test_if_no_else_branch(mock_action_executor):
 async def test_if_expression_condition(mock_action_executor):
     """Test IF action with expression condition."""
     executor = ControlFlowExecutor(
-        action_executor=mock_action_executor, variables={"x": 5, "y": 10}
+        action_executor=mock_action_executor, variables=VariableContext({"x": 5, "y": 10})
     )
 
     action = Action(
@@ -608,7 +613,7 @@ async def test_if_expression_condition(mock_action_executor):
 
 async def test_break_unconditional():
     """Test unconditional BREAK action."""
-    executor = ControlFlowExecutor()
+    executor = ControlFlowExecutor(succeed)
 
     action = Action(id="break-1", type="BREAK", config={"message": "Breaking now"})
 
@@ -620,7 +625,7 @@ async def test_break_unconditional():
 
 async def test_break_conditional_true():
     """Test conditional BREAK with true condition."""
-    executor = ControlFlowExecutor(variables={"should_break": True})
+    executor = ControlFlowExecutor(succeed, variables=VariableContext({"should_break": True}))
 
     action = Action(
         id="break-1",
@@ -641,7 +646,7 @@ async def test_break_conditional_true():
 
 async def test_break_conditional_false():
     """Test conditional BREAK with false condition (should not break)."""
-    executor = ControlFlowExecutor(variables={"should_break": False})
+    executor = ControlFlowExecutor(succeed, variables=VariableContext({"should_break": False}))
 
     action = Action(
         id="break-1",
@@ -667,7 +672,7 @@ async def test_break_conditional_false():
 
 async def test_continue_unconditional():
     """Test unconditional CONTINUE action."""
-    executor = ControlFlowExecutor()
+    executor = ControlFlowExecutor(succeed)
 
     action = Action(id="continue-1", type="CONTINUE", config={"message": "Continuing"})
 
@@ -679,7 +684,7 @@ async def test_continue_unconditional():
 
 async def test_continue_conditional_true():
     """Test conditional CONTINUE with true condition."""
-    executor = ControlFlowExecutor(variables={"should_continue": True})
+    executor = ControlFlowExecutor(succeed, variables=VariableContext({"should_continue": True}))
 
     action = Action(
         id="continue-1",
@@ -700,7 +705,7 @@ async def test_continue_conditional_true():
 
 async def test_continue_conditional_false():
     """Test conditional CONTINUE with false condition (should not continue)."""
-    executor = ControlFlowExecutor(variables={"should_continue": False})
+    executor = ControlFlowExecutor(succeed, variables=VariableContext({"should_continue": False}))
 
     action = Action(
         id="continue-1",
@@ -764,7 +769,7 @@ def test_condition_matches_operator():
 
 async def test_expression_with_variables():
     """Test expression evaluation with variables."""
-    executor = ControlFlowExecutor(variables={"x": 5, "y": 10, "z": 15})
+    executor = ControlFlowExecutor(succeed, variables=VariableContext({"x": 5, "y": 10, "z": 15}))
 
     action = Action(
         id="if-1",
@@ -777,44 +782,6 @@ async def test_expression_with_variables():
 
     result = await executor.execute_if(action)
     assert result["condition_result"] is True
-
-
-# ============================================================================
-# Variable Management Tests
-# ============================================================================
-
-
-def test_set_and_get_variable():
-    """Test setting and getting variables."""
-    executor = ControlFlowExecutor()
-
-    executor.set_variable("test", 42)
-    assert executor.get_variable("test") == 42
-
-
-def test_get_variable_default():
-    """Test getting variable with default."""
-    executor = ControlFlowExecutor()
-
-    assert executor.get_variable("nonexistent", "default") == "default"
-
-
-def test_clear_variables():
-    """Test clearing all variables."""
-    executor = ControlFlowExecutor(variables={"a": 1, "b": 2})
-
-    executor.clear_variables()
-    assert len(executor.variables) == 0
-
-
-def test_get_all_variables():
-    """Test getting all variables."""
-    variables = {"a": 1, "b": 2, "c": 3}
-    executor = ControlFlowExecutor(variables=variables)
-
-    all_vars = executor.get_all_variables()
-    assert all_vars == variables
-    assert all_vars is not executor.variables  # Should be a copy
 
 
 # ============================================================================
@@ -832,7 +799,7 @@ async def test_invalid_loop_type():
     """
     from pydantic import ValidationError
 
-    executor = ControlFlowExecutor()
+    executor = ControlFlowExecutor(succeed)
 
     action = Action(
         id="loop-1",
@@ -846,7 +813,7 @@ async def test_invalid_loop_type():
 
 async def test_for_loop_missing_iterations():
     """Test FOR loop without iterations specified."""
-    executor = ControlFlowExecutor()
+    executor = ControlFlowExecutor(succeed)
 
     action = Action(
         id="loop-1",
@@ -861,7 +828,7 @@ async def test_for_loop_missing_iterations():
 
 async def test_while_loop_missing_condition():
     """Test WHILE loop without condition."""
-    executor = ControlFlowExecutor()
+    executor = ControlFlowExecutor(succeed)
 
     action = Action(
         id="loop-1",
@@ -876,7 +843,7 @@ async def test_while_loop_missing_condition():
 
 async def test_foreach_loop_missing_collection():
     """Test FOREACH loop without collection."""
-    executor = ControlFlowExecutor()
+    executor = ControlFlowExecutor(succeed)
 
     action = Action(
         id="loop-1",
@@ -891,7 +858,7 @@ async def test_foreach_loop_missing_collection():
 
 async def test_foreach_loop_nonexistent_variable():
     """Test FOREACH loop with nonexistent variable."""
-    executor = ControlFlowExecutor()
+    executor = ControlFlowExecutor(succeed)
 
     action = Action(
         id="loop-1",
@@ -911,7 +878,7 @@ async def test_foreach_loop_nonexistent_variable():
 
 async def test_invalid_expression():
     """Test error handling for invalid expression."""
-    executor = ControlFlowExecutor()
+    executor = ControlFlowExecutor(succeed)
 
     action = Action(
         id="if-1",
@@ -958,7 +925,7 @@ async def test_nested_loop_simulation(mock_action_executor):
 async def test_loop_with_if_simulation(mock_action_executor):
     """Test loop containing IF statement."""
     executor = ControlFlowExecutor(
-        action_executor=mock_action_executor, variables={"threshold": 5}
+        action_executor=mock_action_executor, variables=VariableContext({"threshold": 5})
     )
 
     action = Action(

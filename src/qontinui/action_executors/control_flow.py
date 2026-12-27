@@ -1,20 +1,18 @@
-"""Control flow action executor adapter for the registry system.
+"""Runs control flow actions for the registry of action executors.
 
-This module provides an adapter that integrates the existing ControlFlowExecutor
-from qontinui.actions.control_flow into the new registry-based action executor
-architecture. It bridges the gap between the old monolithic design and the new
-command pattern approach.
-
-The adapter wraps the existing ControlFlowExecutor and translates between:
-- New: ActionExecutorBase interface with ExecutionContext
-- Old: ControlFlowExecutor with action_executor callback and variables dict
+The adapter gives a ControlFlowExecutor the variables and the action callback of the
+execution context, and reports how each action ended as an event.
 """
 
 import logging
 from typing import Any
 
-from ..actions.control_flow import BreakLoop, ContinueLoop, inside_loop
-from ..actions.control_flow import ControlFlowExecutor as LegacyControlFlowExecutor
+from ..actions.control_flow import (
+    BreakLoop,
+    ContinueLoop,
+    ControlFlowExecutor,
+    inside_loop,
+)
 from ..config import (
     Action,
     BreakActionConfig,
@@ -33,18 +31,11 @@ logger = logging.getLogger(__name__)
 
 @register_executor
 class ControlFlowExecutorAdapter(ActionExecutorBase):
-    """Adapter for integrating ControlFlowExecutor into the registry system.
+    """Runs control flow actions with ControlFlowExecutor.
 
-    This adapter wraps the existing ControlFlowExecutor and provides the
-    ActionExecutorBase interface expected by the new registry system. It
-    handles the translation of dependencies and method signatures between
-    the old and new architectures.
-
-    Architecture:
-        - Uses adapter pattern to bridge old and new designs
-        - Wraps existing ControlFlowExecutor without modifying it
-        - Translates ExecutionContext to ControlFlowExecutor dependencies
-        - Converts between new and old method signatures
+    Nested actions and conditions use the VariableContext of the execution context
+    itself, so a variable that a nested action sets has its new value, in its own
+    scope, for everything that runs after it.
 
     Supported Actions:
         - LOOP: FOR, WHILE, and FOREACH loops with break/continue support
@@ -79,28 +70,15 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
     def __init__(self, context: ExecutionContext) -> None:
         """Initialize adapter with execution context.
 
-        Creates a wrapped ControlFlowExecutor with translated dependencies.
-
         Args:
             context: Execution context containing all dependencies
         """
         super().__init__(context)
-
-        # Create action executor callback that bridges to new system
-        action_executor_callback = self._create_action_executor_callback()
-
-        # Get initial variables from variable context
-        initial_variables = {}
-        if context.variable_context:
-            initial_variables = context.variable_context.get_all_variables()
-
-        # Create wrapped executor with translated dependencies
-        self._wrapped_executor = LegacyControlFlowExecutor(
-            action_executor=action_executor_callback,
-            variables=initial_variables,
+        self._executor = ControlFlowExecutor(
+            action_executor=self._run_action_by_id,
+            variables=context.variable_context,
             action_context=context,
         )
-
         logger.debug("ControlFlowExecutorAdapter initialized")
 
     def get_supported_action_types(self) -> list[str]:
@@ -113,9 +91,6 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
     async def execute(self, action: Action, typed_config: Any) -> bool:
         """Execute control flow action with validated configuration.
-
-        Delegates to the wrapped ControlFlowExecutor after synchronizing
-        variable state and translating exceptions.
 
         Args:
             action: Pydantic Action model with type, config, etc.
@@ -131,9 +106,6 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
         logger.debug(f"Executing control flow action: {action_type}")
 
         try:
-            # Sync variables before execution
-            self._sync_variables_to_wrapped()
-
             # Route to appropriate handler
             if action_type == "LOOP":
                 return await self._execute_loop(action, typed_config)
@@ -171,10 +143,6 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
                 reason=f"Control flow execution failed: {e}",
             ) from e
 
-        finally:
-            # Sync variables back after execution
-            self._sync_variables_from_wrapped()
-
     # ========================================================================
     # Action Type Handlers
     # ========================================================================
@@ -182,7 +150,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
     async def _execute_loop(
         self, action: Action, typed_config: LoopActionConfig
     ) -> bool:
-        """Execute LOOP action via wrapped executor.
+        """Execute LOOP action.
 
         Args:
             action: Action model
@@ -197,7 +165,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
         )
 
         try:
-            result = await self._wrapped_executor.execute_loop(action)
+            result = await self._executor.execute_loop(action)
 
             # Check success
             if result.get("success"):
@@ -227,7 +195,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             return False
 
     async def _execute_if(self, action: Action, typed_config: IfActionConfig) -> bool:
-        """Execute IF action via wrapped executor.
+        """Execute IF action.
 
         Args:
             action: Action model
@@ -239,7 +207,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
         logger.info("Executing IF action")
 
         try:
-            result = await self._wrapped_executor.execute_if(action)
+            result = await self._executor.execute_if(action)
 
             # Check success
             if result.get("success"):
@@ -274,7 +242,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
     async def _execute_switch(
         self, action: Action, typed_config: SwitchActionConfig
     ) -> bool:
-        """Execute SWITCH action via wrapped executor.
+        """Execute SWITCH action.
 
         Args:
             action: Action model
@@ -286,7 +254,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
         logger.info("Executing SWITCH action")
 
         try:
-            result = await self._wrapped_executor.execute_switch(action)
+            result = await self._executor.execute_switch(action)
 
             # Check success
             if result.get("success"):
@@ -322,7 +290,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
     async def _execute_try_catch(
         self, action: Action, typed_config: TryCatchActionConfig
     ) -> bool:
-        """Execute TRY_CATCH action via wrapped executor.
+        """Execute TRY_CATCH action.
 
         Args:
             action: Action model
@@ -334,7 +302,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
         logger.info("Executing TRY_CATCH action")
 
         try:
-            result = await self._wrapped_executor.execute_try_catch(action)
+            result = await self._executor.execute_try_catch(action)
 
             # Check success
             if result.get("success"):
@@ -376,7 +344,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
     async def _execute_break(
         self, action: Action, typed_config: BreakActionConfig
     ) -> bool:
-        """Execute BREAK action via wrapped executor.
+        """Execute BREAK action.
 
         Args:
             action: Action model
@@ -393,7 +361,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
         try:
             # This will raise BreakLoop if condition is met (or no condition)
-            await self._wrapped_executor.execute_break(action)
+            await self._executor.execute_break(action)
             # If we get here, the break condition was not met
             logger.debug("BREAK condition not met, continuing")
             return True
@@ -414,7 +382,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
     async def _execute_continue(
         self, action: Action, typed_config: ContinueActionConfig
     ) -> bool:
-        """Execute CONTINUE action via wrapped executor.
+        """Execute CONTINUE action.
 
         Args:
             action: Action model
@@ -431,7 +399,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
         try:
             # This will raise ContinueLoop if condition is met (or no condition)
-            await self._wrapped_executor.execute_continue(action)
+            await self._executor.execute_continue(action)
             # If we get here, the continue condition was not met
             logger.debug("CONTINUE condition not met, continuing")
             return True
@@ -460,67 +428,25 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             ) from None
 
     # ========================================================================
-    # Dependency Translation
+    # Nested Actions
     # ========================================================================
 
-    def _create_action_executor_callback(self):
-        """Create action executor callback that bridges to new system.
+    async def _run_action_by_id(self, action_id: str) -> dict[str, Any]:
+        """Run a nested action of the configuration.
 
-        The old ControlFlowExecutor expects a callback with signature:
-            (action_id: str, variables: dict) -> dict
-
-        This creates a wrapper that translates from that signature to the new
-        execute_action callback in ExecutionContext.
+        Args:
+            action_id: Action ID to execute
 
         Returns:
-            Callback function compatible with ControlFlowExecutor
+            Result dictionary with "success", and "error" if there is no such action
+
+        Raises:
+            BreakLoop, ContinueLoop: For the loop that encloses the action
         """
-
-        async def callback(
-            action_id: str, variables: dict[str, Any]
-        ) -> dict[str, Any]:
-            """Execute action by ID with variables.
-
-            Args:
-                action_id: Action ID to execute
-                variables: Variable context for execution. Gets the values that
-                    the action leaves behind.
-
-            Returns:
-                Result dictionary with at least {"success": bool}
-            """
-            logger.debug(f"Control flow executing nested action: {action_id}")
-
-            try:
-                # Update variable context before execution
-                self._set_changed_variables(variables)
-
-                # Get action from config
-                action = self._get_action_by_id(action_id)
-                if not action:
-                    logger.error(f"Action not found: {action_id}")
-                    return {"success": False, "error": f"Action not found: {action_id}"}
-
-                # Execute via context callback
-                try:
-                    success = await self.context.execute_action(action)
-                finally:
-                    if self.context.variable_context:
-                        variables.update(
-                            self.context.variable_context.get_all_variables()
-                        )
-
-                return {"success": success}
-
-            except (BreakLoop, ContinueLoop):
-                # Control-flow signals must propagate to the loop executor,
-                # not be swallowed as action failures.
-                raise
-            except Exception as e:
-                logger.error(f"Error executing action {action_id}: {e}")
-                return {"success": False, "error": str(e)}
-
-        return callback
+        action = self._get_action_by_id(action_id)
+        if action is None:
+            return {"success": False, "error": f"Action not found: {action_id}"}
+        return {"success": await self.context.execute_action(action)}
 
     def _get_action_by_id(self, action_id: str) -> Action | None:
         """Get action from config by ID.
@@ -536,58 +462,3 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             action_map = self.context.config.action_map
             return action_map.get(action_id)  # type: ignore[no-any-return]
         return None
-
-    def _set_changed_variables(self, variables: dict[str, Any]) -> None:
-        """Set the variables that differ from those in the ExecutionContext.
-
-        Setting makes a local variable, which would hide later changes of an
-        unchanged one of a wider scope.
-        """
-        context = self.context.variable_context
-        if not context:
-            return
-        current = context.get_all_variables()
-        for key, value in variables.items():
-            if key not in current or current[key] is not value:
-                context.set(key, value)
-
-    def _sync_variables_to_wrapped(self) -> None:
-        """Sync variables from ExecutionContext to wrapped executor.
-
-        This ensures the wrapped executor has the latest variable state
-        before executing an action.
-        """
-        if not self.context.variable_context:
-            return
-
-        try:
-            # Get all variables from context
-            variables = self.context.variable_context.get_all_variables()
-
-            # Update wrapped executor's variables
-            self._wrapped_executor.variables.update(variables)
-            logger.debug(f"Synced {len(variables)} variables to wrapped executor")
-
-        except Exception as e:
-            logger.warning(f"Failed to sync variables to wrapped executor: {e}")
-
-    def _sync_variables_from_wrapped(self) -> None:
-        """Sync variables from wrapped executor back to ExecutionContext.
-
-        This ensures any variables set during control flow execution
-        are propagated back to the main execution context.
-        """
-        if not self.context.variable_context:
-            return
-
-        try:
-            # Get all variables from wrapped executor
-            variables = self._wrapped_executor.get_all_variables()
-
-            # Update context variables
-            self._set_changed_variables(variables)
-
-            logger.debug(f"Synced {len(variables)} variables from wrapped executor")
-
-        except Exception as e:
-            logger.warning(f"Failed to sync variables from wrapped executor: {e}")

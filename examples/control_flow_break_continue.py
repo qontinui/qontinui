@@ -4,6 +4,7 @@ This example shows how to use break and continue statements to control
 loop execution dynamically.
 """
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -11,10 +12,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from qontinui.actions.control_flow import BreakLoop, ContinueLoop, ControlFlowExecutor
+from qontinui.actions.data_operations import VariableContext
 from qontinui.config import Action
 
 
-def main():
+async def main():
     """Run break/continue examples."""
     print("=" * 70)
     print("Control Flow: BREAK and CONTINUE Examples")
@@ -35,7 +37,7 @@ def main():
         {"id": 5, "name": "item-5", "target": False},
     ]
 
-    def search_executor(action_id: str, variables: dict) -> dict:
+    async def search_executor(action_id: str) -> dict:
         """Executor that searches for target and breaks when found."""
         current_item = variables.get("item")
 
@@ -47,9 +49,8 @@ def main():
 
         return {"success": True}
 
-    executor = ControlFlowExecutor(
-        action_executor=search_executor, variables={"items": items_to_search}
-    )
+    variables = VariableContext({"items": items_to_search})
+    executor = ControlFlowExecutor(search_executor, variables)
 
     search_loop = Action(
         id="search-loop",
@@ -62,7 +63,7 @@ def main():
         },
     )
 
-    result = executor.execute_loop(search_loop)
+    result = await executor.execute_loop(search_loop)
     print(
         f"\nResult: Checked {result['iterations_completed']}/{len(items_to_search)} items"
     )
@@ -87,7 +88,7 @@ def main():
 
     processed_items = []
 
-    def validation_executor(action_id: str, variables: dict) -> dict:
+    async def validation_executor(action_id: str) -> dict:
         """Executor that skips invalid items."""
         current_item = variables.get("item")
 
@@ -103,9 +104,8 @@ def main():
 
         return {"success": True}
 
-    executor = ControlFlowExecutor(
-        action_executor=validation_executor, variables={"items": items}
-    )
+    variables = VariableContext({"items": items})
+    executor = ControlFlowExecutor(validation_executor, variables)
 
     process_loop = Action(
         id="process-loop",
@@ -121,7 +121,7 @@ def main():
         },
     )
 
-    result = executor.execute_loop(process_loop)
+    result = await executor.execute_loop(process_loop)
     print(f"\nResult: {result['iterations_completed']} total iterations")
     print(f"Processed items: {len(processed_items)}/{len(items)}")
     for item in processed_items:
@@ -134,25 +134,25 @@ def main():
     print("Example 3: Conditional BREAK - Stop at threshold")
     print("=" * 70)
 
-    executor = ControlFlowExecutor(variables={"sum": 0, "threshold": 50})
+    variables = VariableContext({"sum": 0, "threshold": 50})
 
-    def accumulator_executor(action_id: str, variables: dict) -> dict:
+    async def accumulator_executor(action_id: str) -> dict:
         """Executor that accumulates values and breaks at threshold."""
         if action_id == "add-value":
             value = variables.get("value")
-            variables["sum"] += value
-            print(f"  Added {value}, sum = {variables['sum']}")
+            variables.set("sum", variables.get("sum") + value)
+            print(f"  Added {value}, sum = {variables.get('sum')}")
 
         elif action_id == "check-threshold":
-            if variables["sum"] >= variables["threshold"]:
+            if variables.get("sum") >= variables.get("threshold"):
                 print(
-                    f"  *** Threshold reached ({variables['threshold']}) - breaking ***"
+                    f"  *** Threshold reached ({variables.get('threshold')}) - breaking ***"
                 )
-                raise BreakLoop(f"Sum reached threshold: {variables['sum']}")
+                raise BreakLoop(f"Sum reached threshold: {variables.get('sum')}")
 
         return {"success": True}
 
-    executor.action_executor = accumulator_executor
+    executor = ControlFlowExecutor(accumulator_executor, variables)
 
     accumulate_loop = Action(
         id="accumulate-loop",
@@ -165,9 +165,9 @@ def main():
         },
     )
 
-    result = executor.execute_loop(accumulate_loop)
+    result = await executor.execute_loop(accumulate_loop)
     print(f"\nResult: {result['iterations_completed']} iterations")
-    print(f"Final sum: {executor.variables['sum']}")
+    print(f"Final sum: {variables.get('sum')}")
     print(f"Stopped early: {result['stopped_early']}")
 
     # ========================================================================
@@ -178,8 +178,9 @@ def main():
     print("=" * 70)
 
     odd_numbers = []
+    variables = VariableContext()
 
-    def odd_filter_executor(action_id: str, variables: dict) -> dict:
+    async def odd_filter_executor(action_id: str) -> dict:
         """Executor that processes only odd numbers."""
         num = variables.get("num")
 
@@ -194,7 +195,7 @@ def main():
 
         return {"success": True}
 
-    executor = ControlFlowExecutor(action_executor=odd_filter_executor)
+    executor = ControlFlowExecutor(odd_filter_executor, variables)
 
     odd_loop = Action(
         id="odd-loop",
@@ -207,7 +208,7 @@ def main():
         },
     )
 
-    result = executor.execute_loop(odd_loop)
+    result = await executor.execute_loop(odd_loop)
     print(f"\nResult: {result['iterations_completed']} iterations")
     print(f"Odd numbers found: {odd_numbers}")
 
@@ -218,8 +219,8 @@ def main():
     print("Example 5: Complex Workflow - Early exit with state")
     print("=" * 70)
 
-    executor = ControlFlowExecutor(
-        variables={
+    variables = VariableContext(
+        {
             "attempts": 0,
             "max_attempts": 3,
             "success": False,
@@ -227,35 +228,34 @@ def main():
         }
     )
 
-    def retry_executor(action_id: str, variables: dict) -> dict:
+    async def retry_executor(action_id: str) -> dict:
         """Executor that retries operations with early exit on success."""
-        variables["attempts"] += 1
-        attempt_num = variables["attempts"]
-
         if action_id == "try-operation":
-            print(f"  Attempt {attempt_num}/{variables['max_attempts']}")
+            attempt_num = variables.get("attempts") + 1
+            variables.set("attempts", attempt_num)
+            print(f"  Attempt {attempt_num}/{variables.get('max_attempts')}")
 
             # Simulate success on 3rd attempt
             if attempt_num >= 3:
                 print("    Operation succeeded!")
-                variables["success"] = True
+                variables.set("success", True)
             else:
                 print("    Operation failed")
-                variables["retry_errors"].append(f"Attempt {attempt_num} failed")
+                variables.get("retry_errors").append(f"Attempt {attempt_num} failed")
 
         elif action_id == "check-success":
-            if variables["success"]:
+            if variables.get("success"):
                 print("  *** Success! Breaking retry loop ***")
                 raise BreakLoop("Operation successful")
 
         elif action_id == "check-max-attempts":
-            if variables["attempts"] >= variables["max_attempts"]:
+            if variables.get("attempts") >= variables.get("max_attempts"):
                 print("  *** Max attempts reached, stopping ***")
                 raise BreakLoop("Max attempts exceeded")
 
         return {"success": True}
 
-    executor.action_executor = retry_executor
+    executor = ControlFlowExecutor(retry_executor, variables)
 
     retry_loop = Action(
         id="retry-loop",
@@ -271,11 +271,11 @@ def main():
         },
     )
 
-    result = executor.execute_loop(retry_loop)
+    result = await executor.execute_loop(retry_loop)
     print("\nResult:")
-    print(f"  Total attempts: {executor.variables['attempts']}")
-    print(f"  Success: {executor.variables['success']}")
-    print(f"  Errors: {len(executor.variables['retry_errors'])}")
+    print(f"  Total attempts: {variables.get('attempts')}")
+    print(f"  Success: {variables.get('success')}")
+    print(f"  Errors: {len(variables.get('retry_errors'))}")
     print(f"  Stopped early: {result['stopped_early']}")
     if result.get("break_message"):
         print(f"  Reason: {result['break_message']}")
@@ -297,7 +297,7 @@ def main():
 
     processed = []
 
-    def complex_executor(action_id: str, variables: dict) -> dict:
+    async def complex_executor(action_id: str) -> dict:
         """Executor with multiple break/continue conditions."""
         point = variables.get("point")
 
@@ -318,9 +318,8 @@ def main():
 
         return {"success": True}
 
-    executor = ControlFlowExecutor(
-        action_executor=complex_executor, variables={"points": data_points}
-    )
+    variables = VariableContext({"points": data_points})
+    executor = ControlFlowExecutor(complex_executor, variables)
 
     complex_loop = Action(
         id="complex-loop",
@@ -333,7 +332,7 @@ def main():
         },
     )
 
-    result = executor.execute_loop(complex_loop)
+    result = await executor.execute_loop(complex_loop)
     print("\nResult:")
     print(f"  Total iterations: {result['iterations_completed']}/{len(data_points)}")
     print(f"  Processed: {len(processed)}")
@@ -356,4 +355,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

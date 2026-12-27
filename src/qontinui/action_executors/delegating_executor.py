@@ -98,30 +98,11 @@ class DelegatingActionExecutor:
         self.keyboard_wrapper = Keyboard()
         self.screen_wrapper = Screen()
 
-        # Initialize variable context and executors for control flow and data operations
-        from ..actions.control_flow import ControlFlowExecutor
+        # Initialize variable context and executor for data operations
         from ..actions.data_operations import DataOperationsExecutor, VariableContext
 
         self.variable_context = VariableContext()
         self.data_operations_executor = DataOperationsExecutor(self.variable_context)
-
-        # Create action executor callback for control flow
-        async def action_executor_callback(action_id: str, variables: dict) -> dict:
-            """Execute an action by ID with given variable context."""
-            # Find the action in config
-            for workflow in self.config.workflows:
-                for action in workflow.actions:
-                    if action.id == action_id:
-                        # Update variable context before execution
-                        for key, value in variables.items():
-                            self.variable_context.set(key, value, "local")
-
-                        # Execute the action
-                        success = await self.execute_action(action)
-                        return {"success": success}
-
-            logger.warning(f"Action ID '{action_id}' not found in config")
-            return {"success": False, "error": f"Action ID '{action_id}' not found"}
 
         # Create execution context for specialized executors
         self.context = ExecutionContext(
@@ -137,8 +118,7 @@ class DelegatingActionExecutor:
             last_action_result=None,
             variable_context=self.variable_context,
             state_executor=self.state_executor,
-            # Sub-executors for control flow and data operations
-            control_flow_executor=None,  # Set below: it needs this context
+            # Sub-executor for data operations
             data_operations_executor=self.data_operations_executor,
             # Workflow execution
             workflow_executor=self.workflow_executor,
@@ -150,13 +130,6 @@ class DelegatingActionExecutor:
             # HAL container for accessibility-aware action dispatch
             hal_container=hal_container,
         )
-
-        self.control_flow_executor = ControlFlowExecutor(
-            action_executor=action_executor_callback,
-            variables=self.variable_context.get_all_variables(),
-            action_context=self.context,
-        )
-        self.context.control_flow_executor = self.control_flow_executor
 
         logger.info(
             f"DelegatingActionExecutor initialized with "

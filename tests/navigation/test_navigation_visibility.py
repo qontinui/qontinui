@@ -12,6 +12,7 @@ import pytest
 from qontinui import navigation_api, navigation_visibility, registry
 from qontinui.action_executors.find_state import FindStateExecutor
 from qontinui.action_executors.navigation import NavigationActionExecutor
+from qontinui.actions.data_operations import VariableContext
 from qontinui.actions.find import FindAction, FindResult
 from qontinui.config import Action, get_typed_config
 from qontinui.config.state_loader import load_states_from_config
@@ -393,6 +394,22 @@ async def _check_visibility_in_region(
     registry.register_image("b", image)
     assert navigation_api.open_states(["B"])
     assert workflows.ran == ([] if visible else ["a-b"])
+
+
+@pytest.mark.parametrize("visible, active", [({"b"}, ["id-B"]), (set(), [])])
+async def test_find_state_action_stores_the_active_states(
+    screen: _Screen, visible: set[str], active: list[str]
+):
+    _register("b")
+    screen.visible = visible
+    context = _context()
+    context.variable_context = VariableContext({"active": ["from an earlier search"]})
+    config = {"stateIds": ["id-B"], "outputVariable": "active"}
+    action = Action(id="act", type="FIND_STATE", config=config)
+
+    await FindStateExecutor(context).execute(action, get_typed_config(action))
+
+    assert context.variable_context.get("active") == active
 
 
 async def test_find_state_action_does_not_read_an_error_as_absent(screen: _Screen):

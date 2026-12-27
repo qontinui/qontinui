@@ -12,13 +12,13 @@ from PIL import Image as PILImage
 
 from qontinui import registry
 from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
+from qontinui.actions.data_operations import VariableContext
 from qontinui.actions.find import FindAction
 from qontinui.actions.find.find_result import FindResult
 from qontinui.actions.find.matches import Matches
 from qontinui.config import ConditionConfig
 from qontinui.model.element import Location, Region
 from qontinui.model.match import Match
-from qontinui.orchestration.execution_context import ExecutionContext
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +38,7 @@ def button(tmp_path: Path) -> Any:
 
 @pytest.fixture
 def evaluator() -> ConditionEvaluator:
-    return ConditionEvaluator(ExecutionContext({}), action_context=SimpleNamespace())
+    return ConditionEvaluator(VariableContext(), action_context=SimpleNamespace())
 
 
 @pytest.mark.parametrize("on_screen", [True, False])
@@ -82,4 +82,4 @@ class TestRefusals:
     async def test_no_action_context(self, condition_type: Any):
         condition = ConditionConfig(type=condition_type, image_id="button")
         with pytest.raises(ValueError, match="'button' requires an action context"):
-            await ConditionEvaluator(ExecutionContext({})).evaluate_condition(condition)
+            await ConditionEvaluator(VariableContext()).evaluate_condition(condition)

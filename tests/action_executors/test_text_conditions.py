@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from qontinui.action_executors.delegating_executor import DelegatingActionExecutor
 from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
 from qontinui.actions.data_operations import VariableContext
 from qontinui.config import Action, ConditionConfig
 from qontinui.navigation_visibility import VisualSearchError
-from qontinui.orchestration.execution_context import ExecutionContext
 
+from .test_control_flow_variables import Run, set_to
 from .test_image_conditions import run
 from .test_mouse_targets import Rig, desktop, rig, state_model
 from .test_text_targets import Screen, screen
@@ -36,9 +34,16 @@ def test_an_if_sees_the_text_on_the_context_s_monitor(rig: Rig, screen: Screen):
 
 def test_an_if_on_text_takes_its_then_branch(rig: Rig, screen: Screen):
     screen.write("Sign in", 300, 400)
-    executor = DelegatingActionExecutor(SimpleNamespace(workflows=[]))
-    result = asyncio.run(executor.control_flow_executor.execute_if(IF))
-    assert result["branch_taken"] == "then"
+    branches = Run(
+        check=(
+            "IF",
+            {"condition": CONDITION, "thenActions": ["yes"], "elseActions": ["no"]},
+        ),
+        yes=set_to("branch", "'then'"),
+        no=set_to("branch", "'else'"),
+    )
+    assert branches.run("check").success
+    assert branches.variables.get("branch") == "then"
 
 
 def test_a_condition_leaves_the_last_find_result(rig: Rig, screen: Screen):
@@ -73,7 +78,7 @@ def test_a_condition_fails_when_the_search_failed(
 
 
 def evaluate(action_context: Any, **condition: Any) -> bool:
-    evaluator = ConditionEvaluator(ExecutionContext(), action_context)
+    evaluator = ConditionEvaluator(VariableContext(), action_context)
     config = ConditionConfig(type="text_exists", **condition)
     return asyncio.run(evaluator.evaluate_condition(config))
 
