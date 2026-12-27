@@ -265,6 +265,11 @@ conditions and loops. `similarity` and `recognition.defaultThreshold` compare im
 well a text has to be read and matched is said by `confidenceThreshold` and, for the match
 type `FUZZY`, `fuzzyThreshold` in its `textOptions`.
 
+An image is searched for only in the `searchRegions` of the action, else of its pattern,
+else of its state image, wherever a workflow or navigation looks for it. Those of a pattern
+or state image are relative to the first of the state image's `monitors`, or absolute if it
+has none.
+
 ### Options without effect
 
 - `textOptions` say which text is meant. One that cannot be honoured, such as
