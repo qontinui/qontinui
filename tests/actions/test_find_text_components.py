@@ -244,10 +244,21 @@ def test_a_blacklist_must_leave_something_of_the_whitelist(engine):
 def test_engine_without_its_package_raises(monkeypatch, engine, name, install):
     for package in ("pytesseract", "easyocr", "paddleocr"):
         monkeypatch.setitem(sys.modules, package, None)
-    assert not engine().is_available()
+    assert not engine.is_installed()
     with pytest.raises(OCRError) as error:
         engine().extract_text(IMAGE, SEARCHED, "en", 0.5)
     assert name in str(error.value) and install in str(error.value)
+
+
+@pytest.mark.parametrize("engine", [TesseractEngine, EasyOCREngine, PaddleOCREngine])
+def test_engine_whose_package_does_not_load_raises(monkeypatch, tmp_path, engine):
+    (tmp_path / f"{engine.package}.py").write_text("raise OSError('c10.dll is missing')")
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, engine.package, raising=False)
+
+    assert engine.is_installed()
+    with pytest.raises(OCRError, match="c10.dll is missing"):
+        engine().extract_text(IMAGE, SEARCHED, "en", 0.5)
 
 
 @pytest.mark.parametrize(

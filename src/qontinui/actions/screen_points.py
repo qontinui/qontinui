@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from ..coordinates import CoordinateService
 from ..model.element.location import Location
 from ..model.match import Match as ModelMatch
+from ..model.state.state_image import StateImage
+from .find import FindAction, FindOptions
+from .find.state_image_find import find_state_images
 from .object_collection import ObjectCollection
 
 if TYPE_CHECKING:
@@ -14,6 +19,8 @@ if TYPE_CHECKING:
 
 def screen_points(collection: ObjectCollection) -> list[Location]:
     """Get the absolute screen point of every match, region and location.
+
+    StateImages have no place of their own: find_on_screen looks for them.
 
     Args:
         collection: Objects to act on
@@ -35,6 +42,40 @@ def screen_points(collection: ObjectCollection) -> list[Location]:
         for state_location in collection.state_locations
     ]
     return points
+
+
+async def find_on_screen(
+    find_action: FindAction, state_images: Sequence[StateImage], similarity: float
+) -> tuple[list[Match], list[str]]:
+    """Look for StateImages on the screen, each in its search regions if it has any.
+
+    Args:
+        find_action: Performs the finds
+        state_images: What to look for
+        similarity: Lowest similarity of a match
+
+    Returns:
+        The best match of every StateImage found, in absolute screen coordinates,
+        and for each of the others the reason why there is none
+    """
+    results = await find_state_images(
+        find_action, state_images, FindOptions(similarity=similarity)
+    )
+    found: list[Match] = []
+    failures: list[str] = []
+    for state_image, result in zip(state_images, results, strict=True):
+        best = result.best_match
+        if best is None:
+            patterns, _ = state_image.build_patterns()
+            limited = any(not p.search_regions.is_empty() for p in patterns)
+            absent = "not in its search regions" if limited else "not on the screen"
+            reason = (result.debug_data or {}).get("error", absent)
+            failures.append(f"Could not find {state_image.name!r}: {reason}")
+            continue
+        target = best.target or best.center
+        place = CoordinateService.get_instance().to_screen(target.x, target.y)
+        found.append(point_match(Location(place.x, place.y), best.similarity))
+    return found, failures
 
 
 def point_match(point: Location, score: float = 1.0) -> Match:

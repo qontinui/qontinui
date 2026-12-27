@@ -28,6 +28,7 @@ from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import AssertionResult, AssertionStatus, BoundingBox
 from qontinui_schemas.testing.environment import GUIEnvironment
 
+from qontinui.exceptions import OCRError
 from qontinui.vision.verification.config import VisionConfig, get_default_config
 from qontinui.vision.verification.detection.ocr import OCREngine, get_ocr_engine
 from qontinui.vision.verification.detection.template import TemplateEngine, get_template_engine
@@ -249,10 +250,10 @@ class VisionExpect:
             self._screenshot = None
             screenshot = await self._get_screenshot(force=True)
 
-            search_error: UnsearchableTemplateError | None = None
+            search_error: UnsearchableTemplateError | OCRError | None = None
             try:
                 passed, result_builder = await check_fn(screenshot)
-            except UnsearchableTemplateError as e:
+            except (UnsearchableTemplateError, OCRError) as e:
                 search_error = e
             else:
                 # Apply negation

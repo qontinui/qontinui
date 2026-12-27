@@ -427,21 +427,29 @@ def test_run_stops_starting_actions_after_the_timeout(tmp_path: Path, mouse: Fak
     assert mouse.clicks == []
 
 
-@pytest.mark.parametrize("args, windows", [([], 1), (["--headless"], 0), (["--mock"], 0)])
+@pytest.mark.parametrize(
+    "args, windows, exit_code", [([], 1, 0), (["--headless"], 0, 1), (["--mock"], 0, 0)]
+)
 def test_run_opens_no_highlight_when_headless(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], windows: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    windows: int,
+    exit_code: int,
 ):
     opened: list[Any] = []
-    monkeypatch.setattr(
-        "qontinui.action_executors.highlight_overlay.HighlightOverlay._create_and_run",
-        lambda self: opened.append(self),
-    )
+
+    def draw(overlay: Any) -> None:
+        opened.append(overlay)
+        overlay._settled.set()
+
+    monkeypatch.setattr("qontinui.action_executors.highlight_overlay._request", draw)
     target = {"type": "coordinates", "coordinates": {"x": 5, "y": 5}}
     highlight = {"id": "h", "type": "HIGHLIGHT", "config": {"target": target}}
 
     result = invoke(tmp_path, "run", *args, workflows=[workflow(highlight)])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == exit_code, result.output
     assert len(opened) == windows
 
 

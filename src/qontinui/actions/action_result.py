@@ -117,7 +117,7 @@ class ActionResult:
         Raises:
             ValueError: If monitor_index names a monitor that does not exist
         """
-        if self.in_screen_coordinates:
+        if self.in_screen_coordinates or match.in_screen_coordinates:
             return ScreenPoint(match.x, match.y)
         return CoordinateService.get_instance().to_screen(
             match.x, match.y, self.monitor_index

@@ -159,23 +159,20 @@ class Action:
         from .basic.click.click_options import ClickOptionsBuilder
         from .object_collection import ObjectCollectionBuilder
 
-        builder = ObjectCollectionBuilder()
+        # One collection each, to click in the order given
+        collections = []
         for target in targets:
+            builder = ObjectCollectionBuilder()
             if isinstance(target, StateImage):
-                found = await self.find(target)
-                if not found.matches:
-                    reason = found.output_text or "not on the screen"
-                    return _failure(f"Could not find {target.name!r}: {reason}")
-                best = max(found.matches, key=lambda match: match.similarity)
-                point = found.to_screen(best)
-                builder.with_locations(Location(point.x, point.y))
+                builder.with_images(target)
             elif isinstance(target, Region):
                 builder.with_locations(target.get_center())
             elif isinstance(target, Location):
                 builder.with_locations(target)
             else:
                 return _failure(f"Cannot click on a {type(target).__name__}")
-        return await self.perform(ClickOptionsBuilder().build(), builder.build())
+            collections.append(builder.build())
+        return await self.perform(ClickOptionsBuilder().build(), *collections)
 
     async def type_text(self, text: str) -> ActionResult:
         """Type the specified text to the window in focus.

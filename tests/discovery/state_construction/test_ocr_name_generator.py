@@ -12,6 +12,7 @@ from qontinui.discovery.state_construction.ocr_name_generator import (
     generate_element_name,
     generate_state_name_from_screenshot,
 )
+from qontinui.exceptions import OCRError
 
 
 class TestOCRNameGenerator:
@@ -22,7 +23,7 @@ class TestOCRNameGenerator:
         """Create OCR name generator instance."""
         try:
             return OCRNameGenerator(engine="auto")
-        except ValueError:
+        except OCRError:
             pytest.skip("No OCR engine available (tesseract or easyocr)")
 
     def test_initialization_auto(self):
@@ -30,12 +31,12 @@ class TestOCRNameGenerator:
         try:
             generator = OCRNameGenerator(engine="auto")
             assert generator.engine in ["tesseract", "easyocr"]
-        except ValueError:
+        except OCRError:
             pytest.skip("No OCR engine available")
 
     def test_initialization_invalid_engine(self):
         """Test error handling for invalid engine."""
-        with pytest.raises(ValueError):
+        with pytest.raises(OCRError, match="invalid_engine"):
             OCRNameGenerator(engine="invalid_engine")
 
     def test_sanitize_text_basic(self, generator):
@@ -255,7 +256,7 @@ class TestConvenienceFunctions:
             name = generate_element_name(image, "button")
             assert isinstance(name, str)
             assert name.isidentifier()
-        except ValueError:
+        except OCRError:
             pytest.skip("No OCR engine available")
 
     def test_generate_state_name_from_screenshot(self):
@@ -265,7 +266,7 @@ class TestConvenienceFunctions:
             name = generate_state_name_from_screenshot(screenshot)
             assert isinstance(name, str)
             assert name.isidentifier()
-        except ValueError:
+        except OCRError:
             pytest.skip("No OCR engine available")
 
 
@@ -277,7 +278,7 @@ class TestIntegration:
         """Create generator or skip if unavailable."""
         try:
             return OCRNameGenerator(engine="auto")
-        except ValueError:
+        except OCRError:
             pytest.skip("No OCR engine available")
 
     def test_complete_workflow_button(self, generator):
@@ -329,7 +330,7 @@ class TestEdgeCases:
         """Create generator or skip if unavailable."""
         try:
             return OCRNameGenerator(engine="auto")
-        except ValueError:
+        except OCRError:
             pytest.skip("No OCR engine available")
 
     def test_very_small_image(self, generator):

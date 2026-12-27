@@ -13,6 +13,9 @@ class DragOptions(ActionConfig):
     Port of DragOptions from Qontinui framework.
 
     The mouse is pressed at the source, moved to the destination and released there.
+    Before the move it waits for the press duration and the pause after press of the
+    mouse press options, as well as for the delay between mouse down and move; after
+    the release, for their pause after release and the delay after drag.
     """
 
     def __init__(self, builder: "DragOptionsBuilder") -> None:

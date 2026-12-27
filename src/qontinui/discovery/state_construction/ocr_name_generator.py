@@ -9,29 +9,17 @@ intelligent naming strategies for automatically detected GUI elements.
 
 from __future__ import annotations
 
+import logging
 import re
-from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
 
-if TYPE_CHECKING:
-    pass
+from ...exceptions import OCRError
+from ...hal.interfaces.ocr_engine import TextRegion
+from ...text_reading import choose_engine, is_installed, read_text
 
-try:
-    import pytesseract
-
-    HAS_TESSERACT = True
-except ImportError:
-    HAS_TESSERACT = False
-
-try:
-    import easyocr
-
-    HAS_EASYOCR = True
-except (ImportError, OSError):
-    # OSError can happen when PyTorch DLLs fail to load on Windows
-    HAS_EASYOCR = False
+logger = logging.getLogger(__name__)
 
 
 class OCRNameGenerator:
@@ -60,58 +48,14 @@ class OCRNameGenerator:
 
         Args:
             engine: OCR engine to use - 'tesseract', 'easyocr', or 'auto'.
-                   'auto' tries easyocr first, then tesseract.
+                   'auto' takes easyocr if it is installed, otherwise tesseract.
 
         Raises:
-            ValueError: If no OCR engine is available.
+            OCRError: If there is no such engine or it is not installed.
         """
-        self.engine = self._select_engine(engine)
-        self.reader: easyocr.Reader | None = None
-
-        if self.engine == "easyocr" and HAS_EASYOCR:
-            # Lazy initialization of EasyOCR reader
-            self.reader = easyocr.Reader(["en"], gpu=False, verbose=False)
-
-    def _select_engine(self, requested: str) -> str:
-        """Select OCR engine based on availability.
-
-        Args:
-            requested: Requested engine name
-
-        Returns:
-            Selected engine name
-
-        Raises:
-            ValueError: If no OCR engine is available
-        """
-        if requested == "auto":
-            if HAS_EASYOCR:
-                return "easyocr"
-            elif HAS_TESSERACT:
-                return "tesseract"
-            else:
-                raise ValueError(
-                    "No OCR engine available. Install either 'pytesseract' or 'easyocr'.\n"
-                    "  pip install pytesseract  # Requires tesseract binary\n"
-                    "  pip install easyocr      # Pure Python, includes models"
-                )
-
-        if requested == "tesseract":
-            if not HAS_TESSERACT:
-                raise ValueError(
-                    "Tesseract not available. Install: pip install pytesseract"
-                )
-            return "tesseract"
-
-        if requested == "easyocr":
-            if not HAS_EASYOCR:
-                raise ValueError("EasyOCR not available. Install: pip install easyocr")
-            return "easyocr"
-
-        raise ValueError(
-            f"Unknown OCR engine: {requested!r}. "
-            "Valid engines are 'auto', 'tesseract', or 'easyocr'."
-        )
+        self.engine = choose_engine(engine)
+        if not is_installed(self.engine):
+            raise OCRError(f"The OCR engine {self.engine!r} is not installed")
 
     def generate_name_from_image(
         self, image: np.ndarray, context: str = "generic"
@@ -224,170 +168,58 @@ class OCRNameGenerator:
         # Fallback: Generate name from screenshot hash
         return self._generate_hash_based_name(screenshot)
 
-    def _extract_text(self, image: np.ndarray) -> str:
-        """Extract all text from image using configured OCR engine.
+    def _read(self, image: np.ndarray | None) -> list[TextRegion]:
+        """Read the texts in an image.
 
         Args:
-            image: Image as numpy array
+            image: Image as numpy array (BGR or grayscale)
 
         Returns:
-            Extracted text as string (may be empty)
+            The texts, empty if there are none or they could not be read. The
+            reason is logged, and the caller falls back to another kind of name.
         """
         if image is None or image.size == 0:
-            return ""
+            return []
 
         try:
-            if self.engine == "easyocr":
-                return self._extract_text_easyocr(image)
-            elif self.engine == "tesseract":
-                return self._extract_text_tesseract(image)
-        except Exception:
-            # Silently fail on OCR errors (common with empty regions)
-            # Could log this in production
-            pass
+            if image.ndim == 3:
+                image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+            return read_text(image, self.engine, use_gpu=False)
+        except Exception as e:
+            logger.warning(f"{self.engine} could not read the image: {e}")
+            return []
 
-        return ""
-
-    def _extract_text_easyocr(self, image: np.ndarray) -> str:
-        """Extract text using EasyOCR.
+    def _extract_text(self, image: np.ndarray | None) -> str:
+        """Extract all text from an image.
 
         Args:
-            image: Image as numpy array
+            image: Image as numpy array (BGR or grayscale)
 
         Returns:
-            Extracted text
+            Extracted text, empty if there is none or it could not be read
         """
-        if self.reader is None:
-            return ""
+        return " ".join(found.text for found in self._read(image)).strip()
 
-        # EasyOCR expects RGB or grayscale
-        if len(image.shape) == 3 and image.shape[2] == 3:
-            # Convert BGR to RGB
-            image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-        results = self.reader.readtext(image, detail=0)  # detail=0 returns only text
-        text = " ".join(results)
-        return text.strip()
-
-    def _extract_text_tesseract(self, image: np.ndarray) -> str:
-        """Extract text using Tesseract OCR.
-
-        Args:
-            image: Image as numpy array
-
-        Returns:
-            Extracted text
-        """
-        if not HAS_TESSERACT:
-            return ""
-
-        # Tesseract works better with grayscale
-        if len(image.shape) == 3:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = image
-
-        text = pytesseract.image_to_string(gray)
-        return text.strip()  # type: ignore[no-any-return]
-
-    def _extract_prominent_text(self, image: np.ndarray) -> str:
+    def _extract_prominent_text(self, image: np.ndarray | None) -> str:
         """Extract the most prominent (largest) text from image.
 
         Identifies headings, titles, and other large text elements.
 
         Args:
-            image: Image as numpy array
+            image: Image as numpy array (BGR or grayscale)
 
         Returns:
-            Most prominent text found, or empty string
+            The line of the largest area with EasyOCR, or the tallest word that
+            was recognised well with Tesseract. Empty if there is none or it
+            could not be read.
         """
-        if image is None or image.size == 0:
-            return ""
-
-        try:
-            if self.engine == "easyocr":
-                return self._extract_prominent_easyocr(image)
-            elif self.engine == "tesseract":
-                return self._extract_prominent_tesseract(image)
-        except Exception:
-            pass
-
-        return ""
-
-    def _extract_prominent_easyocr(self, image: np.ndarray) -> str:
-        """Extract prominent text using EasyOCR's bounding box sizes.
-
-        Args:
-            image: Image as numpy array
-
-        Returns:
-            Most prominent text
-        """
-        if self.reader is None:
-            return ""
-
-        # Convert BGR to RGB if needed
-        if len(image.shape) == 3 and image.shape[2] == 3:
-            image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-        results = self.reader.readtext(image)
-
-        if not results:
-            return ""
-
-        # Score by bounding box area (larger = more prominent)
-        def score_result(result) -> float:
-            bbox = result[0]
-            # bbox is [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
-            points = np.array(bbox)
-            width = np.max(points[:, 0]) - np.min(points[:, 0])
-            height = np.max(points[:, 1]) - np.min(points[:, 1])
-            return width * height  # type: ignore[no-any-return]
-
-        best = max(results, key=score_result)
-        return best[1].strip()  # type: ignore[no-any-return]
-
-    def _extract_prominent_tesseract(self, image: np.ndarray) -> str:
-        """Extract prominent text using Tesseract's font size detection.
-
-        Args:
-            image: Image as numpy array
-
-        Returns:
-            Most prominent text
-        """
-        if not HAS_TESSERACT:
-            return ""
-
-        # Convert to grayscale
-        if len(image.shape) == 3:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        texts = self._read(image)
+        if self.engine == "tesseract":
+            words = [found for found in texts if found.confidence > 0.6]
+            best = max(words, key=lambda word: word.height, default=None)
         else:
-            gray = image
-
-        # Get detailed data including bounding boxes
-        data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT)
-
-        if not data or "text" not in data:
-            return ""
-
-        # Find text with largest height (font size indicator)
-        best_text = ""
-        max_height = 0
-
-        for i, text in enumerate(data["text"]):
-            if not text.strip():
-                continue
-
-            height = data["height"][i]
-            confidence = data["conf"][i]
-
-            # Only consider high-confidence detections
-            if confidence > 60 and height > max_height:
-                max_height = height
-                best_text = text
-
-        return best_text.strip()
+            best = max(texts, key=lambda line: line.width * line.height, default=None)
+        return best.text.strip() if best else ""
 
     def _sanitize_text(self, text: str) -> str:
         """Sanitize text to valid Python identifier.

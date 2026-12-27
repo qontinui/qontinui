@@ -24,6 +24,8 @@ import numpy as np
 from PIL import Image
 
 from qontinui.find.backends.omniparser_config import OmniParserSettings
+from qontinui.hal.config import HALConfig
+from qontinui.hal.implementations.easyocr_engine import EasyOCREngine
 
 from .analysis_base import (
     AnalysisInput,
@@ -80,7 +82,7 @@ class OmniParserDetector(BaseAnalyzer):
         self._yolo_model: Any = None
         self._caption_processor: Any = None
         self._caption_model: Any = None
-        self._ocr_reader: Any = None
+        self._ocr_engine: EasyOCREngine | None = None
         self._device: str | None = None
         self._last_used: float = 0.0
         # Guards the lazy-load paths against concurrent callers —
@@ -363,6 +365,7 @@ class OmniParserDetector(BaseAnalyzer):
         Returns:
             The text by box index, and the error by box index
         """
+        assert self._ocr_engine is not None, "The models are not loaded"
         img_np = np.array(pil_img)
         ocr_map: dict[int, str] = {}
         errors: dict[int, str] = {}
@@ -372,8 +375,7 @@ class OmniParserDetector(BaseAnalyzer):
             if crop.size == 0:
                 continue
             try:
-                results = self._ocr_reader.readtext(crop, detail=0)
-                text = " ".join(results).strip()
+                text = self._ocr_engine.extract_text(Image.fromarray(crop)).strip()
                 if text and len(text) >= 2:
                     ocr_map[i] = text
             except Exception as e:
@@ -531,12 +533,9 @@ class OmniParserDetector(BaseAnalyzer):
                 self._device,
             )
 
-            # EasyOCR reader (already a qontinui dependency)
-            if self._ocr_reader is None:
-                import easyocr
-
-                self._ocr_reader = easyocr.Reader(
-                    ["en"], gpu=(self._device == "cuda"), verbose=False
+            if self._ocr_engine is None:
+                self._ocr_engine = EasyOCREngine(
+                    HALConfig(ocr_gpu_enabled=self._device == "cuda")
                 )
 
             # Florence-2 captioning model
@@ -569,7 +568,7 @@ class OmniParserDetector(BaseAnalyzer):
         self._yolo_model = None
         self._caption_model = None
         self._caption_processor = None
-        self._ocr_reader = None
+        self._ocr_engine = None
         self._device = None
 
         try:

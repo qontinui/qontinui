@@ -47,9 +47,9 @@ class EasyOCREngine(IOCREngine):
             if not torch.cuda.is_available():
                 self.use_gpu = False
                 logger.info("CUDA not available, using CPU for OCR")
-        except ImportError:
+        except Exception as e:
             self.use_gpu = False
-            logger.info("PyTorch not installed, using CPU for OCR")
+            logger.info(f"PyTorch cannot be used, using CPU for OCR: {e}")
 
         logger.info(
             "easyocr_engine_initialized",
@@ -82,7 +82,7 @@ class EasyOCREngine(IOCREngine):
 
         try:
             import easyocr as _easyocr
-        except ImportError as e:
+        except Exception as e:
             raise OCRError(
                 f"EasyOCR cannot be imported: {e}. "
                 'Install it with: pip install "qontinui[ml]"'
@@ -378,6 +378,9 @@ class EasyOCREngine(IOCREngine):
 
         Returns:
             Preprocessed image
+
+        Raises:
+            OCRError: If the image could not be prepared
         """
         try:
             import cv2
@@ -411,8 +414,7 @@ class EasyOCREngine(IOCREngine):
                 return Image.fromarray(np_image, mode="RGB")
 
         except Exception as e:
-            logger.error(f"Image preprocessing failed: {e}")
-            return image
+            raise OCRError(f"The image could not be prepared: {e}") from e
 
     def detect_text_orientation(self, image: Image.Image) -> dict[str, Any]:
         """Detect text orientation in image.
@@ -422,42 +424,26 @@ class EasyOCREngine(IOCREngine):
 
         Returns:
             Dictionary with orientation info
+
+        Raises:
+            OCRError: If the image could not be read
         """
-        try:
-            # EasyOCR doesn't provide direct orientation detection
-            # We can infer it by trying different rotations
+        # EasyOCR doesn't provide direct orientation detection
+        # We can infer it by trying different rotations
+        best_angle = 0
+        best_confidence = 0.0
 
-            np_image = self._pil_to_numpy(image)
-            reader = self._get_reader(["en"])
+        for angle in [0, 90, 180, 270]:
+            rotated = image.rotate(angle, expand=True) if angle > 0 else image
+            results = self._read(rotated, ["en"], detail=1)
+            if results:
+                avg_confidence = sum(r[2] for r in results) / len(results)
+                if avg_confidence > best_confidence:
+                    best_confidence = avg_confidence
+                    best_angle = angle
 
-            best_angle = 0
-            best_confidence = 0.0
-
-            # Try different angles
-            for angle in [0, 90, 180, 270]:
-                if angle > 0:
-                    # Rotate image
-                    rotated = image.rotate(angle, expand=True)
-                    test_image = self._pil_to_numpy(rotated)
-                else:
-                    test_image = np_image
-
-                # Get OCR results
-                results = reader.readtext(test_image, detail=1)
-
-                # Calculate average confidence
-                if results:
-                    avg_confidence = sum(r[2] for r in results) / len(results)
-                    if avg_confidence > best_confidence:
-                        best_confidence = avg_confidence
-                        best_angle = angle
-
-            return {
-                "angle": best_angle,
-                "confidence": best_confidence,
-                "script": "latin",  # Default, could be enhanced
-            }
-
-        except Exception as e:
-            logger.error(f"Orientation detection failed: {e}")
-            return {"angle": 0, "confidence": 0.0, "script": "unknown"}
+        return {
+            "angle": best_angle,
+            "confidence": best_confidence,
+            "script": "latin",  # Default, could be enhanced
+        }

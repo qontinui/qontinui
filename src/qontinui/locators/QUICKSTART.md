@@ -5,7 +5,7 @@
 ### 1. Install (if needed)
 ```bash
 # OCR support (optional, for SemanticTextStrategy)
-pip install pytesseract
+pip install "qontinui[tesseract]"
 ```
 
 ### 2. Basic Usage

@@ -23,6 +23,7 @@ from qontinui_schemas.testing.environment import (
     Typography,
 )
 
+from qontinui.text_reading import read_text
 from qontinui.vision.environment.analyzers.base import BaseAnalyzer
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,9 @@ class TypographyAnalyzer(BaseAnalyzer[Typography]):
 
         Returns:
             Typography with extracted information.
+
+        Raises:
+            OCRError: If the screenshots could not be read.
         """
         self.reset()
 
@@ -78,7 +82,7 @@ class TypographyAnalyzer(BaseAnalyzer[Typography]):
 
         # Perform OCR if results not provided
         if ocr_results is None:
-            ocr_results = await self._perform_ocr(screenshots)
+            ocr_results = self._perform_ocr(screenshots)
 
         # Collect all text detections
         all_detections = self._collect_detections(screenshots, ocr_results)
@@ -123,89 +127,33 @@ class TypographyAnalyzer(BaseAnalyzer[Typography]):
             confidence=self.confidence,
         )
 
-    async def _perform_ocr(
-        self,
-        screenshots: list[NDArray[np.uint8]],
+    def _perform_ocr(
+        self, screenshots: list[NDArray[np.uint8]]
     ) -> list[list[dict[str, Any]]]:
-        """Perform OCR on screenshots.
+        """Read the screenshots with EasyOCR, or Tesseract if it is not installed.
 
         Args:
             screenshots: List of BGR screenshots.
 
         Returns:
             List of OCR results for each screenshot.
+
+        Raises:
+            OCRError: If the screenshots could not be read.
         """
         results = []
-
-        try:
-            # Try EasyOCR first
-            import easyocr
-
-            reader = easyocr.Reader(["en"], gpu=False, verbose=False)
-
-            for screenshot in screenshots:
-                screenshot = self._ensure_bgr(screenshot)
-                rgb = self._bgr_to_rgb(screenshot)
-
-                ocr_output = reader.readtext(rgb)
-                detections = []
-
-                for bbox, text, conf in ocr_output:
-                    # EasyOCR bbox is [[x1,y1], [x2,y1], [x2,y2], [x1,y2]]
-                    x1 = min(p[0] for p in bbox)
-                    y1 = min(p[1] for p in bbox)
-                    x2 = max(p[0] for p in bbox)
-                    y2 = max(p[1] for p in bbox)
-
-                    detections.append(
-                        {
-                            "text": text,
-                            "bbox": (int(x1), int(y1), int(x2 - x1), int(y2 - y1)),
-                            "confidence": conf,
-                        }
-                    )
-
-                results.append(detections)
-
-        except ImportError:
-            logger.warning("EasyOCR not available, trying pytesseract")
-
-            try:
-                import pytesseract
-                from PIL import Image
-
-                for screenshot in screenshots:
-                    screenshot = self._ensure_bgr(screenshot)
-                    rgb = self._bgr_to_rgb(screenshot)
-                    pil_image = Image.fromarray(rgb)
-
-                    # Get detailed output with bounding boxes
-                    data = pytesseract.image_to_data(
-                        pil_image, output_type=pytesseract.Output.DICT
-                    )
-
-                    detections = []
-                    for i, text in enumerate(data["text"]):
-                        if text.strip() and data["conf"][i] > 0:
-                            detections.append(
-                                {
-                                    "text": text,
-                                    "bbox": (
-                                        data["left"][i],
-                                        data["top"][i],
-                                        data["width"][i],
-                                        data["height"][i],
-                                    ),
-                                    "confidence": data["conf"][i] / 100.0,
-                                }
-                            )
-
-                    results.append(detections)
-
-            except ImportError:
-                logger.error("No OCR engine available (easyocr or pytesseract)")
-                return [[] for _ in screenshots]
-
+        for screenshot in screenshots:
+            image = self._bgr_to_rgb(self._ensure_bgr(screenshot))
+            results.append(
+                [
+                    {
+                        "text": found.text,
+                        "bbox": found.bounds,
+                        "confidence": found.confidence,
+                    }
+                    for found in read_text(image, use_gpu=False)
+                ]
+            )
         return results
 
     def _collect_detections(

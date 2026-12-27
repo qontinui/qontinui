@@ -101,3 +101,63 @@ def test_a_failure_stops_the_chain_and_gives_the_reason(device: Device):
     assert not actions.success
     assert result.error == "device broke"
     assert device.log == []
+
+
+def _names(device: Device) -> list[object]:
+    return [entry[0] for entry in device.log]
+
+
+def test_a_hotkey_holds_the_keys_together(device: Device):
+    actions = FluentActions().hotkey("ctrl", "a")
+    actions.execute()
+
+    assert actions.success
+    assert device.log == [
+        ("key_down", "ctrl"),
+        ("key_down", "a"),
+        ("key_up", "a"),
+        ("key_up", "ctrl"),
+    ]
+
+
+def test_a_hotkey_that_breaks_releases_the_keys_it_pressed(
+    device: Device, monkeypatch: pytest.MonkeyPatch
+):
+    def key_down(key: str) -> None:
+        if key == "nosuchkey":
+            raise RuntimeError("device broke")
+        device.log.append(("key_down", key))
+
+    monkeypatch.setattr(device, "key_down", key_down, raising=False)
+
+    actions = FluentActions().hotkey("ctrl", "nosuchkey")
+    (result,) = actions.execute()
+
+    assert not actions.success
+    assert result.error == "device broke"
+    assert device.log == [("key_down", "ctrl"), ("key_up", "ctrl")]
+
+
+def test_a_drag_goes_from_the_position_to_the_target(device: Device):
+    actions = FluentActions().at(1, 2).drag_to(3, 4, 0.5).click()
+    actions.execute()
+
+    assert actions.success
+    assert _names(device) == [
+        "move_mouse",
+        "mouse_down",
+        "move_mouse",
+        "mouse_up",
+        "mouse_click",
+    ]
+    assert device.log[-1][:3] == ("mouse_click", 3, 4)
+
+
+def test_a_drag_that_breaks_releases_the_button(device: Device):
+    device.fail = "move_mouse"
+    actions = FluentActions().drag_to(3, 4)
+    (result,) = actions.execute()
+
+    assert not actions.success
+    assert result.error == "device broke"
+    assert _names(device) == ["mouse_down", "mouse_up"]

@@ -3,6 +3,11 @@
 Performs mouse click operations on GUI elements.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ....exceptions import InputControlError
 from ....hal.interfaces import MouseButton
 from ....model.element.location import Location
 from ....wrappers.mouse import Mouse
@@ -10,18 +15,32 @@ from ....wrappers.time_wrapper import TimeWrapper
 from ...action_interface import ActionInterface
 from ...action_result import ActionResultBuilder
 from ...action_type import ActionType
+from ...find import FindAction
+from ...held_input import hold_button, require
 from ...object_collection import ObjectCollection
-from ...screen_points import point_match, screen_points
+from ...screen_points import find_on_screen, point_match, screen_points
 from ...verification_options import Event
+from ..find.base_find_options import DEFAULT_MIN_SIMILARITY
 from .click_options import ClickOptions
+
+if TYPE_CHECKING:
+    from ....find.match import Match
 
 
 class Click(ActionInterface):
-    """Clicks on matches, regions (at their centre) and locations.
+    """Clicks on every object of its collections, one after the other.
 
-    Click does not search for images: use Find first, or Action.click, which
-    finds a StateImage and clicks on it.
+    Within a collection the order is matches, regions (their centre), locations and
+    StateImages, which are looked for on the screen and clicked at their best match.
     """
+
+    def __init__(self, find_action: FindAction | None = None) -> None:
+        """Initialize Click action.
+
+        Args:
+            find_action: FindAction for locating StateImages
+        """
+        self.find_action = find_action or FindAction()
 
     def get_action_type(self) -> ActionType:
         """Return the action type.
@@ -34,7 +53,9 @@ class Click(ActionInterface):
     async def perform(
         self, matches: ActionResultBuilder, *object_collections: ObjectCollection
     ) -> None:
-        """Click on every match, region and location of the collections.
+        """Click on every object of the collections.
+
+        Nothing is clicked unless every StateImage was found.
 
         Args:
             matches: Holds the ClickOptions and takes a match for each point clicked
@@ -50,25 +71,37 @@ class Click(ActionInterface):
         if options.get_verification_options().event is not Event.NONE:
             raise ValueError("Click cannot verify its result: use Find afterwards")
 
-        points = [p for coll in object_collections for p in screen_points(coll)]
-        if not points:
-            matches.with_success(False).with_output_text(
-                "Nothing to click: no match, region or location was given"
+        targets: list[Match] = []
+        failures: list[str] = []
+        for collection in object_collections:
+            targets += [point_match(point) for point in screen_points(collection)]
+            found, missing = await find_on_screen(
+                self.find_action, collection.state_images, DEFAULT_MIN_SIMILARITY
             )
+            targets += found
+            failures += missing
+        if not targets and not failures:
+            failures.append(
+                "Nothing to click: no image, match, region or location was given"
+            )
+        if failures:
+            matches.with_success(False).with_output_text("; ".join(failures))
             return
 
         matches.with_screen_coordinates()
         clock = TimeWrapper()
         pause = options.get_pause_between_individual_actions()
         repetitions = options.get_times_to_repeat_individual_action()
-        for index, point in enumerate(points):
-            match = point_match(point)
+        for index, match in enumerate(targets):
+            point = match.target
             for repetition in range(repetitions):
                 if (index or repetition) and pause > 0:
                     clock.wait(pause)
-                if not _click(point, options, clock):
+                try:
+                    _click(point, options, clock)
+                except InputControlError as e:
                     matches.with_success(False).with_output_text(
-                        f"The mouse did not click at ({point.x}, {point.y})"
+                        f"The mouse did not click at ({point.x}, {point.y}): {e}"
                     )
                     return
                 match.match_object.increment_times_acted_on()
@@ -76,23 +109,18 @@ class Click(ActionInterface):
         matches.with_success(True)
 
 
-def _click(point: Location, options: ClickOptions, clock: TimeWrapper) -> bool:
+def _click(point: Location, options: ClickOptions, clock: TimeWrapper) -> None:
     """Click once, or as often as a double or triple click needs."""
     press = options.get_mouse_press_options()
     button = MouseButton[press.button.name]
     clicks = options.get_number_of_clicks()
     held = press.press_duration + press.pause_after_press
     if held <= 0 and press.pause_after_release <= 0:
-        return Mouse.click(point.x, point.y, button, clicks)
+        clicked = Mouse.click(point.x, point.y, button, clicks)
+        require(clicked, "mouse_click", f"{button.value} button")
+        return
 
     for _ in range(clicks):
-        try:
-            pressed = Mouse.down(point.x, point.y, button)
+        with hold_button(button, point):
             clock.wait(held)
-        finally:
-            # A press that failed may have landed
-            released = Mouse.up(point.x, point.y, button)
-        if not (pressed and released):
-            return False
         clock.wait(press.pause_after_release)
-    return True

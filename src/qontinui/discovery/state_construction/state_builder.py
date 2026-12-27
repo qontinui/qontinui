@@ -30,12 +30,14 @@ Example Usage:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
 
+from ...exceptions import OCRError
 from ...util.common.template_checks import flat_similarity, is_unscorable
 
 if TYPE_CHECKING:
@@ -43,6 +45,8 @@ if TYPE_CHECKING:
     from qontinui.model.state.state_image import StateImage
     from qontinui.model.state.state_location import StateLocation
     from qontinui.model.state.state_region import StateRegion
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -167,14 +171,14 @@ class StateBuilder:
     def name_generator(self):
         """Lazy-load OCRNameGenerator."""
         if self._name_generator is None:
-            try:
-                from qontinui.discovery.state_construction.ocr_name_generator import (
-                    OCRNameGenerator,
-                )
+            from qontinui.discovery.state_construction.ocr_name_generator import (
+                OCRNameGenerator,
+            )
 
+            try:
                 self._name_generator = OCRNameGenerator()
-            except ImportError:
-                # Fallback: use simple implementation if OCR not available
+            except OCRError as e:
+                logger.warning(f"States and images get no names from their text: {e}")
                 self._name_generator = FallbackNameGenerator()
         return self._name_generator
 

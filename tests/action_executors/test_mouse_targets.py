@@ -33,7 +33,7 @@ from qontinui.actions.find.mock_find_implementation import MockFindImplementatio
 from qontinui.config import Action, get_typed_config
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
-from qontinui.exceptions import ActionExecutionError
+from qontinui.exceptions import ActionExecutionError, InputControlError
 from qontinui.find.match import Match as FindMatch
 from qontinui.json_executor.config_parser import ConfigParser, State
 from qontinui.mock import mock_state_management
@@ -957,6 +957,45 @@ def test_no_target_and_current_position_act_in_place(rig: Rig, config: dict[str,
 def test_drag_to_a_raw_point_or_rectangle(rig: Rig, destination: Any, end: Any):
     assert rig.run("DRAG", source=region("absolute"), destination=destination) is True
     assert rig.mouse.moves == [(120, 210), end]
+
+
+def test_a_drag_that_breaks_releases_the_button(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+):
+    move = rig.mouse.move
+
+    def broken(x: int, y: int, duration: float = 0.0) -> bool:
+        if (x, y) == (3, 4):
+            raise InputControlError("mouse_move", "device broke")
+        return move(x, y, duration)
+
+    monkeypatch.setattr(rig.mouse, "move", broken)
+    source = {"type": "coordinates", "coordinates": {"x": 1, "y": 2}}
+
+    with pytest.raises(ActionExecutionError, match="device broke"):
+        rig.run("DRAG", source=source, destination={"x": 3, "y": 4})
+    assert [entry[0] for entry in rig.mouse.log] == ["move", "down", "up"]
+
+
+def test_a_drag_gives_its_first_error(rig: Rig, monkeypatch: pytest.MonkeyPatch):
+    move = rig.mouse.move
+
+    def broken_move(x: int, y: int, duration: float = 0.0) -> bool:
+        if (x, y) == (3, 4):
+            raise InputControlError("mouse_move", "move broke")
+        return move(x, y, duration)
+
+    def broken_up(*_args: Any, **_kwargs: Any) -> bool:
+        raise InputControlError("mouse_up", "release broke")
+
+    monkeypatch.setattr(rig.mouse, "up", broken_up)
+    source = {"type": "coordinates", "coordinates": {"x": 1, "y": 2}}
+    with pytest.raises(ActionExecutionError, match="release broke"):
+        rig.run("DRAG", source=source, destination={"x": 3, "y": 4})
+
+    monkeypatch.setattr(rig.mouse, "move", broken_move)
+    with pytest.raises(ActionExecutionError, match="move broke"):
+        rig.run("DRAG", source=source, destination={"x": 3, "y": 4})
 
 
 class TestLastFindResult:

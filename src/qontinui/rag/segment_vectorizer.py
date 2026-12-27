@@ -14,8 +14,11 @@ from typing import Any, cast
 import numpy as np
 from PIL import Image
 
+from ..exceptions import OCRError
 from ..logging import get_logger
 from ..semantic.description import BasicDescriptionGenerator, DescriptionGenerator
+from ..semantic.processors.base import ProcessorConfig
+from ..text_reading import read_text_in
 from .embeddings import CLIPEmbedder
 
 logger = get_logger(__name__)
@@ -190,6 +193,8 @@ class SegmentVectorizer:
                 checkpoint_path=self.sam3_checkpoint,
                 description_generator=self._description_generator,
             )
+            # vectorize_segment reads the text, for every kind of segmentation
+            self._sam3_processor.configure(ProcessorConfig(enable_ocr=False))
         return self._sam3_processor
 
     def vectorize_segment(
@@ -209,6 +214,9 @@ class SegmentVectorizer:
 
         Returns:
             SegmentVector with embeddings and metadata
+
+        Raises:
+            OCRError: If OCR is enabled and the text could not be read
         """
         # Convert to PIL if numpy
         if isinstance(image, np.ndarray):
@@ -244,7 +252,7 @@ class SegmentVectorizer:
         # Extract OCR text if enabled
         ocr_text: str | None = None
         if self.enable_ocr:
-            ocr_text = self._extract_ocr(pil_image, bbox)
+            ocr_text = read_text_in(np_image, bbox)
 
         return SegmentVector(
             mask=mask,
@@ -274,6 +282,9 @@ class SegmentVectorizer:
 
         Returns:
             List of vectorized segments
+
+        Raises:
+            OCRError: If OCR is enabled and the text of a segment could not be read
         """
         # Convert to numpy for SAM3
         if isinstance(screenshot, Image.Image):
@@ -321,12 +332,10 @@ class SegmentVectorizer:
                             obj.description
                         )
 
-                    # Add OCR text from semantic object if available
-                    if hasattr(obj, "ocr_text") and obj.ocr_text:
-                        segment_vec.ocr_text = obj.ocr_text
-
                     segment_vectors.append(segment_vec)
 
+                except OCRError:
+                    raise
                 except Exception as e:
                     logger.warning(
                         "segment_vectorization_failed",
@@ -656,6 +665,8 @@ class SegmentVectorizer:
                 segment_vec.metadata["contour_index"] = i
                 segment_vec.metadata["contour_area"] = float(area)
                 segments.append(segment_vec)
+            except OCRError:
+                raise
             except Exception as e:
                 logger.warning(
                     "contour_segment_failed",
@@ -724,6 +735,8 @@ class SegmentVectorizer:
                     segment_vec.metadata["grid_row"] = row
                     segment_vec.metadata["grid_col"] = col
                     segments.append(segment_vec)
+                except OCRError:
+                    raise
                 except Exception as e:
                     logger.warning(
                         "grid_segment_failed",
@@ -733,37 +746,6 @@ class SegmentVectorizer:
                     )
 
         return segments
-
-    def _extract_ocr(
-        self, image: Image.Image, bbox: tuple[int, int, int, int]
-    ) -> str | None:
-        """Extract OCR text from image region.
-
-        Args:
-            image: Source image
-            bbox: Bounding box [x, y, width, height]
-
-        Returns:
-            Extracted text or None
-        """
-        try:
-            import pytesseract
-
-            x, y, w, h = bbox
-            region = image.crop((x, y, x + w, y + h))
-
-            # Convert to grayscale for better OCR
-            gray = region.convert("L")
-
-            text = pytesseract.image_to_string(gray).strip()
-            return text if text else None
-
-        except ImportError:
-            logger.debug("pytesseract_not_available")
-            return None
-        except Exception as e:
-            logger.debug("ocr_extraction_failed", error=str(e))
-            return None
 
     @staticmethod
     def _cosine_similarity(vec1: list[float], vec2: list[float]) -> float:

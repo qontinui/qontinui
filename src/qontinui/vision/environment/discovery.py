@@ -86,6 +86,7 @@ class GUIEnvironmentDiscovery:
 
         # Current environment state
         self._environment: GUIEnvironment | None = None
+        self._failures: dict[str, str] = {}
         self._screenshots_analyzed: int = 0
         self._actions_observed: int = 0
 
@@ -96,6 +97,14 @@ class GUIEnvironmentDiscovery:
     def environment(self) -> GUIEnvironment | None:
         """Get the current discovered environment."""
         return self._environment
+
+    @property
+    def failures(self) -> dict[str, str]:
+        """Why analyses of the last passive discovery failed, by analysis name.
+
+        The environment has the defaults for them, as if nothing had been found.
+        """
+        return dict(self._failures)
 
     def set_progress_callback(
         self,
@@ -278,6 +287,7 @@ class GUIEnvironmentDiscovery:
 
         # Wait for all tasks
         results: dict[str, Any] = {}
+        self._failures = {}
         total_tasks = len(tasks)
         completed = 0
 
@@ -289,16 +299,18 @@ class GUIEnvironmentDiscovery:
             )
             try:
                 results[name] = await task
+                outcome = f"Completed {name}"
                 logger.info(f"Completed {name} analysis")
             except Exception as e:
+                self._failures[name] = str(e)
+                outcome = f"Failed {name}: {e}"
                 logger.error(f"Failed {name} analysis: {e}")
-                results[name] = None
 
             completed += 1
             self._report_progress(
                 name,
                 completed / total_tasks,
-                f"Completed {name}",
+                outcome,
             )
 
         # Build environment model

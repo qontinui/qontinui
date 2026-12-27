@@ -58,14 +58,14 @@ sudo apt-get install tesseract-ocr
 # Download from: https://github.com/UB-Mannheim/tesseract/wiki
 
 # Install Python wrapper
-pip install pytesseract
+pip install "qontinui[tesseract]"
 ```
 
 ### Option 2: EasyOCR (Easier Setup)
 
 ```bash
 # Pure Python installation (includes models)
-pip install easyocr
+pip install "qontinui[ml]"
 ```
 
 ### Dependencies
@@ -123,12 +123,12 @@ OCRNameGenerator(engine: str = 'auto')
 
 **Parameters:**
 - `engine`: OCR engine to use
-  - `'auto'`: Try easyocr, then tesseract (recommended)
+  - `'auto'`: easyocr if it is installed, otherwise tesseract (recommended)
   - `'tesseract'`: Use pytesseract
   - `'easyocr'`: Use easyocr
 
 **Raises:**
-- `ValueError`: If no OCR engine is available
+- `OCRError`: If there is no such engine or it is not installed
 
 #### generate_name_from_image()
 
@@ -340,11 +340,14 @@ state_name = generator.generate_state_name(screenshot, text_regions)
 ### Error Handling
 
 ```python
+from qontinui.exceptions import OCRError
+
 try:
     generator = OCRNameGenerator()
     name = generator.generate_name_from_image(image, 'button')
-except ValueError as e:
-    # No OCR engine available
+except OCRError as e:
+    # No OCR engine is installed. An image that cannot be read raises nothing:
+    # the reason is logged and the name is made from the context.
     print(f"OCR unavailable: {e}")
     # Use fallback naming strategy
     name = f"button_{image.shape[1]}x{image.shape[0]}"
@@ -397,9 +400,9 @@ for img in state.state_images:
 
 **Solution:**
 ```bash
-pip install pytesseract
+pip install "qontinui[tesseract]"
 # OR
-pip install easyocr
+pip install "qontinui[ml]"
 ```
 
 ### Tesseract Not Found

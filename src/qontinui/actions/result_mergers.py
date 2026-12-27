@@ -6,10 +6,46 @@ instances into a single result.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from ..model.element.location import Location
+
 if TYPE_CHECKING:
-    from .action_result import ActionResult
+    from ..find.match import Match
+    from .action_result import ActionResult, ActionResultBuilder
+
+
+def _add_matches(builder: ActionResultBuilder, *results: ActionResult) -> None:
+    """Add the matches of the results, each keeping its place on the screen.
+
+    Matches of one coordinate system stay as they are, and the merged result gets
+    that system. Otherwise all are translated to the screen. The merged result says
+    that it was cut short if one of the results was.
+    """
+    builder.with_limit_reached(any(result.limit_reached for result in results))
+    results = tuple(result for result in results if result.matches)
+    systems = {(r.monitor_index, r.in_screen_coordinates) for r in results}
+    if len(systems) == 1:
+        [(monitor_index, in_screen_coordinates)] = systems
+        builder.with_monitor_index(monitor_index)
+        if in_screen_coordinates:
+            builder.with_screen_coordinates()
+    for result in results:
+        for match in result.matches:
+            builder.add_match(match if len(systems) == 1 else _on_screen(result, match))
+
+
+def _on_screen(result: ActionResult, match: Match) -> Match:
+    """Get a match of the result in absolute screen coordinates."""
+    point = result.to_screen(match)
+    region = match.region and match.region.offset(point.x - match.x, point.y - match.y)
+    target = Location(point.x, point.y, region=region)
+    return replace(
+        match,
+        match_object=replace(match.match_object, target=target),
+        in_screen_coordinates=True,
+    )
 
 
 class ResultMerger:
@@ -36,17 +72,7 @@ class ResultMerger:
         builder = ActionResultBuilder(target.action_config)
         builder.with_success(target.success)
 
-        # Add all matches from target
-        for match in target.matches:
-            builder.add_match(match)
-
-        # Add all matches from source
-        if source:
-            for match in source.matches:
-                builder.add_match(match)
-        builder.with_limit_reached(
-            target.limit_reached or bool(source and source.limit_reached)
-        )
+        _add_matches(builder, target, *([source] if source else []))
 
         # Preserve other target fields
         if target.text:
@@ -90,11 +116,7 @@ class ResultMerger:
         builder = ActionResultBuilder(target.action_config)
         builder.with_success(target.success)
 
-        # Preserve all matches from target
-        for match in target.matches:
-            builder.add_match(match)
-
-        builder.with_limit_reached(target.limit_reached)
+        _add_matches(builder, target)
 
         # Merge text fields (source overrides target if present)
         if source and source.text:
@@ -156,12 +178,7 @@ class ResultMerger:
         builder = ActionResultBuilder(target.action_config)
         builder.with_success(target.success or source.success)
 
-        # Add all matches from both
-        for match in target.matches:
-            builder.add_match(match)
-        for match in source.matches:
-            builder.add_match(match)
-        builder.with_limit_reached(target.limit_reached or source.limit_reached)
+        _add_matches(builder, target, source)
 
         # Merge text fields (source overrides target if present)
         if source.text:

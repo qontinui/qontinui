@@ -413,7 +413,7 @@ class TestOmniParserAutoUnload:
         detector._yolo_model = MagicMock()
         detector._caption_model = MagicMock()
         detector._caption_processor = MagicMock()
-        detector._ocr_reader = MagicMock()
+        detector._ocr_engine = MagicMock()
         detector._device = "cpu"
         detector._last_used = time.perf_counter() - 1.0  # 1 second ago
 

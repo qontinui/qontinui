@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from ..exceptions import OCRError
 from ..logging import get_logger
 from .embeddings import CLIPEmbedder, DINOv2Embedder
 from .embeddings.text import TextEmbedder
@@ -600,8 +601,13 @@ class RuntimeElementFinder:
 
         Returns:
             List of found elements with locations, sorted by score
+
+        Raises:
+            OCRError: If the text of the screenshot was needed and could not be read
         """
         options = find_options or FindOptions()
+        if options.ocr_filter and options.ocr_filter.text and not self._enable_ocr:
+            raise OCRError("An OCR filter needs a finder with enable_ocr=True")
         effective_top_k = options.max_results if options.max_results else top_k
 
         logger.info(
@@ -666,7 +672,7 @@ class RuntimeElementFinder:
             ocr_filter_text: str | None = None
             if options.ocr_filter and options.ocr_filter.text:
                 ocr_filter_text = options.ocr_filter.text
-            elif element.ocr_text:
+            elif element.ocr_text and self._enable_ocr:
                 ocr_filter_text = element.ocr_text
 
             # Find matches based on strategy

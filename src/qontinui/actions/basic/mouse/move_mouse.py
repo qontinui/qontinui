@@ -3,18 +3,22 @@
 Moves the mouse to one or more locations.
 """
 
-from ....actions.find import FindAction, FindOptions
-from ....actions.find.state_image_find import find_state_images
-from ....coordinates import CoordinateService
-from ....model.element.location import Location
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ....actions.find import FindAction
 from ....wrappers.mouse import Mouse
 from ....wrappers.time_wrapper import TimeWrapper
 from ...action_interface import ActionInterface
 from ...action_result import ActionResultBuilder
 from ...action_type import ActionType
 from ...object_collection import ObjectCollection
-from ...screen_points import point_match, screen_points
+from ...screen_points import find_on_screen, point_match, screen_points
 from .mouse_move_options import MouseMoveOptions
+
+if TYPE_CHECKING:
+    from ....find.match import Match
 
 
 class MoveMouse(ActionInterface):
@@ -63,31 +67,17 @@ class MoveMouse(ActionInterface):
         failures: list[str] = []
         matches.with_screen_coordinates()
 
-        def move(point: Location, score: float = 1.0) -> None:
-            if Mouse.move(point.x, point.y, duration):
-                matches.add_match(point_match(point, score))
-            else:
-                failures.append(f"The mouse did not move to ({point.x}, {point.y})")
-
         for index, collection in enumerate(object_collections):
             if index and pause > 0:
                 TimeWrapper().wait(pause)
             for point in screen_points(collection):
-                move(point)
-
-            state_images = collection.state_images
-            results = await find_state_images(
-                self.find_action, state_images, FindOptions(similarity=0.8)
+                self._move(point_match(point), duration, matches, failures)
+            found, missing = await find_on_screen(
+                self.find_action, collection.state_images, similarity=0.8
             )
-            for state_image, result in zip(state_images, results, strict=True):
-                best = result.best_match
-                if best is None:
-                    reason = (result.debug_data or {}).get("error", "not on the screen")
-                    failures.append(f"Could not find {state_image.name!r}: {reason}")
-                    continue
-                target = best.target or best.center
-                place = CoordinateService.get_instance().to_screen(target.x, target.y)
-                move(Location(place.x, place.y), best.similarity)
+            for match in found:
+                self._move(match, duration, matches, failures)
+            failures += missing
 
         if not matches.matches and not failures:
             failures.append(
@@ -96,3 +86,16 @@ class MoveMouse(ActionInterface):
         matches.with_success(not failures)
         if failures:
             matches.with_output_text("; ".join(failures))
+
+    @staticmethod
+    def _move(
+        match: Match,
+        duration: float,
+        matches: ActionResultBuilder,
+        failures: list[str],
+    ) -> None:
+        """Move to a match on the screen, and note the match or the failure."""
+        if Mouse.move(match.x, match.y, duration):
+            matches.add_match(match)
+        else:
+            failures.append(f"The mouse did not move to ({match.x}, {match.y})")

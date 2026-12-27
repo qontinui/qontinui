@@ -66,7 +66,11 @@ class SemanticObject:
     """Type classification of the object."""
 
     ocr_text: str | None = field(default=None)
-    """Text extracted via OCR from this object's region."""
+    """Text extracted via OCR from this object's region.
+
+    None if there is none, or if it could not be read; then the attribute
+    "ocr_error" has the reason.
+    """
 
     attributes: dict[str, Any] = field(default_factory=dict)
     """Additional properties and metadata."""

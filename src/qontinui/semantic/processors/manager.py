@@ -262,23 +262,19 @@ class ProcessorManager:
             max_workers=len(self.processors)
         ) as executor:
             # Submit all processing tasks
-            futures = {}
-            for name, processor in self.processors.items():
+            futures = []
+            for processor in self.processors.values():
                 if hints:
                     future = executor.submit(
                         processor.process_with_hints, screenshot, hints
                     )
                 else:
                     future = executor.submit(processor.process, screenshot)
-                futures[future] = name
+                futures.append(future)
 
             # Collect results
             for future in concurrent.futures.as_completed(futures):
-                try:
-                    scene = future.result(timeout=10)  # 10 second timeout
-                    scenes.append(scene)
-                except Exception as e:
-                    print(f"Processor {futures[future]} failed: {e}")
+                scenes.append(future.result())
 
         return self._merge_scenes(scenes, screenshot)
 

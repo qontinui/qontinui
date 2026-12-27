@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from .pure import ActionResult, PureActions
@@ -226,10 +227,14 @@ class FluentActions:
         Returns:
             Self for chaining
         """
-        # Composite action: mouseDown -> move -> mouseUp
-        self.mouse_down(button)
-        self.move_to(x, y, duration)
-        self.mouse_up(button)
+        start_x, start_y = self._current_position or (None, None)
+        self.chain.add(
+            self._while_held,
+            [lambda: self.pure.mouse_down(start_x, start_y, button)],
+            lambda: self.pure.mouse_move(x, y, duration),
+            [lambda: self.pure.mouse_up(button=button)],
+        )
+        self._current_position = (x, y)
         return self
 
     def scroll(self, clicks: int) -> "FluentActions":
@@ -285,15 +290,44 @@ class FluentActions:
         Returns:
             Self for chaining
         """
-        # Press all keys down
-        for key in keys:
-            self.chain.add(self.pure.key_down, key)
-
-        # Release all keys in reverse order
-        for key in reversed(keys):
-            self.chain.add(self.pure.key_up, key)
-
+        self.chain.add(
+            self._while_held,
+            [partial(self.pure.key_down, key) for key in keys],
+            lambda: ActionResult(success=True, data=keys),
+            [partial(self.pure.key_up, key) for key in keys],
+        )
         return self
+
+    @staticmethod
+    def _while_held(
+        presses: list[Callable[[], ActionResult]],
+        act: Callable[[], ActionResult],
+        releases: list[Callable[[], ActionResult]],
+    ) -> ActionResult:
+        """Press everything, act, and release in reverse order what was pressed.
+
+        Args:
+            presses: Presses a key or button each
+            act: What to do once all of them are down
+            releases: The release for each press
+
+        Returns:
+            The first failure, or the result of the action
+        """
+        held: list[Callable[[], ActionResult]] = []
+        result = ActionResult(success=True)
+        released: list[ActionResult] = []
+        try:
+            for press, release in zip(presses, releases, strict=True):
+                result = press()
+                if not result.success:
+                    break
+                held.append(release)
+            else:
+                result = act()
+        finally:
+            released = [release() for release in reversed(held)]
+        return next((r for r in (result, *released) if not r.success), result)
 
     def wait(self, seconds: float) -> "FluentActions":
         """Add wait to chain.

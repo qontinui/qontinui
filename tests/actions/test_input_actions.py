@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from qontinui.action_executors.highlight_overlay import HighlightOverlay
 from qontinui.actions import Action, Actions
 from qontinui.actions.action_result import ActionResult, ActionResultBuilder
 from qontinui.actions.basic.click import ClickOptionsBuilder
@@ -18,14 +19,18 @@ from qontinui.actions.basic.type import TypeOptionsBuilder
 from qontinui.actions.composite.drag import DragOptionsBuilder
 from qontinui.actions.find import FindAction, FindResult
 from qontinui.actions.find.matches import Matches
+from qontinui.actions.held_input import hold_button
 from qontinui.actions.object_collection import ObjectCollectionBuilder
+from qontinui.actions.repetition_options import RepetitionOptions
+from qontinui.actions.result_mergers import ResultMerger
 from qontinui.actions.verification_options import Event, VerificationOptions
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
+from qontinui.exceptions import InputControlError
 from qontinui.find.match import Match
 from qontinui.hal.interfaces import MouseButton as HALMouseButton
 from qontinui.mock import MockModeManager
-from qontinui.model.element import Image, Location, Pattern, Region
+from qontinui.model.element import Image, Location, Pattern, Position, Region
 from qontinui.model.match import Match as ModelMatch
 from qontinui.model.state.state_image import StateImage
 from qontinui.wrappers.keyboard import Keyboard
@@ -41,15 +46,20 @@ DESKTOP = {"left": -1920, "top": 0, "width": 3840, "height": 1080}
 
 
 class Devices:
-    """Mouse and keyboard; a method named in `refuse` returns False."""
+    """Mouse and keyboard; like the real ones, they raise when they fail.
+
+    `refuse` holds what fails: a method, or a method and its first argument.
+    """
 
     def __init__(self) -> None:
         self.log: list[tuple[Any, ...]] = []
-        self.refuse: set[str] = set()
+        self.refuse: set[str | tuple[str, Any]] = set()
 
     def _act(self, name: str, *args: Any) -> bool:
         self.log.append((name, *args))
-        return name not in self.refuse
+        if name in self.refuse or (name, args[0]) in self.refuse:
+            raise InputControlError(name, f"device broke at {args[0]}")
+        return True
 
     def mouse_click(self, x: int, y: int, button: Any, clicks: int) -> bool:
         return self._act("click", x, y, button, clicks)
@@ -73,7 +83,7 @@ class Devices:
         return self._act("key_press", key)
 
     def type_text(self, text: str, interval: float) -> bool:
-        return self._act("type", text)
+        return self._act("type", text, interval)
 
 
 @pytest.fixture(autouse=True)
@@ -210,24 +220,125 @@ class TestClick:
         assert devices.log == [
             ("down", 1, 2, RIGHT),
             ("wait", 0.3),
-            ("up", 1, 2, RIGHT),
+            ("up", None, None, RIGHT),
         ]
 
-    async def test_a_refused_click_fails_although_others_worked(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        "refused, log",
+        [
+            ("down", ["down"]),
+            ("up", ["down", "wait", "up"]),
+        ],
+    )
+    async def test_a_held_click_that_breaks_releases_only_what_was_pressed(
+        self, devices: Devices, refused: str, log: list[str]
     ):
-        class Second(Devices):
-            def mouse_click(self, x: int, *args: Any) -> bool:
-                super().mouse_click(x, *args)
-                return x != 2
+        devices.refuse = {refused}
+        press = MousePressOptions.builder().set_press_duration(0.3).build()
+        options = ClickOptionsBuilder().set_press_options(press).build()
 
-        monkeypatch.setattr(Mouse, "_get_controller", Second)
+        result = await Action().perform(options, _to(Location(1, 2)))
+
+        assert not result.success
+        assert f"'{refused}' failed" in result.output_text
+        assert [entry[0] for entry in devices.log] == log
+
+    async def test_a_held_click_is_released_when_the_wait_is_interrupted(
+        self, devices: Devices, monkeypatch: pytest.MonkeyPatch
+    ):
+        def interrupt(_self: Any, _seconds: float) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(TimeWrapper, "wait", interrupt)
+
+        with (
+            pytest.raises(KeyboardInterrupt),
+            hold_button(LEFT, Location(1, 2)),
+        ):
+            TimeWrapper().wait(1.0)
+
+        assert [entry[0] for entry in devices.log] == ["down", "up"]
+
+    async def test_a_click_is_repeated_with_a_pause_between(self, devices: Devices):
+        repetition = (
+            RepetitionOptions.builder()
+            .set_times_to_repeat_individual_action(3)
+            .set_pause_between_individual_actions(0.2)
+        )
+        options = ClickOptionsBuilder().set_repetition(repetition).build()
+
+        result = await Action().perform(options, _to(Location(1, 2)))
+
+        click, pause = ("click", 1, 2, LEFT, 1), ("wait", 0.2)
+        assert devices.log == [click, pause, click, pause, click]
+        (match,) = result.matches
+        assert match.match_object.metadata.times_acted_on == 3
+
+    async def test_a_click_that_breaks_fails_although_others_worked(
+        self, devices: Devices
+    ):
+        devices.refuse = {("click", 2)}
 
         result = await Action().click(Location(1, 1), Location(2, 2))
 
         assert not result.success
-        assert result.output_text == "The mouse did not click at (2, 2)"
+        assert result.output_text.startswith("The mouse did not click at (2, 2): ")
+        assert "device broke" in result.output_text
         assert _points(result) == [(1, 1)]
+
+    async def test_a_device_that_returns_false_is_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(Devices, "mouse_click", lambda *_args: False)
+
+        result = await Action().click(Location(1, 1))
+
+        assert not result.success
+        assert "refused" in result.output_text
+
+    async def test_state_images_of_a_collection_are_found_and_clicked(
+        self, devices: Devices, screen: dict[str, Any]
+    ):
+        screen["ok"] = [_at(100, 5, 0.85), _at(2000, 50, 0.95)]
+        collection = (
+            ObjectCollectionBuilder()
+            .with_images(_state_image("ok"))
+            .with_locations(Location(1, 2))
+            .build()
+        )
+
+        result = await Action().perform(ClickOptionsBuilder().build(), collection)
+
+        assert result.success
+        assert _points(result) == [(1, 2), (80, 50)]
+        assert [entry[1:3] for entry in devices.log] == [(1, 2), (80, 50)]
+
+    async def test_a_state_image_that_is_missing_stops_the_whole_click(
+        self, devices: Devices, screen: dict[str, Any]
+    ):
+        collection = (
+            ObjectCollectionBuilder()
+            .with_images(_state_image("ok"))
+            .with_locations(Location(1, 2))
+            .build()
+        )
+
+        result = await Action().perform(ClickOptionsBuilder().build(), collection)
+
+        assert not result.success
+        assert result.output_text == "Could not find 'ok': not on the screen"
+        assert devices.log == []
+
+    async def test_a_location_is_clicked_at_its_offset(self, devices: Devices):
+        region = Region(100, 200, 40, 20)
+        in_region = Location(region=region, position=Position(0.5, 0.5), offset_y=7)
+
+        await Action().perform(
+            ClickOptionsBuilder().build(),
+            _to(Location(10, 20, offset_x=3, offset_y=-4), in_region),
+        )
+
+        assert [entry[1:3] for entry in devices.log] == [(13, 16), (120, 217)]
 
     async def test_no_target_is_no_success(self, devices: Devices):
         result = await Action().click()
@@ -255,8 +366,17 @@ class TestClick:
 
 class TestDrag:
     async def test_presses_moves_and_releases(self, devices: Devices):
+        press = (
+            MousePressOptions.builder()
+            .set_button(MouseButton.RIGHT)
+            .set_press_duration(1.0)
+            .set_pause_after_press(2.0)
+            .set_pause_after_release(4.0)
+            .build()
+        )
         options = (
             DragOptionsBuilder()
+            .set_mouse_press_options(press)
             .set_delay_between_mouse_down_and_move(0.1)
             .set_move_duration(0.7)
             .set_delay_after_drag(0.2)
@@ -270,18 +390,26 @@ class TestDrag:
         assert result.success
         assert _points(result) == [(1, 2), (3, 4)]
         assert devices.log == [
-            ("down", 1, 2, LEFT),
-            ("wait", 0.1),
+            ("down", 1, 2, RIGHT),
+            ("wait", 3.1),
             ("move", 3, 4, 0.7),
-            ("up", None, None, LEFT),
-            ("wait", 0.2),
+            ("up", None, None, RIGHT),
+            ("wait", 4.2),
         ]
 
-    @pytest.mark.parametrize("refused", ["down", "move", "up"])
-    async def test_a_refused_step_fails_and_releases(
-        self, devices: Devices, refused: str
+    @pytest.mark.parametrize(
+        "refused, reason, log",
+        [
+            ({"down"}, "down", ["down"]),
+            ({"move"}, "move", ["down", "wait", "move", "up"]),
+            ({"up"}, "up", ["down", "wait", "move", "up"]),
+            ({"move", "up"}, "move", ["down", "wait", "move", "up"]),
+        ],
+    )
+    async def test_a_step_that_breaks_fails_and_releases_what_was_pressed(
+        self, devices: Devices, refused: set[Any], reason: str, log: list[str]
     ):
-        devices.refuse = {refused}
+        devices.refuse = refused
 
         result = await Action().perform(
             DragOptionsBuilder().build(), _to(Location(1, 2)), _to(Location(3, 4))
@@ -289,7 +417,30 @@ class TestDrag:
 
         assert not result.success
         assert "did not drag from (1, 2) to (3, 4)" in result.output_text
-        assert ("up", None, None, LEFT) in devices.log
+        assert f"'{reason}' failed" in result.output_text
+        assert [entry[0] for entry in devices.log] == log
+
+    async def test_drags_from_and_to_state_images(
+        self, devices: Devices, screen: dict[str, Any]
+    ):
+        screen.update(file=[_at(100, 5)], bin=[_at(2000, 50)])
+        ends = [
+            ObjectCollectionBuilder().with_images(_state_image(name)).build()
+            for name in ("file", "bin")
+        ]
+
+        result = await Action().perform(DragOptionsBuilder().build(), *ends)
+
+        assert result.success
+        assert _points(result) == [(-1820, 5), (80, 50)]
+
+        del screen["bin"]
+        devices.log.clear()
+        result = await Action().perform(DragOptionsBuilder().build(), *ends)
+
+        assert not result.success
+        assert result.output_text == "Could not find 'bin': not on the screen"
+        assert devices.log == []
 
     async def test_needs_two_ends(self, devices: Devices):
         result = await Action().perform(
@@ -329,7 +480,7 @@ class TestType:
     async def test_types_the_text(self, devices: Devices):
         result = await Action().type_text("hello")
 
-        assert devices.log == [("type", "hello")]
+        assert devices.log == [("type", "hello", 0.02)]
         assert result.success
         assert result.text == "hello"
 
@@ -342,24 +493,42 @@ class TestType:
         assert devices.log == [
             ("key_down", "ctrl"),
             ("key_down", "shift"),
-            ("type", "a"),
+            ("type", "a", 0.02),
             ("key_up", "shift"),
             ("key_up", "ctrl"),
         ]
 
-    @pytest.mark.parametrize("refused", ["type", "key_down", "key_up"])
-    async def test_a_refused_key_fails_and_releases(
-        self, devices: Devices, refused: str
+    @pytest.mark.parametrize(
+        "refused, reason, released",
+        [
+            ({"type"}, "'type' failed", ["shift", "ctrl"]),
+            ({("key_down", "shift")}, "'key_down' failed", ["ctrl"]),
+            ({("key_down", "ctrl")}, "'key_down' failed", []),
+            ({("key_up", "shift")}, "'key_up' failed", ["shift", "ctrl"]),
+            ({"key_up"}, "at shift", ["shift", "ctrl"]),
+            ({"type", "key_up"}, "'type' failed", ["shift", "ctrl"]),
+        ],
+    )
+    async def test_a_key_that_breaks_fails_and_releases_every_held_one(
+        self, devices: Devices, refused: set[Any], reason: str, released: list[str]
     ):
-        devices.refuse = {refused}
-        options = TypeOptionsBuilder().set_modifiers("CTRL").build()
+        devices.refuse = refused
+        options = TypeOptionsBuilder().set_modifiers("CTRL+SHIFT").build()
         collection = ObjectCollectionBuilder().with_strings("a").build()
 
         result = await Action().perform(options, collection)
 
         assert not result.success
-        assert "The keyboard did not" in result.output_text
-        assert devices.log[-1] == ("key_up", "ctrl")
+        assert reason in result.output_text
+        assert [e[1] for e in devices.log if e[0] == "key_up"] == released
+
+    async def test_types_with_the_delay_of_the_options(self, devices: Devices):
+        options = TypeOptionsBuilder().set_type_delay(0.25).build()
+        collection = ObjectCollectionBuilder().with_strings("ab").build()
+
+        await Action().perform(options, collection)
+
+        assert devices.log == [("type", "ab", 0.25)]
 
     async def test_no_text_is_no_success(self, devices: Devices):
         result = await Action().perform(TypeOptionsBuilder().build(), _to())
@@ -408,7 +577,7 @@ class TestMatch:
         result = await Match(_at(100, 5)).type_text("hi")
 
         assert result.success
-        assert devices.log == [("click", -1820, 5, LEFT, 1), ("type", "hi")]
+        assert devices.log == [("click", -1820, 5, LEFT, 1), ("type", "hi", 0.02)]
 
     async def test_does_not_type_if_the_click_failed(self, devices: Devices):
         devices.refuse = {"click"}
@@ -429,29 +598,24 @@ class TestMatch:
         assert result.output_text == "Match does not exist"
         assert devices.log == []
 
+    @pytest.mark.parametrize("error", [None, RuntimeError("no display")])
     def test_highlight_draws_or_says_that_it_did_not(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, error: Exception | None
     ):
-        from types import SimpleNamespace
-
-        from qontinui.action_executors import highlight_overlay
-
         drawn: list[tuple[int, int]] = []
 
-        class Overlay:
-            def __init__(self, x: int, y: int, **_kwargs: Any) -> None:
-                self.place = (x, y)
+        def show(overlay: HighlightOverlay) -> None:
+            drawn.append((overlay.x, overlay.y))
+            if error:
+                raise error
 
-            def show(self) -> None:
-                drawn.append(self.place)
+        monkeypatch.setattr(HighlightOverlay, "show", show)
 
-        monkeypatch.setattr(highlight_overlay, "HighlightOverlay", Overlay)
-        for headless in (False, True):
-            settings = SimpleNamespace(core=SimpleNamespace(headless=headless))
-            monkeypatch.setattr("qontinui.find.match.get_settings", lambda s=settings: s)
-            assert Match(_at(100, 5)).highlight().success is not headless
+        result = Match(_at(100, 5)).highlight()
 
         assert drawn == [(-1820, 5)]
+        assert result.success is (error is None)
+        assert result.output_text == ("no display" if error else "")
 
 
 class TestActions:
@@ -484,6 +648,10 @@ class TestActions:
         with pytest.raises(ValueError, match="Invalid button: up"):
             await Actions().click(Location(1, 1), "up")
 
+    def test_wait_waits(self, devices: Devices):
+        assert Actions().wait(1.5).success
+        assert devices.log == [("wait", 1.5)]
+
     async def test_drag_acts_on_both_ends(
         self, devices: Devices, screen: dict[str, Any]
     ):
@@ -501,7 +669,9 @@ class TestActions:
     def test_key_reports_a_refused_press(self, devices: Devices):
         assert Actions().key("ENTER").success
         devices.refuse = {"key_press"}
-        assert not Actions().key("ENTER").success
+        result = Actions().key("ENTER")
+        assert not result.success
+        assert "device broke" in result.output_text
         assert devices.log == [("key_press", "enter")] * 2
 
     async def test_waits_until_the_pattern_is_gone(
@@ -569,6 +739,53 @@ def test_matches_do_not_turn_a_failure_into_a_success(told: bool | None, success
 
     assert builder.success is success
     assert builder.build().success is success
+
+
+def _result(*matches: Match, monitor: int | None = None) -> ActionResult:
+    builder = ActionResultBuilder().with_monitor_index(monitor)
+    for match in matches:
+        builder.add_match(match)
+    return builder.build()
+
+
+class TestMergedResults:
+    """A merged match stays where it was on the screen."""
+
+    @pytest.mark.parametrize(
+        "merge", [ResultMerger.add_all_results, ResultMerger.add_match_objects]
+    )
+    async def test_of_clicks_and_finds_on_different_monitors(self, merge: Any):
+        clicked = await Action().click(Location(10, 10))
+        desktop = _result(Match(_at(100, 5)))
+        primary = _result(Match(_at(100, 5)), monitor=1)
+
+        merged = merge(merge(clicked, desktop), primary)
+
+        assert _points(merged) == [(10, 10), (-1820, 5), (100, 5)]
+        assert merged.matches[1].region == Region(-1825, 0, 10, 10)
+
+    @pytest.mark.parametrize(
+        "merge",
+        [
+            ResultMerger.add_all_results,
+            ResultMerger.add_match_objects,
+            ResultMerger.add_non_match_results,
+        ],
+    )
+    async def test_of_the_same_kind(self, merge: Any):
+        clicked = await Action().click(Location(10, 10))
+        merged = merge(clicked, _result())
+        assert _points(merged) == [(10, 10)]
+
+        primary = _result(Match(_at(100, 5)), monitor=1)
+        merged = merge(primary, _result(monitor=0))
+        assert _points(merged) == [(100, 5)]
+        assert merged.matches == primary.matches
+
+    async def test_a_match_on_the_screen_is_not_translated_again(self):
+        clicked = await Action().click(Location(10, 10))
+
+        assert _points(_result(*clicked.matches)) == [(10, 10)]
 
 
 async def test_find_says_why_it_could_not_search(screen: dict[str, Any]):

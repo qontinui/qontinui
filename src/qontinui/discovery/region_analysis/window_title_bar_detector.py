@@ -9,6 +9,7 @@ Performance: 100-300ms
 Accuracy: 80-90% for standard window layouts
 """
 
+import logging
 from io import BytesIO
 from typing import Any
 
@@ -16,6 +17,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from qontinui.actions.basic.find.implementations.find_text import TesseractEngine
 from qontinui.discovery.region_analysis.base import (
     BaseRegionAnalyzer,
     BoundingBox,
@@ -25,13 +27,10 @@ from qontinui.discovery.region_analysis.base import (
     RegionAnalysisType,
     RegionType,
 )
+from qontinui.exceptions import OCRError
+from qontinui.model.element import Region
 
-try:
-    import pytesseract
-
-    TESSERACT_AVAILABLE = True
-except ImportError:
-    TESSERACT_AVAILABLE = False
+logger = logging.getLogger(__name__)
 
 
 class WindowTitleBarDetector(BaseRegionAnalyzer):
@@ -72,7 +71,7 @@ class WindowTitleBarDetector(BaseRegionAnalyzer):
         self.title_bar_aspect_ratio = params["title_bar_aspect_ratio"]
         self.detect_close_button = params["detect_close_button"]
         self.extract_title_text = params["extract_title_text"]
-        self.use_ocr = params["use_ocr"] and TESSERACT_AVAILABLE
+        self.use_ocr = params["use_ocr"]
 
     def get_default_parameters(self) -> dict[str, Any]:
         return {
@@ -86,7 +85,11 @@ class WindowTitleBarDetector(BaseRegionAnalyzer):
         }
 
     async def analyze(self, input_data: RegionAnalysisInput) -> RegionAnalysisResult:
-        """Detect window title bars."""
+        """Detect window title bars.
+
+        A title bar whose text could not be read has the reason in
+        metadata["ocr_error"].
+        """
         all_regions = []
 
         # Process each screenshot
@@ -110,6 +113,14 @@ class WindowTitleBarDetector(BaseRegionAnalyzer):
             # Detect title bars
             regions = self._detect_title_bars(gray, color, idx)
             all_regions.extend(regions)
+
+        unread = [
+            r.metadata["ocr_error"] for r in all_regions if "ocr_error" in r.metadata
+        ]
+        if unread:
+            logger.warning(
+                f"Could not read the text of {len(unread)} title bars: {unread[0]}"
+            )
 
         # Calculate overall confidence
         overall_confidence = (
@@ -149,9 +160,13 @@ class WindowTitleBarDetector(BaseRegionAnalyzer):
 
             # Extract title text if enabled
             title_text = None
+            ocr_error = None
             if self.extract_title_text:
                 roi = color[y : y + h, x : x + w]
-                title_text = self._extract_title_text(roi)
+                try:
+                    title_text = self._extract_title_text(roi)
+                except OCRError as e:
+                    ocr_error = str(e)
 
             # Detect close button if enabled
             close_button_bbox = None
@@ -169,6 +184,8 @@ class WindowTitleBarDetector(BaseRegionAnalyzer):
             }
             if title_text:
                 metadata["title_text"] = title_text
+            if ocr_error:
+                metadata["ocr_error"] = ocr_error
             if close_button_bbox:
                 metadata["close_button"] = {
                     "x": close_button_bbox[0],
@@ -268,29 +285,27 @@ class WindowTitleBarDetector(BaseRegionAnalyzer):
         return std_dev > 10  # type: ignore[no-any-return]  # Some threshold for content detection
 
     def _extract_title_text(self, roi: np.ndarray) -> str | None:
-        """Extract title text from the title bar region."""
+        """Extract title text from the title bar region.
+
+        Raises:
+            OCRError: If the region could not be read
+        """
         if not self.use_ocr:
             return None
 
-        try:
-            # Preprocess for better OCR
-            gray_roi = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)
+        gray_roi = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)
+        _, inverted = cv2.threshold(gray_roi, 127, 255, cv2.THRESH_BINARY_INV)
+        area = Region(0, 0, roi.shape[1], roi.shape[0])
+        engine = TesseractEngine(psm_mode=7)  # One line of text
+        texts = [
+            " ".join(r.text for r in engine.extract_text(image, area, "eng", 0.0))
+            for image in (gray_roi, inverted)
+        ]
 
-            # Try both normal and inverted
-            text1 = pytesseract.image_to_string(gray_roi, config="--psm 7").strip()
-            _, inverted = cv2.threshold(gray_roi, 127, 255, cv2.THRESH_BINARY_INV)
-            text2 = pytesseract.image_to_string(inverted, config="--psm 7").strip()
-
-            # Return longer text (more likely to be correct)
-            text = text1 if len(text1) > len(text2) else text2
-
-            # Clean up text
-            text = text.strip()
-            if len(text) > 0 and len(text) < 200:  # Reasonable title length
-                return text  # type: ignore[no-any-return]
-        except Exception:
-            pass
-
+        # The longer text is more likely to be correct
+        text = max(reversed(texts), key=len)
+        if 0 < len(text) < 200:  # Reasonable title length
+            return text
         return None
 
     def _detect_close_button(

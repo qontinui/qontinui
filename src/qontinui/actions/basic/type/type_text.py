@@ -3,10 +3,13 @@
 Types text to the window in focus.
 """
 
+from contextlib import ExitStack
+
 from ....wrappers.keyboard import Keyboard
 from ...action_interface import ActionInterface
 from ...action_result import ActionResultBuilder
 from ...action_type import ActionType
+from ...held_input import hold_key, require
 from ...object_collection import ObjectCollection
 from .type_options import TypeOptions
 
@@ -33,6 +36,8 @@ class TypeText(ActionInterface):
 
         Raises:
             ValueError: If matches has no TypeOptions
+            InputControlError: If a key was not pressed or released, the first one
+                if there are several. No modifier stays held.
         """
         options = matches.action_config
         if not isinstance(options, TypeOptions):
@@ -54,24 +59,11 @@ class TypeText(ActionInterface):
             for name in options.get_modifiers().split("+")
             if name.strip()
         ]
-        held: list[str] = []
-        failed = ""
-        try:
+        with ExitStack() as held:
             for modifier in modifiers:
-                # Noted before the press: one that fails may have landed
-                held.append(modifier)
-                if not Keyboard.down(modifier):
-                    failed = f"The keyboard did not press {modifier}"
-                    break
-            for string in [] if failed else strings:
-                if not Keyboard.type(string, options.get_type_delay()):
-                    failed = "The keyboard did not type the text"
-                    break
+                held.enter_context(hold_key(modifier))
+            for string in strings:
+                typed = Keyboard.type(string, options.get_type_delay())
+                require(typed, "type_text", "the text")
                 matches.add_text(string)
-        finally:
-            for modifier in reversed(held):
-                if not Keyboard.up(modifier):
-                    failed = failed or f"The keyboard did not release {modifier}"
-        matches.with_success(not failed)
-        if failed:
-            matches.with_output_text(failed)
+        matches.with_success(True)

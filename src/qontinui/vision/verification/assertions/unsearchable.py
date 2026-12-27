@@ -7,13 +7,14 @@ from functools import wraps
 from qontinui_schemas.common import utc_now
 from qontinui_schemas.testing.assertions import AssertionResult, AssertionStatus
 
+from qontinui.exceptions import OCRError
 from qontinui.vision.verification.errors import UnsearchableTemplateError
 
 
 def report_unsearchable[**P](
     assertion: Callable[P, Awaitable[AssertionResult]],
 ) -> Callable[P, Awaitable[AssertionResult]]:
-    """Turn UnsearchableTemplateError into an ERROR result."""
+    """Turn UnsearchableTemplateError and OCRError into an ERROR result."""
 
     @wraps(assertion)
     async def wrapper(*args: P.args, **kwargs: P.kwargs) -> AssertionResult:
@@ -21,7 +22,7 @@ def report_unsearchable[**P](
         start = time.monotonic()
         try:
             return await assertion(*args, **kwargs)
-        except UnsearchableTemplateError as e:
+        except (UnsearchableTemplateError, OCRError) as e:
             return AssertionResult(
                 assertion_id=assertion.__name__,
                 assertion_method=assertion.__name__,
