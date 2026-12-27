@@ -724,6 +724,13 @@ class TestVanish:
 
 
 class TestClick:
+    def test_the_pause_after_release_follows_an_element_click(self, rig: Rig):
+        waits: list[float] = []
+        rig.executor.context.time.wait = lambda seconds, *_: waits.append(seconds)
+        assert rig.run("CLICK", target=on_desktop(name="OK"), pauseAfterRelease=700)
+        assert rig.desktop.log[-1] == ("click", "OK")
+        assert waits == [0.7]
+
     def test_by_selector_captures_and_clicks(self, rig: Rig):
         assert rig.run("CLICK", target=on_desktop(name="OK"))
         assert rig.desktop.log == [("click", "OK")]
