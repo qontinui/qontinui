@@ -50,6 +50,11 @@ def _fits(pattern: Pattern, area: Region | None, scale: float = 1.0) -> bool:
     return bool(area.width >= int(width * scale) and area.height >= int(height * scale))
 
 
+def _cause(error: BaseException) -> str:
+    """Describe an error. Never empty, since an empty text reads as no error."""
+    return str(error) or type(error).__name__
+
+
 class RealFindImplementation:
     """Performs actual template matching for find operations.
 
@@ -269,14 +274,14 @@ class RealFindImplementation:
         final_results = []
         for i, result in enumerate(results):
             if isinstance(result, BaseException):
-                logger.error(f"Error finding pattern {patterns[i].name}: {result}")
+                logger.error(f"Error finding pattern {patterns[i].name}: {_cause(result)}")
                 final_results.append(
                     FindResult(
                         matches=Matches(),
                         found=False,
                         pattern_name=patterns[i].name,
                         duration_ms=0.0,
-                        debug_data={"error": str(result)},
+                        debug_data={"error": _cause(result)},
                     )
                 )
             else:
@@ -490,7 +495,7 @@ class RealFindImplementation:
             return final_results
 
         except Exception as e:
-            logger.warning(f"Batch matching failed, falling back to sequential: {e}")
+            logger.warning(f"Batch matching failed, falling back to sequential: {_cause(e)}")
             return None
 
     def _execute_single(
@@ -781,7 +786,7 @@ class RealFindImplementation:
                 matches=[],
                 options=options,
                 duration_ms=duration_ms,
-                debug_data={"error": str(e)},
+                debug_data={"error": _cause(e)},
             )
 
             return FindResult(
@@ -789,7 +794,7 @@ class RealFindImplementation:
                 found=False,
                 pattern_name=pattern.name,
                 duration_ms=duration_ms,
-                debug_data={"error": str(e)},
+                debug_data={"error": _cause(e)},
             )
 
     def _match_crops(
