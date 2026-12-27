@@ -23,11 +23,17 @@ import pytest_asyncio
 from aiohttp import web
 from PIL import Image, ImageChops
 from playwright.async_api import async_playwright
-from qontinui_schemas.accessibility import AccessibilityNode, AccessibilityRole
+from qontinui_schemas.accessibility import (
+    AccessibilityCaptureOptions,
+    AccessibilityConfig,
+    AccessibilityNode,
+    AccessibilityRole,
+)
 
 from qontinui.action_executors import DelegatingActionExecutor
 from qontinui.config import Action
 from qontinui.config.framework_settings import FrameworkSettings
+from qontinui.config.models.nesting import ActionIndex
 from qontinui.hal import config as hal_config
 from qontinui.hal.config import HALConfig
 from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
@@ -291,12 +297,24 @@ async def served() -> AsyncIterator[Web]:
         await runner.cleanup()
 
 
+async def pages_of(session: aiohttp.ClientSession, tabs: str) -> list[str]:
+    async with session.get(tabs) as answer:
+        return [target["id"] for target in await answer.json() if target["type"] == "page"]
+
+
 @pytest_asyncio.fixture(loop_scope="module")
 async def tab(chromium: int, served: Web, tmp_path: Path) -> AsyncIterator[Tab]:
     tabs = f"http://127.0.0.1:{chromium}/json"
     async with aiohttp.ClientSession() as session:
         async with session.put(f"{tabs}/new") as answer:
             opened = await answer.json()
+        # The browser's first tab, or that of the test before; it ends without any
+        async with asyncio.timeout(20):
+            while others := [t for t in await pages_of(session, tabs) if t != opened["id"]]:
+                for other in others:
+                    async with session.get(f"{tabs}/close/{other}"):
+                        pass
+                await asyncio.sleep(0.02)
         devtools = DevTools(
             await session.ws_connect(opened["webSocketDebuggerUrl"], max_msg_size=0)
         )
@@ -309,8 +327,6 @@ async def tab(chromium: int, served: Web, tmp_path: Path) -> AsyncIterator[Tab]:
             served.go_on.set()
             await tab.capture.disconnect()
             await devtools.end()
-            async with session.get(f"{tabs}/close/{opened['id']}"):
-                pass
 
 
 NESTED = {
@@ -498,7 +514,7 @@ def while_reading(
     after: str = "Accessibility.getFullAXTree",
     times: int = 1,
 ) -> None:
-    """Make a change after so many answers to a command; the page is asked first."""
+    """Make a change after so many answers to a command; the page is read last."""
     connection = tab.capture._cdp
     send = connection.send
     answers = itertools.count(1)
@@ -521,17 +537,6 @@ async def test_a_frame_removed_while_the_page_is_read_does_not_count(
         tab, monkeypatch, lambda: tab.ask("page", "document.querySelector('iframe').remove()")
     )
     assert await tab.refs() == []
-    assert not tab.capture.is_partial
-
-
-async def test_a_frame_that_changes_its_process_while_the_page_is_read_counts(
-    tab: Tab, monkeypatch: pytest.MonkeyPatch
-):
-    await tab.show(page=f"<p>Text</p>{frame('shop')}", shop=GO, page__inner=GO)
-    while_reading(tab, monkeypatch, lambda: tab.go_to("page.inner"))
-    assert await tab.refs() == []
-    assert tab.capture.is_partial
-    await tab.wait_for()
     assert not tab.capture.is_partial
 
 
@@ -574,13 +579,30 @@ def run(tab: Tab, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Any
     monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", False)
     executor = DelegatingActionExecutor(SimpleNamespace(workflows=[], state_map={}, states=[]))
 
-    async def run(action_type: str, name: str, **config: Any) -> bool:
-        target = {"type": "accessibility", "name": name, "cdpPort": tab.port}
+    async def run(action_type: str, name: str | None, **config: Any) -> bool:
+        target = {"type": "accessibility", "cdpPort": tab.port, **config.pop("wanted", {})}
+        if name is not None:
+            target["name"] = name
+        if config.pop("last", False):
+            target = {"type": "lastFindResult"}
+        if (index := config.pop("index", None)) is not None:
+            target = {"type": "resultIndex", "index": index}
         action = Action(id="a", type=action_type, config={"target": target, **config})
         return await asyncio.to_thread(
             lambda: asyncio.run(executor.run_action(action)).success
         )
 
+    async def loop(target: dict[str, Any], body: Action) -> bool:
+        collection = {"type": "matches", "target": target}
+        over = {"loopType": "FOREACH", "collection": collection, "actions": [body.id]}
+        action = Action(id="l", type="LOOP", config={**over, "iteratorVariable": "item"})
+        workflow = SimpleNamespace(id="w", name="w", actions=[body, action])
+        executor.context.config.action_index = ActionIndex([workflow])
+        return await asyncio.to_thread(
+            lambda: asyncio.run(executor.run_action(action)).success
+        )
+
+    run.loop = loop  # type: ignore[attr-defined]
     yield run
     executor.close()
 
@@ -681,10 +703,18 @@ async def test_a_frame_thinner_than_a_pixel_is_not_shown(tab: Tab):
 
 @pytest.mark.parametrize("kind", ["iframe", "iframe role=img", "object", "embed"])
 @pytest.mark.parametrize(
-    "start, to", [("", "shop"), ("shop", "page.inner"), ("page.inner", "shop"), ("shop", "bank")]
+    "start, to, times",
+    [
+        ("", "shop", 1),  # later it is not in what was read of the page
+        *(
+            (start, to, times)
+            for start, to in [("shop", "page.inner"), ("page.inner", "shop"), ("shop", "bank")]
+            for times in (1, 2, 3, 4)
+        ),
+    ],
 )
 async def test_a_frame_that_moves_while_the_page_is_read_is_missed_by_no_one(
-    tab: Tab, monkeypatch: pytest.MonkeyPatch, kind: str, start: str, to: str
+    tab: Tab, monkeypatch: pytest.MonkeyPatch, kind: str, start: str, to: str, times: int
 ):
     pages = {"shop": GO, "bank": GO, "page__inner": GO}
     await tab.show(page=f"<p>Text</p>{in_element(kind, start) if start else ''}", **pages)
@@ -697,11 +727,12 @@ async def test_a_frame_that_moves_while_the_page_is_read_is_missed_by_no_one(
         else:
             await tab.go_to(to)
 
-    while_reading(tab, monkeypatch, move, after="Page.getFrameTree")
+    while_reading(tab, monkeypatch, move, after="Page.getFrameTree", times=times)
     found = await tab.refs()
     assert found or tab.capture.is_partial
-    await tab.wait_for()
-    assert not tab.capture.is_partial
+    async with asyncio.timeout(20):
+        while await tab.refs() == [] or tab.capture.is_partial:
+            await asyncio.sleep(0.05)
 
 
 @pytest.mark.parametrize(
@@ -859,6 +890,513 @@ async def test_a_frame_that_was_only_just_read_in_time_gets_more_time(
     monkeypatch.setattr(connection, "send", slowly)
     await tab.wait_for()
     assert shop.read_limit > limit
+
+
+def while_waiting(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[], Any], after: str = "shop"
+) -> None:
+    """Make a change once a site was read for the first time, and hold its answer up."""
+    from qontinui.hal.implementations.accessibility.cdp_connection import CdpConnection
+
+    send = CdpConnection.send
+    waiting = iter([change])
+    of_test = asyncio.get_running_loop()  # an action has a loop of its own
+
+    async def slowly(self: Any, method: str, params: Any = None, **options: Any) -> Any:
+        answer = await send(self, method, params, **options)
+        session = options.get("session") or self.page
+        if method == "Accessibility.getFullAXTree" and (session is self.page) == (after == "page"):
+            if any(n.get("name", {}).get("value") == f"{after} text" for n in answer["nodes"]):
+                if found := next(waiting, None):
+                    changing = asyncio.run_coroutine_threadsafe(found(), of_test)
+                    await asyncio.wrap_future(changing)
+                    await asyncio.sleep(0.8)
+        return answer
+
+    monkeypatch.setattr(CdpConnection, "send", slowly)
+
+
+ALICE = "<button id=go>Open Alice</button>"
+TO_BOB = "document.querySelector('#go').textContent = 'Open Bob'"
+
+
+@pytest.mark.parametrize(
+    "slow, name", [("shop", "page"), ("shop", "bank"), ("page", "page"), ("shop", "shop")]
+)
+async def test_a_button_renamed_while_something_is_read_is_not_clicked(
+    tab: Tab,
+    run: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    slow: str,
+    name: str,
+):
+    """Neither beside what is slow, nor in it."""
+    pages = {"page": "<p>page text</p>" + frame("shop") + frame("bank")}
+    pages |= {"shop": "<p>shop text</p>", "bank": "x"}
+    await tab.show(**{**pages, name: ALICE + pages[name]})
+    while_waiting(monkeypatch, lambda: tab.ask(name, TO_BOB), after=slow)
+    assert await run("CLICK", "Open Alice") is False
+    assert await tab.ask(name, "document.querySelector('#go').textContent") == "Open Bob"
+    assert await tab.clicked(name) == []
+    assert await run("CLICK", "Open Bob")
+    assert await tab.clicked(name) == ["go"]
+
+
+async def test_a_button_renamed_beside_a_dead_frame_is_not_clicked(
+    tab: Tab, run: Callable[..., Any]
+):
+    await tab.show(page=ALICE + frame("shop"), shop="x")
+    await tab.halt("shop")
+    clicking = asyncio.create_task(run("CLICK", "Open Alice"))
+    await asyncio.sleep(1.5)
+    await tab.ask("page", TO_BOB)
+    assert await clicking is False
+    assert await tab.clicked("page") == []
+
+
+async def test_a_button_renamed_while_the_mouse_is_on_its_way_is_not_clicked(
+    tab: Tab, monkeypatch: pytest.MonkeyPatch
+):
+    await tab.show(page=ALICE)
+    ref = await tab.wait_for("Open Alice")
+    connection = tab.capture._cdp
+    send = connection.send
+
+    async def slowly(method: str, params: Any = None, **options: Any) -> dict[str, Any]:
+        if method == "Input.dispatchMouseEvent":
+            await tab.ask("page", TO_BOB)
+            await asyncio.sleep(0.6)
+        return await send(method, params, **options)
+
+    monkeypatch.setattr(connection, "send", slowly)
+    assert await tab.capture.click_by_ref(ref) is False
+    assert await tab.clicked("page") == []
+
+
+@pytest.mark.parametrize("name", ["page", "bank"])
+async def test_a_button_shown_while_a_slow_frame_is_read_has_not_vanished(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, name: str
+):
+    pages = {"page": frame("shop") + frame("bank"), "shop": "<p>shop text</p>", "bank": "x"}
+    await tab.show(**{**pages, name: "<button id=new hidden>New</button>" + pages[name]})
+    show_it = "document.querySelector('#new').hidden = false"
+    while_waiting(monkeypatch, lambda: tab.ask(name, show_it))
+    assert await run("VANISH", "New", maxWaitTime=300) is False
+
+
+NAMED = [
+    "<button id=go>  Odd \n <b>white</b>&nbsp;&nbsp; space </button>",
+    "<button id=go aria-label=' By  label '>x</button>",
+    "<button id=go title=Title><img alt='pic '></button>",
+    "<button id=go></button>",
+    "<style>#go::before {content: 'before '}</style><button id=go>Text</button>",
+    "<span id=a>First</span><b id=b>last</b><button id=go aria-labelledby='b a'>x</button>",
+    "<label>Name <input id=go type=checkbox></label>",
+    "<input id=go placeholder=Search value=now>",
+    "<select id=go aria-label=Which><option>One<option selected>Two</select>",
+    "<button id=go onpointermove='this.textContent = `Unfollow`'>Following</button>",
+]
+
+
+@pytest.mark.parametrize("name", ["page", "shop"])
+async def test_an_element_that_is_still_the_same_is_clicked(tab: Tab, name: str):
+    clock = "<p id=t>0</p><script>setInterval(() => ++t.textContent, 5)</script>"
+    clock += "<style>#go * {pointer-events: none}</style>"  # clicked() names the innermost
+    roles = {"button", "checkbox", "textbox", "combobox"}
+    for html in NAMED:
+        pages = {"page": frame("shop"), "shop": "<p>x</p>"}
+        await tab.show(**{**pages, name: html + clock + pages[name]})
+        refs: list[str] = []
+        async with asyncio.timeout(20):
+            while not refs:
+                refs = [node.ref for node in await tab.nodes() if node.role.value in roles]
+        assert await tab.capture.click_by_ref(refs[0]), html
+        assert await tab.clicked(name) == ["go"], html
+
+
+@pytest.mark.parametrize("top, waits", [("4000px", 1), ("300px", 0)])
+async def test_the_mouse_waits_until_what_was_scrolled_to_is_drawn(
+    tab: Tab, monkeypatch: pytest.MonkeyPatch, top: str, waits: int
+):
+    """Before, the browser may send it to a frame that was there."""
+    button = f"<div style='position:absolute; top:{top}; height:3000px'>{GO}</div>"
+    await tab.show(page=frame("shop") + button, shop="x")
+    ref = await tab.wait_for()
+    connection = tab.capture._cdp
+    send = connection.send
+    answered: list[str] = []
+
+    async def noted(method: str, params: Any = None, **options: Any) -> dict[str, Any]:
+        answer = await send(method, params, **options)
+        drawn = "requestAnimationFrame" in (params or {}).get("expression", "")
+        answered.append("drawn" if drawn else method)
+        return answer
+
+    monkeypatch.setattr(connection, "send", noted)
+    assert await tab.capture.click_by_ref(ref)
+    assert await tab.clicked("page") == ["go"]
+    assert answered[: answered.index("Input.dispatchMouseEvent")].count("drawn") == waits
+
+
+async def test_a_page_with_a_clock_of_its_own_does_not_hold_up_a_click(tab: Tab):
+    clock = "<script>window.requestAnimationFrame = window.setTimeout = () => 0</script>"
+    button = f"<div style='position:absolute; top:4000px; height:3000px'>{GO}</div>"
+    await tab.show(page=clock + frame("shop") + button, shop="x")
+    ref = await tab.wait_for()
+    async with asyncio.timeout(15):
+        assert await tab.capture.click_by_ref(ref)
+    assert await tab.clicked("page") == ["go"]
+
+
+COUNTS = """<button id=go onclick="++n">Pay (0)</button><script>
+  let n = 0;
+  setInterval(() => { document.querySelector('#go').textContent = `Pay (${++n})`; }, 5);
+</script>"""
+
+
+@pytest.mark.parametrize("wanted", [{"role": "button"}, {"nameContains": "Pay"}])
+async def test_a_button_that_counts_is_clicked_when_its_name_was_not_asked_for(
+    tab: Tab, run: Callable[..., Any], wanted: dict[str, str]
+):
+    await tab.show(page=COUNTS)
+    assert await run("CLICK", None, wanted=wanted)
+    assert await tab.clicked("page") == ["go"]
+
+
+@pytest.mark.parametrize(
+    "wanted, clicks", [({"role": "button"}, 2), ({"role": "button", "name": "Play"}, 1)]
+)
+async def test_what_was_found_last_is_clicked_while_it_is_what_was_asked_for(
+    tab: Tab, run: Callable[..., Any], wanted: dict[str, str], clicks: int
+):
+    toggles = "this.textContent = this.textContent === 'Play' ? 'Pause' : 'Play'"
+    await tab.show(page=f'<button id=go onclick="{toggles}">Play</button>')
+    assert await run("FIND", None, wanted=wanted)
+    assert await run("CLICK", None, last=True)
+    assert await run("CLICK", None, last=True) is (clicks == 2)
+    assert await tab.clicked("page") == ["go"] * clicks
+
+
+COUNT = """<style>#go * { pointer-events: none }</style><script>
+  let n = 0;
+  setInterval(() => { document.querySelector('#go b').textContent = ++n; }, 5);
+</script>"""
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        "<button id=go>Pay (<b>0</b>)</button>",
+        "<a id=go href='#x' onclick='return false'><h2>Pay (<b>0</b>)</h2></a>",
+        "<button id=go><img alt=Pay> <b>0</b></button>",
+    ],
+    ids=["text", "heading", "image"],
+)
+async def test_what_is_inside_a_control_is_not_another_match(
+    tab: Tab, run: Callable[..., Any], control: str
+):
+    await tab.show(page=control + COUNT)
+    assert await run("CLICK", None, wanted={"nameContains": "Pay"})
+    assert await tab.ask("page", "n") > 0
+    assert await tab.clicked("page") == ["go"]
+
+
+# Plain texts that the page handles the clicks on, inside an element of that role
+TEXTS = """<div role=%s>
+  <p>Delete Alice</p><p>Delete Bob</p><p>Delete Carol</p>
+</div><script>
+  var deleted = [];
+  const all = document.querySelectorAll("p");
+  for (const text of all) text.onclick = () => {
+    deleted.push(text.textContent.slice(7));
+    all[0].firstChild.data = "Delete Bob";
+    all[1].firstChild.data = "Delete Carol";
+    all[2].remove();
+  };
+</script>"""
+
+
+@pytest.mark.parametrize("role", ["button", "option", "link"])
+async def test_a_text_used_again_inside_a_control_is_not_clicked(
+    tab: Tab, run: Callable[..., Any], role: str
+):
+    await tab.show(page=TEXTS % role)
+    assert await run("FIND", None, wanted={"nameContains": "Delete"})
+    assert await run("CLICK", None, index=1)
+    assert await run("CLICK", None, index=2) is False
+    assert await tab.ask("page", "deleted.join()") == "Alice"
+
+
+@pytest.mark.parametrize("role, inside", [("group", "<p>"), ("link", "<p role=button>")])
+async def test_what_is_around_several_matches_is_not_the_only_one(
+    tab: Tab, run: Callable[..., Any], role: str, inside: str
+):
+    """Only a control is one with what is inside it, and not with other controls."""
+    around = TEXTS % f"'{role}' aria-label='Delete one of 3'"
+    await tab.show(page=around.replace("<p>", inside))
+    assert await run("FIND", None, wanted={"nameContains": "Delete"})
+    await tab.ask("page", "document.querySelector('div').ariaLabel = 'Delete one of 2'")
+    assert await run("CLICK", None, index=0) is False
+    assert await tab.ask("page", "deleted.join()") == ""
+
+
+# When a row is deleted, the buttons are used again for the rows that are left
+ROWS = """<main></main><script>
+  var names = ["Alice", "Bob", "Carol", "Dan"];
+  const main = document.querySelector("main");
+  var draw = () => {
+    while (main.children.length > names.length) main.lastChild.remove();
+    names.forEach((name, i) => { main.children[i].textContent = `Delete ${name}`; });
+  };
+  for (const name of names) {
+    const button = main.appendChild(document.createElement("button"));
+    button.onclick = () => {
+      names.splice([...main.children].indexOf(button), 1);
+      draw();
+    };
+  }
+  draw();
+</script>"""
+LEFT = "[...document.querySelectorAll('button')].map(b => b.textContent.slice(7)).join()"
+DELETE = [{"nameContains": "Delete"}, {"role": "button"}]
+
+
+@pytest.mark.parametrize("wanted", DELETE)
+async def test_a_button_used_again_for_another_row_is_not_clicked(
+    tab: Tab, run: Callable[..., Any], wanted: dict[str, str]
+):
+    await tab.show(page=ROWS)
+    assert await run("FIND", None, wanted=wanted)
+    assert await run("CLICK", None, index=0)
+    assert await tab.ask("page", LEFT) == "Bob,Carol,Dan"
+    assert await run("CLICK", None, index=1) is False
+    assert await run("CLICK", None, index=0) is False
+    assert await tab.ask("page", LEFT) == "Bob,Carol,Dan"
+
+
+async def test_a_loop_does_not_click_a_button_used_again_for_another_row(
+    tab: Tab, run: Callable[..., Any]
+):
+    await tab.show(page=ROWS)
+    find = {"type": "accessibility", "cdpPort": tab.port, "role": "button"}
+    assert not await run.loop(find, Action(id="c", type="CLICK", config={}))  # type: ignore[attr-defined]
+    assert await tab.ask("page", LEFT) == "Bob,Carol,Dan"
+
+
+@pytest.mark.parametrize("options", [{}, {"searchOptions": {"maxMatches": 1}}])
+async def test_the_first_of_several_is_not_clicked_once_it_is_another(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, options: dict[str, Any]
+):
+    await tab.show(page=ROWS + "<p>page text</p>")
+    while_waiting(
+        monkeypatch, lambda: tab.ask("page", "names.shift(); draw()"), after="page"
+    )
+    assert await run("CLICK", None, wanted={"role": "button", **options}) is False
+    assert await tab.ask("page", LEFT) == "Bob,Carol,Dan"
+
+
+@pytest.mark.parametrize("by", ["ref", "role"])
+async def test_an_element_that_got_another_role_is_not_clicked(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, by: str
+):
+    await tab.show(page=GO + "<p>page text</p>")
+    change = "document.querySelector('#go').setAttribute('role', 'link')"
+    if by == "ref":
+        ref = await tab.wait_for()
+        await tab.ask("page", change)
+        assert await tab.capture.click_by_ref(ref) is False
+    else:
+        while_waiting(monkeypatch, lambda: tab.ask("page", change), after="page")
+        assert await run("CLICK", "Go", wanted={"role": "button"}) is False
+    assert await tab.clicked("page") == []
+
+
+async def test_a_quick_frame_beside_a_slow_one_is_in_the_tree(
+    tab: Tab, monkeypatch: pytest.MonkeyPatch
+):
+    pages = {"shop": ALICE + "<p>shop text</p>", "bank": GO}
+    await tab.show(page=frame("shop") + frame("bank"), **pages)
+    await tab.wait_for()
+    await tab.wait_for("Open Alice")
+
+    async def rename() -> None:
+        await tab.ask("bank", "document.querySelector('#go').textContent = 'New'")
+
+    while_waiting(monkeypatch, rename)
+    assert len(await tab.refs("New")) == 1
+    assert not tab.capture.is_partial
+
+
+def slow_to_nest(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[], Any], fails: str = ""
+) -> None:
+    """Make a change once all is read, and use the trees late, as for a large frame.
+
+    The next read of the page or of a frame of another site can fail.
+    """
+    from qontinui.hal.implementations.accessibility.cdp_frames import PageFrames
+
+    read, read_process = PageFrames.read, PageFrames._read_process
+    of_test = asyncio.get_running_loop()
+    is_read = False
+
+    async def slowly(self: Any, depth: int | None = None) -> Any:
+        nonlocal is_read
+        trees = await read(self, depth)
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(change(), of_test))
+        await asyncio.sleep(0.8)
+        is_read = True
+        return trees
+
+    async def failing(self: Any, session: Any, depth: int | None) -> Any:
+        if is_read and fails == ("page" if session is self._connection.page else "shop"):
+            raise RuntimeError("No answer")
+        trees = await read_process(self, session, depth)
+        if is_read and fails == "shop.inner" and len(trees) > 1:
+            self.unread.add(trees.pop().frame.owner)
+        return trees
+
+    monkeypatch.setattr(PageFrames, "read", slowly)
+    monkeypatch.setattr(PageFrames, "_read_process", failing)
+
+
+NEW = "<button id=new hidden>New</button>"
+SHOW_NEW = "document.querySelector('#new').hidden = false"
+
+
+@pytest.mark.parametrize("place", ["page", "shop", "bank", "shop.inner"])
+async def test_a_button_shown_while_the_tree_is_put_together_has_not_vanished(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, place: str
+):
+    pages = {
+        "page": "x" + frame("shop"),
+        "shop": "x" + frame("shop.inner") + frame("bank"),
+        "shop.inner": "x",
+        "bank": "x",
+    }
+    pages[place] += NEW
+    await show(tab, place, pages, pages[place])
+    assert await run("VANISH", "New", maxWaitTime=20_000)
+    slow_to_nest(monkeypatch, lambda: tab.ask(place, SHOW_NEW))
+    assert await run("VANISH", "New", maxWaitTime=0) is False
+
+
+@pytest.mark.parametrize("size, is_seen", [("300px", True), ("0", False)])
+async def test_a_frame_added_while_the_tree_is_put_together_is_noticed(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, size: str, is_seen: bool
+):
+    await tab.show(page="x" + frame("shop"), shop="x", bank="<button>New</button>")
+    assert await run("VANISH", "New", maxWaitTime=20_000)
+    added = frame("bank", f"width:{size}; height:{size}; border:0")
+    added = json.dumps(added.replace("bank://", tab.web.url("bank")))
+    add_it = f"document.body.insertAdjacentHTML('beforeend', {added})"
+
+    async def add() -> None:
+        await tab.ask("page", add_it)
+        await tab.ask("bank", "1")  # it is loaded
+
+    slow_to_nest(monkeypatch, add)
+    assert await run("VANISH", "New", maxWaitTime=0) is not is_seen
+
+
+async def test_a_button_in_a_frame_kept_from_the_tree_has_vanished(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+):
+    hidden = f"<div aria-hidden=true>{frame('shop')}</div>"
+    await tab.show(page=hidden + frame("bank"), shop=NEW, bank="x")
+    assert await run("VANISH", "New", maxWaitTime=20_000)
+    slow_to_nest(monkeypatch, lambda: tab.ask("shop", SHOW_NEW))
+    assert await run("VANISH", "New", maxWaitTime=0)
+
+
+@pytest.mark.parametrize("fails", ["page", "shop", "shop.inner"])
+async def test_nothing_has_vanished_when_the_second_read_fails(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, fails: str
+):
+    pages = {"page": NEW + frame("shop"), "shop": frame("shop.inner")}
+    await show(tab, "shop.inner", pages, "x")
+    assert await run("VANISH", "New", maxWaitTime=20_000)
+    slow_to_nest(monkeypatch, lambda: asyncio.sleep(0), fails)
+    assert await run("VANISH", "New", maxWaitTime=0) is False
+
+
+async def test_vanish_reads_once_when_nothing_was_waited_for(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+):
+    from qontinui.hal.implementations.accessibility.cdp_frames import PageFrames
+
+    await tab.show(page="x" + frame("shop"), shop="x")
+    assert await run("VANISH", "New", maxWaitTime=20_000)
+    read_process, reads = PageFrames._read_process, []
+
+    async def counted(self: Any, session: Any, depth: int | None) -> Any:
+        reads.append(session)
+        return await read_process(self, session, depth)
+
+    monkeypatch.setattr(PageFrames, "_read_process", counted)
+    assert await run("VANISH", "New", maxWaitTime=0)
+    assert len(reads) == 2
+
+
+async def test_refs_stay_those_of_the_last_tree_after_a_second_read(tab: Tab):
+    """An element of the document that came since can have the number of an old one."""
+    await tab.show(page=GO + frame("shop"), shop=ALICE)
+    await tab.wait_for("Open Alice")
+    await tab.ask("page", "document.body.append(document.createElement('button'))")
+    known = dict(tab.capture._page_frames.document_of)
+    await asyncio.sleep(1)
+    assert len(await tab.capture.read_again()) == 2
+    assert tab.capture._page_frames.document_of == known
+
+
+async def test_only_a_page_with_frames_to_wait_for_is_read_again(tab: Tab):
+    """And then only as deep as the tree is that it completes."""
+
+    async def names() -> list[str | None]:
+        config = AccessibilityConfig(max_depth=2)
+        await tab.capture.capture_tree(AccessibilityCaptureOptions(config=config))
+        await asyncio.sleep(1)
+        nodes = await tab.capture.read_again()
+        for node in nodes:
+            nodes.extend(node.children)
+        return [node.name for node in nodes]
+
+    deep = f"<main><ul><li><ul><li>{GO}</ul></ul></main><h1>Top</h1>"
+    await tab.show(page=deep)
+    await tab.wait_for()
+    assert await names() == []
+    await tab.show(page=deep + frame("shop"), shop=ALICE)
+    await tab.wait_for("Open Alice")
+    found = await names()
+    assert "Top" in found
+    assert "Go" not in found
+
+
+async def test_no_other_tab_is_open(tab: Tab):
+    async with aiohttp.ClientSession() as session:
+        assert len(await pages_of(session, f"http://127.0.0.1:{tab.port}/json")) == 1
+
+
+async def test_a_frame_that_answers_just_too_late_gets_more_time(
+    tab: Tab, monkeypatch: pytest.MonkeyPatch
+):
+    await tab.show(page=frame("shop"), shop=GO)
+    connection = tab.capture._cdp
+    [shop] = connection.frame_sessions
+    send, limit = connection.send, shop.read_limit
+
+    async def slowly(method: str, params: Any = None, **options: Any) -> dict[str, Any]:
+        answer = await send(method, params, **options)
+        if method == "Accessibility.getFullAXTree" and options.get("session") is shop:
+            await asyncio.sleep(limit)
+        return answer
+
+    monkeypatch.setattr(connection, "send", slowly)
+    assert await tab.refs() == []
+    assert tab.capture.is_partial
+    assert shop.is_answering
+    assert shop.read_limit == 2 * limit
+    assert len(await tab.refs()) == 1
 
 
 async def test_a_wide_edge_of_a_frame_is_scrolled_past(

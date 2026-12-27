@@ -36,6 +36,7 @@ from qontinui.hal.implementations.accessibility.cdp_connection import (
     CdpSession,
 )
 from qontinui.hal.implementations.accessibility.cdp_frames import (
+    Document,
     DomNode,
     FrameTree,
     PageFrames,
@@ -128,9 +129,11 @@ _IS_HIT_JS = """function(x, y) {
 }"""
 
 # How long the mouse may take to arrive in the document of an element: in a process of
-# its own, and in that of the page, where the mouse was never seen to go astray
+# its own, and in that of the page, which is pressed after that even without a sign of it
 _MOUSE_ARRIVES_S = 5.0
 _MOUSE_ARRIVES_IN_PAGE_S = 0.5
+# When it took longer than this, the element may have become another one meanwhile
+_MOUSE_IS_QUICK_S = 0.5
 # How long to wait before it is moved there again
 _MOVE_AGAIN_S = 0.02
 
@@ -159,6 +162,14 @@ _WATCH_MOUSE_JS = """(() => {
     },
   };
 })()"""
+
+# Ends when what the page looks like now was drawn: the first animation frame may have
+# begun before. A page in the background draws none. Runs in a world of its own, as a
+# page can replace both functions.
+_DRAWN_JS = """new Promise(done => {
+  setTimeout(done, 500);
+  requestAnimationFrame(() => requestAnimationFrame(done));
+}).then(() => true)"""
 
 # Whether a frame is at a point. The mouse is reported inside that frame then.
 _IS_ON_FRAME_JS = """function(x, y) {
@@ -286,6 +297,11 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             config: Accessibility configuration. If None, uses defaults.
         """
         self._config = config or AccessibilityConfig()
+        # How the last tree was read, the names of the DOM nodes in it, and the elements
+        # whose frames are in it
+        self._read_with = self._config
+        self._dom_names: set[str] = set()
+        self._frames_read: set[DomNode] = set()
         self._session: Any = None  # aiohttp ClientSession
         self._ws_url: str | None = None
         self._connection: CdpConnection | None = None
@@ -405,19 +421,19 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
                 except Exception as e:
                     logger.debug("Failed to persist CDP refs: %s", e)
 
-        if self._connection:
-            await self._connection.close()
+        try:
+            if self._connection:
+                await self._connection.close()
+        finally:
             self._connection = None
             self._frames = None
             self._holding.clear()
             self._typed_into = None
-
-        if self._session:
-            await self._session.close()
-            self._session = None
-
-        self._ws_url = None
-        self._ref_to_backend_node_id.clear()
+            self._ws_url = None
+            self._ref_to_backend_node_id.clear()
+            if self._session:
+                await self._session.close()
+                self._session = None
 
     def is_connected(self) -> bool:
         """Check if connected to CDP.
@@ -515,6 +531,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
 
     async def _capture_frames(self, config: AccessibilityConfig) -> AccessibilityNode:
         """Read the tree of the page, with those of its frames inside it."""
+        self._read_with = config
         page, *frames = await self._page_frames.read(config.max_depth)
         root, frame_elements = self._convert_frame(page, config)
         by_name = {n.automation_id: n for n in _walk(root) if n.automation_id}
@@ -532,6 +549,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             )
             read.add(owner)
             frame_elements |= inside
+        self._dom_names, self._frames_read = set(by_name), read
         # An element that is not in the tree was added later, or is kept from it
         missing = (frame_elements - read) | self._page_frames.unread
         missing = {element for element in missing if str(element) in by_name}
@@ -541,6 +559,32 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             logger.debug("A frame of the page could not be read")
             self.is_partial = True
         return root
+
+    async def read_again(self) -> list[AccessibilityNode]:
+        """Read the page and the quick frames again that became old meanwhile."""
+        frames = self._page_frames
+        known = frames.document_of.copy()
+        try:
+            trees = await frames.read_again(self._read_with.max_depth)
+            read = {tree.frame.root for tree in trees}
+            names = {n for n in self._dom_names if DomNode.parse(n).root not in read}
+            frame_elements: set[DomNode] = set()
+            roots = []
+            for tree in trees:
+                owner = tree.frame.owner
+                if owner is None or str(owner) in names:
+                    root, inside = self._convert_frame(tree, self._read_with)
+                    frame_elements |= inside
+                    names |= {n.automation_id for n in _walk(root) if n.automation_id}
+                    roots.append(root)
+            has_tree = self._frames_read | {tree.frame.owner for tree in trees}
+            missing = (frame_elements - has_tree) | frames.unread
+            missing = {element for element in missing if str(element) in names}
+            if missing and await frames.are_shown(missing):
+                raise RuntimeError("A frame inside them was added or could not be read")
+            return roots
+        finally:
+            frames.document_of = known  # refs are those of the last tree
 
     def _convert_frame(
         self, tree: FrameTree, config: AccessibilityConfig
@@ -1029,7 +1073,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
     async def click_by_ref(self, ref: str) -> bool:
         """Click the middle of an element with the page's mouse.
 
-        Nothing is clicked when something else covers it there.
+        Nothing is clicked when something else covers it there, or when it is no longer
+        what is_meant asks for. Without is_meant it must have the role and the name it
+        was captured with: a ref alone does not say which of them matters.
 
         Args:
             ref: Reference ID
@@ -1047,7 +1093,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         if dom_node is None:
             logger.warning(f"No backend node ID for ref: {ref}")
             return False
+        has_other_processes = bool(self._cdp.frame_sessions)
         try:
+            before = await self.get_bounds_by_ref(ref) if has_other_processes else None
             element, owners = await self._hold(dom_node)
             point = await self._point_on(element, dom_node.root, owners)
         except RuntimeError as e:
@@ -1059,6 +1107,15 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         center_x, center_y = point
 
         try:
+            if has_other_processes and (
+                before is None or before != await self.get_bounds_by_ref(ref)
+            ):
+                await self._wait_until_drawn([*owners, dom_node])
+
+            # Before the mouse is there, as the page may answer that with another name
+            looked = time.monotonic()
+            if not await self._is_still_meant(node, dom_node, element):
+                return False
             if not await self._move_onto(element, dom_node, owners, center_x, center_y):
                 logger.error(f"The mouse did not reach {ref}")
                 return False
@@ -1066,6 +1123,11 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             # The page may have shown something for the mouse
             if not await self._is_hit(element, owners, center_x, center_y):
                 logger.error(f"{ref} was covered when the mouse came to it")
+                return False
+            if (
+                time.monotonic() - looked > _MOUSE_IS_QUICK_S
+                and not await self._is_still_meant(node, dom_node, element)
+            ):
                 return False
 
             # Mouse down
@@ -1098,6 +1160,61 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         except Exception as e:
             logger.error(f"Click failed for {ref}: {e}")
             return False
+
+    async def _wait_until_drawn(self, nodes: list[DomNode]) -> None:
+        """Wait until the browser shows an element where it was scrolled to.
+
+        Until then it can send the mouse to the process that was there before, even
+        after a move has reached the right one.
+
+        Args:
+            nodes: The elements that show the frames down to it, and itself
+        """
+        frames = self._page_frames
+        by_process = {
+            self._cdp.session_of(node.root): document
+            for node in nodes
+            if (document := frames.document_of.get(node))
+        }
+
+        async def wait(session: CdpSession, document: Document) -> None:
+            world = await frames.world_of(document, session)
+            await self._cdp.send(
+                "Runtime.evaluate",
+                {"expression": _DRAWN_JS, "contextId": world, "awaitPromise": True},
+                session=session,
+            )
+
+        await asyncio.gather(*(wait(*process) for process in by_process.items()))
+
+    async def _is_still_meant(
+        self, node: AccessibilityNode, dom_node: DomNode, element: _Handle
+    ) -> bool:
+        """Check that a page did not use an element again for something else.
+
+        It is asked of the browser and converted as for the tree, so its role and name
+        are equal unless the page changed them.
+        """
+        answer = await self._cdp.send(
+            "Accessibility.getPartialAXTree",
+            {"objectId": element.id, "fetchRelatives": False},
+            session=element.session,
+        )
+        for ax_node in answer["nodes"]:
+            if ax_node.get("backendDOMNodeId") == dom_node.number:
+                now = self._convert_ax_node(ax_node, {}, AccessibilityConfig(), None)
+                if self.is_meant:
+                    if self.is_meant(now):
+                        return True
+                elif (now.role, now.name) == (node.role, node.name):
+                    return True
+                logger.error(
+                    f"The {node.role.value} '{node.name or ''}' has become the "
+                    f"{now.role.value} '{now.name or ''}'"
+                )
+                return False
+        logger.error(f"The {node.role.value} '{node.name or ''}' is gone")
+        return False
 
     async def _move_onto(
         self, element: _Handle, dom_node: DomNode, owners: list[DomNode], x: int, y: int

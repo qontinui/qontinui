@@ -6,6 +6,7 @@ apps via UIA, etc.).
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 from qontinui_schemas.accessibility import (
     AccessibilityBounds,
@@ -52,6 +53,10 @@ class IAccessibilityCapture(ABC):
     # Whether other clients use the same connection. They can then point it
     # elsewhere and replace its last tree, so that a ref names another element
     is_shared: bool = False
+
+    # What an element must still be to be clicked, for backends that ask about it again
+    # just before. None: what it was in the last tree
+    is_meant: Callable[[AccessibilityNode], bool] | None = None
 
     @abstractmethod
     async def connect(
@@ -113,6 +118,21 @@ class IAccessibilityCapture(ABC):
             RuntimeError: If not connected to a source
         """
         ...
+
+    async def read_again(self) -> list[AccessibilityNode]:
+        """Read again what had become old by the time the last tree was complete.
+
+        What takes longer to be read than its tree is old is left out, as a new tree of
+        it would be as old: slow frames, or a large page.
+
+        Returns:
+            The trees that were read, for a look at what is in them: they have no refs,
+            and the last tree stays the one that refs belong to
+
+        Raises:
+            RuntimeError: If something that had become old could not be read
+        """
+        return []
 
     @abstractmethod
     async def get_node_by_ref(self, ref: str) -> AccessibilityNode | None:

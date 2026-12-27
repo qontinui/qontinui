@@ -98,6 +98,9 @@ class ElementRef:
     Attributes:
         identity: Finds the element in later snapshots; None where the backend
             has no such name for it
+        target: What was asked for when it was found
+        is_only_match: Whether nothing else matched that but parts of the element, so
+            that the target alone tells which element is meant
     """
 
     ref: str
@@ -105,6 +108,8 @@ class ElementRef:
     identity: str | None = None
     role: str = ""
     name: str | None = None
+    target: AccessibilityTarget | None = None
+    is_only_match: bool = False
 
 
 @dataclass(frozen=True)
@@ -228,7 +233,7 @@ class AccessibilitySession:
         roles = _wanted_roles(target.role)
         config = _capture_config(target)
         fresh = vanishing or (target.capture_first and not target.ref)
-        return await self._run(lambda: self._find(target, roles, config, fresh))
+        return await self._run(lambda: self._find(target, roles, config, fresh, vanishing))
 
     def is_in_page(self, target: AccessibilityTarget) -> bool:
         """Tell whether a target that was looked for means a browser page element."""
@@ -348,6 +353,7 @@ class AccessibilitySession:
         roles: set[AccessibilityRole] | None,
         config: HALConfig,
         fresh: bool,
+        vanishing: bool,
     ) -> FoundElements:
         async with self._lock:
             if fresh:
@@ -366,6 +372,7 @@ class AccessibilitySession:
                 for node in _walk(source.snapshot.root)
                 if _matches(node, target, roles)
             ]
+            only_match = _only_match(matching)
             if roles is None:
                 # "Save" means the button, not a heading or dialog around it
                 matching.sort(key=_rank)
@@ -378,6 +385,8 @@ class AccessibilitySession:
                         await source.capture.get_identity_by_ref(node.ref),
                         node.role.value,
                         node.name,
+                        target,
+                        node is only_match,
                     ),
                     bounds,
                 )
@@ -396,6 +405,17 @@ class AccessibilitySession:
                     "No element matches, but part of the accessibility tree could "
                     "not be read"
                 )
+            if vanishing and not matching:
+                try:
+                    again = await source.capture.read_again()
+                except RuntimeError as e:
+                    raise TreeUnsettledError(
+                        f"The tree could not be read again: {e}"
+                    ) from e
+                if any(_matches(n, target, roles) for tree in again for n in _walk(tree)):
+                    raise TreeUnsettledError(
+                        "An element that matches came while the tree was read"
+                    )
             return FoundElements(tuple(found), source.in_page)
 
     async def _capture(self, config: HALConfig) -> _Source:
@@ -541,6 +561,7 @@ class AccessibilitySession:
                     "was found; find it again if that has changed"
                 )
 
+            source.capture.is_meant = _criteria(element)
             try:
                 clicked = await source.capture.click_by_ref(node.ref)
             except ConnectionLostError:
@@ -549,6 +570,8 @@ class AccessibilitySession:
             except Exception as e:
                 logger.warning("The click on %s failed: %s", node.ref, e)
                 return ActionResult(False, message=str(e))
+            finally:
+                source.capture.is_meant = None
             if not clicked:
                 return ActionResult(
                     False, message=f"click_by_ref returned False for {node.ref}"
@@ -736,6 +759,40 @@ def _matches(
     if target.name_contains and target.name_contains not in (node.name or ""):
         return False
     return target.is_interactive is None or node.is_interactive == target.is_interactive
+
+
+def _only_match(matching: list[AccessibilityNode]) -> AccessibilityNode | None:
+    """Get the element that a lookup matched, or None when it matched several.
+
+    What is inside a control and no control itself, such as its text, counts as a part of
+    it. A part is never the only match: the page can handle a click on each part.
+    """
+    parts = {
+        id(part)
+        for control in matching
+        if control.is_interactive
+        for part in _walk(control)
+        if part is not control and not part.is_interactive
+    }
+    others = [node for node in matching if id(node) not in parts]
+    return others[0] if len(others) == 1 else None
+
+
+def _criteria(element: ElementRef) -> Callable[[AccessibilityNode], bool] | None:
+    """Get what tells whether an element is still the one that was asked for.
+
+    It must match its target. One of several matches must have kept its role and name
+    too: a page that uses its elements again for other items can give it that of another.
+    None, for the role and name alone, when the target does not say or picked by ref.
+    """
+    target = element.target
+    if target is None or target.ref:
+        return None
+    roles = _wanted_roles(target.role)
+    kept = element.role, element.name
+    return lambda node: _matches(node, target, roles) and (
+        element.is_only_match or (node.role.value, node.name) == kept
+    )
 
 
 def _rank(node: AccessibilityNode) -> int:

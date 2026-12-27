@@ -22,6 +22,8 @@ Point = tuple[float, float]
 
 # How long it may take, after the frames were read, to look whether the unread ones are shown
 _FRAMES_SHOWN_S = 1.0
+# How old what was read may get while something else is read, before it is read again
+_OLD_S = 0.5
 # How often, and how far apart, to look whether scrolling has ended
 _SCROLL_CHECKS = 20
 _SCROLL_CHECK_S = 0.05
@@ -132,9 +134,14 @@ class PageFrames:
         self.unread: set[DomNode] = set()
         # Whether frames may be missing whose element is not known
         self.is_incomplete = False
+        # When each process was read last: from, to
+        self._read_at: dict[CdpSession, tuple[float, float]] = {}
 
     async def read(self, depth: int | None = None) -> list[FrameTree]:
         """Read the page and its frames, each after the one it is inside.
+
+        What is read quickly is read last, so that it is not old when a slow frame, or
+        one that does not answer, was waited for.
 
         Args:
             depth: How deep to read each frame; None for all of it
@@ -145,23 +152,59 @@ class PageFrames:
         self.document_of.clear()
         self.unread = set()
         self.is_incomplete = False
+        self._read_at.clear()
         page = self._connection.page
-        trees = {page: await self._read_process(page, depth)}
-        trees |= await self._read_other_processes(depth)
+        trees = await self._read_other_processes(depth)
+        trees[page] = await self._read_process(page, depth)
+        old = {session for session in self._read_at if self._is_old(session)}
+        for session in old:
+            del trees[session]
+        trees |= await self._read_other_processes(depth, old)
         with self._answers_within(_FRAMES_SHOWN_S):
             await self._note_unread(trees)
         return self._in_order(trees)
 
+    async def read_again(self, depth: int | None = None) -> list[FrameTree]:
+        """Read what became old while other frames were waited for, the page last.
+
+        Nothing is read of a page without frames of other sites.
+
+        Returns:
+            The trees that were read, each after the one it is inside
+
+        Raises:
+            RuntimeError: If one of them cannot be read
+        """
+        self.unread = set()
+        page = self._connection.page
+        if not self._connection.frame_sessions:
+            return []
+        old = {s for s in self._read_at if s is not page and self._is_old(s)}
+        trees = await self._read_other_processes(depth, old)
+        if any(s in old and s not in trees for s in self._connection.frame_sessions):
+            raise RuntimeError("A frame could not be read again")
+        if self._is_old(page):
+            trees[page] = await self._read_process(page, depth)
+        in_order = (page, *self._connection.frame_sessions)
+        return [tree for session in in_order for tree in trees.get(session, [])]
+
+    def _is_old(self, session: CdpSession) -> bool:
+        began, ended = self._read_at[session]
+        age = asyncio.get_running_loop().time() - ended
+        return age > max(_OLD_S, ended - began)
+
     async def _read_other_processes(
-        self, depth: int | None
+        self, depth: int | None, only: set[CdpSession] | None = None
     ) -> dict[CdpSession, list[FrameTree]]:
-        """Read all frames of other sites that answer, at the same time."""
+        """Read the frames of other sites that answer, at the same time."""
         start = asyncio.get_running_loop().time()
         reading: dict[CdpSession, asyncio.Task[list[FrameTree]]] = {}
         try:
             while True:
                 # Setting one up can bring the frames inside it
                 for session in self._connection.frame_sessions:
+                    if only is not None and session not in only:
+                        continue
                     if session not in reading and session.is_answering:
                         reading[session] = asyncio.create_task(
                             self._read_frame(session, depth, start)
@@ -186,16 +229,22 @@ class PageFrames:
     ) -> list[FrameTree]:
         _until.set(start + session.read_limit)
         await self._connection.wait_until_ready(session, self._time_left())
-        loop = asyncio.get_running_loop()
-        began = loop.time()
-        trees = await self._read_process(session, depth)
-        session.allow_for(loop.time() - began)
+        try:
+            trees = await self._read_process(session, depth)
+        except RuntimeError:
+            left = self._time_left()
+            if session.is_answering and left is not None and left <= 0:
+                session.allow_for(session.read_limit)  # it answered at the last moment
+            raise
+        began, ended = self._read_at[session]
+        session.allow_for(ended - began)
         return trees
 
     async def _read_process(
         self, session: CdpSession, depth: int | None
     ) -> list[FrameTree]:
         """Read the frames of one process, and note those that change meanwhile."""
+        began = asyncio.get_running_loop().time()
         before = await self._documents_in(session)
         trees: list[FrameTree] = []
         for document in before.values():
@@ -231,6 +280,7 @@ class PageFrames:
                     continue  # removed meanwhile
         if not trees:
             raise CdpError("The frame was replaced while it was read")
+        self._read_at[session] = began, asyncio.get_running_loop().time()
         return trees
 
     async def world_of(self, document: Document, session: CdpSession) -> int:

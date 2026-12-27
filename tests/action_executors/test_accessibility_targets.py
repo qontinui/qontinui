@@ -835,6 +835,25 @@ class TestClick:
         assert rig.desktop.log == [("click", "OK")]
         assert rig.input.log == []
 
+    def test_what_was_asked_for_counts_for_that_click_only(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
+    ):
+        click = rig.desktop.click_by_ref
+        answers: list[Any] = []
+
+        async def noted(ref: str) -> bool:
+            is_meant = rig.desktop.is_meant
+            answers.append(is_meant and [is_meant(n) for n in (OK, CANCEL, HELP)])
+            return await click(ref)
+
+        monkeypatch.setattr(rig.desktop, "click_by_ref", noted)
+        assert rig.run("CLICK", target=on_desktop(role="button"))
+        assert rig.desktop.is_meant is None
+        rig.desktop.elements[:] = [OK, HELP]  # one button now, so its name may change
+        assert rig.run("CLICK", target=on_desktop(role="button"))
+        assert rig.run("CLICK", target=on_desktop(ref="@e2", role="button"))
+        assert answers == [[True, False, False], [True, True, False], None]
+
     def test_missing_element_fails(self, rig: Rig):
         assert rig.run("CLICK", target=on_desktop(name="Nowhere")) is False
         assert rig.input.log == []

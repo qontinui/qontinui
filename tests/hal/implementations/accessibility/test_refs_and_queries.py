@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from qontinui.hal.implementations.accessibility.cdp_capture import (
 from qontinui.hal.implementations.accessibility.cdp_connection import (
     CdpConnection,
     CdpError,
+    CdpSession,
 )
 from qontinui.hal.implementations.accessibility.cdp_frames import DomNode, PageFrames
 from qontinui.hal.implementations.accessibility.ref_manager import RefManager
@@ -235,6 +237,10 @@ class FakePage(CDPAccessibilityCapture):
             return {"executionContextId": 1}
         if method == "Runtime.evaluate":
             return {"result": {"objectId": "mouse"}}
+        if method == "Accessibility.getPartialAXTree":
+            nodes = [*self.nodes, *itertools.chain(*self.child_frames.values())]
+            number = int(params["objectId"])
+            return {"nodes": [n for n in nodes if n.get("backendDOMNodeId") == number]}
         if method == "DOM.resolveNode":
             return {"object": {"objectId": str(params["backendNodeId"])}}
         if method == "Runtime.callFunctionOn":
@@ -848,6 +854,34 @@ class TestConnection:
         assert slow.is_answering
         assert slow.read_limit == 3
         await connection.close()
+
+    async def test_a_frame_that_is_quick_again_gets_less_time(self):
+        session = CdpSession("slow", "frame", None)
+        session.allow_for(12)
+        assert session.read_limit == 24
+        limits = []
+        for _ in range(4):
+            session.allow_for(0.01)
+            limits.append(session.read_limit)
+        assert limits == [12, 6, 3, 3]
+
+    async def test_a_disconnect_that_is_cancelled_closes_the_socket(self):
+        class Blocked(FrameSocket):
+            async def send_json(self, message: Any) -> None:
+                await asyncio.Event().wait()
+
+        socket = Blocked()
+        capture = CDPAccessibilityCapture()
+        connection = capture._connection = CdpConnection(socket)
+        connection._receiving = asyncio.create_task(connection._receive())
+        connection.tell("Runtime.releaseObject", {"objectId": "a"}, connection.page)
+        disconnecting = asyncio.create_task(capture.disconnect())
+        await asyncio.sleep(0.01)
+        disconnecting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await disconnecting
+        assert socket.closed
+        assert not capture.is_connected()
 
     async def test_what_was_told_is_sent_before_the_connection_closes(self):
         socket = FrameSocket()

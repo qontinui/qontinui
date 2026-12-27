@@ -59,8 +59,12 @@ class CdpSession:
     reviving: "asyncio.Task[None] | None" = field(default=None, repr=False)
 
     def allow_for(self, seconds: float) -> None:
-        """Let the next read take twice as long as one that took this long."""
-        self.read_limit = min(max(self.read_limit, 2 * seconds), _LONGEST_READ_S)
+        """Let the next read take twice as long as one that took this long.
+
+        After a quicker one the limit falls by half at most, as the next may be slow.
+        """
+        limit = max(_READ_S, 2 * seconds, self.read_limit / 2)
+        self.read_limit = min(limit, _LONGEST_READ_S)
 
     @property
     def is_answering(self) -> bool:
@@ -107,17 +111,19 @@ class CdpConnection:
 
     async def close(self) -> None:
         """Close the socket and give up all that is still going on."""
-        if self._telling and self.is_open:
-            await asyncio.wait(self._telling, timeout=1)
-        tasks = [s.reviving for s in self._frames.values() if s.reviving]
-        if self._receiving:
-            tasks.append(self._receiving)
-        tasks.extend(self._telling)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        self._frames.clear()
-        await self._socket.close()
+        try:
+            if self._telling and self.is_open:
+                await asyncio.wait(self._telling, timeout=1)
+        finally:
+            tasks = [s.reviving for s in self._frames.values() if s.reviving]
+            if self._receiving:
+                tasks.append(self._receiving)
+            tasks.extend(self._telling)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self._frames.clear()
+            await self._socket.close()
 
     @property
     def is_open(self) -> bool:

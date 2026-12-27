@@ -33,6 +33,8 @@ def first_element(result: ActionResult | None) -> ElementRef | None:
         backend_metadata["identity"],
         backend_metadata["role"],
         backend_metadata["name"],
+        backend_metadata.get("target"),
+        backend_metadata.get("is_only_match", False),
     )
 
 

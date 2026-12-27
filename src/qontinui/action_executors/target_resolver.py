@@ -466,6 +466,8 @@ class TargetResolver:
                         "snapshot": item.element.snapshot,
                         "identity": item.element.identity,
                         "name": item.element.name,
+                        "target": item.element.target,
+                        "is_only_match": item.element.is_only_match,
                     }
                 ),
             )
