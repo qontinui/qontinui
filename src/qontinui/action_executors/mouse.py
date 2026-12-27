@@ -48,7 +48,7 @@ import logging
 import time
 from typing import Any
 
-from ..actions.held_input import released
+from ..actions.held_input import released, require
 from ..config.schema import (
     Action,
     ClickActionConfig,
@@ -110,9 +110,7 @@ class MouseActionExecutor(ActionExecutorBase):
             "HIGHLIGHT",
         ]
 
-    async def execute(
-        self, action: Action, typed_config: Any
-    ) -> bool | ActionOutcome:
+    async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute mouse action with validated configuration.
 
         Args:
@@ -169,27 +167,40 @@ class MouseActionExecutor(ActionExecutorBase):
                 action_type=action_type, reason=f"Failed to execute {action_type}: {e}"
             ) from e
 
-    async def click_target(self, target: TargetConfig) -> bool:
+    async def click_target(self, target: TargetConfig) -> None:
         """Left-click ``target`` once, for an action that needs it focused.
 
         Args:
             target: Target configuration; currentPosition clicks where the
                 mouse already is
 
-        Returns:
-            True if clicked, False if the click failed
-
         Raises:
             TargetNotFoundError: If the target was not found, so nothing was clicked
+            InputControlError: If the click failed
         """
         if target.type == "currentPosition":
-            return bool(self.context.mouse.click())
+            require(self.context.mouse.click(), "mouse_click", "a click")
+            return
         location = await self._get_target_location(target)
         if location is None:
             raise TargetNotFoundError(target)
-        return bool(self.context.mouse.click(*location))
+        require(self.context.mouse.click(*location), "mouse_click", f"{location}")
 
     # Helper methods
+
+    def _move(self, point: tuple[int, int], duration: float = 0.0) -> None:
+        """Move the mouse, or raise InputControlError."""
+        require(self.context.mouse.move(*point, duration), "mouse_move", f"{point}")
+
+    def _press(self, button: HALMouseButton) -> None:
+        """Press a button where the mouse is, or raise InputControlError."""
+        pressed = self.context.mouse.down(button=button)
+        require(pressed, "mouse_down", f"{button.value} button")
+
+    def _release(self, button: HALMouseButton) -> None:
+        """Release a button where the mouse is, or raise InputControlError."""
+        done = self.context.mouse.up(button=button)
+        require(done, "mouse_up", f"{button.value} button")
 
     async def _get_target_location(
         self, target: TargetConfig | None
@@ -541,17 +552,8 @@ class MouseActionExecutor(ActionExecutorBase):
             f"Moving mouse to {location} (duration: {duration_ms}ms = {duration_seconds}s)"
         )
         logger.info(f"Moving mouse to {location} (duration: {duration_ms}ms)")
-        success = self.context.mouse.move(location[0], location[1], duration_seconds)
-        logger.debug(f"context.mouse.move() returned: {success}")
-
-        if success:
-            logger.debug(f"SUCCESS: Mouse moved to {location}")
-            logger.debug(f"[PURE ACTION] Mouse moved to {location}")
-        else:
-            logger.debug("FAILED: Mouse move failed")
-            logger.error(f"Failed to move mouse to {location}")
-
-        return success  # type: ignore[no-any-return]
+        self._move(location, duration_seconds)
+        return True
 
     async def _execute_mouse_down(
         self, action: Action, typed_config: MouseDownActionConfig
@@ -581,21 +583,16 @@ class MouseActionExecutor(ActionExecutorBase):
 
         if location:
             logger.info(f"Pressing {button.value} button at {location}")
-            success = self.context.mouse.down(location[0], location[1], button)
+            pressed = self.context.mouse.down(location[0], location[1], button)
         else:
             logger.info(f"Pressing {button.value} button at current position")
-            success = self.context.mouse.down(button=button)
-
-        if success:
-            logger.debug(f"[PURE ACTION] Mouse {button.value} button pressed")
-        else:
-            logger.error(f"Failed to press {button.value} button")
-
-        return success  # type: ignore[no-any-return]
+            pressed = self.context.mouse.down(button=button)
+        require(pressed, "mouse_down", f"{button.value} button")
+        return True
 
     async def _execute_mouse_up(
         self, action: Action, typed_config: MouseUpActionConfig
-    ) -> bool:
+    ) -> bool | ActionOutcome:
         """Execute MOUSE_UP action (pure) - release mouse button.
 
         Args:
@@ -603,7 +600,7 @@ class MouseActionExecutor(ActionExecutorBase):
             typed_config: Validated MouseUpActionConfig
 
         Returns:
-            True if successful
+            True, or a failure if the button was not released at its target
         """
         # Convert button type
         button = self._convert_mouse_button(
@@ -620,28 +617,22 @@ class MouseActionExecutor(ActionExecutorBase):
                 self.context.mouse.up(button=button)
                 raise
             if location is None and self._names_a_place(typed_config.target):
-                logger.error(
-                    "Failed to get target location for MOUSE_UP; "
-                    "releasing at current position"
-                )
-                self.context.mouse.up(button=button)
-                return False
+                self._release(button)
+                # Not raised, which would say that nothing was done
+                error = TargetNotFoundError(typed_config.target)
+                logger.error(f"MOUSE_UP at the current position: {error}")
+                return ActionOutcome(success=False, error=error)
         elif typed_config.coordinates:
             location = (typed_config.coordinates.x, typed_config.coordinates.y)
 
         if location:
             logger.info(f"Releasing {button.value} button at {location}")
-            success = self.context.mouse.up(location[0], location[1], button)
+            released_there = self.context.mouse.up(location[0], location[1], button)
+            require(released_there, "mouse_up", f"{button.value} button")
         else:
             logger.info(f"Releasing {button.value} button at current position")
-            success = self.context.mouse.up(button=button)
-
-        if success:
-            logger.debug(f"[PURE ACTION] Mouse {button.value} button released")
-        else:
-            logger.error(f"Failed to release {button.value} button")
-
-        return success  # type: ignore[no-any-return]
+            self._release(button)
+        return True
 
     async def _execute_scroll(
         self, action: Action, typed_config: ScrollActionConfig
@@ -665,23 +656,18 @@ class MouseActionExecutor(ActionExecutorBase):
             location = await self._get_target_location(typed_config.target)
             if location:
                 # Move to location before scrolling
-                self.context.mouse.move(location[0], location[1], 0.0)
+                self._move(location)
             elif self._names_a_place(typed_config.target):
                 raise TargetNotFoundError(typed_config.target)
 
         logger.info(f"Scrolling {direction} by {clicks} clicks")
         amount = clicks if direction in ("up", "right") else -clicks
         if direction in ("left", "right"):
-            success = self.context.mouse.scroll(0, horizontal_clicks=amount)
+            scrolled = self.context.mouse.scroll(0, horizontal_clicks=amount)
         else:
-            success = self.context.mouse.scroll(amount)
-
-        if success:
-            logger.debug(f"[PURE ACTION] Scrolled {direction} by {clicks}")
-        else:
-            logger.error(f"Failed to scroll {direction}")
-
-        return success  # type: ignore[no-any-return]
+            scrolled = self.context.mouse.scroll(amount)
+        require(scrolled, "mouse_scroll", f"scrolling {direction}")
+        return True
 
     # Combined action executors
 
@@ -739,7 +725,8 @@ class MouseActionExecutor(ActionExecutorBase):
                     f"Accessibility click handled: success={a11y_result.success}, "
                     f"wait={a11y_result.wait_after_s}s"
                 )
-                return a11y_result.success
+                require(a11y_result.success, "accessibility_click", "the element")
+                return True
 
         # Check if target is None or currentPosition (pure action)
         location = None
@@ -810,7 +797,7 @@ class MouseActionExecutor(ActionExecutorBase):
         if location:
             logger.debug(f"Step 1.5: Moving to target location: {location}")
             logger.debug(f"Step 1.5: Moving mouse to ({location[0]}, {location[1]})")
-            self.context.mouse.move(location[0], location[1])
+            self._move(location)
             logger.debug("  - Move command issued")
             # Small delay after move to ensure GUI registers position
             self.context.time.wait(0.05)
@@ -831,16 +818,10 @@ class MouseActionExecutor(ActionExecutorBase):
             # Sub-action: MOUSE_DOWN
             logger.info(f"[CLICK DEBUG] Calling mouse.down with button={button}")
             logger.debug(f"    - Calling mouse.down(button={button})")
-            self.context.mouse.down(button=button)
-            logger.debug("    - mouse.down returned")
-            self.context.time.wait(hold_duration)
-            logger.debug("    - hold delay completed")
-
-            # Sub-action: MOUSE_UP
-            logger.info(f"[CLICK DEBUG] Calling mouse.up with button={button}")
-            logger.debug(f"    - Calling mouse.up(button={button})")
-            self.context.mouse.up(button=button)
-            logger.debug("    - mouse.up returned")
+            self._press(button)
+            with released(lambda: self._release(button)):
+                self.context.time.wait(hold_duration)
+            logger.debug("    - released")
 
             if i < click_count - 1:
                 self.context.time.wait(release_delay)
@@ -1006,17 +987,17 @@ class MouseActionExecutor(ActionExecutorBase):
 
         # Step 1: Move to start position
         logger.debug("Step 1: Move to start")
-        self.context.mouse.move(start[0], start[1], 0.0)
+        self._move(start)
 
         # Step 2: Press button
         self.context.time.wait(start_delay)
         logger.debug("Step 2: Press left button")
-        self.context.mouse.down(button=HALMouseButton.LEFT)
-        with released(lambda: self.context.mouse.up(button=HALMouseButton.LEFT)):
+        self._press(HALMouseButton.LEFT)
+        with released(lambda: self._release(HALMouseButton.LEFT)):
             # Step 3: Move to end position (dragging)
             self.context.time.wait(start_delay)
             logger.debug("Step 3: Move to end (dragging)")
-            self.context.mouse.move(end[0], end[1], duration)
+            self._move(end, duration)
             self.context.time.wait(end_delay)
 
         logger.info("[COMBINED ACTION: DRAG] Completed")
@@ -1052,25 +1033,12 @@ class MouseActionExecutor(ActionExecutorBase):
             f"duration={duration}ms, color={color}, thickness={thickness}px, style={style}"
         )
 
-        try:
-            # Create and show the highlight overlay
-            overlay = HighlightOverlay(
-                x=location[0],
-                y=location[1],
-                duration_ms=duration,
-                color=color,
-                thickness=thickness,
-                style=style,
-            )
-            overlay.show()
-
-            logger.debug(
-                f"[HIGHLIGHT] Displaying {style} at {location} "
-                f"with color {color}, thickness {thickness}px for {duration}ms"
-            )
-
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to create highlight overlay: {e}")
-            return False
+        HighlightOverlay(
+            x=location[0],
+            y=location[1],
+            duration_ms=duration,
+            color=color,
+            thickness=thickness,
+            style=style,
+        ).show()
+        return True

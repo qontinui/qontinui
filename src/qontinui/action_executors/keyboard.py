@@ -70,9 +70,7 @@ class KeyboardActionExecutor(ActionExecutorBase):
         """
         return ["KEY_DOWN", "KEY_UP", "KEY_PRESS", "HOTKEY", "TYPE"]
 
-    async def execute(
-        self, action: Action, typed_config: Any
-    ) -> bool | ActionOutcome:
+    async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute a keyboard action with validated configuration.
 
         Args:
@@ -584,8 +582,7 @@ class KeyboardActionExecutor(ActionExecutorBase):
             try:
                 if typed_config.click_target is not None:
                     mouse = MouseActionExecutor(self.context)
-                    if not await mouse.click_target(typed_config.click_target):
-                        raise RuntimeError("Could not click the target to type into")
+                    await mouse.click_target(typed_config.click_target)
 
                 if typed_config.clear_before:
                     self._clear_field()

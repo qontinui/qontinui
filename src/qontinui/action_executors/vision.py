@@ -10,7 +10,7 @@ from typing import Any
 from ..config import FindActionConfig, VanishActionConfig
 from ..config.schema import Action
 from ..exceptions import ActionExecutionError
-from .base import ActionExecutorBase
+from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
 from .registry import register_executor
 from .target_resolver import TargetResolver
 
@@ -47,7 +47,7 @@ class VisionActionExecutor(ActionExecutorBase):
         """
         return ["FIND", "VANISH"]
 
-    async def execute(self, action: Action, typed_config: Any) -> bool:
+    async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute vision action with validated configuration.
 
         Args:
@@ -55,7 +55,7 @@ class VisionActionExecutor(ActionExecutorBase):
             typed_config: Type-specific config (FindActionConfig, VanishActionConfig)
 
         Returns:
-            bool: True if action succeeded, False otherwise
+            True if the action succeeded, or how it failed
 
         Raises:
             ActionExecutionError: If action execution fails critically
@@ -74,7 +74,7 @@ class VisionActionExecutor(ActionExecutorBase):
 
     async def _execute_find(
         self, action: Action, typed_config: FindActionConfig
-    ) -> bool:
+    ) -> bool | ActionOutcome:
         """Execute FIND action - locate image and store ActionResult.
 
         Args:
@@ -82,7 +82,7 @@ class VisionActionExecutor(ActionExecutorBase):
             typed_config: Pre-validated FindActionConfig
 
         Returns:
-            bool: True if image was found
+            True if the target was found, or a failure that names it
         """
 
         logger.debug(f"FIND ACTION EXECUTION START: {action.id}")
@@ -134,10 +134,9 @@ class VisionActionExecutor(ActionExecutorBase):
                 logger.debug("FIND ACTION RETURNING: True")
                 return True
             else:
-                logger.debug("STEP 3: FAILURE - No matches or result failed")
-                logger.warning("FIND action failed: target not found")
-                logger.debug("FIND ACTION RETURNING: False")
-                return False
+                error = TargetNotFoundError(typed_config.target)
+                logger.warning(f"FIND action failed: {error}")
+                return ActionOutcome(success=False, error=error, did_nothing=True)
 
         except Exception as e:
             logger.debug("STEP X: EXCEPTION occurred")
@@ -196,9 +195,9 @@ class VisionActionExecutor(ActionExecutorBase):
                 self.context.time.wait(poll_seconds)
                 elapsed = (self.context.time.now() - start_time).total_seconds()
 
-            logger.warning(
-                f"VANISH action failed: element did not vanish within {timeout_seconds}s"
-            )
+            error_msg = f"the target is still there after {timeout_seconds}s"
+            logger.warning(f"VANISH action failed: {error_msg}")
+            self._emit_action_failure(action, error_msg)
             return False
 
         except Exception as e:
