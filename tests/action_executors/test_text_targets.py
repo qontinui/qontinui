@@ -900,11 +900,12 @@ def test_click_lands_on_the_state_string(rig: Rig, screen: Screen, strings: Any)
         (None, 1, (320, 410)),
         ([], 1, (320, 410)),
         ([0], 0, (320 - 1920, 1110)),
-        ([0, 1], 0, (320 - 1920, 1110)),
+        ([0, 1], None, (320 - 1920, 410)),
+        ([1, 0], None, (320 - 1920, 410)),
         ([-1], None, (320 - 1920, 410)),
     ],
 )
-def test_a_string_is_searched_on_its_own_monitor(
+def test_a_string_is_searched_where_it_is_configured(
     rig: Rig,
     screen: Screen,
     strings: Any,

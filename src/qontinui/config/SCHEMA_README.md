@@ -282,6 +282,11 @@ FIND returns the best match of an image, or up to `maxMatches` if that is above 
 match of a text. `pattern` says how images are compared, with `useGrayscale`, `useEdges`
 and `scaleInvariant`.
 
+An image is searched for on the `monitors` of its state image, else on its own, and a
+string of a state on its own. More than one, or `-1`, means the whole desktop, and none the
+monitor that the run selects. A place that is linked to an image is where the image is,
+whatever its own `monitors` say.
+
 An image is searched for only in the `searchRegions` of the action, else of its pattern,
 else of its state image, wherever a workflow or navigation looks for it. Those of a pattern
 or state image are relative to the first of the state image's `monitors`, or absolute if it

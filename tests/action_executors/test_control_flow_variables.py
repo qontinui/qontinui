@@ -407,20 +407,29 @@ def test_foreach_refuses_to_leave_out_matches(
 
 
 @pytest.mark.parametrize("kind", ["region", "location"])
+@pytest.mark.parametrize("monitors, searched, top", [([0], 0, 700), ([0, 1], None, 0)])
 def test_foreach_acts_on_a_place_in_every_match_of_its_image(
-    monkeypatch: pytest.MonkeyPatch, configure: Any, rig: Any, kind: str
+    monkeypatch: pytest.MonkeyPatch,
+    configure: Any,
+    rig: Any,
+    kind: str,
+    monitors: list[int],
+    searched: int | None,
+    top: int,
 ):
-    configure(state_image("button", "light", monitors=[0]))
+    configure(state_image("button", "light", monitors=monitors))
     target = register_linked(kind, "button", offset_x=3)
     run = Run(loop=foreach_match(target, "click"), click=CLICK_IT)
     run.executor.context.config = SimpleNamespace(
         **vars(rig.context.config) | {"action_map": run.actions}
     )
+    run.executor.context.monitor_index = 1
     screen = Screen(monkeypatch, run, light=three())
 
     assert run.run("loop").success
 
-    assert screen.mouse.moves == [(-1907, 720), (-1897, 740), (-1887, 760)]
+    assert [s[2] for s in screen.searches] == [searched]
+    assert screen.mouse.moves == [(-1907, top + 20), (-1897, top + 40), (-1887, top + 60)]
 
 
 def test_foreach_takes_as_many_matches_as_it_asks_for(monkeypatch: pytest.MonkeyPatch):
