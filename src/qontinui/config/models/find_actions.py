@@ -5,12 +5,21 @@ This module provides configuration models for actions that locate elements
 on screen, including finding, waiting, and checking existence/disappearance.
 """
 
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
 from .search import SearchOptions
 from .targets import TargetConfig
+
+
+def _completed(options: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
+    """Add what the options do not say, also within groups such as "pattern"."""
+    completed = defaults | options
+    for name, group in options.items():
+        if isinstance(group, dict) and name in defaults:
+            completed[name] = _completed(group, defaults[name])
+    return completed
 
 
 class FindActionConfig(BaseModel):
@@ -27,7 +36,7 @@ class FindActionConfig(BaseModel):
         if self.search_options and "search_options" in type(self.target).model_fields:
             options = self.search_options.model_dump(exclude_none=True)
             if own := getattr(self.target, "search_options", None):
-                options |= own.model_dump(exclude_none=True)
+                options = _completed(own.model_dump(exclude_none=True), options)
             self.target = self.target.model_copy(
                 update={"search_options": SearchOptions.model_validate(options)}
             )

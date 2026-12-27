@@ -211,7 +211,7 @@ class DelegatingActionExecutor:
         if outcome.success or not self.context.halt_reason():
             return outcome
         # Whatever it says itself, a stop may have made it fail
-        return replace(outcome, halted=True, goes_on=False)
+        return replace(outcome, halted=True)
 
     async def _with_retries(self, action: Action) -> ActionOutcome:
         """Run the action as run_action() does, without a look at why the run is over."""
