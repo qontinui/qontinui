@@ -1,6 +1,7 @@
 """Copies what a workflow's own code gets, so that it cannot change the original."""
 
 import logging
+from collections import ChainMap
 from copy import deepcopy
 from typing import Any
 
@@ -19,19 +20,25 @@ class PrivateCopier:
         self._originals: list[Any] = []
         """Kept, since another value could otherwise get the ID of one in the memo."""
 
+        self._shared: set[type] = set()
+
     def copy[T](self, value: T) -> T:
         """The copy of a value, the same one whenever it is asked for."""
         if id(value) in self._memo:
             return self._memo[id(value)]  # type: ignore[no-any-return]
-        known = set(self._memo)
+        # What a failed attempt leaves is incomplete, so it does not go to the memo
+        attempt: dict[int, Any] = {}
+        memo = ChainMap(attempt, self._memo)
         try:
-            return deepcopy(value, self._memo)
+            copied: T = deepcopy(value, memo)  # type: ignore[arg-type]
         except Exception as e:
-            # What the failed attempt left there is incomplete
-            for key in self._memo.keys() - known:
-                del self._memo[key]
             around: T = self._copy_around(value, e)
             return around
+        # Deepcopy keeps what it copied under the ID of the memo, which ends here
+        if id(memo) in attempt:
+            self._originals.append(attempt.pop(id(memo)))
+        self._memo.update(attempt)
+        return copied
 
     def _copy_around(self, value: Any, cause: Exception) -> Any:
         """Copy the containers in a value, down to what cannot be copied."""
@@ -46,8 +53,11 @@ class PrivateCopier:
         elif type(value) in (tuple, set):
             copied = self._memo[id(value)] = type(value)(self.copy(i) for i in value)
         else:
-            logger.warning(
-                f"Code shares a {type(value).__name__}, which cannot be copied: {cause}"
-            )
             copied = self._memo[id(value)] = value
+            if type(value) not in self._shared:
+                self._shared.add(type(value))
+                logger.warning(
+                    f"Code shares every {type(value).__name__}, which cannot be "
+                    f"copied: {cause}"
+                )
         return copied

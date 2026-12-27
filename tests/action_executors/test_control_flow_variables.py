@@ -20,6 +20,7 @@ from .test_mouse_targets import (
     files,
     match_at,
     plain_image,
+    register_linked,
     rig,
     state_image,
     state_model,
@@ -357,9 +358,11 @@ def test_a_search_in_the_body_does_not_change_the_next_match(monkeypatch: pytest
     assert screen.mouse.moves == [(10, 20), (20, 40), (30, 60)]
 
 
-@pytest.mark.parametrize("options", [{}, {"similarity": 0.4}, {"searchRegions": [
-    {"x": 1, "y": 2, "width": 30, "height": 40}
-]}], ids=["configured", "similarity", "region"])
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"similarity": 0.4}, {"searchRegions": [{"x": 1, "y": 2, "width": 30, "height": 40}]}],
+    ids=["configured", "similarity", "region"],
+)
 def test_foreach_searches_as_find_does(
     monkeypatch: pytest.MonkeyPatch, configure: Any, rig: Any, options: dict[str, Any]
 ):
@@ -382,6 +385,42 @@ def test_foreach_searches_as_find_does(
 
     assert screen.searches == searched_by_find
     assert [s[0] for s in screen.searches] == ["light", "dark"]
+
+
+@pytest.mark.parametrize(
+    "options, acts",
+    [({}, False), ({"maxMatches": 4}, False), ({"maxMatches": 3}, True), ({"maxMatches": 2}, True)],
+)
+def test_foreach_refuses_to_leave_out_matches(
+    monkeypatch: pytest.MonkeyPatch, options: dict[str, Any], acts: bool
+):
+    run = Run(loop=foreach_match(plain_image("desktop", **options), "click"), click=CLICK_IT)
+    screen = Screen(monkeypatch, run, desktop=three())
+    screen.limit_reached = True
+
+    outcome = run.run("loop")
+
+    assert outcome.success is acts
+    assert bool(screen.mouse.moves) is acts
+    if not acts:
+        assert "more than the 3 matches that a search returns" in str(outcome.error)
+
+
+@pytest.mark.parametrize("kind", ["region", "location"])
+def test_foreach_acts_on_a_place_in_every_match_of_its_image(
+    monkeypatch: pytest.MonkeyPatch, configure: Any, rig: Any, kind: str
+):
+    configure(state_image("button", "light", monitors=[0]))
+    target = register_linked(kind, "button", offset_x=3)
+    run = Run(loop=foreach_match(target, "click"), click=CLICK_IT)
+    run.executor.context.config = SimpleNamespace(
+        **vars(rig.context.config) | {"action_map": run.actions}
+    )
+    screen = Screen(monkeypatch, run, light=three())
+
+    assert run.run("loop").success
+
+    assert screen.mouse.moves == [(-1907, 720), (-1897, 740), (-1887, 760)]
 
 
 def test_foreach_takes_as_many_matches_as_it_asks_for(monkeypatch: pytest.MonkeyPatch):

@@ -414,8 +414,9 @@ class LoopExecutor:
             One result per match, empty if the target is not on screen
 
         Raises:
-            ValueError: If there is no target, no action context to search with, or
-                the target cannot be searched for
+            ValueError: If there is no target, no action context to search with, the
+                target cannot be searched for, or it has more matches than a search
+                returns
             VisualSearchError: If the screen could not be searched
         """
         target = collection_config.target
@@ -429,14 +430,17 @@ class LoopExecutor:
         # Import here to avoid circular dependencies
         from ...action_executors.target_resolver import TargetResolver
 
-        found = await TargetResolver(self.action_context).resolve(
-            target, find_all=True
-        )
+        found = await TargetResolver(self.action_context).resolve(target, find_all=True)
         if found is None:
             return []
 
         search_options = getattr(target, "search_options", None)
         limit = search_options.max_matches if search_options else None
+        if found.limit_reached and (limit is None or limit > len(found.matches)):
+            raise ValueError(
+                f"the target has more than the {len(found.matches)} matches that a "
+                "search returns; raise its similarity or set maxMatches"
+            )
         return [replace(found, matches=(match,)) for match in found.matches[:limit]]
 
     def _publish_match(self, result: "ActionResult") -> dict[str, Any]:

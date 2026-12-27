@@ -11,6 +11,7 @@ otherwise relative to ``monitor_index`` (None = the virtual desktop).
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import registry
@@ -272,10 +273,14 @@ class TargetResolver:
             return self._resolve_last_find_result()
         elif isinstance(target_config, StateRegionTarget):
             logger.debug("  Routing to _resolve_state_region_target()")
-            return await self._resolve_state_region_target(target_config)
+            return await self._resolve_state_region_target(
+                target_config, find_all=find_all
+            )
         elif isinstance(target_config, StateLocationTarget):
             logger.debug("  Routing to _resolve_state_location_target()")
-            return await self._resolve_state_location_target(target_config)
+            return await self._resolve_state_location_target(
+                target_config, find_all=find_all
+            )
         elif isinstance(target_config, StateImageTarget):
             logger.debug("  Routing to _resolve_state_image_target()")
             return await self._resolve_state_image_target(
@@ -715,17 +720,23 @@ class TargetResolver:
             builder.with_monitor_index(monitor)
         return builder.build()
 
-    async def _find_reference_image(
-        self, item: str, data: dict[str, Any]
-    ) -> tuple[ActionResult, Region] | None:
-        """Find the image a region or location is linked to.
+    async def _resolve_linked(
+        self,
+        item: str,
+        data: dict[str, Any],
+        place_in: Callable[[Region], Location],
+        find_all: bool | None,
+    ) -> ActionResult | None:
+        """Resolve a region or location that is linked to an image.
 
         Args:
             item: What is linked to the image, for the error
             data: Registered region or location
+            place_in: Tells where it is, with its region, for a region of the image
+            find_all: Whether to return it in every match of the image, or in the best
 
         Returns:
-            Result of the search and the region of its first match, or None if the
+            ActionResult carrying the coordinate space of the image, or None if the
             image is not on screen
 
         Raises:
@@ -736,47 +747,34 @@ class TargetResolver:
         image_id = data["reference_image_id"]
         state, _ = self._state_and_image(image_id)
         try:
-            result = await self._resolve_image_target(
+            found = await self._resolve_image_target(
                 ImageTarget(image_ids=[image_id]),
                 owner_state_name=state.name if state else None,
+                find_all=find_all,
             )
         except ValueError as e:
             raise ValueError(f"{item} is linked to image '{image_id}': {e}") from e
-        if result is None:
-            return None
-        found = result.matches[0].region
         if found is None:
-            raise ValueError(f"{item} is linked to image '{image_id}': found no region")
-        return result, found
-
-    def _linked_result(
-        self, image_result: ActionResult, region: Region, point: Location
-    ) -> ActionResult:
-        """Build the result for a position taken from a found image.
-
-        Args:
-            image_result: Result of the search for the image
-            region: Resolved region, in the coordinates of that result
-            point: Resolved point to act on, in the same coordinates
-
-        Returns:
-            ActionResult carrying the coordinate space of the image
-        """
-        model_match = ModelMatch(
-            score=image_result.matches[0].score,
-            target=Location(x=point.x, y=point.y, region=region),
-        )
-        return (
+            return None
+        builder = (
             ActionResultBuilder()
             .with_success(True)
-            .with_monitor_index(image_result.monitor_index)
-            .with_limit_reached(image_result.limit_reached)
-            .add_match(FindMatch(match_object=model_match))
-            .build()
+            .with_monitor_index(found.monitor_index)
+            .with_limit_reached(found.limit_reached)
         )
+        for match in found.matches:
+            if match.region is None:
+                raise ValueError(
+                    f"{item} is linked to image '{image_id}': found no region"
+                )
+            place = place_in(match.region)
+            builder.add_match(
+                FindMatch(match_object=ModelMatch(score=match.score, target=place))
+            )
+        return builder.build()
 
     async def _resolve_state_region_target(
-        self, target: StateRegionTarget
+        self, target: StateRegionTarget, find_all: bool | None = None
     ) -> ActionResult | None:
         """Resolve StateRegionTarget by looking up region from registry.
 
@@ -786,6 +784,7 @@ class TargetResolver:
 
         Args:
             target: StateRegionTarget with region_id
+            find_all: Whether to return a linked region in every match of its image
 
         Returns:
             ActionResult with single match at region center, or at the position
@@ -807,22 +806,22 @@ class TargetResolver:
             raise ValueError(f"StateRegion '{region_id}' not found in registry")
 
         if region_data["reference_image_id"] and not region_data["fixed"]:
-            reference = await self._find_reference_image(
-                f"StateRegion '{region_id}'", region_data
+
+            def region_in(image: Region) -> Location:
+                linked = Region(
+                    x=image.x + region_data["offset_x"],
+                    y=image.y + region_data["offset_y"],
+                    width=image.width,
+                    height=image.height,
+                )
+                point = Location(
+                    region=linked, position=region_data["position"] or Position()
+                ).get_final_location()
+                return Location(x=point.x, y=point.y, region=linked)
+
+            return await self._resolve_linked(
+                f"StateRegion '{region_id}'", region_data, region_in, find_all
             )
-            if reference is None:
-                return None
-            image_result, found = reference
-            linked = Region(
-                x=found.x + region_data["offset_x"],
-                y=found.y + region_data["offset_y"],
-                width=found.width,
-                height=found.height,
-            )
-            point = Location(
-                region=linked, position=region_data["position"] or Position()
-            ).get_final_location()
-            return self._linked_result(image_result, linked, point)
 
         x = region_data["x"]
         y = region_data["y"]
@@ -857,7 +856,7 @@ class TargetResolver:
         return self._configured_position_result(find_match, monitors)
 
     async def _resolve_state_location_target(
-        self, target: StateLocationTarget
+        self, target: StateLocationTarget, find_all: bool | None = None
     ) -> ActionResult | None:
         """Resolve StateLocationTarget by looking up location from registry.
 
@@ -867,6 +866,7 @@ class TargetResolver:
 
         Args:
             target: StateLocationTarget with location_id
+            find_all: Whether to return a linked location in every match of its image
 
         Returns:
             ActionResult with single match at location, or None if the linked image
@@ -888,20 +888,19 @@ class TargetResolver:
             raise ValueError(f"StateLocation '{location_id}' not found in registry")
 
         if location_data["reference_image_id"] and not location_data["fixed"]:
-            reference = await self._find_reference_image(
-                f"StateLocation '{location_id}'", location_data
-            )
-            if reference is None:
-                return None
-            image_result, found = reference
-            point = Location(
-                region=found,
-                position=location_data["position"] or Position(),
-                offset_x=location_data["offset_x"],
-                offset_y=location_data["offset_y"],
-            ).get_final_location()
-            return self._linked_result(
-                image_result, Region(x=point.x, y=point.y, width=1, height=1), point
+
+            def location_in(image: Region) -> Location:
+                point = Location(
+                    region=image,
+                    position=location_data["position"] or Position(),
+                    offset_x=location_data["offset_x"],
+                    offset_y=location_data["offset_y"],
+                ).get_final_location()
+                region = Region(x=point.x, y=point.y, width=1, height=1)
+                return Location(x=point.x, y=point.y, region=region)
+
+            return await self._resolve_linked(
+                f"StateLocation '{location_id}'", location_data, location_in, find_all
             )
 
         x = location_data["x"]
