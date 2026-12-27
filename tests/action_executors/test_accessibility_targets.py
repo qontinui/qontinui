@@ -1385,6 +1385,71 @@ class TestLifetime:
         closing[0].join(5)
         assert rig.desktop.log == [("disconnect",)]
 
+    @pytest.mark.parametrize("ends_later", [False, True])
+    def test_an_operation_that_ends_as_the_session_closes_has_its_result(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch, ends_later: bool
+    ):
+        assert rig.run("FIND", target=on_desktop(name="OK"))
+        session, element = found_element(rig)
+        module = "qontinui.hal.services.accessibility_session"
+        monkeypatch.setattr(f"{module}._TIMEOUT_S", 3)
+        release = threading.Event()
+        session._loop.call_soon_threadsafe(release.wait, 10)
+        # Both wait for the loop, which then takes their first steps in one turn
+        submitted = threading.Semaphore(0)
+        submit = asyncio.run_coroutine_threadsafe
+
+        def submit_and_tell(operation: Any, loop: Any) -> Any:
+            future = submit(operation, loop)
+            submitted.release()
+            return future
+
+        monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", submit_and_tell)
+        results: list[Any] = []
+
+        async def click() -> Any:
+            clicked = await session._click(element)
+            if ends_later:  # and without the lock
+                await asyncio.sleep(0.1)
+            return clicked
+
+        def run() -> None:
+            try:
+                results.append(asyncio.run(session._run(click)).success)
+            except RuntimeError as e:
+                results.append(e)
+
+        clicking = threading.Thread(target=run)
+        clicking.start()
+        assert submitted.acquire(timeout=5)
+        closing = threading.Thread(target=session.close)
+        closing.start()
+        assert submitted.acquire(timeout=5)
+        release.set()
+        clicking.join(5)
+        closing.join(5)
+        assert results == [True]
+        assert rig.desktop.log == [("click", "OK"), ("disconnect",)]
+
+    def test_captures_are_disconnected_together(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
+    ):
+        module = "qontinui.hal.services.accessibility_session"
+        monkeypatch.setattr(f"{module}._CLOSE_TIMEOUT_S", 1)
+        both = asyncio.Barrier(2)
+        left: list[str] = []
+
+        async def disconnect() -> None:
+            await both.wait()
+            left.append("disconnected")
+
+        rig.pages = {port: FakeCapture("cdp", [OK]) for port in (9222, 9223)}
+        for port, page in rig.pages.items():
+            monkeypatch.setattr(page, "disconnect", disconnect)
+            assert rig.run("FIND", target=on_page(port, name="OK"))
+        rig.executor.close()
+        assert left == ["disconnected"] * 2
+
     def test_dropped_executor_disconnects(self, rig: Rig):
         rig.run("FIND", target=on_desktop(name="OK"))
         dropped = weakref.ref(rig.executor.context.accessibility)

@@ -138,7 +138,31 @@ class RustBackendCapture(IAccessibilityCapture):
     async def _request(
         self, path: str, body: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Make a POST request about the connection this capture holds.
+        """Make a POST request that needs a connection.
+
+        Without the check, a request after the connection was lost would name no
+        id and so reach the connection that other clients share.
+
+        Args:
+            path: API path
+            body: Optional JSON body, without the connection's id
+
+        Returns:
+            Response JSON dict
+
+        Raises:
+            ConnectionLostError: If nothing is connected
+            RuntimeError: If the request fails, or the answer is not about the
+                connection
+        """
+        if not self._connected:
+            raise ConnectionLostError("Not connected to an accessibility source")
+        return await self._send(path, body)
+
+    async def _send(
+        self, path: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Make a POST request that names the connection this capture holds.
 
         Args:
             path: API path
@@ -176,7 +200,7 @@ class RustBackendCapture(IAccessibilityCapture):
         self._forget_connection()
         raise _ForeignAnswerError(
             f"The runner's answer to {path} does not name this client's "
-            "accessibility connection"
+            "accessibility connection" + (f": {refused}" if refused else "")
         ) from refused
 
     def _forget_connection(self) -> None:
@@ -255,10 +279,10 @@ class RustBackendCapture(IAccessibilityCapture):
         body = {"target": target_str, "backend": "auto", "own_connection": True}
         try:
             try:
-                result = await self._request("/a11y/connect", body)
+                result = await self._send("/a11y/connect", body)
             except (ConnectionLostError, _ForeignAnswerError):
                 # The id is dropped, so this opens a new connection
-                result = await self._request("/a11y/connect", body)
+                result = await self._send("/a11y/connect", body)
         except RuntimeError as e:
             if isinstance(e, _RunnerRefusedError) and e.code == _CONNECTION_LIMIT:
                 raise
@@ -282,7 +306,7 @@ class RustBackendCapture(IAccessibilityCapture):
         try:
             if self._connection_id is not None:
                 async with asyncio.timeout(_RELEASE_TIMEOUT_S):
-                    await self._request("/a11y/disconnect")
+                    await self._send("/a11y/disconnect")
         except ConnectionLostError:
             pass  # it has ended already
         except (RuntimeError, TimeoutError) as e:
@@ -316,9 +340,6 @@ class RustBackendCapture(IAccessibilityCapture):
         Raises:
             RuntimeError: If not connected or capture fails
         """
-        if not self._connected:
-            raise RuntimeError("Not connected to an accessibility source")
-
         include_hidden = False
         max_depth = None
         if options is not None:
@@ -369,6 +390,8 @@ class RustBackendCapture(IAccessibilityCapture):
 
         Raises:
             ValueError: If the runner cannot filter by a field of the selector
+            ConnectionLostError: If nothing is connected
+            RuntimeError: If the request fails
         """
         _refuse_unsupported(selector)
 
@@ -411,7 +434,7 @@ class RustBackendCapture(IAccessibilityCapture):
             True if click succeeded
 
         Raises:
-            ConnectionLostError: If nothing was clicked, as the connection ended
+            ConnectionLostError: If nothing was clicked, as nothing is connected
             RuntimeError: If the request fails
         """
         result = await self._request("/a11y/click", {"ref_id": ref})
@@ -435,7 +458,7 @@ class RustBackendCapture(IAccessibilityCapture):
             True if typing succeeded
 
         Raises:
-            ConnectionLostError: If nothing was typed, as the connection ended
+            ConnectionLostError: If nothing was typed, as nothing is connected
             RuntimeError: If the request fails
         """
         result = await self._request(
@@ -456,6 +479,11 @@ class RustBackendCapture(IAccessibilityCapture):
 
         Returns:
             True if focus succeeded
+
+        Raises:
+            ConnectionLostError: If the element was not focused, as nothing is
+                connected
+            RuntimeError: If the request fails
         """
         result = await self._request("/a11y/focus", {"ref_id": ref})
         return bool(result.get("success", False))

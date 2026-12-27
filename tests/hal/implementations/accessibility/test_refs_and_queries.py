@@ -406,6 +406,12 @@ async def test_leaving_the_runner_keeps_the_connection_its_clients_share(
     assert not capture.is_connected()
 
 
+def connected_runner() -> RustBackendCapture:
+    capture = RustBackendCapture()
+    capture._connected = True
+    return capture
+
+
 class TestRunnerQuery:
     @pytest.fixture
     def posted(self, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
@@ -434,14 +440,14 @@ class TestRunnerQuery:
         self, posted: list[Any], selector: dict[str, Any]
     ):
         with pytest.raises(ValueError, match="cannot filter by"):
-            await RustBackendCapture().find_nodes(AccessibilitySelector(**selector))
+            await connected_runner().find_nodes(AccessibilitySelector(**selector))
         assert posted == []
 
     async def test_sends_what_it_can_filter_by(self, posted: list[Any]):
         selector = AccessibilitySelector(
             role=[AccessibilityRole.BUTTON], name_contains="O", is_interactive=True
         )
-        nodes = await RustBackendCapture().find_nodes(selector)
+        nodes = await connected_runner().find_nodes(selector)
         assert posted == [
             {"interactive_only": True, "role": "button", "label_contains": "O"}
         ]
@@ -450,7 +456,7 @@ class TestRunnerQuery:
     async def test_a_part_of_the_name_keeps_the_case_of_the_whole(self, posted: list[Any]):
         for name, found in (("ok", ["ok"]), ("Ok", [])):
             selector = AccessibilitySelector(name=name, name_contains="k")
-            nodes = await RustBackendCapture().find_nodes(selector)
+            nodes = await connected_runner().find_nodes(selector)
             assert [n.name for n in nodes] == found
 
 
