@@ -265,6 +265,35 @@ def test_a_called_workflow_s_own_loop_can_be_ended():
     assert run.failed == {}
 
 
+def test_a_loop_of_a_called_workflow_keeps_its_iterator_to_itself():
+    """Its caller's loop, which counts with the same name, has variables of its own."""
+    has_stopped_at_two = {"type": "expression", "expression": "1 / (i == 2)"}
+    called = Workflow.model_validate(
+        {
+            "id": "called",
+            "name": "called",
+            "version": "1.0.0",
+            "format": "graph",
+            "actions": [
+                {"id": "own", "type": "LOOP", "config": loop()[1]},
+                {
+                    "id": "own-step",
+                    "type": "SET_VARIABLE",
+                    "config": {"variableName": "x", "valueSource": has_stopped_at_two},
+                },
+            ],
+            "connections": {"own": {"main": [[{"action": "own-step", "type": "main", "index": 0}]]}},
+        }
+    )
+    run = Run(
+        actions(loop=loop("call"), call=("RUN_WORKFLOW", {"workflowId": "called"})),
+        "loop",
+        called,
+    )
+    assert run.outcome.success, run.failed
+    assert run.steps == ["own-step"] * 3
+
+
 FAILS = ("SET_VARIABLE", {"variableName": "x", "expression": "1 / 0"})
 
 

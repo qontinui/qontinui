@@ -14,7 +14,7 @@ from qontinui.config import LoopActionConfig, LoopCollection
 
 from .condition_evaluator import ConditionEvaluator
 from .context import ControlFlowContext
-from .exceptions import BreakLoop, ContinueLoop, inside_loop
+from .exceptions import BreakLoop, ContinueLoop, loop_iterators
 
 if TYPE_CHECKING:
     from qontinui.actions.action_result import ActionResult
@@ -30,8 +30,9 @@ class LoopExecutor:
     - WHILE loops: Condition-based iteration
     - FOREACH loops: Iterate over collections
 
-    Iterator variables are set in the local scope. BREAK and CONTINUE reach the
-    executor as BreakLoop and ContinueLoop.
+    Iterator variables are set in the local scope. One that a loop around this one
+    also counts with has its value back afterwards; any other tells where the loop
+    stopped. BREAK and CONTINUE reach the executor as BreakLoop and ContinueLoop.
 
     Example:
         >>> context = ControlFlowContext(VariableContext(), run_action)
@@ -97,7 +98,11 @@ class LoopExecutor:
         }
 
         start_time = time.time()
-        token = inside_loop.set(True)
+        iterator = config.iterator_variable
+        around = loop_iterators.get() or frozenset()
+        token = loop_iterators.set(around | {iterator} if iterator else around)
+        shared = iterator if iterator in around else None
+        outer = self.context.variables.get(shared) if shared else None
 
         try:
             if config.loop_type == "FOR":
@@ -127,7 +132,9 @@ class LoopExecutor:
             errors_list.append({"type": type(e).__name__, "message": str(e)})
 
         finally:
-            inside_loop.reset(token)
+            loop_iterators.reset(token)
+            if shared:
+                self.context.variables.set(shared, outer)
             end_time = time.time()
             result["duration_ms"] = (end_time - start_time) * 1000
 

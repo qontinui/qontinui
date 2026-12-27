@@ -13,7 +13,7 @@ from ..actions.control_flow import (
     ControlFlowExecutor,
     case_output,
     describe_failures,
-    inside_loop,
+    loop_iterators,
 )
 from ..config import (
     Action,
@@ -408,7 +408,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
     def _require_loop(self, action: Action) -> None:
         """Fail a BREAK or CONTINUE that no loop of its workflow encloses."""
-        if not inside_loop.get():
+        if loop_iterators.get() is None:
             # Without the signal as cause, which would be reported in its place
             raise ActionExecutionError(
                 action_type=action.type,
