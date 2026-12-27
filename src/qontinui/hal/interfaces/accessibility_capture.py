@@ -17,7 +17,7 @@ from qontinui_schemas.accessibility import (
 
 
 class ConnectionLostError(RuntimeError):
-    """The connection ended before a request, which therefore did nothing."""
+    """There is no connection to act through, so the request did nothing."""
 
 
 class IAccessibilityCapture(ABC):

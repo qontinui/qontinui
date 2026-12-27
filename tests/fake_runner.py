@@ -139,6 +139,8 @@ class FakeRunner:
             return self._connect(connection, connection_id, body)
         if path == "/a11y/capture":
             return self._capture(connection)
+        if path == "/a11y/query":
+            return self._query(connection, body)
         return self._act(path, connection, body)
 
     def _connect(
@@ -169,6 +171,18 @@ class FakeRunner:
         children = [element.as_node(ref) for ref, element in connection.tree.items()]
         root = {"ref_id": "@e1", "role": "window", "state": {}, "children": children}
         return 200, {"root": root, "source": "atspi", "timestamp": 0}
+
+    def _query(self, connection: Connection, body: dict[str, Any]) -> Answer:
+        if connection.tree is None:
+            return 400, {"error": "No accessibility tree captured yet"}
+        nodes = [
+            element.as_node(ref)
+            for ref, element in connection.tree.items()
+            if body.get("role") in (None, element.role)
+            and body.get("label") in (None, element.name)
+            and body.get("label_contains", "").lower() in element.name.lower()
+        ]
+        return 200, {"count": len(nodes), "nodes": nodes}
 
     def _act(self, path: str, connection: Connection, body: dict[str, Any]) -> Answer:
         element = (connection.tree or {}).get(body["ref_id"])

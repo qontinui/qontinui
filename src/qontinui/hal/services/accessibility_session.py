@@ -165,6 +165,8 @@ class AccessibilitySession:
         self._closed = False
         # One operation at a time; only ever awaited on the session's loop
         self._lock = asyncio.Lock()
+        # Those whose callers have no result yet
+        self._operations: set[Future[Any]] = set()
         # COM is released on the thread that initialised it, so not by __del__
         self._uia_initializers: list[Any] = []
         self._shut_down: Callable[[], Any] | None = None
@@ -278,6 +280,8 @@ class AccessibilitySession:
             if self._closed:
                 raise RuntimeError("The accessibility session is closed")
             future = asyncio.run_coroutine_threadsafe(operation(), self._start())
+            self._operations.add(future)
+        future.add_done_callback(self._operations.discard)
         limit_s = limit_s or _TIMEOUT_S
         try:
             async with asyncio.timeout(limit_s):
@@ -303,6 +307,7 @@ class AccessibilitySession:
                 loop,
                 thread,
                 self._lock,
+                self._operations,
                 self._sources,
                 self._uia_initializers,
             )
@@ -577,14 +582,18 @@ def _shut_down(
     loop: asyncio.AbstractEventLoop,
     thread: threading.Thread,
     lock: asyncio.Lock,
+    operations: set[Future[Any]],
     sources: dict[tuple[str, str, int], _Source],
     uia_initializers: list[Any],
 ) -> None:
     async def disconnect_all() -> None:
         try:
-            async with lock:  # let the operation in progress finish
-                for source in sources.values():
-                    await _leave(source.capture)
+            # A stopped loop would not hand their results to the callers
+            pending = [asyncio.wrap_future(future) for future in list(operations)]
+            await asyncio.gather(*pending, return_exceptions=True)
+            async with lock:  # one that was given up may still be in progress
+                # Together, as each may have to wait for a runner that hangs
+                await asyncio.gather(*(_leave(s.capture) for s in sources.values()))
                 for initializer in uia_initializers:
                     initializer.Uninitialize()
         finally:

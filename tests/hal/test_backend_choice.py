@@ -1,5 +1,8 @@
 """A backend that does not exist is refused with the ones that do."""
 
+import asyncio
+
+import aiohttp
 import pytest
 
 from qontinui.capture.unified_capture_service import (
@@ -93,3 +96,24 @@ def test_every_listed_capture_provider_is_created(monkeypatch):
         config = CaptureConfig(provider=provider, fallback_enabled=False)
         assert UnifiedCaptureService(config)._provider.validate()
     assert CaptureConfig().fallback_providers == ["MSS"]
+
+
+@pytest.mark.parametrize("in_a_loop", [False, True])
+def test_auto_looks_for_the_runner_at_its_ipv4_address(monkeypatch, in_a_loop):
+    asked = []
+
+    def get(_session, url, **_options):
+        asked.append(url)
+        raise aiohttp.ClientError("no runner")
+
+    monkeypatch.setattr(aiohttp.ClientSession, "get", get)
+
+    async def create_in_a_loop():
+        initialization._create_accessibility_capture(config)
+
+    config = HALConfig(accessibility_backend="auto")
+    if in_a_loop:
+        asyncio.run(create_in_a_loop())
+    else:
+        initialization._create_accessibility_capture(config)
+    assert asked == ["http://127.0.0.1:9876/health"]

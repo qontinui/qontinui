@@ -9,11 +9,14 @@ from typing import Any
 
 import aiohttp
 import pytest
+from qontinui_schemas.accessibility import AccessibilityRole, AccessibilitySelector
 
 from qontinui.hal.implementations.accessibility import rust_backend
 from qontinui.hal.implementations.accessibility.rust_backend import RustBackendCapture
 from qontinui.hal.interfaces import ConnectionLostError
 from tests.fake_runner import MAX_OWN_CONNECTIONS, Element, FakeRunner
+
+BUTTONS = AccessibilitySelector(role=AccessibilityRole.BUTTON)
 
 
 @pytest.fixture
@@ -71,22 +74,67 @@ async def test_an_expired_connection_is_replaced_by_a_new_one(
     assert runner.shared.target is None
 
 
-@pytest.mark.parametrize("request_", ["capture", "click", "type", "focus"])
-async def test_an_expired_connection_is_reported_as_lost(
-    runner: FakeRunner, capture: RustBackendCapture, request_: str
+REQUESTS: list[Any] = [
+    pytest.param(lambda capture: capture.capture_tree(), id="capture"),
+    pytest.param(lambda capture: capture.find_nodes(BUTTONS), id="query"),
+    pytest.param(lambda capture: capture.click_by_ref("@e2"), id="click"),
+    pytest.param(lambda capture: capture.type_by_ref("@e2", "x"), id="type"),
+    pytest.param(lambda capture: capture.focus_by_ref("@e2"), id="focus"),
+]
+
+
+@pytest.mark.parametrize("request_", REQUESTS)
+async def test_an_expired_connection_is_lost_also_when_it_is_tried_again(
+    runner: FakeRunner, capture: RustBackendCapture, request_: Any
 ):
+    runner.post("/a11y/connect", target="Notepad")
+    runner.post("/a11y/capture")
     await capture.connect()
     await capture.capture_tree()
     runner.expire()
-    with pytest.raises(ConnectionLostError):
-        await {
-            "capture": lambda: capture.capture_tree(),
-            "click": lambda: capture.click_by_ref("@e2"),
-            "type": lambda: capture.type_by_ref("@e2", "x"),
-            "focus": lambda: capture.focus_by_ref("@e2"),
-        }[request_]()
+    with pytest.raises(ConnectionLostError, match="has ended"):
+        await request_(capture)
     assert not capture.is_connected()
-    assert runner.acted == []
+    sent = len(runner.requests)
+    with pytest.raises(ConnectionLostError, match="Not connected"):
+        await request_(capture)
+    assert len(runner.requests) == sent and runner.acted == []
+
+
+@pytest.mark.parametrize("request_", REQUESTS)
+@pytest.mark.parametrize("left", [False, True])
+async def test_without_a_connection_nothing_is_sent(
+    runner: FakeRunner, capture: RustBackendCapture, request_: Any, left: bool
+):
+    if left:
+        await capture.connect()
+        await capture.disconnect()
+        runner.requests.clear()
+    with pytest.raises(ConnectionLostError, match="Not connected"):
+        await request_(capture)
+    assert runner.requests == []
+
+
+async def test_a_query_searches_the_own_tree(
+    runner: FakeRunner, capture: RustBackendCapture
+):
+    await capture.connect()
+    await capture.capture_tree()
+    runner.post("/a11y/connect", target="Notepad")
+    runner.post("/a11y/capture")
+    assert [n.name for n in await capture.find_nodes(BUTTONS)] == ["OK"]
+    assert sent_ids(runner, "/a11y/query") == list(runner.own)
+
+
+async def test_an_older_runner_acts_for_a_client_without_an_id(
+    runner: FakeRunner, capture: RustBackendCapture
+):
+    runner.gives_own_connections = False
+    await capture.connect()
+    await capture.capture_tree()
+    assert [n.name for n in await capture.find_nodes(BUTTONS)] == ["OK"]
+    assert await capture.click_by_ref("@e2")
+    assert runner.acted == [("click", "OK")]
 
 
 async def test_after_a_timeout_the_same_connection_is_used_again(
@@ -150,6 +198,22 @@ async def test_an_answer_without_the_id_is_discarded(
     assert not isinstance(clicked.value, ConnectionLostError)
     assert runner.acted == [("click", "Text")]
     assert not capture.is_connected()
+
+
+async def test_an_error_without_the_id_ends_the_use_of_the_connection(
+    runner: FakeRunner, capture: RustBackendCapture
+):
+    """An older runner has no tree at first, but any client can make it read one."""
+    await capture.connect()
+    await capture.capture_tree()
+    runner.become_older()
+    with pytest.raises(RuntimeError, match="Element not found: @e2"):
+        await capture.click_by_ref("@e2")
+    runner.post("/a11y/connect", target="Notepad")
+    runner.post("/a11y/capture")
+    with pytest.raises(ConnectionLostError):
+        await capture.click_by_ref("@e2")
+    assert runner.acted == []
 
 
 async def test_an_older_runner_is_connected_to_after_it_took_over(
