@@ -504,6 +504,8 @@ class StateLocation(StatePlace):
         x: X coordinate of the location.
         y: Y coordinate of the location.
         anchor: If True, this location serves as a reference point for relative positioning.
+        percent_w: Horizontal part of position, for a file that gives it beside the others.
+        percent_h: Vertical part of it. A file gives both or none.
 
     Example:
         >>> button_location = StateLocation(
@@ -518,6 +520,20 @@ class StateLocation(StatePlace):
     x: int = 0
     y: int = 0
     anchor: bool = False
+    percent_w: float | None = Field(default=None, ge=0.0, le=1.0, alias="percentW")
+    percent_h: float | None = Field(default=None, ge=0.0, le=1.0, alias="percentH")
+
+    @model_validator(mode="after")
+    def _collect_position(self) -> Self:
+        if self.percent_w is None and self.percent_h is None:
+            return self
+        if self.percent_w is None or self.percent_h is None:
+            raise ValueError("percentW and percentH are only valid together")
+        if self.position is None:
+            self.position = PositionInImage(
+                percent_w=self.percent_w, percent_h=self.percent_h
+            )
+        return self
 
 
 class StateString(BaseModel):
