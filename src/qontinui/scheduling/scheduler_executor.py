@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from ..execution.run_gate import RunGate, StuckRunError, is_part_of
 from .schedule_config import (
     ExecutionRecord,
     ScheduleConfig,
@@ -51,8 +52,8 @@ class _Activity:
 
     entry: _Entry
     stopped: bool = False
-    run_stop: threading.Event | None = None
-    """Ends the workflow that it is running, if any."""
+    turn_stop: threading.Event | None = None
+    """Ends its turn, or its wait for one: a workflow of it ends too."""
 
     thread: threading.Thread = field(init=False)
 
@@ -62,7 +63,8 @@ class SchedulerExecutor:
 
     Schedules run by themselves between start() and stop(). Each has a thread of its
     own, but all share one runner, mouse and keyboard: when several are due, the one
-    with the lowest priority number runs first.
+    with the lowest priority number runs first. They also wait for a workflow that
+    somebody else runs on the runner.
     """
 
     def __init__(
@@ -70,6 +72,7 @@ class SchedulerExecutor:
         runner: Any,
         active_states: Callable[[], Collection[str]] = tuple,
         schedules: Collection[ScheduleConfig] = (),
+        gate: RunGate | None = None,
     ) -> None:
         """Initialize the scheduler executor.
 
@@ -78,6 +81,8 @@ class SchedulerExecutor:
             active_states: Tells the names and IDs of the active states, with which
                 the states that the schedules name are compared
             schedules: Initial schedules to register
+            gate: Lets one workflow at a time run on the runner. Without one, only the
+                schedules take turns
         """
         self.runner = runner
         self._active_states = active_states
@@ -88,10 +93,10 @@ class SchedulerExecutor:
         self._running = False
         self._is_shut_down = False
 
-        self._changed = threading.Condition()
+        self._gate = gate or RunGate()
+        self._changed = self._gate.changed
         """Guards the attributes, and wakes every waiting thread."""
 
-        self._busy = False
         self._waiting: list[tuple[int, int]] = []
         """Priority and arrival of each activity that waits for its turn to run."""
 
@@ -190,14 +195,28 @@ class SchedulerExecutor:
         atexit.unregister(self.shutdown)
 
     def shutdown(self) -> None:
-        """Stop for good, and wait until the running action has finished."""
+        """Stop for good, and wait until the running action has finished.
+
+        Does not wait for the run that this is called from, or for an action that does
+        not end.
+        """
         with self._changed:
             self._is_shut_down = True
-            threads = [activity.thread for activity in self._activities]
+            others = [
+                activity.thread
+                for activity in self._activities
+                if activity.thread is not threading.current_thread()
+                and not (activity.turn_stop and is_part_of(activity.turn_stop))
+            ]
         self.stop()
-        for thread in threads:
-            if thread is not threading.current_thread():
-                thread.join()
+        end = time.monotonic() + self._gate.patience
+        for thread in others:
+            thread.join(max(0.0, end - time.monotonic()))
+            if thread.is_alive():
+                logger.warning(
+                    f"{thread.name} was stopped, but its last action has not ended within "
+                    f"{self._gate.patience:g} seconds"
+                )
 
     def get_schedule(self, schedule_id: str) -> ScheduleConfig | None:
         """Get a schedule by ID, or None if it is unknown."""
@@ -266,8 +285,8 @@ class SchedulerExecutor:
         for activity in self._activities:
             if schedule_id in (None, activity.entry.schedule.id):
                 activity.stopped = True
-                if activity.run_stop:
-                    activity.run_stop.set()
+                if activity.turn_stop:
+                    activity.turn_stop.set()
         self._changed.notify_all()
 
     def _wait(
@@ -299,23 +318,29 @@ class SchedulerExecutor:
 
     @contextmanager
     def _turn(self, activity: _Activity) -> Iterator[bool]:
-        """Have the runner for the body, which gets False if the activity was stopped."""
+        """Have the runner for the body, which gets False if the activity was stopped.
+
+        Raises:
+            StuckRunError: If the run before was stopped and does not end
+        """
         ticket = (activity.entry.schedule.priority, next(self._arrivals))
+        stop = threading.Event()
         with self._changed:
+            activity.turn_stop = stop
+            if activity.stopped:
+                stop.set()
             self._waiting.append(ticket)
-            while not activity.stopped and (self._busy or min(self._waiting) != ticket):
-                self._changed.wait()
-            self._waiting.remove(ticket)
-            taken = not activity.stopped
-            self._busy = self._busy or taken
-            self._changed.notify_all()
         try:
-            yield taken
-        finally:
-            if taken:
+            with self._gate.turn(stop, lambda: min(self._waiting) == ticket) as has_turn:
                 with self._changed:
-                    self._busy = False
-                    self._changed.notify_all()
+                    self._waiting.remove(ticket)
+                yield has_turn
+        finally:
+            with self._changed:
+                activity.turn_stop = None
+                if ticket in self._waiting:
+                    self._waiting.remove(ticket)
+                self._changed.notify_all()
 
     # Triggers
 
@@ -360,10 +385,13 @@ class SchedulerExecutor:
         # What happened before the beginning does not count
         entry.triggered = entry.trigger_was_active = False
         while not self._why_over(entry):
-            with self._turn(activity) as has_turn:
-                if not has_turn:
-                    return
-                self._look_at_triggers()
+            try:
+                with self._turn(activity) as has_turn:
+                    if not has_turn:
+                        return
+                    self._look_at_triggers()
+            except StuckRunError as e:
+                logger.warning(f"Schedule {entry.schedule.id} cannot see its state: {e}")
             if entry.triggered:
                 entry.triggered = False
                 self._run_occurrence(activity)
@@ -421,6 +449,17 @@ class SchedulerExecutor:
         Returns:
             Status of the run, or None if the schedule was over before
         """
+        try:
+            return self._run_in_turn(activity, attempt)
+        except StuckRunError as e:
+            entry = activity.entry
+            with self._changed:
+                entry.iterations += attempt == 0
+            record = self._record(entry.schedule, "running", entry.iterations)
+            self._finish(entry, record, "failed", str(e))
+            return "failed"
+
+    def _run_in_turn(self, activity: _Activity, attempt: int) -> str | None:
         entry = activity.entry
         schedule = entry.schedule
         said = None
@@ -473,11 +512,11 @@ class SchedulerExecutor:
         """Run the workflow once. Only the owner of the turn calls it."""
         entry = activity.entry
         schedule = entry.schedule
-        stop = threading.Event()
+        stop = activity.turn_stop
+        assert stop is not None
         with self._changed:
             if activity.stopped:
                 return None
-            activity.run_stop = stop
             if attempt == 0:
                 entry.iterations += 1
         logger.info(f"Schedule {schedule.id} runs workflow {schedule.workflow_id}")
@@ -503,8 +542,14 @@ class SchedulerExecutor:
         else:
             status = "failed"
 
+        self._finish(entry, record, status, error)
+        self._look_at_triggers()
+        return status
+
+    def _finish(self, entry: _Entry, record: ExecutionRecord, status: str, error: str) -> None:
+        """Note how a run ended, and pause the schedule after too many failures."""
+        schedule = entry.schedule
         with self._changed:
-            activity.run_stop = None
             schedule.last_executed = record.end_time = datetime.now().astimezone()
             record.status = status
             record.error_message = None if status == "success" else error
@@ -520,8 +565,6 @@ class SchedulerExecutor:
                         f"Schedule {schedule.id} failed {schedule.failure_threshold} times in a "
                         f"row and pauses for {schedule.state_rebuild_delay_seconds} seconds"
                     )
-        self._look_at_triggers()
-        return status
 
 
 def _seconds_until(moment: datetime) -> float:

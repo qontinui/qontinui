@@ -17,11 +17,11 @@ from ..config.models.action import ACTION_CONFIG_MAP
 from ..config_exceptions import NavigationConfigurationError
 from ..execution.graph_executor import GraphExecutor
 from ..execution.hooks import ExecutionHook
+from ..execution.run_gate import RunGate
 from ..monitor.monitor_manager import MonitorManager
 from ..scheduling import SchedulerExecutor
 from .config_parser import ConfigParser, QontinuiConfig, read_config_file
 from .navigation_setup import NavigationSetup, TransitionWorkflowExecutor
-from .run_gate import RunGate
 from .state_executor import StateExecutor
 
 logger = logging.getLogger(__name__)
@@ -144,7 +144,14 @@ class JSONRunner:
         self, parser: ConfigParser, config: QontinuiConfig, data: dict[str, Any]
     ) -> bool:
         """Replace the loaded configuration, and tell whether the new one is valid."""
+        # Refused during a real run, and then the old configuration stays usable
+        leave_mock_mode = (
+            use_mock_mode(for_configuration=True)
+            if config.execution_settings.execution_mode == "mock"
+            else None
+        )
         self._release()
+        self._leave_mock_mode = leave_mock_mode
         self.parser = parser
         self.config = config
 
@@ -154,8 +161,6 @@ class JSONRunner:
                 return False
             if config.execution_settings.headless:
                 self._leave_headless_mode = use_headless_mode()
-            if config.execution_settings.execution_mode == "mock":
-                self._leave_mock_mode = use_mock_mode(for_configuration=True)
             self._navigation.load(config, data)
             self._warn_of_unusable_actions()
             self.reset()
@@ -177,6 +182,7 @@ class JSONRunner:
                 runner=self,
                 active_states=self._active_states,
                 schedules=config.schedules,
+                gate=self._gate,
             )
             print("Scheduler initialized")
 
@@ -327,6 +333,8 @@ class JSONRunner:
 
         The action that is running finishes. The next one, however deeply nested, does
         not start, and the run has failed.
+
+        A run that waits for a stopped one does not begin any more.
 
         Returns:
             False if no run has begun, or it is over. A later one is not stopped.
@@ -576,8 +584,8 @@ class JSONRunner:
     def cleanup(self):
         """Give back what the configuration took. Nothing can run until another loads.
 
-        A run in progress is stopped, and waited for. If it calls this itself, the
-        configuration is given back when it ends.
+        A run in progress is stopped, and waited for. If it calls this itself, or its
+        action does not end, the configuration is given back when it ends.
         """
         self._gate.when_stopped(self._release)
 
