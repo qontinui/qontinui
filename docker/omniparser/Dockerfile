@@ -12,16 +12,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # --break-system-packages: base image is Python 3.12 with PEP 668
 # externally-managed — safe to override inside a container.
 RUN pip install --no-cache-dir --break-system-packages \
-    ultralytics>=8.3 \
-    easyocr>=1.7 \
+    "ultralytics>=8.3" \
+    "easyocr>=1.7" \
     "transformers>=4.46,<4.50" \
     "accelerate>=1.0,<1.5" \
-    einops>=0.8 \
-    timm>=1.0 \
-    fastapi>=0.115 \
-    uvicorn[standard]>=0.32 \
-    python-multipart>=0.0.9 \
-    pillow>=11
+    "einops>=0.8" \
+    "timm>=1.0" \
+    "fastapi>=0.115" \
+    "uvicorn[standard]>=0.32" \
+    "python-multipart>=0.0.9" \
+    "pillow>=11"
+# Every specifier is quoted: unquoted, the shell reads ``>=8.3`` as a
+# redirection, so pip gets the bare name and no lower bound.
 # transformers upper bound: Florence-2's trust_remote_code files use
 # ``config.forced_bos_token_id`` without a default, which raises
 # AttributeError on transformers 4.50+. 4.49.x is the last compatible
