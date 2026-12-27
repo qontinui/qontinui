@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -363,6 +364,76 @@ def test_the_options_that_an_image_search_ignores_are_named(
         run(action("FIND", target={**BUTTON_TARGET, "searchOptions": options}))
     [warning] = [m for m in caplog.messages if "without effect" in m]
     assert warning.endswith(": min_matches, timeout, the strategy ALL, which acts as FIRST")
+
+
+def test_options_of_the_comparison_that_have_no_effect_are_named(
+    run: Run, caplog: pytest.LogCaptureFixture
+):
+    pattern = {"useEdges": False, "matchMethod": "CORRELATION"}
+    with caplog.at_level("WARNING", "qontinui.action_executors"):
+        run(action("FIND", target={**BUTTON_TARGET, "searchOptions": {"pattern": pattern}}))
+    [warning] = [m for m in caplog.messages if "without effect" in m]
+    assert warning.endswith(": pattern.match_method")
+
+
+def test_an_option_without_effect_is_named_once_and_not_at_every_look(
+    run: Run,
+    searches: list[FindOptions],
+    waits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    began = datetime.now()
+    monkeypatch.setattr(TimeWrapper, "now", lambda _self: began + timedelta(seconds=sum(waits)))
+    monkeypatch.setattr(
+        TimeWrapper, "wait", lambda _self, seconds, _stop=None: waits.append(seconds) or True
+    )
+    target = {**BUTTON_TARGET, "searchOptions": {"timeout": 5}}
+    vanish = action("VANISH", target=target, maxWaitTime=3000, pollInterval=1000)
+    with caplog.at_level("WARNING", "qontinui.action_executors"):
+        run(vanish)
+    assert len(searches) == 3
+    assert len([m for m in caplog.messages if "without effect" in m]) == 1
+
+
+def test_find_state_names_the_options_that_it_ignores(
+    run: Run, searches: list[FindOptions], caplog: pytest.LogCaptureFixture
+):
+    options = {"similarity": 0.8, "maxMatches": 2, "searchStrategy": "BEST"}
+    with caplog.at_level("WARNING", "qontinui.action_executors"):
+        run(action("FIND_STATE", stateIds=["menu"], searchOptions=options))
+    [warning] = [m for m in caplog.messages if "without effect" in m]
+    assert warning.endswith(": max_matches, strategy")
+    assert {search.similarity for search in searches} == {0.8}
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["in the target", "beside it"])
+@pytest.mark.parametrize("target", [BUTTON_TARGET, STATE_IMAGE_TARGET], ids=["image", "state"])
+def test_the_search_options_of_an_action_win(
+    run: Run, searches: list[FindOptions], target: Spec, beside: bool
+):
+    region = {"x": 0, "y": 0, "width": 50, "height": 60}
+    options = {"similarity": 0.7, "searchRegions": [region], "maxMatches": 4}
+    if beside:
+        target = {**target, "searchOptions": {"similarity": 0.7}}
+        find = action("FIND", target=target, searchOptions={**options, "similarity": 0.6})
+    else:
+        find = action("FIND", target={**target, "searchOptions": options})
+
+    run(find, states=states(threshold=0.9))
+
+    [search] = searches
+    assert search.similarity == 0.7
+    assert search.find_all
+    assert [(r.x, r.y, r.width, r.height) for r in search.search_regions] == [(0, 0, 50, 60)]
+
+
+@pytest.mark.parametrize("option", ["minMatches", "maxMatchesToActOn", "maxMatches"])
+def test_only_max_matches_makes_find_look_for_several(
+    run: Run, searches: list[FindOptions], option: str
+):
+    run(action("FIND", target={**BUTTON_TARGET, "searchOptions": {option: 3}}))
+    assert [search.find_all for search in searches] == [option == "maxMatches"]
 
 
 def test_a_failed_action_is_tried_again_as_often_as_the_file_says(

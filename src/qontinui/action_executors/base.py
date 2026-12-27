@@ -6,6 +6,7 @@ action executors, replacing the monolithic ActionExecutor god class.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -21,6 +22,8 @@ from ..exceptions import ActionExecutionError
 
 if TYPE_CHECKING:
     from ..actions.action_result import ActionResult
+
+logger = logging.getLogger(__name__)
 
 MAX_NESTED_WORKFLOWS = 50
 """How many workflows may be under way at once, each called by the one before."""
@@ -162,6 +165,15 @@ class ExecutionContext:
     # Set once workflows are nested too deeply, which no error handling undoes:
     # going on would call them again at every level
     nesting_error: ExecutionStoppedException | None = field(default=None)
+
+    # What warn_once() has logged
+    warnings_given: set[str] = field(default_factory=set)
+
+    def warn_once(self, message: str) -> None:
+        """Log a warning that a loop, a retry or a poll would repeat, only once a run."""
+        if message not in self.warnings_given:
+            self.warnings_given.add(message)
+            logger.warning(message)
 
     @contextmanager
     def inside_workflow(

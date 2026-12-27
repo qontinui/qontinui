@@ -82,7 +82,8 @@ class SearchOptions(BaseModel):
     use_defined_region: bool | None = Field(None, alias="useDefinedRegion")
     max_matches_to_act_on: int | None = Field(None, alias="maxMatchesToActOn")
     min_matches: int | None = Field(None, alias="minMatches")
-    max_matches: int | None = Field(None, alias="maxMatches")
+    max_matches: int | None = Field(None, alias="maxMatches", ge=0)
+    """The best matches to return at most; 0 is no limit."""
     polling: PollingConfig | None = None
     pattern: PatternOptions | None = None
     adjustment: MatchAdjustment | None = None

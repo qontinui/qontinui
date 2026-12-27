@@ -389,7 +389,7 @@ def test_foreach_searches_as_find_does(
 
 @pytest.mark.parametrize(
     "options, acts",
-    [({}, False), ({"maxMatches": 4}, False), ({"maxMatches": 3}, True), ({"maxMatches": 2}, True)],
+    [({}, False), ({"maxMatches": 0}, False), ({"maxMatches": 4}, False), ({"maxMatches": 3}, True), ({"maxMatches": 2}, True)],
 )
 def test_foreach_refuses_to_leave_out_matches(
     monkeypatch: pytest.MonkeyPatch, options: dict[str, Any], acts: bool
@@ -428,6 +428,28 @@ def test_foreach_takes_as_many_matches_as_it_asks_for(monkeypatch: pytest.Monkey
     Screen(monkeypatch, run, desktop=three())
     assert run.run("loop").success
     assert run.iterations("loop") == [2]
+
+
+@pytest.mark.parametrize("options, iterations", [({}, 3), ({"maxMatches": 2}, 2)])
+def test_foreach_takes_every_match_of_a_state_image(
+    monkeypatch: pytest.MonkeyPatch,
+    configure: Any,
+    rig: Any,
+    options: dict[str, Any],
+    iterations: int,
+):
+    configure(state_image("button", "light"))
+    target = {"type": "stateImage", "imageIds": ["button"], "searchOptions": options}
+    run = Run(loop=foreach_match(target))
+    run.executor.context.config = SimpleNamespace(
+        **vars(rig.context.config) | {"action_map": run.actions}
+    )
+    screen = Screen(monkeypatch, run, light=three())
+    screen.limit_reached = iterations == 2  # As the error of the loop advises
+
+    assert run.run("loop").success
+
+    assert run.iterations("loop") == [iterations]
 
 
 def test_foreach_fails_when_the_safety_limit_leaves_out_matches(monkeypatch: pytest.MonkeyPatch):

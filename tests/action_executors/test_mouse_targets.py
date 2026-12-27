@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -163,6 +164,7 @@ class Rig:
             last_action_result=None,
             wait=lambda seconds: self.context.time.wait(seconds),
             halt_reason=lambda: None,
+            warn_once=logging.getLogger(__name__).warning,
             emit_action_event=lambda *_args, **_kwargs: None,
             emit_image_recognition_event=lambda *_args, **_kwargs: None,
         )

@@ -5,9 +5,9 @@ This module provides the main Action model that wraps all action types,
 along with utilities for type-safe configuration access.
 """
 
-from typing import Any
+from typing import Any, Self
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, ValidationError, model_validator
 
 from .code_actions import CodeBlockActionConfig, CustomFunctionActionConfig
 from .control_flow import (
@@ -99,9 +99,30 @@ class Action(BaseModel):
         }
         return {**data, "execution": {**beside, **execution}} if beside else data
 
+    @model_validator(mode="after")
+    def _refuse_invalid_search_options(self) -> Self:
+        """Say what is wrong with search options before a run comes to the action."""
+        config_class = ACTION_CONFIG_MAP.get(self.type)
+        try:
+            if config_class:
+                config_class.model_validate(self.config)
+        except ValidationError as e:
+            # Each kind of target that was tried is part of the place
+            problems = {
+                ".".join(str(p) for p in problem["loc"] if not str(p)[:1].isupper())
+                + f": {problem['msg']}"
+                for problem in e.errors()
+                if {"searchOptions", "search_options"} & set(problem["loc"])
+            }
+            if problems:
+                raise ValueError(
+                    f"action '{self.id}': {'; '.join(sorted(problems))}"
+                ) from e
+        return self
+
 
 # Mapping of action types to their config models
-ACTION_CONFIG_MAP = {
+ACTION_CONFIG_MAP: dict[str, type[BaseModel]] = {
     # Find actions
     "FIND": FindActionConfig,
     "FIND_STATE": FindStateActionConfig,
@@ -175,4 +196,4 @@ def get_typed_config(action: Action) -> BaseModel:
     if config_class is None:
         raise ValueError(f"Unknown action type: {action.type}")
 
-    return config_class.model_validate(action.config)  # type: ignore[no-any-return, attr-defined]
+    return config_class.model_validate(action.config)

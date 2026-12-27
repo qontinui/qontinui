@@ -648,6 +648,22 @@ def test_cleanup_removes_inline_workflows(tmp_path: Path):
 
 
 UNKNOWN_WORKFLOW = {**menu_config(), "workflows": [workflow(click("a", 1))]}
+NEGATIVE = {"searchOptions": {"maxMatches": -1}}
+STATE_STRINGS = {"type": "stateString", "stateId": "s", "stringIds": ["x"]}
+NEGATIVE_LIMITS = [
+    (
+        {"id": "find", "type": "FIND", "config": {"target": {"type": "text", "text": "x"} | NEGATIVE}},
+        "target.searchOptions",
+    ),
+    (
+        {"id": "find", "type": "CLICK", "config": {"target": STATE_STRINGS | NEGATIVE}},
+        "target.searchOptions",
+    ),
+    (
+        {"id": "find", "type": "FIND_STATE", "config": {"stateIds": ["s"]} | NEGATIVE},
+        "searchOptions",
+    ),
+]
 REFUSED = [
     pytest.param({"processes": [], "workflows": []}, "v1.0.0 is no longer supported", id="v1"),
     pytest.param({"workflows": [{"name": "x", "actions": []}]}, "workflows.0.id: Field required", id="no-id"),
@@ -667,6 +683,14 @@ REFUSED = [
         {"workflows": [], "schedules": [{"id": "s", "name": "S"}]},
         "schedule 's' has no 'workflowId'",
         id="incomplete-schedule",
+    ),
+    *(
+        pytest.param(
+            {"workflows": [workflow(search)]},
+            f"action 'find': {place}.maxMatches: Input should be greater than or equal to 0",
+            id=f"negative-limit-{search['type']}",
+        )
+        for search, place in NEGATIVE_LIMITS
     ),
 ]
 

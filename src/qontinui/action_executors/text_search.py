@@ -42,7 +42,7 @@ from ..actions.find.find_options import FindOptions
 from ..actions.find.mock_find_implementation import MockFindImplementation
 from ..config import StateStringTarget, TextTarget
 from ..config.framework_settings import FrameworkSettings
-from ..config.models.search import TextSearchOptions
+from ..config.models.search import SearchOptions, TextSearchOptions
 from ..configured_search import first_monitor
 from ..coordinates import CoordinateService
 from ..exceptions import VisualSearchError
@@ -270,16 +270,8 @@ class TextSearch:
 
     @staticmethod
     def _search_regions(target: TextTarget) -> list[Region]:
-        """Get the search regions, and name the options that have no effect."""
-        if target.search_options is None:
-            return []
-        given = target.search_options.model_dump(exclude_none=True).keys()
-        with_effect = {"max_matches", "polling", "search_regions", "timeout"}
-        if unused := sorted(given - with_effect):
-            logger.warning(
-                f"Search options without effect on a text: {', '.join(unused)}"
-            )
-        regions = target.search_options.search_regions or []
+        options = target.search_options
+        regions = (options and options.search_regions) or []
         for region in regions:
             # Region would take the size of the screen instead
             if region.width <= 0 or region.height <= 0:
@@ -452,7 +444,9 @@ async def locate_state_strings(
     if not target.string_ids:
         raise ValueError(f"No strings of state '{state.name}' to search for")
     searches = [
-        _state_string_search(state, string_id, monitor, variables)
+        _state_string_search(
+            state, string_id, monitor, variables, target.search_options
+        )
         for string_id in dict.fromkeys(target.string_ids)
     ]
 
@@ -493,7 +487,11 @@ async def locate_state_strings(
 
 
 def _state_string_search(
-    state: State, string_id: str, monitor: int | None, variables: Mapping[str, Any]
+    state: State,
+    string_id: str,
+    monitor: int | None,
+    variables: Mapping[str, Any],
+    search_options: SearchOptions | None,
 ) -> tuple[str, TextSearch, int | None]:
     """Prepare the search for one string: its ID, the search and its monitor."""
     string = next((s for s in state.state_strings if s.id == string_id), None)
@@ -505,6 +503,7 @@ def _state_string_search(
     search = TextSearch(
         TextTarget(
             text=_with_values(string.value, variables, string.regex),
+            search_options=search_options,
             text_options=options,
         ),
         owner_state_name=state.name,
