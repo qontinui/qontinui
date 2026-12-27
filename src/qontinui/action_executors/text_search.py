@@ -1,4 +1,4 @@
-"""Finds text on the screen for the text and stateString targets.
+"""Finds text on the screen for the text and stateString targets, and reads it.
 
 The screen is captured and read by one of the ``find_text`` OCR engines, and
 every place where the text occurs is a match. A text that is not found and a
@@ -122,6 +122,17 @@ class _Settings:
                 f"edit_distance must not be negative, but is {self.edit_distance}"
             )
 
+    @classmethod
+    def of(cls, options: TextSearchOptions | None) -> _Settings:
+        """Get the settings that the options of a text ask for."""
+        given = options.model_dump(exclude_none=True) if options else {}
+        if given.get("match_type") != "FUZZY":
+            for name in ("fuzzy_threshold", "edit_distance"):
+                if name in given:
+                    raise ValueError(f"{name} is for the match type FUZZY only")
+        english = "eng" if given.get("ocr_engine") == "TESSERACT" else "en"
+        return cls(**({"language": english} | given))
+
     def engine(self) -> BaseOCREngine:
         """Get the engine, which is shared by all searches with these settings."""
         if self.ocr_engine == "TESSERACT":
@@ -235,6 +246,65 @@ def _region_of(line: OCRResult, start: int, end: int) -> Region:
     return Region(left, top, right - left, bottom - top)
 
 
+class _ScreenReader:
+    """Reads the text on the screen with the engine of the settings."""
+
+    def __init__(self, settings: _Settings) -> None:
+        self._settings = settings
+        self._engine = settings.engine()
+        self._preprocessor = settings.preprocessor()
+
+    def read(
+        self, monitor: int | None, regions: list[Region], *, are_absolute: bool = False
+    ) -> _Reading:
+        """Capture the screen and read the lines of text in it.
+
+        Args:
+            monitor: Monitor to capture (None = all monitors)
+            regions: Where to read, everywhere if there are none
+            are_absolute: Whether the regions are absolute, even on a monitor
+        """
+        provider = PureActionsScreenshotProvider()
+        frame = to_bgr(provider.capture(monitor=monitor))
+        crops = crop_to_search_regions(
+            frame, regions, provider, monitor, regions_are_absolute=are_absolute
+        )
+        return [
+            self._read_area(image, area.x if area else 0, area.y if area else 0)
+            for image, area in crops
+        ]
+
+    def _read_area(self, image: Any, left: int, top: int) -> list[OCRResult]:
+        """Read one part of the frame, whose top-left pixel is given."""
+        prepared = self._preprocessor.preprocess(image)
+        tesseract = self._settings.ocr_engine == "TESSERACT"
+        if tesseract and prepared.ndim == 3:
+            prepared = cv2.cvtColor(prepared, cv2.COLOR_BGR2RGB)
+        height, width = prepared.shape[:2]
+        with _reading:
+            lines = self._engine.extract_text(
+                prepared,
+                Region(0, 0, width, height),
+                self._settings.language,
+                self._settings.confidence_threshold,
+            )
+
+        def on_frame(region: Region) -> Region:
+            source = self._preprocessor.to_source(region)
+            return Region(source.x + left, source.y + top, source.width, source.height)
+
+        return [
+            OCRResult(
+                text=line.text,
+                confidence=line.confidence,
+                region=on_frame(line.region),
+                word_boxes=[(w, on_frame(r)) for w, r in line.word_boxes or []],
+                columns=line.columns,
+            )
+            for line in lines
+        ]
+
+
 class TextSearch:
     """Searches the screen for the text of a target.
 
@@ -253,20 +323,12 @@ class TextSearch:
             ValueError: If the text is empty, or an option is invalid or cannot
                 be honoured by the engine
         """
-        options = target.text_options
-        given = options.model_dump(exclude_none=True) if options else {}
-        if given.get("match_type") != "FUZZY":
-            for name in ("fuzzy_threshold", "edit_distance"):
-                if name in given:
-                    raise ValueError(f"{name} is for the match type FUZZY only")
-        english = "eng" if given.get("ocr_engine") == "TESSERACT" else "en"
-        self._settings = _Settings(**({"language": english} | given))
+        settings = _Settings.of(target.text_options)
         self._text = target.text
         self._owner_state_name = owner_state_name
         self._regions = self._search_regions(target)
-        self._engine = self._settings.engine()
-        self._preprocessor = self._settings.preprocessor()
-        self._matcher = self._settings.matcher()
+        self._reader = _ScreenReader(settings)
+        self._matcher = settings.matcher()
         self._matcher.prepare(self._text)
 
     @staticmethod
@@ -306,7 +368,9 @@ class TextSearch:
         readings = {} if readings is None else readings
         try:
             if monitor not in readings:
-                readings[monitor] = await asyncio.to_thread(self._read, monitor)
+                readings[monitor] = await asyncio.to_thread(
+                    self._reader.read, monitor, self._regions
+                )
         except Exception as e:
             raise VisualSearchError(
                 f"Could not tell whether the text '{self._text}' is on screen: {e}"
@@ -321,46 +385,6 @@ class TextSearch:
         )
         found.sort(key=lambda f: (-f.similarity, f.line_top, f.region.x))
         return [FindMatch(match_object=place.to_match(self._text)) for place in found]
-
-    def _read(self, monitor: int | None) -> _Reading:
-        """Capture the screen and read the lines of text in the search regions."""
-        provider = PureActionsScreenshotProvider()
-        frame = to_bgr(provider.capture(monitor=monitor))
-        crops = crop_to_search_regions(frame, self._regions, provider, monitor)
-        return [
-            self._read_area(image, area.x if area else 0, area.y if area else 0)
-            for image, area in crops
-        ]
-
-    def _read_area(self, image: Any, left: int, top: int) -> list[OCRResult]:
-        """Read one part of the frame, whose top-left pixel is given."""
-        prepared = self._preprocessor.preprocess(image)
-        tesseract = self._settings.ocr_engine == "TESSERACT"
-        if tesseract and prepared.ndim == 3:
-            prepared = cv2.cvtColor(prepared, cv2.COLOR_BGR2RGB)
-        height, width = prepared.shape[:2]
-        with _reading:
-            lines = self._engine.extract_text(
-                prepared,
-                Region(0, 0, width, height),
-                self._settings.language,
-                self._settings.confidence_threshold,
-            )
-
-        def on_frame(region: Region) -> Region:
-            source = self._preprocessor.to_source(region)
-            return Region(source.x + left, source.y + top, source.width, source.height)
-
-        return [
-            OCRResult(
-                text=line.text,
-                confidence=line.confidence,
-                region=on_frame(line.region),
-                word_boxes=[(w, on_frame(r)) for w, r in line.word_boxes or []],
-                columns=line.columns,
-            )
-            for line in lines
-        ]
 
     def _places(self, line: OCRResult) -> list[_Found]:
         """Find the text in one recognised line."""
@@ -386,6 +410,53 @@ def _with_values(text: str, variables: Mapping[str, Any], regex: bool) -> str:
         names = ", ".join(f"'{name}'" for name in unknown)
         raise ValueError(f"The text '{text}' uses variables without a value: {names}")
     return result
+
+
+def _as_text(lines: list[OCRResult]) -> str:
+    """Join lines in reading order: from top to bottom, side by side with a space."""
+    rows: list[list[OCRResult]] = []
+    for line in sorted(lines, key=lambda line: line.region.y + line.region.height / 2):
+        middle = line.region.y + line.region.height / 2
+        if rows and middle < rows[-1][0].region.bottom:
+            rows[-1].append(line)
+        else:
+            rows.append([line])
+    return "\n".join(
+        " ".join(line.text for line in sorted(row, key=lambda line: line.region.x))
+        for row in rows
+    )
+
+
+async def read_text(
+    monitor: int | None,
+    region: Region | None = None,
+    options: TextSearchOptions | None = None,
+) -> str:
+    """Read the text on the screen.
+
+    Args:
+        monitor: Monitor to read (None = all monitors)
+        region: Absolute region to read in, None for the whole monitor
+        options: How to read, as for a search for a text
+
+    Returns:
+        The lines from top to bottom, empty if there is no text
+
+    Raises:
+        ValueError: If an option is invalid or cannot be honoured by the engine
+        VisualSearchError: If the screen could not be captured or read, as in a mock
+            run, which has none
+    """
+    reader = _ScreenReader(_Settings.of(options))
+    if FrameworkSettings.get_instance().core.mock:
+        raise VisualSearchError("Could not read the text: a mock run has no screen")
+    try:
+        areas = await asyncio.to_thread(
+            reader.read, monitor, [region] if region else [], are_absolute=True
+        )
+    except Exception as e:
+        raise VisualSearchError(f"Could not read the text on the screen: {e}") from e
+    return _as_text([line for lines in areas for line in lines])
 
 
 async def locate_text(

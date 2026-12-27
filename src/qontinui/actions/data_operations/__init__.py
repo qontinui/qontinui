@@ -85,7 +85,9 @@ class DataOperationsExecutor:
     # Variable Operations
     # ============================================================================
 
-    def execute_set_variable(self, action: Action, context: dict) -> dict:
+    def execute_set_variable(
+        self, action: Action, context: dict, screen_text: str | None = None
+    ) -> dict:
         """Execute SET_VARIABLE action.
 
         Delegates to VariableExecutor.
@@ -93,11 +95,14 @@ class DataOperationsExecutor:
         Args:
             action: Action configuration
             context: Execution context
+            screen_text: Text that was read for the value source "ocr"
 
         Returns:
             Dictionary with variable info
         """
-        return self._variable_executor.execute_set_variable(action, context)
+        return self._variable_executor.execute_set_variable(
+            action, context, screen_text
+        )
 
     def execute_get_variable(self, action: Action, context: dict) -> dict:
         """Execute GET_VARIABLE action.

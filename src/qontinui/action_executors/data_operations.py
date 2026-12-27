@@ -9,10 +9,17 @@ import logging
 from typing import Any
 
 from ..actions.data_operations import DataOperationsExecutor
+from ..config import SetVariableActionConfig, TextTarget
 from ..config.schema import Action
 from ..exceptions import ActionExecutionError
-from .base import ActionExecutorBase, ExecutionContext
+from .base import (
+    ActionExecutorBase,
+    ActionOutcome,
+    ExecutionContext,
+    TargetNotFoundError,
+)
 from .registry import register_executor
+from .target_resolver import TargetResolver
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +76,41 @@ class DataOperationsExecutorAdapter(ActionExecutorBase):
             "MATH_OPERATION",
         ]
 
-    async def execute(self, action: Action, typed_config: Any) -> bool:
+    async def _read_screen(self, target: Any) -> str:
+        """Read the text in a target, waiting for it as its search options say.
+
+        Args:
+            target: Target of the action, or None for the whole screen
+
+        Returns:
+            The text in the best match of the target, empty if there is none
+
+        Raises:
+            TargetNotFoundError: If the target is not on screen
+            ValueError: If the target cannot be looked for or has no area
+            VisualSearchError: If the screen could not be searched or read
+        """
+        from .text_search import read_text
+
+        monitor = getattr(self.context, "monitor_index", None)
+        if target is None:
+            return await read_text(monitor)
+        located = await TargetResolver(self.context).wait_for(target)
+        if located is None or not located.matches:
+            raise TargetNotFoundError(target)
+        match = located.matches[0]
+        # A location is a region of one pixel
+        if match.region is None or min(match.region.width, match.region.height) <= 1:
+            raise ValueError(f"the {target.type} target has no area to read text in")
+        point = located.to_screen(match)
+        region = match.region.offset(point.x - match.x, point.y - match.y)
+        on_screen = located.in_screen_coordinates or match.in_screen_coordinates
+        options = target.text_options if isinstance(target, TextTarget) else None
+        return await read_text(
+            None if on_screen else located.monitor_index, region, options
+        )
+
+    async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute data operation action with validated configuration.
 
         This method delegates to the wrapped DataOperationsExecutor, adapting
@@ -77,11 +118,11 @@ class DataOperationsExecutorAdapter(ActionExecutorBase):
 
         Args:
             action: Pydantic Action model
-            typed_config: Type-specific validated configuration object (unused,
-                         as wrapped executor uses action.config directly)
+            typed_config: Type-specific validated configuration object. The wrapped
+                         executor uses action.config directly
 
         Returns:
-            bool: True if action succeeded
+            True if action succeeded, or how it failed
 
         Raises:
             ActionExecutionError: If action execution fails critically
@@ -94,7 +135,14 @@ class DataOperationsExecutorAdapter(ActionExecutorBase):
             context: dict[str, Any] = {}
 
             if action_type == "SET_VARIABLE":
-                result = self._wrapped_executor.execute_set_variable(action, context)
+                config: SetVariableActionConfig = typed_config
+                source = config.value_source
+                text = None
+                if config.value is None and source and source.type == "ocr":
+                    text = await self._read_screen(source.target)
+                result = self._wrapped_executor.execute_set_variable(
+                    action, context, text
+                )
             elif action_type == "GET_VARIABLE":
                 result = self._wrapped_executor.execute_get_variable(action, context)
             elif action_type == "MAP":
@@ -130,6 +178,9 @@ class DataOperationsExecutorAdapter(ActionExecutorBase):
 
             return success  # type: ignore[no-any-return]
 
+        except TargetNotFoundError as e:
+            self._emit_action_failure(action, str(e))
+            return ActionOutcome(success=False, error=e, did_nothing=True)
         except ActionExecutionError:
             # Re-raise ActionExecutionErrors as-is
             raise
