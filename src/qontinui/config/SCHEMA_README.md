@@ -263,6 +263,10 @@ a `role`, a control comes before a heading or dialog of the same name.
   elsewhere.
 - A `ref` names an element of the last tree that was read, and only of that one.
   VANISH refuses it.
+- With `"captureFirst": false` the last tree that was read is searched again, and the
+  action fails when there is none. VANISH always reads the tree.
+- `isInteractive` picks elements that can, or cannot, be acted on. It is enough to
+  select by.
 - A FOREACH loop over page elements gives its iterator variable no `x` and `y`: they
   are None.
 - TYPE without a `clickTarget` goes to the page field that was clicked last, also after
@@ -300,14 +304,16 @@ FIND, the mouse actions (clicks, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, SCROLL, DRAG
 and HIGHLIGHT), the `clickTarget` of TYPE, the `target` of a SET_VARIABLE with the source
 `ocr` and a FOREACH loop over matches wait this way.
 A FIND of a region or location of a state waits for the image that it is linked to.
-An `accessibility` target has no search options, so a FIND waits for it by its own.
+Of the search options of an `accessibility` target, only `timeout`, `polling` and
+`maxMatches` have an effect.
 VANISH ignores the timeout of its target and waits for `maxWaitTime`, where 0 is a single
 look. FIND_STATE and conditions look once.
 
 An action with a `retryCount` of its own waits again for each retry. After a wait
 `execution.defaultRetryCount` does not try the action again.
 
-The targets `image`, `stateImage`, `text` and `stateString` have `searchOptions`. Those
+The targets `image`, `stateImage`, `text`, `stateString` and `accessibility` have
+`searchOptions`. Those
 of a FIND action are for its target, whose own come first, option by option, also within
 `pattern`. Options that are not valid, such as a negative `maxMatches` or a `minMatches` above
 a `maxMatches` that is not 0, are refused when the configuration is loaded.

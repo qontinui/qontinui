@@ -93,9 +93,9 @@ class MouseActionExecutor(ActionExecutorBase):
     - DRAG: Move + down + move + up
 
     All actions support coordinate, image, text, state (stateImage, stateRegion,
-    stateLocation, stateString) and previous-result targets. A target that cannot
-    be located fails the action; it never falls back to the current mouse
-    position.
+    stateLocation, stateString), accessibility and previous-result targets. A
+    target that cannot be located fails the action; it never falls back to the
+    current mouse position.
     """
 
     def get_supported_action_types(self) -> list[str]:
