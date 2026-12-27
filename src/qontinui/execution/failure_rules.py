@@ -18,8 +18,8 @@ class FailureRules:
     """Decides whether the run goes on after a failed action.
 
     The first of these that applies decides:
-        1. An action that never started, because the run was stopped or its time is
-           up, ends the run.
+        1. An action that failed or never started when the run was stopped or its time
+           was up ends the run.
         2. The action has an error connection: the run goes on there.
         3. The action's own continueOnError.
         4. The failure is that of actions inside it, and the run went on after each
@@ -51,7 +51,7 @@ class FailureRules:
 
     def goes_on_after(self, action: Any, outcome: "ActionOutcome") -> bool:
         """Whether the run goes on after this action failed as it did."""
-        if not outcome.started:
+        if outcome.halted:
             return False
         if self.has_error_connection(action.id):
             return True

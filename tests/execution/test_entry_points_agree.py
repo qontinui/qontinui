@@ -10,8 +10,11 @@ from click.testing import CliRunner
 
 from qontinui import navigation_api, registry
 from qontinui.action_executors import DelegatingActionExecutor
+from qontinui.action_executors.target_resolver import TargetResolver
+from qontinui.actions.action_result import ActionResult, ActionResultBuilder
 from qontinui.cli.main import main
 from qontinui.json_executor import JSONRunner
+from qontinui.wrappers.time_wrapper import TimeWrapper
 
 Spec = dict[str, Any]
 
@@ -690,6 +693,87 @@ def _run_by_run_workflow(path: str) -> Verdict:
     return _run_by_json_runner(path, "caller")
 
 
+def _wait(**extra: Any) -> Spec:
+    return {"type": "WAIT", "config": {"waitFor": "time", "duration": 60_000}, **extra}
+
+
+_VANISH = {
+    "type": "VANISH",
+    "config": {
+        "target": {"type": "coordinates", "coordinates": {"x": 1, "y": 2}},
+        "maxWaitTime": 60_000,
+        "pollInterval": 60_000,
+    },
+}
+_CONTINUES = {"continueOnError": True}
+_CALL = {"type": "RUN_WORKFLOW", "config": {"workflowId": "waits"}}
+_REPEATED = {"enabled": True, "maxRepeats": 1, "untilSuccess": True}
+
+# Each waits for a minute in "w", its last action, and would make up for a failure of it
+STOPPED = {
+    "loop": Case({"l": loop("w", 1, breakOnError=False), "w": _wait()}, {}, "", False),
+    "vanish": Case(
+        {"l": loop("w", 1, breakOnError=False), "w": _VANISH}, {}, "", False
+    ),
+    "loop in a loop": Case(
+        {
+            "l": loop("m", 1, breakOnError=False),
+            "m": loop("w", 1, breakOnError=False),
+            "w": _wait(),
+        },
+        {},
+        "",
+        False,
+    ),
+    "continueOnError": Case(
+        {"l": loop("w", 1, breakOnError=False), "w": _wait(execution=_CONTINUES)},
+        {},
+        "",
+        False,
+    ),
+    "TRY": Case(
+        {
+            "l": loop("t", 1, breakOnError=False),
+            "t": try_("w", catchActions=["h"], finallyActions=["h"]),
+            "w": _wait(),
+            "h": ok(),
+        },
+        {},
+        "",
+        False,
+    ),
+    "TRY without CATCH": Case(
+        {
+            "l": loop("t", 1, breakOnError=False),
+            "t": try_("w") | {"execution": _CONTINUES},
+            "w": _wait(),
+        },
+        {},
+        "",
+        False,
+    ),
+    "error connection": Case({"w": _wait(), "h": ok()}, {"w.error": "h"}, "", False),
+    "strategy": Case(
+        {"i": if_(TRUE, "w", ""), "w": _wait()}, {}, "", False, "continue"
+    ),
+    "called workflow": Case(
+        {"l": loop("c", 1, breakOnError=False), "c": _CALL}, {}, "", False
+    ),
+    "repeated workflow": Case(
+        {
+            "l": loop("c", 1, breakOnError=False),
+            "c": {
+                "type": "RUN_WORKFLOW",
+                "config": {"workflowId": "waits", "workflowRepetition": _REPEATED},
+            },
+        },
+        {},
+        "",
+        False,
+    ),
+}
+
+
 ENTRY_POINTS: dict[str, Callable[[str], Verdict]] = {
     "CLI": _run_by_cli,
     "JSONRunner": _run_by_json_runner,
@@ -735,3 +819,33 @@ def test_every_entry_point_runs_the_same_actions(
 
     expected = (case.ran, case.succeeds, case.tolerated)
     assert seen == dict.fromkeys(ENTRY_POINTS, expected)
+
+
+@pytest.mark.parametrize("name", STOPPED)
+def test_a_stop_is_no_failure_that_anything_makes_up_for(
+    name: str, tmp_path: Path, ran: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    config = _config(STOPPED[name])
+    waits = {"id": "waits", "name": "waits", "version": "1.0.0", "connections": {}}
+    config["workflows"].append({**waits, "actions": [{"id": "w", **_wait()}]})
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(TargetResolver, "resolve", _still_there)
+
+    def stopped(_self: Any, seconds: float, stop: Any = None) -> bool:
+        """Request a stop as soon as the action waits."""
+        if seconds == 60:
+            stop.set()
+        return not (stop and stop.is_set())
+
+    monkeypatch.setattr(TimeWrapper, "wait", stopped)
+
+    for run in ENTRY_POINTS.values():
+        ran.clear()
+        assert run(str(path)) == Verdict(False, 0)
+        assert ran[-1] == "w"  # Nothing after it, and it only once
+        assert ran.count("w") == 1
+
+
+async def _still_there(*_args: Any, **_kwargs: Any) -> ActionResult:
+    return ActionResultBuilder().with_success(True).build()

@@ -447,7 +447,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             self._add_child(action_id, signal.outcome, goes_on=True)
             raise
         goes_on = outcome.success or (
-            outcome.started
+            not outcome.halted
             and (self._tolerant or self._rules().goes_on_after(action, outcome))
         )
         self._add_child(action_id, outcome, goes_on)
