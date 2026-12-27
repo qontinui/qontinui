@@ -14,6 +14,8 @@ from typing import Any
 import pytest
 
 from qontinui.action_executors.control_flow import ControlFlowExecutorAdapter
+from qontinui.action_executors.mouse import MouseActionExecutor
+from qontinui.action_executors.vision import VisionActionExecutor
 from qontinui.actions.find import FindAction
 from qontinui.config import Action, get_typed_config
 from qontinui.exceptions import ActionExecutionError
@@ -136,7 +138,11 @@ def scene(
 
 def test_click_waits_until_the_target_appears(rig: Rig, clock: Clock, scene: Scene):
     clock.at(1.0, scene.show)
-    assert rig.run("CLICK", target=scene.target(timeout=5000)) is True
+    action = Action(
+        id="a1", type="CLICK", config={"target": scene.target(timeout=5000)}
+    )
+    executor = MouseActionExecutor(rig.context)
+    assert asyncio.run(executor.execute(action, get_typed_config(action))) is True
     assert len(rig.mouse.moves) == 1
     assert "down" in [entry[0] for entry in rig.mouse.log]
     assert scene.looks == 3
@@ -147,7 +153,9 @@ def test_find_waits_until_the_target_appears(rig: Rig, clock: Clock, scene: Scen
     recorded: list[Any] = []
     rig.context.update_last_action_result = recorded.append
     clock.at(1.0, scene.show)
-    assert rig.run("FIND", target=scene.target(timeout=5000)) is True
+    action = Action(id="a1", type="FIND", config={"target": scene.target(timeout=5000)})
+    executor = VisionActionExecutor(rig.context)
+    assert asyncio.run(executor.execute(action, get_typed_config(action))) is True
     assert scene.looks == 3
     [result] = recorded  # the misses before it are not recorded
     assert len(result.matches) == 1
