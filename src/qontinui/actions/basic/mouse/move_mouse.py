@@ -129,16 +129,12 @@ class MoveMouse(ActionInterface):
                 )
 
                 service = CoordinateService.get_instance()
-                for result, state_image in zip(results, state_images, strict=True):
-                    monitor_index = getattr(state_image, "monitors", None)
-                    if isinstance(monitor_index, list):
-                        monitor_index = monitor_index[0] if monitor_index else None
+                for result in results:
                     if result.found and result.best_match:
-                        # Translate coordinates to screen space
+                        # All monitors were captured, so the match is relative to
+                        # the desktop, whichever monitor the image is on
                         screen_point = service.to_screen(
-                            result.best_match.center.x,
-                            result.best_match.center.y,
-                            monitor_index,
+                            result.best_match.center.x, result.best_match.center.y
                         )
                         location = Location(screen_point.x, screen_point.y)
                         if self.move_mouse_wrapper:

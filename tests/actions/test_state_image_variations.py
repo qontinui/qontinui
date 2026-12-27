@@ -1,5 +1,6 @@
 """Find and MoveMouse see every image of a StateImage, not only the first."""
 
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,7 @@ from qontinui.actions.find.matches import Matches
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
 from qontinui.actions.find.state_image_find import find_state_images
 from qontinui.actions.object_collection import ObjectCollectionBuilder
+from qontinui.coordinates import CoordinateService
 from qontinui.model.element import Image, Location, Pattern, Region
 from qontinui.model.match import Match
 from qontinui.model.search_regions import SearchRegions
@@ -84,7 +86,7 @@ async def test_find_without_any_variation_on_screen_does_not_succeed():
     assert not result.success
 
 
-async def test_move_mouse_moves_once_per_state_image():
+async def test_move_mouse_moves_once_per_state_image(monkeypatch: pytest.MonkeyPatch):
     class Wrapper:
         def __init__(self) -> None:
             self.moves: list[tuple[int, int]] = []
@@ -102,8 +104,18 @@ async def test_move_mouse_moves_once_per_state_image():
     )
     result = ActionResultBuilder(MouseMoveOptionsBuilder().build())
 
+    # The whole desktop is captured, so an image's own monitor shifts nothing
+    def to_screen(x: int, y: int, monitor_index: int | None = None) -> Location:
+        return Location(x if monitor_index is None else x + 1000, y)
+
+    monkeypatch.setattr(
+        CoordinateService, "get_instance", lambda: SimpleNamespace(to_screen=to_screen)
+    )
+    ok = _state_image("ok")
+    ok.monitors = [1]
+
     await MoveMouse(find_action=find_action, move_mouse_wrapper=wrapper).perform(
-        result, _collection(_state_image("light", "dark"), _state_image("ok"))
+        result, _collection(_state_image("light", "dark"), ok)
     )
 
     assert wrapper.moves == [(105, 5), (205, 5)]

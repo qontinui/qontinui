@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -21,7 +21,11 @@ from qontinui.actions.find.find_options_builder import (
     CascadeContext,
     build_find_options,
 )
-from qontinui.configured_search import configured_search_regions
+from qontinui.configured_search import (
+    configured_search_regions,
+    monitor_to_search,
+    state_image_monitors,
+)
 from qontinui.exceptions import VisualSearchError
 from qontinui.model.element import Image, Pattern
 from qontinui.model.search_regions import SearchRegions
@@ -50,6 +54,12 @@ class ImageSearch:
     """Builds the patterns to look for; any one of them being found is enough."""
 
     state_image: StateImage | None = None
+
+    monitors: list[int] = field(default_factory=list)
+    """Monitors configured for the StateImage, if any."""
+
+    image_id: str | None = None
+    """Registry ID of the image, whose monitors count if the StateImage has none."""
 
 
 @dataclass(frozen=True)
@@ -106,6 +116,9 @@ def config_image_searches(
         state_image.id or state_image.name or None,
         [p.image_id for p in state_image.patterns],
     )
+    monitors = state_image_monitors(
+        state_image.id or state_image.name or None, state_image.monitors
+    )
     searches = [unregistered_image_search(f"{label} '{i}'") for i in missing]
     owners = registry.resolve_configured_patterns(
         state_image.id or state_image.name or None,
@@ -127,7 +140,14 @@ def config_image_searches(
             configured_search_regions(state_image, owner),
             owner_state_name,
         )
-        searches.append(ImageSearch(label=f"{label} ({image_id})", patterns=patterns))
+        searches.append(
+            ImageSearch(
+                label=f"{label} ({image_id})",
+                patterns=patterns,
+                monitors=monitors,
+                image_id=image_id,
+            )
+        )
     return searches
 
 
@@ -165,7 +185,8 @@ async def find_visible_states[StateKey: Hashable](
 
     Args:
         searches: For each state, the StateImages that identify it
-        monitor_index: Monitor to capture, or None for the default
+        monitor_index: Monitor to capture for an image that is not configured to
+            be on one, or None for all monitors
         search_options: Options from an action's config, if any
 
     Returns:
@@ -204,7 +225,9 @@ async def find_visible_states[StateKey: Hashable](
                         pattern=pattern,
                         state_image=search.state_image,
                         project_config=project_config,
-                        monitor_index=monitor_index,
+                        monitor_index=monitor_to_search(
+                            search.monitors, search.image_id, default=monitor_index
+                        ),
                     )
                 )
                 result = await asyncio.wait_for(

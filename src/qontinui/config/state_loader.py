@@ -16,8 +16,10 @@ The loader handles:
 import logging
 from typing import Any
 
+from pydantic import TypeAdapter
+
 from qontinui import registry
-from qontinui.configured_search import configured_search_regions
+from qontinui.configured_search import configured_search_regions, state_image_monitors
 from qontinui.model.element import Image, Pattern
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state import StateBuilder
@@ -152,6 +154,15 @@ def _search_regions(
     ]
 
 
+def _monitors(state_image: dict[str, Any]) -> list[int]:
+    """The monitors a StateImage is configured to be on."""
+    try:
+        return TypeAdapter(list[int]).validate_python(state_image.get("monitors") or [])
+    except ValueError as e:
+        name = state_image.get("id") or state_image.get("name")
+        raise ValueError(f"The monitors of '{name}' are not valid: {e}") from e
+
+
 def _with_search_settings(
     image: Image, similarity: float | None, search_regions: SearchRegions
 ) -> Image | Pattern:
@@ -275,6 +286,10 @@ def _load_single_state(
                 image=images[0],
                 name=si_name or registered[0][0],
                 additional_images=images[1:],
+                monitors=state_image_monitors(
+                    None if si_id is None else str(si_id), _monitors(si)
+                ),
+                image_ids=[image_id for image_id, _ in registered],
             )
             state_image.set_shared(shared)
             if si.get("threshold") is not None:
@@ -331,7 +346,11 @@ def _load_single_state(
 
             # Create StateImage and add to builder
             state_image = StateImage(
-                image=images[0], name=image_id, additional_images=images[1:]
+                image=images[0],
+                name=image_id,
+                additional_images=images[1:],
+                monitors=state_image_monitors(image_id, None),
+                image_ids=[registered_id for registered_id, _ in registered],
             )
             builder.with_images(state_image)
             image_count += 1

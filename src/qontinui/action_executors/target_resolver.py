@@ -26,7 +26,12 @@ from ..config import (
     StateStringTarget,
     TextTarget,
 )
-from ..configured_search import configured_search_regions, first_monitor
+from ..configured_search import (
+    configured_search_regions,
+    first_monitor,
+    monitor_to_search,
+    state_image_monitors,
+)
 from ..exceptions import VisualSearchError
 from ..find.match import Match as FindMatch
 from ..model.element import Location, Pattern, Region
@@ -393,9 +398,9 @@ class TargetResolver:
                 for p in (configured.patterns if configured else [])
                 if p.image_id
             ]
-            state_image_monitors = (
-                registry.get_image_metadata(image_id) or {}
-            ).get("monitors") or (configured.monitors if configured else None)
+            monitors = state_image_monitors(
+                image_id, configured.monitors if configured else None
+            )
 
             searched_ids = list(dict.fromkeys(pattern_ids or [image_id]))
             owners = registry.resolve_configured_patterns(
@@ -413,11 +418,10 @@ class TargetResolver:
                     logger.warning(f"No image file for '{pattern_id}', skipping it")
                     errors.append(f"image '{pattern_id}': no image file")
                     continue
-                monitors = state_image_monitors or metadata.get("monitors")
-                monitor = (
-                    first_monitor(monitors)
-                    if monitors
-                    else getattr(self.context, "monitor_index", None)
+                monitor = monitor_to_search(
+                    monitors,
+                    pattern_id,
+                    default=getattr(self.context, "monitor_index", None),
                 )
 
                 name = metadata.get("name") or getattr(asset, "name", None)

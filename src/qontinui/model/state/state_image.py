@@ -64,6 +64,11 @@ class StateImage:
     # image only.
     additional_images: Sequence[Image | Pattern] = field(default_factory=list)
 
+    # Monitors this image is on (0-based, [-1] = all), empty if not configured, and
+    # the registry IDs of the variations, in their order. Set by the same loader.
+    monitors: list[int] = field(default_factory=list)
+    image_ids: Sequence[str] = field(default_factory=list)
+
     # Image properties
     _fixed: bool = False  # If true, always appears in same location
     _shared: bool = False  # If true, can appear in multiple states

@@ -23,6 +23,7 @@ import logging
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, cast
 
 from qontinui import registry
@@ -229,7 +230,8 @@ def open_states(
     Args:
         state_identifiers: List of state names (str) or state IDs (int) to navigate to.
                           All states must be reached for the navigation to succeed.
-        monitor_index: Monitor to search, or None for the default
+        monitor_index: Monitor to search for an image that is not configured to be
+            on one, or None for all monitors
 
     Returns:
         True if navigation succeeded and ALL target states were reached (or were
@@ -458,9 +460,13 @@ async def _search_states(
                 label=f"state '{state.name}' image '{state_image.name}' ({image_name(image)})",
                 patterns=partial(_patterns_of, state_image, image),
                 state_image=state_image,
+                monitors=state_image.monitors,
+                image_id=image_id,
             )
             for state_image in images
-            for image in state_image.variations
+            for image, image_id in zip_longest(
+                state_image.variations, state_image.image_ids
+            )
         ] + [
             unregistered_image_search(f"state '{state.name}' image {image}")
             for image in missing

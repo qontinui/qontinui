@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from . import registry
 from .model.element import Region
 from .model.search_regions import SearchRegions
 
@@ -33,6 +34,40 @@ def first_monitor(monitors: list[int] | None) -> int | None:
     if not monitors or monitors[0] < 0:
         return None
     return monitors[0]
+
+
+def state_image_monitors(
+    state_image_id: str | None, configured: list[int] | None
+) -> list[int]:
+    """Get the monitors a StateImage is on: those registered for its ID, else
+    those it is configured with, else none."""
+    return _registered_monitors(state_image_id) or configured or []
+
+
+def monitor_to_search(
+    monitors: list[int], image_id: str | None, default: int | None
+) -> int | None:
+    """Choose the monitor to capture when looking for one image of a StateImage.
+
+    Args:
+        monitors: What state_image_monitors gives for the StateImage
+        image_id: ID of the image, whose registered monitors are used if the
+            StateImage names none
+        default: Monitor to use if neither names one, or None for all monitors
+
+    Returns:
+        0-based monitor index, or None for all monitors, which is also what an
+        image on several monitors is searched on
+    """
+    monitors = monitors or _registered_monitors(image_id)
+    if len(set(monitors)) > 1:
+        return None
+    return first_monitor(monitors) if monitors else default
+
+
+def _registered_monitors(image_id: str | None) -> list[int]:
+    metadata = registry.get_image_metadata(image_id) if image_id else None
+    return (metadata or {}).get("monitors") or []
 
 
 def configured_search_regions(

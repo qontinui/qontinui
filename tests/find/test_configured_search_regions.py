@@ -272,8 +272,6 @@ def test_regions_are_relative_to_the_monitor_of_the_state_image(
     draw, finds, state_image, monitor
 ):
     draw(ON_LEFT)
-    if finds is action_finds and state_image.get("monitors") == [-1]:
-        monitor = None  # an action captures what the StateImage says
 
     assert finds(state_image, monitor) is True
 
@@ -281,30 +279,84 @@ def test_regions_are_relative_to_the_monitor_of_the_state_image(
     assert finds(state_image, monitor) is False
 
 
-def test_the_monitor_of_the_state_image_need_not_be_the_captured_one(draw):
-    # Reaches 100 pixels onto the left monitor, where it starts at x = 700
-    draw((-60, 550))
-    state_image = button(box((-100, 500, 300, 200)), monitors=[PRIMARY])
-
-    assert find_state_finds(state_image, LEFT)
-    assert navigation_finds(state_image, LEFT)
-
-
+@EVERY_SEARCH
+@pytest.mark.parametrize("captured", [PRIMARY, LEFT, None])
 @pytest.mark.parametrize(
-    "monitors, cause",
-    [
-        ([PRIMARY], "does not overlap the captured screen"),
-        ([7], "is on monitor 7, which does not exist"),
-    ],
+    "regions", [(), (box(AROUND),)], ids=["whole-monitor", "in-a-region"]
 )
-def test_a_region_off_the_captured_screen_is_not_an_absent_image(draw, monitors, cause):
+def test_an_image_is_searched_on_its_monitor_whichever_one_the_run_selects(
+    draw, finds, regions, captured
+):
+    draw(ON_LEFT)
+    assert finds(button(*regions, monitors=[LEFT]), captured) is True
+    assert finds(button(*regions, monitors=[PRIMARY]), captured) is False
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize("monitors", [[-1], [PRIMARY, LEFT], [LEFT, PRIMARY]])
+@pytest.mark.parametrize("place", [ON_PRIMARY, ON_LEFT])
+def test_an_image_on_several_monitors_is_searched_on_all(draw, finds, monitors, place):
+    draw(place)
+
+    assert finds(button(monitors=monitors), PRIMARY) is True
+
+
+@EVERY_SEARCH
+def test_a_region_of_an_image_on_several_monitors_is_on_the_first(draw, finds):
+    state_image = button(box(AROUND), monitors=[LEFT, PRIMARY])
+    draw(ON_LEFT)
+    assert finds(state_image, PRIMARY) is True
+
     draw(ON_PRIMARY)
-    state_image = button(box(AROUND), monitors=monitors)
+    assert finds(state_image, PRIMARY) is False
+
+
+@EVERY_SEARCH
+def test_the_run_selects_the_monitor_of_an_image_without_one(draw, finds):
+    draw(ON_LEFT)
+
+    assert finds(button(), LEFT) is True
+    assert finds(button(), PRIMARY) is False
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize("registered", ["button", "icon"])
+def test_the_monitor_can_be_registered_with_an_image(draw, finds, registered):
+    draw(ON_LEFT)
+    registry.get_image_metadata("icon")["monitors"] = (
+        [LEFT] if registered == "icon" else None
+    )
+    if registered == "button":
+        icon = registry.get_image("icon")
+        path = registry.get_image_metadata("icon")["file_path"]
+        registry.register_image("button", icon, file_path=path, monitors=[LEFT])
+
+    assert finds(button(), PRIMARY) is True
+
+
+@pytest.mark.parametrize("finds", [find_state_finds, open_state])
+@pytest.mark.parametrize(
+    "state_image, cause",
+    [
+        (button(box(AROUND)), "does not overlap the captured screen"),
+        (button(box(AROUND), monitors=[7]), "Screenshot capture failed"),
+    ],
+    ids=["absolute", "no-such-monitor"],
+)
+def test_a_region_off_the_captured_screen_is_not_an_absent_image(
+    draw, finds, state_image, cause
+):
+    draw(ON_PRIMARY)
 
     with pytest.raises((ActionExecutionError, VisualSearchError), match=cause):
-        find_state_finds(state_image, LEFT)
-    with pytest.raises(VisualSearchError, match=cause):
-        open_state(state_image, LEFT)
+        finds(state_image, LEFT)
+
+
+def test_monitors_that_are_no_list_of_numbers_are_refused(draw):
+    draw(ON_PRIMARY)
+
+    with pytest.raises(Exception, match="The monitors of 'button' are not valid"):
+        open_state(button(monitors=["left"]), None)
 
 
 def test_an_action_finds_the_copy_inside_the_region_not_a_better_one(draw):
