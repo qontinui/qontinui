@@ -586,3 +586,117 @@ def test_a_shared_child_is_no_cycle(load: Load, ran: list[str]):
     runner = load(workflow("wf", l=loop("a b", 1), a=try_("c"), b=try_("c"), c=ok()))
     assert runner.run("wf")
     assert ran == ["l", "a", "c", "b", "c"]
+
+
+# Actions of several workflows with one ID
+
+
+@pytest.fixture
+def values(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """What the actions that run set a variable to."""
+    seen: list[Any] = []
+    delegate = DelegatingActionExecutor._delegate_to_executor
+
+    async def record(self: Any, action: Any, typed_config: Any) -> Any:
+        if action.type == "SET_VARIABLE":
+            seen.append(action.config["value"])
+        return await delegate(self, action, typed_config)
+
+    monkeypatch.setattr(DelegatingActionExecutor, "_delegate_to_executor", record)
+    return seen
+
+
+def sets(value: str) -> Spec:
+    return {"type": "SET_VARIABLE", "config": {"variableName": "x", "value": value}}
+
+
+def inline(spec: Spec) -> Spec:
+    return {
+        "id": "t1",
+        "type": "OutgoingTransition",
+        "fromState": "s1",
+        "toState": "s2",
+        "workflows": [],
+        "inlineWorkflows": [spec],
+    }
+
+
+def test_a_child_is_that_of_the_running_workflow(load: Load, values: list[Any]):
+    runner = load(
+        workflow(
+            "wf",
+            {("l", "main"): "call"},
+            l=loop("c", 1),
+            c=sets("wf"),
+            call=call("other"),
+        ),
+        workflow("other", l=loop("c", 1), c=sets("other")),
+        transitions=[inline(workflow("inline", l=loop("c", 1), c=sets("inline")))],
+    )
+    assert summary_of(runner)["success"]
+    assert values == ["wf", "other"]
+
+    values.clear()
+    assert summary_of(runner, "other")["success"]
+    assert summary_of(runner, "inline")["success"]
+    assert values == ["other", "inline"]
+
+
+def test_after_a_call_a_child_is_that_of_the_caller_again(
+    load: Load, values: list[Any]
+):
+    runner = load(
+        workflow("wf", l=loop("call c", 2), call=call("other"), c=sets("wf")),
+        workflow("other", c=sets("other")),
+    )
+    assert summary_of(runner)["success"]
+    assert values == ["other", "wf"] * 2
+
+
+def test_a_child_may_be_in_the_only_other_workflow_that_has_it(
+    load: Load, values: list[Any]
+):
+    runner = load(
+        workflow("wf", l=loop("c d", 1)),
+        workflow("other", c=sets("other")),
+        transitions=[inline(workflow("inline", d=sets("inline")))],
+    )
+    assert summary_of(runner)["success"]
+    assert values == ["other", "inline"]
+
+
+def test_a_child_that_several_other_workflows_have_is_refused(
+    load: Load, values: list[Any]
+):
+    runner = load(
+        workflow("wf", l=loop("c", 1)),
+        workflow("second", c=sets("second")),
+        workflow("third", c=sets("third")),
+    )
+
+    [error] = summary_of(runner)["errors"]
+
+    assert "'second' (second), 'third' (third)" in error["error"]
+    assert "action 'c'" in error["error"]
+    assert values == []
+
+
+def test_an_id_in_two_workflows_makes_no_cycle(load: Load, values: list[Any]):
+    runner = load(
+        workflow("wf", l=loop("m", 1), m=sets("wf")),
+        workflow("other", m=loop("l", 1), l=sets("other")),
+    )
+    assert summary_of(runner)["success"]
+    assert summary_of(runner, "other")["success"]
+    assert values == ["wf", "other"]
+
+
+def test_a_cycle_that_a_later_workflow_hides_is_refused(
+    load: Load, capsys: pytest.CaptureFixture[str]
+):
+    load(
+        workflow("wf", l=loop("m")),
+        workflow("other", m=loop("l"), l=sets("other")),
+        loads=False,
+    )
+    assert "l -> m -> l" in capsys.readouterr().out

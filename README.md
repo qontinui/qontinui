@@ -218,8 +218,6 @@ options = FindOptions(
 result = await FindAction().find(pattern, options)
 ```
 
-See [Self-Healing Documentation](docs/self-healing.md) for complete configuration options and API reference.
-
 ## AWAS (AI Web Action Standard)
 
 Qontinui includes AWAS support for structured web automation. AWAS enables websites to expose machine-readable action manifests that AI agents can discover and execute.
@@ -264,8 +262,6 @@ result = await executor.execute(
 - **Typed parameters** with validation
 - **Structured responses** for reliable parsing
 
-See [AWAS Integration Guide](docs/awas-integration.md) for complete API reference.
-
 ## Testing
 
 Run the test suite:
@@ -293,7 +289,6 @@ Qontinui is a faithful port of Brobot. When contributing, please preserve Brobot
 
 - **GitHub**: [github.com/qontinui/qontinui](https://github.com/qontinui/qontinui)
 - **Issues**: [GitHub Issues](https://github.com/qontinui/qontinui/issues)
-- **Self-Healing Guide**: [docs/self-healing.md](docs/self-healing.md)
 - **MultiState Docs**: [qontinui.github.io/multistate](https://qontinui.github.io/multistate/)
 - **Research Paper**: [Springer SoSyM](https://link.springer.com/article/10.1007/s10270-025-01319-9)
 

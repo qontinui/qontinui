@@ -1,11 +1,9 @@
-"""A search for all matches ends in bounded time and says when it was cut short.
+"""A search for all matches does a bounded amount of work and says when it was cut short.
 
 It used to build an object for every pixel above the threshold before removing
 overlaps, so a plain edge repeated over the screen kept it busy for the better
 part of a minute or longer.
 """
-
-import time
 
 import numpy as np
 import pytest
@@ -33,11 +31,15 @@ from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
 from qontinui.wrappers.find_wrapper import FindWrapper
 
+from .._work_counter import count_calls
 from .test_search_region_applied_once import ICON, FakeScreen, H, W, make_find
 
 __all__ = ["make_find"]
 
 COPIES = [(100, 200), (500, 200), (700, 600)]
+
+# Function calls that a search may make for each match that it returns
+CALLS_PER_MATCH = 150
 
 
 def _half_and_half() -> Pattern:
@@ -115,15 +117,17 @@ def _action(make_find, icons) -> FindAction:
     return action
 
 
-class TestTime:
-    def test_fifteen_stripes_finish_within_five_seconds(self) -> None:
-        start = time.perf_counter()
-        matches = TemplateMatcher().find_matches(
-            _stripes(15), _half_and_half(), find_all=True, similarity=0.7
-        )
-        seconds = time.perf_counter() - start
+class TestWork:
+    """The work grows with the matches, not with the pixels above the threshold."""
 
-        assert seconds < 5
+    def test_fifteen_stripes(self) -> None:
+        with count_calls() as calls:
+            matches = TemplateMatcher().find_matches(
+                _stripes(15), _half_and_half(), find_all=True, similarity=0.7
+            )
+
+        # More than 200 000 pixels are above the threshold
+        assert calls.number < CALLS_PER_MATCH * len(matches)
         # Every edge from black to white, over the whole height of the screen
         edges = [95 + i * 120 for i in range(15)]
         assert {x for x, _ in _corners(matches)} >= set(edges)
@@ -137,13 +141,12 @@ class TestTime:
         pattern = Pattern.from_image(np.full((20, 20, 3), 200, np.uint8), name="flat")
         screen = np.full((1080, 1920, 3), 200, np.uint8)
 
-        start = time.perf_counter()
-        matches = TemplateMatcher(method="TM_CCORR_NORMED").find_matches(
-            screen, pattern, find_all=True, similarity=0.99
-        )
+        with count_calls() as calls:
+            matches = TemplateMatcher(method="TM_CCORR_NORMED").find_matches(
+                screen, pattern, find_all=True, similarity=0.99
+            )
 
-        assert time.perf_counter() - start < 5
-        assert matches
+        assert calls.number < CALLS_PER_MATCH * len(matches)
         assert matches.limit_reached
 
 
@@ -393,11 +396,11 @@ class TestFindApi:
         action = FindAction()
         action._wrapper._real_impl = make_find(screen)
 
-        start = time.perf_counter()
-        # Similarity 0.7, every match
-        result = await action.find(_half_and_half(), FindOptions(0.7, True))
+        with count_calls() as calls:
+            # Similarity 0.7, every match
+            result = await action.find(_half_and_half(), FindOptions(0.7, True))
 
-        assert time.perf_counter() - start < 5
+        assert calls.number < CALLS_PER_MATCH * len(result.matches)
         assert {m.region.x for m in result.matches} >= {95 + i * 120 for i in range(15)}
 
     @pytest.mark.asyncio

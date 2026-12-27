@@ -41,7 +41,6 @@ from qontinui.config.workflow_utils import (  # noqa: E402
     find_exit_points,
     get_action_by_id,
     get_action_connection_types,
-    get_action_output_count,
     get_connected_actions,
     get_workflow_statistics,
     has_merge_nodes,
@@ -585,35 +584,6 @@ def test_detect_workflow_format_explicit():
     workflow_dict = {"format": "graph", "actions": []}
     detected = detect_workflow_format(workflow_dict)
     assert detected == WorkflowFormat.GRAPH
-
-
-def test_get_action_output_count():
-    """Test getting output count for different action types."""
-    click_action = Action(
-        id="a1", type="CLICK", config={"target": {"type": "image", "imageId": "img1"}}
-    )
-    assert get_action_output_count(click_action) == 1
-
-    if_action = Action(
-        id="a2",
-        type="IF",
-        config={
-            "condition": {"type": "variable", "variableName": "test"},
-            "thenActions": [],
-            "elseActions": [],
-        },
-    )
-    assert get_action_output_count(if_action) == 2
-
-    switch_action = Action(
-        id="a3",
-        type="SWITCH",
-        config={
-            "expression": "value",
-            "cases": [{"value": 1}, {"value": 2}, {"value": 3}],
-        },
-    )
-    assert get_action_output_count(switch_action) == 4  # 3 cases + 1 default
 
 
 def test_get_action_connection_types():

@@ -2,24 +2,8 @@
 
 The three-pass sieve (real_quick_ratio → quick_ratio → ratio) short-circuits
 expensive full-ratio computation when the cheap upper bounds already fall below
-the cutoff.  These benchmarks verify the speedup exists and is measurable at
-the ratio-computation level.
-
-Design note
------------
-The sieve benefit lives *inside* the (keyword, node_name) pair loop — it is the
-saving of `ratio()` calls when `real_quick_ratio()` or `quick_ratio()` already
-rules out a match.  The rest of `fuzzy_match_nodes` (flatten, spatial-label
-inference, multi-mode regex transforms, dict lookups) is overhead shared by both
-paths and is not what we are benchmarking here.
-
-The apples-to-apples comparison is therefore:
-
-    naive:  SequenceMatcher(None, a, b).ratio()          — always pays full cost
-    sieve:  _sieve_ratio(a, b, cutoff)                   — bails after cheap passes
-
-We run both over the same set of (keyword, node_name) pairs extracted from the
-300-node snapshot to make the comparison fair.
+the cutoff. These tests count the comparisons of each kind, since the time that they
+take says as much about the load of the machine.
 """
 
 import sys
@@ -28,12 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from tests._env_probe import IS_CI
-
 # Add src to path for direct import
 src_path = Path(__file__).parent.parent.parent.parent.parent / "src"
 sys.path.insert(0, str(src_path))
 
+from collections import Counter
 from difflib import SequenceMatcher
 
 from qontinui_schemas.accessibility import (
@@ -44,6 +27,7 @@ from qontinui_schemas.accessibility import (
     AccessibilitySnapshot,
 )
 
+from qontinui.hal.implementations.accessibility import uia_semantic
 from qontinui.hal.implementations.accessibility.uia_semantic import (
     SemanticSearchCache,
     _extract_name_keywords,
@@ -178,20 +162,40 @@ def _make_large_snapshot(num_nodes: int = 300) -> AccessibilitySnapshot:
 # ---------------------------------------------------------------------------
 
 
+Compared = Counter[str]
+
+
+@pytest.fixture
+def compared(monkeypatch: pytest.MonkeyPatch) -> Compared:
+    """How often each comparison of two strings was made, by its name."""
+    made: Compared = Counter()
+
+    class CountingMatcher(SequenceMatcher):
+        def real_quick_ratio(self) -> float:
+            made["real_quick_ratio"] += 1
+            return super().real_quick_ratio()
+
+        def quick_ratio(self) -> float:
+            made["quick_ratio"] += 1
+            return super().quick_ratio()
+
+        def ratio(self) -> float:
+            made["ratio"] += 1
+            return super().ratio()
+
+    monkeypatch.setattr(uia_semantic, "SequenceMatcher", CountingMatcher)
+    return made
+
+
 class TestFuzzyMatchPerformance:
-    """Performance benchmarks for the progressive ratio sieve in fuzzy_match_nodes."""
+    """What the progressive ratio sieve saves in fuzzy_match_nodes."""
 
-    def test_progressive_sieve_speedup(self):
-        """Progressive ratio sieve should be >= 2.5x faster than naive ratio on 300 nodes.
+    def test_progressive_sieve_computes_few_full_ratios(self, compared: Compared):
+        """The sieve computes the expensive ratio() for under 10% of the pairs.
 
-        Measures speedup at the ratio-computation level — the direct benefit of
-        the three-pass sieve (real_quick_ratio → quick_ratio → ratio).  With
-        min_score=0.6, approximately 94%+ of pairs are pruned by the cheap
-        passes, making the full ratio() call rare.
-
-        The naive baseline runs the identical loop over the same (keyword,
-        node_name) pairs but always calls SequenceMatcher.ratio() directly
-        without any short-circuit.
+        With min_score=0.6, approximately 94%+ of pairs are pruned by the cheap
+        passes (real_quick_ratio, then quick_ratio, which is dearer than the first).
+        What it lets through has the score that ratio() alone gives.
         """
         snapshot = _make_large_snapshot(300)
         interactive_nodes = _flatten_nodes(snapshot.root, interactive_only=True)
@@ -204,61 +208,25 @@ class TestFuzzyMatchPerformance:
             "preferences settings menu",
             "copy clipboard",
         ]
-        # min_score=0.6 means the sieve cutoff is 0.6 — at this threshold,
-        # real_quick_ratio + quick_ratio prune ~94%+ of pairs on this tree.
         min_score = 0.6
-        iterations = 500
+        pairs = [
+            (text, name)
+            for q in queries
+            for text in [*_extract_name_keywords(q), q.lower()]
+            for name in node_names
+        ]
 
-        kws_list = [_extract_name_keywords(q) for q in queries]
+        scores = [_sieve_ratio(text, name, min_score) for text, name in pairs]
 
-        # Warm up
-        for kws, q in zip(kws_list, queries, strict=False):
-            q_lower = q.lower()
-            for name in node_names:
-                for kw in kws:
-                    _sieve_ratio(kw, name, min_score)
-                _sieve_ratio(q_lower, name, min_score)
+        assert compared["real_quick_ratio"] == len(pairs)
+        assert compared["quick_ratio"] < 0.75 * len(pairs)
+        assert compared["ratio"] < 0.1 * len(pairs)
+        for (text, name), score in zip(pairs, scores, strict=True):
+            full = SequenceMatcher(None, text, name).ratio()
+            assert score == full or (score == 0.0 and full < min_score)
 
-        # ----------------------------------------------------------------
-        # Benchmark: three-pass sieve
-        # ----------------------------------------------------------------
-        start = time.perf_counter()
-        for _ in range(iterations):
-            for kws, q in zip(kws_list, queries, strict=False):
-                q_lower = q.lower()
-                for name in node_names:
-                    for kw in kws:
-                        _sieve_ratio(kw, name, min_score)
-                    _sieve_ratio(q_lower, name, min_score)
-        sieve_time = time.perf_counter() - start
-
-        # ----------------------------------------------------------------
-        # Benchmark: naive — same pairs, always calls full ratio()
-        # ----------------------------------------------------------------
-        start = time.perf_counter()
-        for _ in range(iterations):
-            for kws, q in zip(kws_list, queries, strict=False):
-                q_lower = q.lower()
-                for name in node_names:
-                    for kw in kws:
-                        SequenceMatcher(None, kw, name).ratio()
-                    SequenceMatcher(None, q_lower, name).ratio()
-        naive_time = time.perf_counter() - start
-
-        speedup = naive_time / sieve_time
-        print(
-            f"\nRatio-level benchmark (min_score={min_score}, {iterations} iters × "
-            f"{len(queries)} queries × {len(node_names)} nodes):\n"
-            f"  naive={naive_time:.3f}s  sieve={sieve_time:.3f}s  speedup={speedup:.1f}x"
-        )
-
-        assert speedup >= 2.5, (
-            f"Expected >= 2.5x speedup from progressive ratio sieve, got {speedup:.1f}x. "
-            f"naive={naive_time:.3f}s sieve={sieve_time:.3f}s"
-        )
-
-    def test_ratio_cache_speedup(self):
-        """Using ratio cache should speed up repeated queries with overlapping node names."""
+    def test_a_repeated_query_compares_nothing_again(self, compared: Compared):
+        """The cache has the ratio of every pair, those of pruned ones too."""
         snapshot = _make_large_snapshot(300)
         cache = SemanticSearchCache()
 
@@ -270,26 +238,24 @@ class TestFuzzyMatchPerformance:
             "Save As",
         ]
 
-        # First pass: cold cache
-        start = time.perf_counter()
-        for q in queries:
-            fuzzy_match_nodes(q, snapshot, min_score=0.3, cache=cache)
-        cold_time = time.perf_counter() - start
+        def search() -> list[list[tuple[str, float]]]:
+            return [
+                [
+                    (match.node.ref, match.score)
+                    for match in fuzzy_match_nodes(
+                        q, snapshot, min_score=0.3, cache=cache
+                    )
+                ]
+                for q in queries
+            ]
 
-        # Second pass: warm cache (ratio entries populated from first pass)
-        start = time.perf_counter()
-        for q in queries:
-            fuzzy_match_nodes(q, snapshot, min_score=0.3, cache=cache)
-        warm_time = time.perf_counter() - start
+        cold = search()
+        assert compared["real_quick_ratio"] > 0
+        compared.clear()
+        warm = search()
 
-        print(
-            f"\nCache benchmark: cold={cold_time:.3f}s  warm={warm_time:.3f}s  "
-            f"ratio_cache_size={len(cache._ratio_cache)}"
-        )
-
-        assert (
-            warm_time < cold_time
-        ), f"Warm cache should be faster than cold: cold={cold_time:.3f}s warm={warm_time:.3f}s"
+        assert not compared
+        assert warm == cold
 
     def test_sieve_prunes_high_fraction_of_pairs(self):
         """With min_score=0.6 on 300 varied nodes, the sieve prunes >= 90% of pairs.
@@ -340,30 +306,28 @@ class TestFuzzyMatchPerformance:
             f"got {prune_pct:.1f}% ({pruned}/{total})"
         )
 
-    @pytest.mark.skipif(
-        IS_CI,
-        reason="absolute ms latency bound is unreliable on shared CI runners "
-        "(observed ~109ms vs the 100ms ceiling); runs locally on dev hardware",
-    )
-    def test_sieve_no_match_per_call_latency(self):
-        """On a 300-node tree with no strong matches, each fuzzy_match_nodes call
-        completes in under 100 ms.
+    def test_a_query_without_a_match_computes_few_full_ratios(
+        self, compared: Compared, monkeypatch: pytest.MonkeyPatch
+    ):
+        """On a 300-node tree with no strong matches, a call walks the tree twice and
+        rules out nearly every pair without its full ratio.
         """
         snapshot = _make_large_snapshot(300)
+        visited: list[str] = []
+        flatten = uia_semantic._flatten_nodes
+
+        def visit(node: AccessibilityNode, interactive_only: bool = True):
+            visited.append(node.ref)
+            return flatten(node, interactive_only)
+
+        monkeypatch.setattr(uia_semantic, "_flatten_nodes", visit)
 
         # A query with no matches in our node tree
-        nonsense_query = "xyzzy quantum frobnitz"
+        fuzzy_match_nodes("xyzzy quantum frobnitz", snapshot, min_score=0.5)
 
-        start = time.perf_counter()
-        for _ in range(50):
-            fuzzy_match_nodes(nonsense_query, snapshot, min_score=0.5)
-        elapsed = time.perf_counter() - start
-        per_call_ms = (elapsed / 50) * 1000
-
-        print(
-            f"\nNo-match latency: {per_call_ms:.1f} ms per call (50 calls, 300 nodes)"
-        )
-
-        assert (
-            per_call_ms < 100
-        ), f"Expected < 100 ms per call on 300-node no-match query, got {per_call_ms:.1f} ms"
+        # For the interactive nodes, and for the labels next to them
+        assert len(visited) == 2 * snapshot.total_nodes
+        # 3 keywords and the query, with the name and the name with its role. All of
+        # them are lower case, which leaves 3 of the 4 matching modes
+        assert 0 < compared["real_quick_ratio"] <= 300 * 4 * 2 * 3
+        assert compared["ratio"] < 0.02 * compared["real_quick_ratio"]

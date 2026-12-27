@@ -4,6 +4,8 @@ Each primitive mouse action does exactly one thing and extends Action
 to get lifecycle management capabilities.
 """
 
+import logging
+
 from ..actions import (
     Action,
     ActionConfig,
@@ -15,6 +17,8 @@ from ..actions import (
 )
 from ..actions.basic.mouse import MouseMoveOptionsBuilder
 from ..actions.pure import PureActions
+
+logger = logging.getLogger(__name__)
 
 
 class MouseMove(Action):
@@ -243,21 +247,36 @@ class MouseDrag(Action):
             if not down_result.success:
                 return down_result
 
-            # Drag to end position
-            drag_result = self._pure.mouse_move(end_x, end_y, drag_duration)
-            if not drag_result.success:
-                self._pure.mouse_up(button=button)  # Ensure mouse is released
-                return drag_result
+            arrived = False
+            try:
+                # Drag to end position
+                drag_result = self._pure.mouse_move(end_x, end_y, drag_duration)
+                if not drag_result.success:
+                    return drag_result
 
-            # Pause after drag (before release)
-            if pause_after > 0:
-                self._pure.wait(pause_after)
+                # Pause after drag (before release)
+                if pause_after > 0:
+                    self._pure.wait(pause_after)
+                arrived = True
+            finally:
+                if not arrived:
+                    self._release_after_failure(button)
 
             # Mouse up
             up_result = self._pure.mouse_up(button=button)
             return up_result  # Return the PureActions ActionResult directly
 
         return self.execute(drag_action, target=((start_x, start_y), (end_x, end_y)))
+
+    def _release_after_failure(self, button: str) -> None:
+        """Release the button. Only logs a failure, so that it hides no earlier one."""
+        try:
+            result = self._pure.mouse_up(button=button)
+        except Exception:
+            logger.exception("The %s mouse button may still be down", button)
+            return
+        if not result.success:
+            logger.error("The %s mouse button may still be down: %s", button, result)
 
 
 class MouseWheel(Action):

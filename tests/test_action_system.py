@@ -94,6 +94,57 @@ class TestPrimitives:
 
         assert result.success is True
 
+    @pytest.mark.parametrize("release", ["works", "is refused", "raises"])
+    @pytest.mark.parametrize("interruption", ["failed move", "move", "pause"])
+    def test_an_interrupted_drag_releases_the_button(self, interruption, release):
+        """And says what interrupted it, even if the button cannot be released."""
+        from unittest.mock import Mock
+
+        from qontinui.actions import ActionResultBuilder
+
+        def result(success):
+            return ActionResultBuilder().with_success(success).build()
+
+        pressed = []
+        stop = KeyboardInterrupt("stopped")
+        failed_move = result(False)
+
+        def move(*_):
+            if pressed and interruption == "failed move":
+                return failed_move
+            if pressed and interruption == "move":
+                raise stop
+            return result(True)
+
+        def wait(_):
+            if pressed and interruption == "pause":
+                raise stop
+
+        def press(button):
+            pressed.append(button)
+            return result(True)
+
+        def let_go(button):
+            if release == "raises":
+                raise RuntimeError("no input device")
+            if release == "works":
+                pressed.remove(button)
+            return result(release == "works")
+
+        pure = Mock(mouse_move=move, wait=wait, mouse_down=press)
+        pure.mouse_up = Mock(side_effect=let_go)
+        drag = MouseDrag(DragOptionsBuilder().build(), pure_actions=pure)
+
+        if interruption == "failed move":
+            assert drag.execute_from_to(100, 200, 300, 400) is failed_move
+        else:
+            with pytest.raises(KeyboardInterrupt) as raised:
+                drag.execute_from_to(100, 200, 300, 400)
+            assert raised.value is stop
+
+        pure.mouse_up.assert_called_once_with(button="left")
+        assert pressed == ([] if release == "works" else ["left"])
+
     def test_type_text_primitive(self):
         """Test TypeText primitive."""
         from unittest.mock import Mock

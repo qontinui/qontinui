@@ -179,30 +179,6 @@ def _get_state_info_for_ids(
     return [{"id": sid, "name": state_lookup.get(sid, sid)} for sid in state_ids]
 
 
-def get_action_output_count(action: Action) -> int:
-    """
-    Get number of outputs for an action type.
-
-    Different action types have different numbers of outputs:
-    - IF: 2 outputs (true, false)
-    - SWITCH: N outputs (one per case + default)
-    - TRY_CATCH: 3 outputs (try, catch, finally)
-    - Most actions: 1 output (main)
-    """
-    if action.type == "IF":
-        return 2
-
-    elif action.type == "SWITCH":
-        cases = action.config.get("cases", [])
-        return len(cases) + 1  # +1 for default case
-
-    elif action.type == "TRY_CATCH":
-        return 3  # try, catch, finally
-
-    else:
-        return 1  # Most actions have single output
-
-
 def has_merge_nodes(workflow: Workflow) -> bool:
     """
     Check if workflow has merge points (multiple actions connecting to same target).
