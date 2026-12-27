@@ -244,12 +244,13 @@ class CodeStateTransition(StateTransition):
     # Condition to check if transition is possible
     condition: Callable[[], bool] | None = None
 
-    # Action to perform during transition
-    action: Callable[[], None] | None = None
+    # Action to perform during transition. One that returns False has failed; None,
+    # which is what a function without a return gives, has not.
+    action: Callable[[], bool | None] | None = None
 
     # Optional context-aware versions
     condition_with_context: Callable[[TransitionContext], bool] | None = None
-    action_with_context: Callable[[TransitionContext], None] | None = None
+    action_with_context: Callable[[TransitionContext], bool | None] | None = None
 
     def execute(self, context: TransitionContext) -> TransitionResult:
         """Execute the code-based transition.
@@ -274,10 +275,16 @@ class CodeStateTransition(StateTransition):
                 return result
 
             # Execute the action
+            outcome: bool | None = None
             if self.action_with_context:
-                self.action_with_context(context)
+                outcome = self.action_with_context(context)
             elif self.action:
-                self.action()
+                outcome = self.action()
+
+            if outcome is False:
+                result.add_error(f"The action of transition '{self.name}' returned False")
+                self.record_failure()
+                return result
 
             # Update states
             result.activated_states = self.activate.copy()

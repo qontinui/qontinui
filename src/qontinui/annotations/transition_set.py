@@ -58,6 +58,9 @@ def transition_set(
     activation pattern where transitions can activate multiple
     states simultaneously.
 
+    The class needs an execute method that performs the transition. If it returns
+    False or raises, the transition failed and no state changes.
+
     Args:
         from_states: State(s) this transition originates from.
                     Can be a single state class or a list of states.
