@@ -384,6 +384,20 @@ def test_recursion_that_a_condition_ends_is_no_failure(load: Load, ran: list[str
 # Stopping
 
 
+def stop_at(
+    monkeypatch: pytest.MonkeyPatch, runner: JSONRunner, action_id: str
+) -> None:
+    """Ask the runner to stop while it runs this action."""
+    delegate = DelegatingActionExecutor._delegate_to_executor
+
+    async def stop(self: Any, action: Any, config: Any) -> Any:
+        if action.id == action_id:
+            runner.request_stop()
+        return await delegate(self, action, config)
+
+    monkeypatch.setattr(DelegatingActionExecutor, "_delegate_to_executor", stop)
+
+
 @pytest.mark.parametrize(
     "actions",
     [
@@ -422,14 +436,7 @@ def test_a_stop_request_ends_the_run_before_the_next_action(
         # Goes on after any failure, but not after a stop
         settings={"execution": {"failureStrategy": "continue"}},
     )
-    delegate = DelegatingActionExecutor._delegate_to_executor
-
-    async def stop(self: Any, action: Any, config: Any) -> Any:
-        if action.id == "stop":
-            runner.request_stop()
-        return await delegate(self, action, config)
-
-    monkeypatch.setattr(DelegatingActionExecutor, "_delegate_to_executor", stop)
+    stop_at(monkeypatch, runner, "stop")
 
     summary = summary_of(runner)
 
@@ -437,6 +444,55 @@ def test_a_stop_request_ends_the_run_before_the_next_action(
     assert ran.count("stop") == 1
     assert not summary["success"]
     assert "a stop was requested" in str(summary["errors"])
+
+
+@pytest.mark.parametrize("strategy", ["stop", "continue"])
+@pytest.mark.parametrize(
+    "body, inner, reason",
+    [
+        ("stop after", {}, "action 'after' failed: not started: a stop was requested"),
+        ("after stop", {}, "a stop was requested"),
+        (
+            "if",
+            {"if_": if_(TRUE, "stop after", "")},
+            "a stop was requested",
+        ),
+    ],
+    ids=["within an iteration", "between iterations", "nested"],
+)
+def test_a_stop_is_no_failure_that_a_loop_tolerates(
+    load: Load,
+    monkeypatch: pytest.MonkeyPatch,
+    ran: list[str],
+    strategy: str,
+    body: str,
+    inner: dict[str, Spec],
+    reason: str,
+):
+    runner = load(
+        workflow(
+            "wf",
+            {("l", "main"): "z", ("z", "main"): "last", ("z", "error"): "last"},
+            l=loop(body, 5, breakOnError=False),
+            stop=ok(),
+            after=ok(),
+            z=ok(),
+            last=ok(),
+            **inner,
+        ),
+        settings={"execution": {"failureStrategy": strategy}},
+    )
+    stop_at(monkeypatch, runner, "stop")
+
+    summary = summary_of(runner)
+
+    assert ran[-1] == "stop"
+    assert not summary["success"]
+    # The strategy "continue" goes on from the loop, and does not get far
+    unstarted = [("z", "not started: a stop was requested")]
+    assert [
+        (e["action_id"], e["error"].split(" action: ")[-1]) for e in summary["errors"]
+    ] == [("l", reason)] + (unstarted if strategy == "continue" else [])
 
 
 def test_a_stopped_runner_can_run_again(load: Load, ran: list[str]):

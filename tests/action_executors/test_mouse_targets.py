@@ -193,9 +193,7 @@ class Rig:
             return True
 
 
-def match_at(
-    x: int, y: int, ref: str | None = None, score: float = 0.9
-) -> ModelMatch:
+def match_at(x: int, y: int, ref: str | None = None, score: float = 0.9) -> ModelMatch:
     metadata = MatchMetadata()
     if ref is not None:
         metadata.backend_metadata = {"ref": ref, "role": "button"}
@@ -778,7 +776,8 @@ def test_an_image_is_searched_at_its_configured_similarity(
 
 
 @pytest.mark.parametrize(
-    "settings, similarity", [({}, 0.85), ({"threshold": None}, 0.85), ({"threshold": 0.6}, 0.6)]
+    "settings, similarity",
+    [({}, 0.85), ({"threshold": None}, 0.85), ({"threshold": 0.6}, 0.6)],
 )
 def test_an_image_without_a_threshold_is_searched_at_one_similarity(
     rig: Rig, configure: Any, settings: dict[str, Any], similarity: float
@@ -885,7 +884,9 @@ def test_a_click_on_a_simulated_match_lands_on_its_centre(
 
 
 def test_a_recorded_match_keeps_its_centre():
-    found = ModelMatch(target=Location(x=30, y=50, region=Region(10, 20, 40, 60)), score=0.9)
+    found = ModelMatch(
+        target=Location(x=30, y=50, region=Region(10, 20, 40, 60)), score=0.9
+    )
     saved = ActionRecord(action_type="FIND", action_success=True, match_list=[found])
     [match] = ActionRecord.from_dict(saved.to_dict()).match_list
     assert (match.target.x, match.target.y) == (30, 50)
@@ -1073,8 +1074,8 @@ class TestASearchThatFailed:
     def failures(self, rig: Rig) -> list[str]:
         rig.errors = {"desktop": "capture broke"}
         failures: list[str] = []
-        rig.context.emit_action_event = (
-            lambda _type, _id, ok, data: None if ok else failures.append(str(data))
+        rig.context.emit_action_event = lambda _type, _id, ok, data: (
+            None if ok else failures.append(str(data))
         )
         return failures
 

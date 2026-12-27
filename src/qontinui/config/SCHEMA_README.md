@@ -215,8 +215,8 @@ Actions can target different types of screen elements:
 A region or location of a state is where it was drawn. With a `referenceImageId` (a
 StateImage), and without `"fixed": true`, it is at its `position` in that image instead, by
 default the centre, moved by its `offsetX` and `offsetY`, wherever the image is found. If
-the image is found several times, its best match counts. The action fails if the image is
-not on screen.
+the image is found several times, its best match counts, for a FOREACH loop every one. The
+action fails if the image is not on screen.
 
 ### State String Target
 
