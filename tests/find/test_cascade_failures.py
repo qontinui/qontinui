@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 import sys
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -15,12 +14,11 @@ from qontinui.actions.find.find_options import FindOptions
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
 from qontinui.discovery.element_detection.omniparser_detector import OmniParserDetector
 from qontinui.exceptions import VisualSearchError
-from qontinui.find.backends.accessibility_backend import AccessibilityBackend
 from qontinui.find.backends.base import DetectionBackend, DetectionResult
 from qontinui.find.backends.batch_template_match_backend import (
     BatchTemplateMatchBackend,
 )
-from qontinui.find.backends.cascade import CascadeDetector, MatchSettings
+from qontinui.find.backends.cascade import CascadeDetector
 from qontinui.find.backends.edge_template_backend import EdgeTemplateMatchBackend
 from qontinui.find.backends.feature_match_backend import FeatureMatchBackend
 from qontinui.find.backends.grounding_vlm_backend import GroundingVLMBackend
@@ -31,9 +29,6 @@ from qontinui.find.backends.omniparser_config import OmniParserSettings
 from qontinui.find.backends.omniparser_service_backend import OmniParserServiceBackend
 from qontinui.find.backends.qatm_backend import QATMBackend
 from qontinui.find.backends.scale_adaptive_backend import ENV_FLAG, ScaleAdaptiveBackend
-from qontinui.find.backends.semantic_accessibility_backend import (
-    SemanticAccessibilityBackend,
-)
 from qontinui.find.backends.template_match_backend import TemplateMatchBackend
 from qontinui.find.backends.vision_llm_backend import VisionLLMBackend
 from qontinui.healing.llm_client import DisabledVisionClient
@@ -62,7 +57,7 @@ class Backend(DetectionBackend):
         outcome: list[DetectionResult] | Exception,
         cost: float = 1,
         *,
-        kinds: tuple[str, ...] = ("template", "label"),
+        kinds: tuple[str, ...] = ("template",),
         available: bool = True,
     ) -> None:
         self._name = name
@@ -141,79 +136,12 @@ def test_a_cascade_out_of_time_raises():
         search(Backend("works", []), max_time_ms=0)
 
 
-def with_fallback(tree: Any, fallback: Backend, *others: Backend) -> CascadeDetector:
-    return CascadeDetector([Backend("accessibility", tree), fallback, *others])
-
-
-@pytest.mark.parametrize("tree", [[], BROKEN], ids=["empty", "broken"])
-def test_an_empty_accessibility_tree_does_not_hide_a_failed_fallback(tree: Any):
-    cascade = with_fallback(tree, Backend("omniparser", OSError("no weights"), 9))
-    with pytest.raises(VisualSearchError, match="omniparser: OSError: no weights"):
-        cascade.find("Save", SCREEN, {"needle_type": "label"})
-
-
-@pytest.mark.parametrize("tree", [[], BROKEN], ids=["empty", "broken"])
-def test_a_fallback_that_completed_answers(tree: Any):
-    cascade = with_fallback(tree, Backend("omniparser", [], 9))
-    assert cascade.find("Save", SCREEN, {"needle_type": "label"}) == []
-
-
-@pytest.mark.parametrize(
-    "fallback",
-    [
-        Backend("omniparser", [], 9, available=False),
-        Backend("omniparser", [], 9, kinds=("template",)),
-    ],
-    ids=["unavailable", "other kind"],
-)
-def test_a_fallback_that_cannot_run_does_not_end_the_search(fallback: Backend):
-    cascade = with_fallback([], fallback, Backend("vision_llm", [HIT], 10))
-    [found] = cascade.find("Save", SCREEN, {"needle_type": "label"})
-    assert found.x == HIT.x
-
-
-def test_a_broken_tree_goes_to_a_fallback_that_is_no_other_backend():
-    cascade = CascadeDetector(
-        [Backend("accessibility", BROKEN), Backend("template", [], 2)]
-    )
-    cascade.register_terminal_fallback(Backend("other", [HIT]))
-    [found] = cascade.find("Save", SCREEN, {"needle_type": "label"})
-    assert found.x == HIT.x
-
-
-@pytest.mark.parametrize("last", [[], [HIT]], ids=["nothing", "hit"])
-def test_a_preferred_fallback_that_failed_is_not_forgotten(last: list[DetectionResult]):
-    cascade = with_fallback(
-        [], Backend("omniparser", OSError("no weights"), 9), Backend("ocr", last, 5)
-    )
-    settings = MatchSettings(preferred_backend="omniparser")
-    config = {"needle_type": "label", "match_settings": settings}
-    if last:
-        assert len(cascade.find("Save", SCREEN, config)) == 1
-    else:
-        with pytest.raises(VisualSearchError, match="no weights"):
-            cascade.find("Save", SCREEN, config)
-
-
 def test_a_cascade_that_may_try_nothing_says_so():
     with pytest.raises(VisualSearchError, match="max_backends is 0"):
         search(Backend("works", []), max_backends=0)
 
 
 # The backends
-
-
-class Capture:
-    """A connected accessibility tree that cannot be read."""
-
-    def is_connected(self) -> bool:
-        return True
-
-    async def find_nodes(self, _selector: Any) -> Any:
-        raise BROKEN
-
-    async def capture_tree(self) -> Any:
-        raise BROKEN
 
 
 def broken(**methods: Any) -> MagicMock:
@@ -243,7 +171,6 @@ def grounding_vlm() -> Any:
 
 
 BACKENDS = {
-    "accessibility": (lambda: AccessibilityBackend(Capture()), "Save"),
     "batch_template": (
         lambda: with_part(BatchTemplateMatchBackend(), "_get_matcher", broken()),
         pattern(),
@@ -259,7 +186,6 @@ BACKENDS = {
     ),
     "qatm": (lambda: with_part(QATMBackend(), "_get_matcher", broken()), pattern()),
     "scale_adaptive": (scale_adaptive, pattern()),
-    "semantic_accessibility": (lambda: SemanticAccessibilityBackend(Capture()), "Save"),
     "template": (
         lambda: with_part(TemplateMatchBackend(), "_get_matcher", broken()),
         pattern(),
@@ -305,45 +231,6 @@ def test_a_haystack_that_is_no_image_raises(monkeypatch: pytest.MonkeyPatch, mak
     monkeypatch.setenv(ENV_FLAG, "1")
     with pytest.raises(TypeError, match="NoneType"):
         make().find(pattern(), None, {})
-
-
-def semantic(
-    monkeypatch: pytest.MonkeyPatch, matches: list[Any], reply: Any = BROKEN
-) -> list[Any]:
-    """Search a tree without elements by a fuzzy search, then ask the LLM."""
-    from qontinui.hal.implementations.accessibility import uia_semantic
-
-    monkeypatch.setattr(uia_semantic, "fuzzy_match_nodes", lambda *_a, **_k: matches)
-    monkeypatch.setattr(uia_semantic, "_flatten_nodes", lambda *_a, **_k: [])
-    monkeypatch.setattr(uia_semantic, "format_nodes_for_llm", lambda _s: "0: Save")
-    capture = SimpleNamespace(
-        capture_tree=AsyncMock(return_value=SimpleNamespace(title="App", root=None))
-    )
-    llm = SimpleNamespace(complete=AsyncMock(side_effect=[reply]))
-    backend = SemanticAccessibilityBackend(
-        capture, llm_client=llm, cache_enabled=False, llm_threshold=0.95
-    )
-    return backend.find("Save", None, {"min_confidence": 0.5})
-
-
-def test_a_failed_llm_raises_if_nothing_else_answered(monkeypatch: pytest.MonkeyPatch):
-    with pytest.raises(RuntimeError, match="the model is broken"):
-        semantic(monkeypatch, [])
-
-
-@pytest.mark.parametrize(
-    "reply, message",
-    [("I am overloaded", "gave no index"), ("INDEX: 7\nCONFIDENCE: 0.9", "7 of 0")],
-)
-def test_an_unusable_reply_does_not_say_absent(
-    monkeypatch: pytest.MonkeyPatch, reply: str, message: str
-):
-    with pytest.raises(ValueError, match=message):
-        semantic(monkeypatch, [], reply)
-
-
-def test_an_llm_can_say_absent(monkeypatch: pytest.MonkeyPatch):
-    assert semantic(monkeypatch, [], "INDEX: none\nCONFIDENCE: 0.9") == []
 
 
 def test_an_error_body_of_the_omniparser_service_raises():
@@ -446,17 +333,6 @@ def test_the_omniparser_service_reports_a_label_it_could_not_read():
     assert backend.find("Open", SCREEN, TEXT)
     with pytest.raises(RuntimeError, match="1 of 2 .* OCR is broken"):
         backend.find("Save", SCREEN, TEXT)
-
-
-def test_a_failed_llm_leaves_the_fuzzy_match(monkeypatch: pytest.MonkeyPatch):
-    node = SimpleNamespace(
-        name="Save", role="button", ref="r", automation_id=None, bounds=(1, 2, 3, 4)
-    )
-    match = SimpleNamespace(
-        node=node, score=0.7, match_type="fuzzy", matched_term="save"
-    )
-    [found] = semantic(monkeypatch, [match])
-    assert (found.x, found.confidence) == (1, 0.7)
 
 
 # A caller whose own search did complete

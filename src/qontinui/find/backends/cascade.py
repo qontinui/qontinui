@@ -66,55 +66,24 @@ class CascadeDetector(DetectionBackend):
     def __init__(
         self,
         backends: list[DetectionBackend] | None = None,
-        accessibility_capture: Any | None = None,
         ocr_engine: Any | None = None,
         llm_client: Any | None = None,
     ) -> None:
         if backends is None:
             backends = self._default_backends(
-                accessibility_capture=accessibility_capture,
                 ocr_engine=ocr_engine,
                 llm_client=llm_client,
             )
-        # Accessibility backend names known to the cascade. An "empty" result
-        # from any of these signals broken accessibility → bypass mid-tier
-        # vision backends and jump straight to the terminal fallback.
-        self._accessibility_backend_names: set[str] = {
-            "accessibility",
-            "semantic_accessibility",
-        }
-        # Default terminal fallback: OmniParser (local or service). Registered
-        # if available; callers may override via register_terminal_fallback().
-        self._terminal_fallback: DetectionBackend | None = None
         # Pre-filter: wrap high-cost backends with InteractabilityFilter when
         # QONTINUI_OMNIPARSER_PREFILTER is set. Wrapping is done before
         # sorting so cost ordering is preserved.
         backends = self._maybe_wrap_prefilter(backends)
         self._backends = sorted(backends, key=lambda b: b.estimated_cost_ms())
-        self._auto_register_terminal_fallback()
 
     def add_backend(self, backend: DetectionBackend) -> None:
         """Add a backend and re-sort by cost."""
         self._backends.append(backend)
         self._backends.sort(key=lambda b: b.estimated_cost_ms())
-
-    def register_terminal_fallback(self, backend: DetectionBackend) -> None:
-        """Register a backend as the terminal fallback.
-
-        The terminal fallback is invoked when the accessibility tier
-        (``AccessibilityBackend`` / ``SemanticAccessibilityBackend``) returns
-        zero candidates. In that case the cascade bypasses the intermediate
-        template/feature/OCR tiers — on broken-accessibility apps (legacy
-        Win32, games, graphic canvases) those tiers will also fail and only
-        waste latency — and jumps straight to the terminal fallback.
-
-        Registering ``None`` clears the fallback.
-        """
-        self._terminal_fallback = backend
-
-    @property
-    def terminal_fallback(self) -> DetectionBackend | None:
-        return self._terminal_fallback
 
     def _maybe_wrap_prefilter(
         self, backends: list[DetectionBackend]
@@ -157,29 +126,6 @@ class CascadeDetector(DetectionBackend):
             )
         return wrapped
 
-    def _auto_register_terminal_fallback(self) -> None:
-        """Use OmniParser (local, then service) as the default terminal fallback.
-
-        Picks the highest-cost omniparser backend already in the list — this
-        is the one most likely to succeed on a broken-accessibility target.
-        Silently no-ops if neither is available.
-        """
-        candidates: list[DetectionBackend] = []
-        for b in self._backends:
-            name = b.name
-            # InteractabilityFilter-wrapped backend still reports the
-            # underlying name, so this matches both raw and wrapped.
-            if name in ("omniparser", "omniparser_service"):
-                candidates.append(b)
-        if not candidates:
-            return
-        # Prefer local ("omniparser") over remote service for lower latency.
-        for b in candidates:
-            if b.name == "omniparser":
-                self._terminal_fallback = b
-                return
-        self._terminal_fallback = candidates[0]
-
     def remove_backend(self, name: str) -> None:
         """Remove a backend by name."""
         self._backends = [b for b in self._backends if b.name != name]
@@ -191,8 +137,7 @@ class CascadeDetector(DetectionBackend):
 
         Config keys:
             needle_type (str): Type of needle — ``template``, ``text``,
-                ``accessibility_id``, ``role``, ``label``, ``description``.
-                Defaults to ``"template"``.
+                ``description``. Defaults to ``"template"``.
             min_confidence (float): Minimum confidence threshold. Default 0.8.
             max_backends (int): Maximum backends to try. Default is all.
             find_all (bool): Whether to find all matches or just the best.
@@ -204,9 +149,8 @@ class CascadeDetector(DetectionBackend):
             nothing matched.
 
         Raises:
-            VisualSearchError: If no backend completed the search, or the
-                accessibility tier was empty and the terminal fallback failed.
-                Whether the needle is on screen is then unknown.
+            VisualSearchError: If no backend completed the search. Whether
+                the needle is on screen is then unknown.
         """
         # Apply MatchSettings overrides if present
         match_settings: MatchSettings | None = config.get("match_settings")
@@ -240,18 +184,10 @@ class CascadeDetector(DetectionBackend):
         cascade_t0 = time.perf_counter()
         self._emit_cascade_started(needle_label, needle_type, min_confidence)
 
-        bypass_fallback = os.environ.get(
-            "QONTINUI_CASCADE_DISABLE_A11Y_BYPASS", ""
-        ).lower() not in ("1", "true", "yes", "on")
-
-        accessibility_tried = False
-        accessibility_all_empty = True
-        already_ran: set[str] = set()
         backends_tried = 0
         completed = False
         errors: list[tuple[str, Exception]] = []
         out_of_time = False
-        fallback_failed = False
         for backend in ordered:
             if backends_tried >= max_backends:
                 break
@@ -276,7 +212,6 @@ class CascadeDetector(DetectionBackend):
                 continue
 
             backends_tried += 1
-            already_ran.add(backend.name)
             failed = False
             t0 = time.perf_counter()
             try:
@@ -298,17 +233,10 @@ class CascadeDetector(DetectionBackend):
                     False,
                     "exception",
                 )
-                # Treat an exception from an a11y backend the same as empty:
-                # the accessibility tree is unusable for this target.
                 results = []
             else:
                 completed = True
                 elapsed_ms = (time.perf_counter() - t0) * 1000
-
-            if backend.name in self._accessibility_backend_names:
-                accessibility_tried = True
-                if results:
-                    accessibility_all_empty = False
 
             results = [r for r in results if r.confidence >= min_confidence]
             if results:
@@ -353,46 +281,7 @@ class CascadeDetector(DetectionBackend):
                     elapsed_ms,
                 )
 
-            # Accessibility-empty bypass: once every a11y-tier backend has
-            # run and returned empty, skip the template/feature/OCR tiers
-            # and jump to the terminal fallback. Mid-tier vision-less
-            # backends can't rescue a broken-accessibility target.
-            if (
-                bypass_fallback
-                and accessibility_tried
-                and accessibility_all_empty
-                and self._terminal_fallback is not None
-                and self._all_accessibility_done(ordered, backend)
-                and self._terminal_fallback.supports(needle_type)
-                and self._terminal_fallback.is_available()
-            ):
-                if self._terminal_fallback.name in already_ran:
-                    # It was the preferred backend. The others may still find it.
-                    fallback_failed = any(
-                        name == self._terminal_fallback.name for name, _ in errors
-                    )
-                    continue
-                try:
-                    fb_results = self._invoke_terminal_fallback(
-                        self._terminal_fallback,
-                        needle,
-                        haystack,
-                        config,
-                        needle_label,
-                        cascade_t0,
-                    )
-                except Exception as e:
-                    errors.append((self._terminal_fallback.name, e))
-                    fallback_failed = True
-                    break
-                if fb_results:
-                    return fb_results
-                completed = True
-                break
-
-        # An empty accessibility tree is taken to be unusable, so without the
-        # fallback it does not answer the question
-        if not completed or fallback_failed:
+        if not completed:
             limits: list[str] = []
             if out_of_time:
                 limits.append(f"the time budget of {max_time_ms:.0f}ms was used up")
@@ -427,78 +316,6 @@ class CascadeDetector(DetectionBackend):
             f"Could not tell whether '{needle_label}' is on screen: "
             f"{'; '.join(reasons)}"
         ) from (errors[-1][1] if errors else None)
-
-    def _all_accessibility_done(
-        self, ordered: list[DetectionBackend], current: DetectionBackend
-    ) -> bool:
-        """True if ``current`` is the last accessibility backend in ``ordered``.
-
-        Used by the bypass path to wait until every a11y-tier backend has
-        had a chance to run before giving up on accessibility.
-        """
-        a11y_in_order = [
-            b for b in ordered if b.name in self._accessibility_backend_names
-        ]
-        if not a11y_in_order:
-            return False
-        return current is a11y_in_order[-1]
-
-    def _invoke_terminal_fallback(
-        self,
-        fb: DetectionBackend,
-        needle: Any,
-        haystack: Any,
-        config: dict[str, Any],
-        needle_label: str,
-        cascade_t0: float,
-    ) -> list[DetectionResult]:
-        """Run the terminal fallback backend directly. Its errors are raised.
-
-        The fallback may already be present in ``self._backends`` — that's
-        fine; running it here just short-circuits the mid-tier backends.
-        Results go through the same confidence filter and normalisation
-        as the main loop.
-        """
-        min_confidence = config.get("min_confidence", 0.8)
-        logger.info(
-            "CascadeDetector: accessibility tier empty, bypassing to terminal fallback %s",
-            fb.name,
-        )
-        t0 = time.perf_counter()
-        try:
-            results = fb.find(needle, haystack, config)
-        except Exception:
-            logger.warning(
-                "CascadeDetector: terminal fallback %s raised",
-                fb.name,
-                exc_info=True,
-            )
-            self._emit_backend_tried(
-                fb.name,
-                needle_label,
-                (time.perf_counter() - t0) * 1000,
-                0,
-                False,
-                "exception",
-            )
-            raise
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        results = [r for r in results if r.confidence >= min_confidence]
-        self._emit_backend_tried(
-            fb.name,
-            needle_label,
-            elapsed_ms,
-            len(results),
-            bool(results),
-            "a11y_bypass_fallback",
-        )
-        if results:
-            total_ms = (time.perf_counter() - cascade_t0) * 1000
-            self._emit_cascade_hit(
-                needle_label, fb.name, 1, results[0].confidence, total_ms
-            )
-            return self._normalize_results(results, haystack)
-        return []
 
     def find_detections(self, needle: Any, haystack: Any, config: dict[str, Any]):
         """Run the cascade and return results as a Detections container.
@@ -702,7 +519,6 @@ class CascadeDetector(DetectionBackend):
 
     @staticmethod
     def _default_backends(
-        accessibility_capture: Any | None = None,
         ocr_engine: Any | None = None,
         llm_client: Any | None = None,
     ) -> list[DetectionBackend]:
@@ -712,10 +528,6 @@ class CascadeDetector(DetectionBackend):
         Only creates backends whose dependencies are importable.
 
         Args:
-            accessibility_capture: Optional IAccessibilityCapture instance.
-                When provided, an AccessibilityBackend is included as the
-                cheapest backend (~5ms) — enabling UIA-first detection on
-                Windows and CDP-first for web targets.
             ocr_engine: Optional IOCREngine instance. When provided, an
                 OCRBackend is included for text-based detection (~300ms).
             llm_client: Optional VisionLLMClient instance. When provided, a
@@ -723,32 +535,6 @@ class CascadeDetector(DetectionBackend):
                 (~2000ms).
         """
         backends: list[DetectionBackend] = []
-
-        # Accessibility tree (~5ms) — fastest backend, queries structured
-        # data instead of doing vision processing. Added first when an
-        # IAccessibilityCapture is available (UIA on Windows, CDP for web).
-        if accessibility_capture is not None:
-            try:
-                from .accessibility_backend import AccessibilityBackend
-
-                backends.append(AccessibilityBackend(accessibility_capture))
-            except ImportError:
-                logger.warning("CascadeDetector: AccessibilityBackend unavailable")
-
-            # Semantic accessibility (~10ms) — fuzzy matching for natural-
-            # language descriptions against the accessibility tree.
-            try:
-                from .semantic_accessibility_backend import SemanticAccessibilityBackend
-
-                backends.append(
-                    SemanticAccessibilityBackend(
-                        accessibility_capture, llm_client=llm_client
-                    )
-                )
-            except ImportError:
-                logger.debug(
-                    "CascadeDetector: SemanticAccessibilityBackend unavailable"
-                )
 
         # Template matching (always available — uses OpenCV)
         try:

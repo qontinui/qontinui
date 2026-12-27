@@ -65,7 +65,7 @@ from qontinui.find.backends.cascade import CascadeDetector, MatchSettings  # noq
 # ---------------------------------------------------------------------------
 
 # Full expected backend roster with accurate costs from source.
-# Backends that require constructor args (accessibility, ocr, vision_llm)
+# Backends that require constructor args (ocr, vision_llm)
 # are conditionally present, so we track them separately.
 ALWAYS_PRESENT_BACKENDS = {
     # name -> (expected_cost_ms, supports_template)
@@ -82,8 +82,6 @@ ALWAYS_PRESENT_BACKENDS = {
 
 # Backends only present when specific dependencies are injected.
 CONDITIONAL_BACKENDS = {
-    "accessibility": (5.0, False),  # supports accessibility_id/role/label, not template
-    "semantic_accessibility": (10.0, False),  # supports description/semantic
     "ocr": (300.0, False),  # supports text
     "vision_llm": (2000.0, True),  # supports template/text/description
 }
@@ -171,10 +169,6 @@ def _build_full_stub_cascade(
             supported.append("template")
         if name == "ocr":
             supported = ["text"]
-        elif name == "accessibility":
-            supported = ["accessibility_id", "role", "label"]
-        elif name == "semantic_accessibility":
-            supported = ["description", "semantic"]
         elif name in ("omniparser", "omniparser_service"):
             supported = ["template", "text", "description", "semantic"]
         elif name == "vision_llm":
@@ -283,12 +277,6 @@ class TestScoutBackendSupportsTypes:
             assert stubs["omniparser"].supports(
                 needle_type
             ), f"omniparser should support '{needle_type}'"
-
-    def test_accessibility_backend_supports_structured_types(self):
-        _, stubs = _build_full_stub_cascade()
-        for needle_type in ("accessibility_id", "role", "label"):
-            assert stubs["accessibility"].supports(needle_type)
-        assert not stubs["accessibility"].supports("template")
 
     def test_vision_llm_supports_multiple_types(self):
         _, stubs = _build_full_stub_cascade()
