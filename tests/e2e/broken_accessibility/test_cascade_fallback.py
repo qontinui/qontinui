@@ -1,124 +1,32 @@
-"""Live E2E tests: cascade detection against native Win32 apps.
+"""Live E2E test: the InteractabilityFilter on a real mspaint capture.
 
-Three cases:
-
-1. **notepad baseline** — accessibility tree works, short-circuits on a11y
-   tier, OmniParser is never called, the InteractabilityFilter pre-filter
-   is a no-op.
-
-2. **mspaint terminal fallback** — accessibility tree is empty for the
-   target element, the cascade's a11y-bypass path fires, OmniParser
-   resolves the toolbar button via the terminal fallback.
-
-3. **interactability filter on real capture** — a synthetic backend returns
-   a mix of canvas-interior and real-toolbar bboxes on an mspaint
-   screenshot; the InteractabilityFilter drops the canvas-interior ones
-   and keeps the toolbar ones.
+A synthetic backend returns a mix of canvas-interior and real-toolbar bboxes
+on an mspaint screenshot; the InteractabilityFilter drops the canvas-interior
+ones and keeps the toolbar ones.
 
 Run with::
 
     pytest qontinui/tests/e2e/broken_accessibility -v --run-live-e2e
 
 Requires Docker + docker-compose (for the OmniParser service), Windows
-(for mspaint / notepad), and a real display.
+(for mspaint), and a real display.
 """
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import pytest
 
 from qontinui.find.backends.base import DetectionBackend, DetectionResult
-from qontinui.find.backends.cascade import CascadeDetector
 from qontinui.find.backends.interactability_filter import InteractabilityFilter
-from qontinui.find.backends.omniparser_service_backend import OmniParserServiceBackend
 
 pytestmark = pytest.mark.live_e2e
-
-logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
 # Test doubles
 # ---------------------------------------------------------------------------
-
-
-class StubAccessibilityCapture:
-    """Minimal IAccessibilityCapture stub for the cascade's a11y backend.
-
-    ``responses`` maps a ``(needle_type, needle)`` pair to a list of
-    ``(x, y, width, height, name)`` bounds. An empty list represents a
-    tree that answered but found nothing — exactly the "broken
-    accessibility" scenario.
-    """
-
-    def __init__(
-        self, responses: dict[tuple[str, str], list[tuple[int, int, int, int, str]]]
-    ):
-        self._responses = responses
-
-    def is_connected(self) -> bool:
-        return True
-
-    async def capture_tree(self) -> Any:
-        """SemanticAccessibilityBackend needs a snapshot object with .roots.
-
-        Return an empty snapshot so the backend yields zero candidates —
-        the broken-accessibility scenario — without raising.
-        """
-
-        class _EmptySnapshot:
-            roots: list[Any] = []
-            elements: list[Any] = []
-
-        return _EmptySnapshot()
-
-    async def find_nodes(self, selector: Any) -> list[Any]:
-        # Decode the selector's attribute name to match our fixture map.
-        # qontinui_schemas.AccessibilitySelector uses automation_id/role/name.
-        key_type = None
-        key_val = None
-        for attr, needle_type in (
-            ("automation_id", "accessibility_id"),
-            ("role", "role"),
-            ("name", "label"),
-        ):
-            val = getattr(selector, attr, None)
-            if val:
-                key_type = needle_type
-                key_val = val
-                break
-        if key_type is None or key_val is None:
-            return []
-        entries = self._responses.get((key_type, key_val), [])
-        nodes: list[Any] = []
-        for x, y, w, h, name in entries:
-            nodes.append(
-                _StubNode(
-                    bounds=_StubBounds(x, y, w, h),
-                    name=name,
-                    role="button",
-                )
-            )
-        return nodes
-
-
-class _StubBounds:
-    def __init__(self, x: int, y: int, width: int, height: int) -> None:
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-
-
-class _StubNode:
-    def __init__(self, bounds: _StubBounds, name: str, role: str) -> None:
-        self.bounds = bounds
-        self.name = name
-        self.role = role
-        self.ref = None
 
 
 class SyntheticCandidateBackend(DetectionBackend):
@@ -156,128 +64,7 @@ class SyntheticCandidateBackend(DetectionBackend):
 
 
 # ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _build_service_cascade(
-    accessibility_capture: Any,
-) -> CascadeDetector:
-    """Build a cascade with the OmniParser service backend as terminal fallback.
-
-    Uses only the accessibility tier + OmniParser service. Skips template/
-    feature/OCR to keep the test focused on the bypass path.
-    """
-    from qontinui.find.backends.accessibility_backend import AccessibilityBackend
-    from qontinui.find.backends.semantic_accessibility_backend import SemanticAccessibilityBackend
-
-    backends: list[DetectionBackend] = [
-        AccessibilityBackend(accessibility_capture),
-        SemanticAccessibilityBackend(accessibility_capture, llm_client=None),
-        OmniParserServiceBackend(),
-    ]
-    cascade = CascadeDetector(backends=backends)
-    # terminal fallback should auto-register to omniparser_service
-    assert (
-        cascade.terminal_fallback is not None
-    ), "expected auto-registered terminal fallback"
-    assert cascade.terminal_fallback.name == "omniparser_service"
-    return cascade
-
-
-# ---------------------------------------------------------------------------
-# Test 1 — notepad baseline
-# ---------------------------------------------------------------------------
-
-
-def test_notepad_accessibility_short_circuits(
-    omniparser_service: str,
-    live_app: Any,
-    screen_capture: Any,
-) -> None:
-    """Accessibility tree answers the query; OmniParser is never invoked."""
-    live_app("notepad.exe", window_title="Notepad")
-    # Give the window a moment to settle on screen before capture
-    import time
-
-    time.sleep(0.5)
-    haystack = screen_capture()
-
-    # Stub says "File" menu is at a known bbox — real coords don't matter
-    # for the test, we're proving the cascade terminates on a11y.
-    capture = StubAccessibilityCapture(
-        responses={("label", "File"): [(10, 30, 40, 20, "File")]}
-    )
-    cascade = _build_service_cascade(capture)
-
-    results = cascade.find(
-        needle="File",
-        haystack=haystack,
-        config={"needle_type": "label", "min_confidence": 0.9},
-    )
-
-    assert len(results) == 1
-    assert results[0].backend_name == "accessibility"
-    assert results[0].label == "File"
-
-
-# ---------------------------------------------------------------------------
-# Test 2 — mspaint terminal fallback bypass
-# ---------------------------------------------------------------------------
-
-
-def test_mspaint_empty_accessibility_triggers_bypass(
-    omniparser_service: str,
-    live_app: Any,
-    screen_capture: Any,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Empty a11y → cascade jumps to OmniParser service terminal fallback."""
-    live_app("mspaint.exe", window_title="Paint")
-    import time
-
-    time.sleep(1.5)  # mspaint takes longer to draw the ribbon
-    haystack = screen_capture()
-
-    # Every a11y query returns empty — exactly the broken-accessibility case.
-    capture = StubAccessibilityCapture(responses={})
-    cascade = _build_service_cascade(capture)
-
-    caplog.set_level(logging.INFO)
-    cascade.find(
-        needle="pencil tool",
-        haystack=haystack,
-        config={"needle_type": "description", "min_confidence": 0.0},
-    )
-
-    # This test is about the bypass *mechanism*, not Florence-2's captioning
-    # quality on a specific mspaint icon. Assert the cascade:
-    #   1. Recognised the accessibility tier as empty
-    #   2. Jumped straight to the omniparser_service terminal fallback
-    #   3. Actually made the HTTP call (service returned 200 OK)
-    # Whether Florence-2 caption matching found "pencil tool" specifically
-    # is a semantic-matcher concern, not a cascade wiring concern.
-    bypass_logged = any(
-        "bypassing to terminal fallback omniparser_service" in rec.message
-        for rec in caplog.records
-    )
-    assert (
-        bypass_logged
-    ), "expected accessibility-empty bypass to fire and name omniparser_service"
-
-    # Port-agnostic: the backend may be on :8080 (standalone compose)
-    # or behind the ai-proxy on :8888. Both routes terminate at the
-    # OmniParser ``/parse`` endpoint.
-    service_called = any(
-        "POST http" in rec.message and "/parse" in rec.message for rec in caplog.records
-    )
-    assert (
-        service_called
-    ), "expected the terminal fallback to actually call the OmniParser /parse endpoint"
-
-
-# ---------------------------------------------------------------------------
-# Test 3 — interactability filter on real mspaint capture
+# Interactability filter on real mspaint capture
 # ---------------------------------------------------------------------------
 
 

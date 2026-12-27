@@ -1,7 +1,6 @@
 """Tests for backends requiring injected dependencies.
 
-Verifies AccessibilityBackend, SemanticAccessibilityBackend, OCRBackend,
-VisionLLMBackend with mocked dependencies. Also tests OmniParser auto-unload.
+Verifies OCRBackend, VisionLLMBackend with mocked dependencies. Also tests OmniParser auto-unload.
 """
 
 from __future__ import annotations
@@ -46,118 +45,6 @@ class _MockFinder:
 
 
 sys.meta_path.insert(0, _MockFinder())
-
-
-# ===========================================================================
-# AccessibilityBackend tests
-# ===========================================================================
-
-
-class TestAccessibilityBackend:
-    def _make_backend(self, nodes=None):
-        from qontinui.find.backends.accessibility_backend import AccessibilityBackend
-
-        capture = MagicMock()
-        capture.is_connected.return_value = True
-
-        async def fake_find_nodes(selector):
-            return nodes or []
-
-        capture.find_nodes = fake_find_nodes
-        return AccessibilityBackend(capture)
-
-    def test_properties(self):
-        backend = self._make_backend()
-        assert backend.name == "accessibility"
-        assert backend.estimated_cost_ms() == 5.0
-        assert backend.supports("accessibility_id")
-        assert backend.supports("role")
-        assert backend.supports("label")
-        assert not backend.supports("template")
-        assert not backend.supports("description")
-
-    def test_is_available(self):
-        backend = self._make_backend()
-        assert backend.is_available() is True
-
-    def test_is_available_disconnected(self):
-        from qontinui.find.backends.accessibility_backend import AccessibilityBackend
-
-        capture = MagicMock()
-        capture.is_connected.return_value = False
-        backend = AccessibilityBackend(capture)
-        assert backend.is_available() is False
-
-    def test_find_by_accessibility_id(self):
-        node = SimpleNamespace(
-            bounds=(100, 200, 50, 30),
-            name="Submit",
-            role="button",
-            ref="btn1",
-        )
-        backend = self._make_backend(nodes=[node])
-        results = backend.find(
-            "submitBtn",
-            None,
-            {"needle_type": "accessibility_id"},
-        )
-        assert len(results) == 1
-        assert results[0].x == 100
-        assert results[0].y == 200
-        assert results[0].width == 50
-        assert results[0].height == 30
-        assert results[0].confidence == 1.0
-        assert results[0].label == "Submit"
-        assert results[0].backend_name == "accessibility"
-
-    def test_find_by_role(self):
-        node = SimpleNamespace(bounds=(10, 20, 100, 40), name="Search", role="textbox")
-        backend = self._make_backend(nodes=[node])
-        results = backend.find("textbox", None, {"needle_type": "role"})
-        assert len(results) == 1
-
-    def test_find_empty_results(self):
-        backend = self._make_backend(nodes=[])
-        results = backend.find("missing", None, {"needle_type": "label"})
-        assert results == []
-
-    def test_find_non_string_needle_returns_empty(self):
-        backend = self._make_backend()
-        results = backend.find(123, None, {"needle_type": "label"})
-        assert results == []
-
-    def test_find_unsupported_needle_type_returns_empty(self):
-        backend = self._make_backend()
-        results = backend.find("test", None, {"needle_type": "template"})
-        assert results == []
-
-    def test_node_without_bounds_skipped(self):
-        node = SimpleNamespace(name="NoBounds", role="button")
-        backend = self._make_backend(nodes=[node])
-        results = backend.find("test", None, {"needle_type": "label"})
-        assert results == []
-
-
-# ===========================================================================
-# SemanticAccessibilityBackend tests
-# ===========================================================================
-
-
-class TestSemanticAccessibilityBackend:
-    def test_properties(self):
-        from qontinui.find.backends.semantic_accessibility_backend import (
-            SemanticAccessibilityBackend,
-        )
-
-        capture = MagicMock()
-        capture.is_connected.return_value = True
-        backend = SemanticAccessibilityBackend(capture)
-        assert backend.name == "semantic_accessibility"
-        assert backend.estimated_cost_ms() == 10.0
-        assert backend.supports("description")
-        assert backend.supports("semantic")
-        assert not backend.supports("template")
-        assert not backend.supports("accessibility_id")
 
 
 # ===========================================================================

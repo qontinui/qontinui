@@ -222,7 +222,7 @@ class ClickableVerifier:
                 NMSFilter(iou_threshold=0.3),
             ]
 
-            # Create executor with cascade for accessibility support
+            # Create executor with the cascade's detection fallbacks
             executor = FindExecutor.with_cascade(
                 screenshot_provider=screenshot_provider,
                 matcher=matcher,

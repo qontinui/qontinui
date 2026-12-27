@@ -114,7 +114,6 @@ class FindExecutor:
         screenshot_provider: ScreenshotProvider,
         matcher: ImageMatcher | None = None,
         filters: list[MatchFilter] | None = None,
-        accessibility_capture: Any = None,
         ocr_engine: Any = None,
         llm_client: Any = None,
     ) -> FindExecutor:
@@ -129,8 +128,6 @@ class FindExecutor:
             screenshot_provider: Component for capturing screenshots.
             matcher: Pattern matcher. Defaults to TemplateMatcher if None.
             filters: Optional list of match filters.
-            accessibility_capture: Optional IAccessibilityCapture for
-                                   accessibility-tree-first detection.
             ocr_engine: Optional IOCREngine for text-based detection.
             llm_client: Optional VisionLLMClient for VLM fallback.
 
@@ -146,7 +143,6 @@ class FindExecutor:
             from .backends.cascade import CascadeDetector
 
             cascade = CascadeDetector(
-                accessibility_capture=accessibility_capture,
                 ocr_engine=ocr_engine,
                 llm_client=llm_client,
             )
