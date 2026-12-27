@@ -458,15 +458,20 @@ class LoopExecutor:
         Returns:
             The match as plain data for the iterator variable: its target point in
             the screen coordinates that a click takes, its size, its score, and the
-            text that was read there if a text was searched for
+            text that was read there if a text was searched for. The place of an
+            element in a browser page is not known, so its x and y are None.
         """
-        self.action_context.update_last_action_result(result)  # type: ignore[union-attr]
+        assert self.action_context is not None
+        in_page = not result.has_screen_position
+        self.action_context.update_last_action_result(result)
+        # So that a click without a target, and TYPE, mean this match too
+        self.action_context.note_find(result, in_page)
         [match] = result.matches
-        point = result.to_screen(match)
+        point = None if in_page else result.to_screen(match)
         region = match.region
         return {
-            "x": point.x,
-            "y": point.y,
+            "x": point.x if point else None,
+            "y": point.y if point else None,
             "width": region.width if region else 0,
             "height": region.height if region else 0,
             "score": float(match.score),

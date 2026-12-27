@@ -81,6 +81,10 @@ class TargetNotFoundError(RuntimeError):
         names: list[str] = []
         for name in ("region_id", "location_id", "image_id", "text"):
             names += filter(None, [getattr(target, name, None)])
+        if getattr(target, "type", None) == "accessibility":
+            roles = target.role if isinstance(target.role, list) else [target.role]
+            wanted = (target.ref, *roles, target.name, target.name_contains)
+            names += [str(getattr(part, "value", part)) for part in wanted if part]
         for ids in ("image_ids", "string_ids"):
             names += getattr(target, ids, None) or []
         options = getattr(target, "search_options", None)

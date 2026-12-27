@@ -263,6 +263,8 @@ a `role`, a control comes before a heading or dialog of the same name.
   elsewhere.
 - A `ref` names an element of the last tree that was read, and only of that one.
   VANISH refuses it.
+- A FOREACH loop over page elements gives its iterator variable no `x` and `y`: they
+  are None.
 
 ## Search Options
 

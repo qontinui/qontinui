@@ -241,12 +241,12 @@ class MouseActionExecutor(ActionExecutorBase):
             The result, or None when the target names no accessibility element
 
         Raises:
-            RuntimeError: If an accessibility target is not on screen
+            TargetNotFoundError: If an accessibility target is not on screen
         """
         if isinstance(target, AccessibilityTarget):
             located = await TargetResolver(self.context).wait_for(target)
             if located is None:
-                raise RuntimeError("accessibility target was not found")
+                raise TargetNotFoundError(target)
             return located
         index = 0
         last: ActionResult | None = self.context.last_action_result

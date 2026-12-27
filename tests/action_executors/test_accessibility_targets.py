@@ -38,6 +38,7 @@ from qontinui.action_executors import (
 )
 from qontinui.config import Action
 from qontinui.config.framework_settings import FrameworkSettings
+from qontinui.config.models.nesting import ActionIndex
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.execution.enhanced_variable_context import EnhancedVariableContext
@@ -307,6 +308,64 @@ def test_find_waits_until_the_element_appears(rig: Rig, before: list[Accessibili
     options = {"timeout": 60_000, "polling": {"interval": 200}}
     assert rig.run("FIND", target=on_desktop(name="OK"), searchOptions=options)
     assert waits == [0.2]
+
+
+@pytest.mark.parametrize(
+    ("action", "config"),
+    [
+        ("CLICK", {"target": {"type": "accessibility", "name": "OK"}}),
+        ("RIGHT_CLICK", {"target": {"type": "accessibility", "name": "OK"}}),
+        ("TYPE", {"text": "x", "clickTarget": {"type": "accessibility", "name": "OK"}}),
+    ],
+)
+def test_the_default_retry_looks_again_for_an_element(
+    rig: Rig, action: str, config: dict[str, Any]
+):
+    rig.desktop.elements[:] = [CANCEL]
+
+    def wait(*_args: Any) -> bool:
+        rig.desktop.elements[:] = [OK]
+        return True
+
+    rig.executor.context.time.wait = wait
+    rig.executor.config.execution_settings = SimpleNamespace(
+        default_retry_count=2, action_delay=0
+    )
+    assert rig.run(action, **config)
+
+
+def test_an_element_that_is_not_there_is_named(rig: Rig):
+    missing = rig.outcome("CLICK", target=on_desktop(role="button", name="Nowhere"))
+    assert missing.did_nothing
+    assert "accessibility target was not found: button, Nowhere" in str(missing.error)
+
+
+@pytest.mark.parametrize("in_page", [False, True])
+@pytest.mark.parametrize("click", [{}, {"target": LAST}])
+def test_foreach_clicks_each_element(rig: Rig, click: dict[str, Any], in_page: bool):
+    capture = FakeCapture("cdp", []) if in_page else rig.desktop
+    if in_page:
+        rig.pages[9222] = capture
+    capture.elements[:] = [OK, CANCEL]
+    find = on_page(role="button") if in_page else on_desktop(role="button")
+    body = Action(id="c", type="CLICK", config=click)
+    loop = Action(
+        id="l",
+        type="LOOP",
+        config={
+            "loopType": "FOREACH",
+            "collection": {"type": "matches", "target": find},
+            "iteratorVariable": "item",
+            "actions": ["c"],
+        },
+    )
+    workflow = SimpleNamespace(id="w", name="w", actions=[body, loop])
+    rig.executor.context.config.action_index = ActionIndex([workflow])
+    assert asyncio.run(rig.executor.run_action(loop)).success
+    assert [entry for entry in capture.log if entry[0] == "click"] == [
+        ("click", "OK"),
+        ("click", "Cancel"),
+    ]
 
 
 def test_the_wait_options_of_a_find_have_an_effect(
@@ -714,7 +773,9 @@ class TestClick:
     def test_failed_click_is_not_repeated_with_the_mouse(self, rig: Rig):
         rig.desktop.click_succeeds = False
         rig.run("FIND", target=on_desktop(name="OK"))
-        assert rig.run("CLICK", target=LAST) is False
+        refused = rig.outcome("CLICK", target=LAST)
+        assert not refused.success
+        assert "accessibility_click" in str(refused.error)
         assert rig.desktop.log == [("click", "OK")]
         assert rig.input.log == []
 
