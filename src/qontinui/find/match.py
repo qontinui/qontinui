@@ -4,10 +4,12 @@ Wrapper around MatchObject with additional functionality.
 """
 
 from dataclasses import dataclass, field
-from datetime import timedelta
 from typing import Any
 
-from ..actions import ActionResult
+from ..actions.action_config import ActionConfig
+from ..actions.action_result import ActionResult, ActionResultBuilder
+from ..config.framework_settings import get_settings
+from ..coordinates import CoordinateService
 from ..model.element import Image, Location, Region
 from ..model.match import Match as MatchObject
 
@@ -21,6 +23,9 @@ class Match:
     """
 
     match_object: MatchObject
+    in_screen_coordinates: bool = False
+    """True if the target is an absolute screen point, False if it is relative to the
+    virtual desktop, as in a search of the screen."""
 
     # Exposed properties from match_object
     location: Location | None = field(init=False)
@@ -100,29 +105,22 @@ class Match:
             return False
         return self.similarity > 0
 
+    def screen_point(self) -> Location:
+        """Get the absolute screen point of the target, where the mouse acts."""
+        if self.in_screen_coordinates:
+            return Location(self.x, self.y)
+        point = CoordinateService.get_instance().to_screen(self.x, self.y)
+        return Location(point.x, point.y)
+
     async def click(self) -> ActionResult:
         """Click on this match.
 
         Returns:
             ActionResult from click action
         """
-        if not self.exists():
-            result = ActionResult()  # type: ignore[call-arg]
-            object.__setattr__(result, "success", False)
-            object.__setattr__(result, "output_text", "Match does not exist")
-            return result
-
-        # Use Action system to click at the target location
-        from ..actions import Action
         from ..actions.basic.click.click_options import ClickOptionsBuilder
-        from ..actions.object_collection import ObjectCollectionBuilder
-        from ..model.element import Location
 
-        location = Location(x=self.target.x, y=self.target.y)
-        collection = ObjectCollectionBuilder().with_locations(location).build()
-        click_options = ClickOptionsBuilder().build()
-        action = Action()
-        return await action.perform(click_options, collection)
+        return await self._perform(ClickOptionsBuilder().build())
 
     async def double_click(self) -> ActionResult:
         """Double-click on this match.
@@ -130,22 +128,11 @@ class Match:
         Returns:
             ActionResult from double-click action
         """
-        if not self.exists():
-            result = ActionResult()  # type: ignore[call-arg]
-            object.__setattr__(result, "success", False)
-            object.__setattr__(result, "output_text", "Match does not exist")
-            return result
-
-        from ..actions import Action
         from ..actions.basic.click.click_options import ClickOptionsBuilder
-        from ..actions.object_collection import ObjectCollectionBuilder
-        from ..model.element import Location
 
-        location = Location(x=self.target.x, y=self.target.y)
-        collection = ObjectCollectionBuilder().with_locations(location).build()
-        click_options = ClickOptionsBuilder().set_number_of_clicks(2).build()
-        action = Action()
-        return await action.perform(click_options, collection)
+        return await self._perform(
+            ClickOptionsBuilder().set_number_of_clicks(2).build()
+        )
 
     async def right_click(self) -> ActionResult:
         """Right-click on this match.
@@ -153,24 +140,16 @@ class Match:
         Returns:
             ActionResult from right-click action
         """
-        if not self.exists():
-            result = ActionResult()  # type: ignore[call-arg]
-            object.__setattr__(result, "success", False)
-            object.__setattr__(result, "output_text", "Match does not exist")
-            return result
-
-        from ..actions import Action
         from ..actions.basic.click.click_options import ClickOptionsBuilder
-        from ..actions.basic.mouse.mouse_press_options import MouseButton, MousePressOptions
-        from ..actions.object_collection import ObjectCollectionBuilder
-        from ..model.element import Location
+        from ..actions.basic.mouse.mouse_press_options import (
+            MouseButton,
+            MousePressOptions,
+        )
 
-        location = Location(x=self.target.x, y=self.target.y)
-        collection = ObjectCollectionBuilder().with_locations(location).build()
-        mouse_press = MousePressOptions.builder().set_button(MouseButton.RIGHT).build()
-        click_options = ClickOptionsBuilder().set_press_options(mouse_press).build()
-        action = Action()
-        return await action.perform(click_options, collection)
+        press = MousePressOptions.builder().set_button(MouseButton.RIGHT).build()
+        return await self._perform(
+            ClickOptionsBuilder().set_press_options(press).build()
+        )
 
     async def hover(self) -> ActionResult:
         """Move mouse to this match.
@@ -178,22 +157,9 @@ class Match:
         Returns:
             ActionResult from move action
         """
-        if not self.exists():
-            result = ActionResult()  # type: ignore[call-arg]
-            object.__setattr__(result, "success", False)
-            object.__setattr__(result, "output_text", "Match does not exist")
-            return result
-
-        from ..actions import Action
         from ..actions.basic.mouse.mouse_move_options import MouseMoveOptionsBuilder
-        from ..actions.object_collection import ObjectCollectionBuilder
-        from ..model.element import Location
 
-        location = Location(x=self.target.x, y=self.target.y)
-        collection = ObjectCollectionBuilder().with_locations(location).build()
-        move_options = MouseMoveOptionsBuilder().build()
-        action = Action()
-        return await action.perform(move_options, collection)
+        return await self._perform(MouseMoveOptionsBuilder().build())
 
     async def drag_to(self, target: "Match") -> ActionResult:
         """Drag from this match to another.
@@ -204,92 +170,66 @@ class Match:
         Returns:
             ActionResult from drag action
         """
-        if not self.exists():
-            result = ActionResult()  # type: ignore[call-arg]
-            object.__setattr__(result, "success", False)
-            object.__setattr__(result, "output_text", "Source match does not exist")
-            return result
-        if not target.exists():
-            result = ActionResult()  # type: ignore[call-arg]
-            object.__setattr__(result, "success", False)
-            object.__setattr__(result, "output_text", "Target match does not exist")
-            return result
-
-        from ..actions import Action
         from ..actions.composite.drag import DragOptionsBuilder
-        from ..actions.object_collection import ObjectCollectionBuilder
-        from ..model.element import Location
 
-        source_loc = Location(x=self.target.x, y=self.target.y)
-        target_loc = Location(x=target.target.x, y=target.target.y)
-        source_collection = ObjectCollectionBuilder().with_locations(source_loc).build()
-        target_collection = ObjectCollectionBuilder().with_locations(target_loc).build()
-        drag_options = DragOptionsBuilder().build()
-        action = Action()
-        return await action.perform(drag_options, source_collection, target_collection)
+        return await self._perform(DragOptionsBuilder().build(), target)
 
     async def type_text(self, text: str) -> ActionResult:
-        """Type text at this match location.
+        """Click on this match, then type text.
 
         Args:
             text: Text to type
 
         Returns:
-            ActionResult from type action
+            ActionResult from type action, or from the click if it failed
         """
-        if not self.exists():
-            result = ActionResult()  # type: ignore[call-arg]
-            object.__setattr__(result, "success", False)
-            object.__setattr__(result, "output_text", "Match does not exist")
-            return result
+        from ..actions import Action
 
-        # Click first to focus
         click_result = await self.click()
         if not click_result.success:
             return click_result
+        return await Action().type_text(text)
 
+    async def _perform(self, options: ActionConfig, *others: "Match") -> ActionResult:
+        """Perform an action on this match, then the others, one collection each."""
         from ..actions import Action
+        from ..actions.object_collection import ObjectCollectionBuilder
 
-        action = Action()
-        return action.type_text(text)
+        matches = (self, *others)
+        if not all(match.exists() for match in matches):
+            return _failure("Match does not exist")
+        collections = [
+            ObjectCollectionBuilder().with_locations(match.screen_point()).build()
+            for match in matches
+        ]
+        return await Action().perform(options, *collections)
 
     def highlight(self, duration: float = 2.0) -> ActionResult:
-        """Highlight this match on screen.
+        """Draw a box around the target of this match for a while.
 
         Args:
-            duration: How long to show highlight
+            duration: How long to show the box, in seconds
 
         Returns:
-            ActionResult from highlight action
+            ActionResult that fails in headless mode, where nothing is drawn
         """
         if not self.exists():
-            result = ActionResult()  # type: ignore[call-arg]
-            object.__setattr__(result, "success", False)
-            object.__setattr__(result, "output_text", "Match does not exist")
-            return result
+            return _failure("Match does not exist")
+        if get_settings().core.headless:
+            return _failure("Nothing can be highlighted in headless mode")
 
-        # This would draw a rectangle around the match
-        # Implementation depends on platform
-        result = ActionResult()  # type: ignore[call-arg]
-        object.__setattr__(result, "success", True)
-        object.__setattr__(
-            result, "defined_regions", tuple([self.region] if self.region else [])
-        )
-        object.__setattr__(result, "duration", timedelta(seconds=duration))
-        return result
+        # Local import: tkinter is only needed here
+        from ..action_executors.highlight_overlay import HighlightOverlay
 
-    def get_text(self) -> str:
-        """Extract text from this match region using OCR.
-
-        Returns:
-            Extracted text or empty string
-        """
-        if not self.exists():
-            return ""
-
-        # This would use OCR on the match region
-        # For now, return placeholder
-        return f"Text from {self.region}"
+        point = self.screen_point()
+        size = max(self.region.width, self.region.height) if self.region else 100
+        HighlightOverlay(
+            point.x, point.y, duration_ms=int(duration * 1000), size=size
+        ).show()
+        builder = ActionResultBuilder().with_success(True)
+        if self.region:
+            builder.add_defined_region(self.region)
+        return builder.build()
 
     def distance_to(self, other: "Match") -> float:
         """Calculate distance to another match.
@@ -398,3 +338,7 @@ class Match:
         match_obj.target = Location(0, 0)
         match_obj.score = 0.0
         return cls(match_obj)
+
+
+def _failure(reason: str) -> ActionResult:
+    return ActionResultBuilder().with_success(False).with_output_text(reason).build()

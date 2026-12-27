@@ -247,37 +247,6 @@ class ScrollOptions(ActionConfig):
         return self
 
 
-class WaitOptions(ActionConfig):
-    """Options for wait actions.
-
-    Port of WaitOptions from Qontinui framework.
-    Inherits directly from ActionConfig.
-    """
-
-    def __init__(self) -> None:
-        """Initialize with wait defaults."""
-        super().__init__()
-        self._action_name = "wait"
-        self._wait_for: str = "time"  # time, image, state, condition
-        self._condition_check_interval: float = 0.5
-        self._log_progress: bool = False
-
-    def wait_for(self, wait_type: str) -> "WaitOptions":
-        """Set what to wait for (fluent)."""
-        self._wait_for = wait_type
-        return self
-
-    def check_interval(self, seconds: float) -> "WaitOptions":
-        """Set condition check interval (fluent)."""
-        self._condition_check_interval = seconds
-        return self
-
-    def log_progress(self, log: bool = True) -> "WaitOptions":
-        """Enable/disable progress logging (fluent)."""
-        self._log_progress = log
-        return self
-
-
 class FindOptions(ActionConfig):
     """Options for find/search actions.
 

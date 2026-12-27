@@ -98,6 +98,10 @@ class FindOptions:
     monitor_index: int | None = (
         None  # Target monitor for screenshot capture (None = all monitors)
     )
+    image: Any = None
+    """Image to search instead of the screen, also in mock mode: a qontinui or PIL
+    Image or a BGR numpy array. Search regions and matches are relative to its top
+    left, monitor_index has no effect and the action cache is not used."""
 
     # Image variant options (from FindImage)
     grayscale: bool = False

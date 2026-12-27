@@ -28,6 +28,7 @@ from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.config import Action, ImageTarget, get_typed_config
 from qontinui.config.models.search import SearchOptions
 from qontinui.exceptions import ActionExecutionError
+from qontinui.find import Find as FluentFind
 from qontinui.hal.factory import HALFactory
 from qontinui.json_executor.config_parser import State as ConfigState
 from qontinui.model.element import Image, Pattern, Region
@@ -455,3 +456,17 @@ def test_a_region_without_an_area_is_not_the_whole_screen(size: tuple[int, int])
     options = SearchOptions.model_validate({"searchRegions": [region]})
     with pytest.raises(ValueError, match="has no area"):
         cascade_search_regions(CascadeContext(search_options=options))
+
+
+async def test_the_fluent_find_uses_the_regions_of_its_pattern(draw):
+    draw(ON_LEFT)
+    pattern = Pattern.from_image(Image.from_numpy(ICON.copy(), name="icon"))
+    pattern.search_regions = SearchRegions([Region(*AROUND)])
+
+    pattern.search_regions.monitor_index = LEFT
+    assert (await FluentFind(pattern).execute()).found
+    pattern.search_regions.monitor_index = PRIMARY
+    assert not (await FluentFind(pattern).execute()).found
+
+    around = Region(*AROUND_ON_LEFT)
+    assert (await FluentFind(pattern).search_region(around).execute()).found

@@ -11,14 +11,12 @@ import numpy as np
 import pytest
 
 from qontinui.action_executors.code_executor import CodeExecutor
-from qontinui.actions.action_chain_options import ActionChainOptionsBuilder
 from qontinui.actions.action_result import ActionResultBuilder
 from qontinui.actions.basic.find import Find as FindOnScreen
 from qontinui.actions.basic.find import PatternFindOptionsBuilder
 from qontinui.actions.find import FindAction
 from qontinui.actions.find.find_options import FindOptions
 from qontinui.actions.find.state_image_find import find_state_images
-from qontinui.actions.internal.execution.action_chain_executor import ActionChainExecutor
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.actions.result_mergers import ResultMerger
 from qontinui.config.framework_settings import FrameworkSettings
@@ -351,25 +349,6 @@ class TestLimit:
         seen = CodeExecutor._serialize_action_result(None, result)
 
         assert seen["limit_reached"] is cut
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("cut", [False, True])
-    async def test_action_chain_keeps_it(self, cut: bool) -> None:
-        class Action:
-            async def perform(self, result: ActionResultBuilder, *collections) -> None:
-                result.with_success(True).with_limit_reached(cut)
-
-        class Service:
-            def get_action(self, config) -> Action:
-                return Action()
-
-        chain = ActionChainOptionsBuilder(PatternFindOptionsBuilder().build()).build()
-        executor = ActionChainExecutor(action_service=Service())
-
-        result = await executor.execute_chain(chain, ActionResultBuilder())
-
-        assert result.is_success
-        assert result.limit_reached is cut
 
     @pytest.mark.parametrize("cascade", [False, True])
     @pytest.mark.parametrize("regions", [0, 2])

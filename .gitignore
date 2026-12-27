@@ -379,7 +379,6 @@ mypy_errors_by_category/
 # Development utility scripts
 analyze_mypy_report.py
 generate_summary.py
-validate_run_process.py
 
 # Development documentation (excluded during active development)
 # All docs moved to qontinui-dev-notes private repo

@@ -48,7 +48,6 @@ import logging
 import time
 from typing import Any
 
-from ..actions.action_result import ActionResult
 from ..config.schema import (
     Action,
     ClickActionConfig,
@@ -62,9 +61,7 @@ from ..config.schema import (
     ScrollActionConfig,
     TargetConfig,
 )
-from ..coordinates import CoordinateService, ScreenPoint
 from ..exceptions import ActionExecutionError
-from ..find.match import Match
 from ..hal.interfaces.input_controller import MouseButton as HALMouseButton
 from .base import ActionExecutorBase
 from .registry import register_executor
@@ -308,9 +305,7 @@ class MouseActionExecutor(ActionExecutorBase):
                 match = self.context.last_action_result.matches[0]
                 # Convert FIND match coordinates to absolute screen coordinates
                 # using the CoordinateService singleton
-                screen_point = self._match_to_screen_point(
-                    self.context.last_action_result, match
-                )
+                screen_point = self.context.last_action_result.to_screen(match)
                 location = (screen_point.x, screen_point.y)
                 logger.debug(
                     f"Using last action result match[0]: raw=({match.x}, {match.y}), "
@@ -355,9 +350,7 @@ class MouseActionExecutor(ActionExecutorBase):
 
             match = matches[target.index]
             # Convert FIND match coordinates to absolute screen coordinates
-            screen_point = self._match_to_screen_point(
-                self.context.last_action_result, match
-            )
+            screen_point = self.context.last_action_result.to_screen(match)
             location = (screen_point.x, screen_point.y)
             logger.debug(
                 f"Using match[{target.index}]: raw=({match.x}, {match.y}), "
@@ -375,9 +368,7 @@ class MouseActionExecutor(ActionExecutorBase):
             ):
                 match = self.context.last_action_result.matches[0]
                 # Convert FIND match coordinates to absolute screen coordinates
-                screen_point = self._match_to_screen_point(
-                    self.context.last_action_result, match
-                )
+                screen_point = self.context.last_action_result.to_screen(match)
                 location = (screen_point.x, screen_point.y)
                 logger.warning(
                     "AllResultsTarget not supported for single-location actions, "
@@ -423,9 +414,7 @@ class MouseActionExecutor(ActionExecutorBase):
 
                     if source_id == target.image_id:
                         # Convert FIND match coordinates to absolute screen coordinates
-                        screen_point = self._match_to_screen_point(
-                            self.context.last_action_result, match
-                        )
+                        screen_point = self.context.last_action_result.to_screen(match)
                         location = (screen_point.x, screen_point.y)
                         logger.debug(
                             f"Found match from source image '{target.image_id}': "
@@ -454,7 +443,7 @@ class MouseActionExecutor(ActionExecutorBase):
             if located is None or not located.matches:
                 logger.error(f"{target.type} target was not found")
                 return None
-            screen_point = self._match_to_screen_point(located, located.matches[0])
+            screen_point = located.to_screen(located.matches[0])
             return (screen_point.x, screen_point.y)
 
         elif hasattr(target, "type") and target.type == "currentPosition":
@@ -483,36 +472,6 @@ class MouseActionExecutor(ActionExecutorBase):
             "MIDDLE": HALMouseButton.MIDDLE,
         }
         return button_map.get(button_str.upper(), HALMouseButton.LEFT)
-
-    def _match_to_screen_point(self, result: ActionResult, match: Match) -> ScreenPoint:
-        """Convert a match to absolute screen coordinates.
-
-        The coordinate space belongs to the result the match came from:
-        - in_screen_coordinates: the match is already an absolute screen point
-        - monitor_index set: the match is relative to that monitor
-        - otherwise: the match is relative to the virtual desktop
-
-        Args:
-            result: ActionResult that holds the match
-            match: Match to convert
-
-        Returns:
-            ScreenPoint with absolute screen coordinates
-
-        Raises:
-            ValueError: If the result names a monitor that does not exist
-        """
-        if result.in_screen_coordinates:
-            return ScreenPoint(match.x, match.y)
-
-        service = CoordinateService.get_instance()
-        screen_point = service.to_screen(match.x, match.y, result.monitor_index)
-        logger.debug(
-            f"Translated ({match.x}, {match.y}) with "
-            f"monitor_index={result.monitor_index} "
-            f"to screen ({screen_point.x}, {screen_point.y})"
-        )
-        return screen_point
 
     @staticmethod
     def _targets_first_match(target: TargetConfig | None) -> bool:

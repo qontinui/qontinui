@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from ..find.match import Match
     from .action_config import ActionConfig
 
+from ..coordinates import CoordinateService, ScreenPoint
 from ..model.element.region import Region
 
 
@@ -107,6 +108,21 @@ class ActionResult:
         """
         return len(self.matches)
 
+    def to_screen(self, match: Match) -> ScreenPoint:
+        """Get the absolute screen point of the target of one of the matches.
+
+        Args:
+            match: A match of this result
+
+        Raises:
+            ValueError: If monitor_index names a monitor that does not exist
+        """
+        if self.in_screen_coordinates:
+            return ScreenPoint(match.x, match.y)
+        return CoordinateService.get_instance().to_screen(
+            match.x, match.y, self.monitor_index
+        )
+
     def __str__(self) -> str:
         """String representation for debugging.
 
@@ -146,7 +162,7 @@ class ActionResultBuilder:
         """
         self._lock = threading.RLock()
         self._action_config = action_config
-        self._success = False
+        self._success: bool | None = None
         self._matches: list[Match] = []
         self._times_acted_on = 0
         self._text_parts: list[str] = []
@@ -175,7 +191,14 @@ class ActionResultBuilder:
 
     @property
     def success(self) -> bool:
-        return self._success
+        return self._is_success()
+
+    def _is_success(self) -> bool:
+        """The success that was set, else whether there are matches."""
+        with self._lock:
+            if self._success is None:
+                return bool(self._matches)
+            return self._success
 
     def clear_matches(self) -> ActionResultBuilder:
         with self._lock:
@@ -410,14 +433,11 @@ class ActionResultBuilder:
             Immutable ActionResult
         """
         with self._lock:
-            # Infer success from matches if not explicitly set
-            success = self._success or len(self._matches) > 0
-
             # Combine text parts
             text = "".join(self._text_parts)
 
             return ActionResult(
-                success=success,
+                success=self._is_success(),
                 matches=tuple(self._matches),
                 times_acted_on=self._times_acted_on,
                 text=text,

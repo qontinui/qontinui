@@ -220,13 +220,6 @@ def _create_keyboard_controller(config: HALConfig) -> IKeyboardController:
 
         return KeyboardOperations(keyboard.Controller())
 
-    elif backend == "selenium":
-        # Selenium keyboard operations require WebDriver instance
-        # This should be configured via SeleniumHAL, not standalone
-        raise NotImplementedError(
-            "Selenium keyboard backend requires WebDriver. Use SeleniumHAL instead."
-        )
-
     elif backend == "native":
         return _create_native_keyboard_controller(config)
 
@@ -255,13 +248,6 @@ def _create_mouse_controller(config: HALConfig) -> IMouseController:
         from .implementations.mouse_operations import MouseOperations
 
         return MouseOperations(mouse.Controller())
-
-    elif backend == "selenium":
-        # Selenium mouse operations require WebDriver instance
-        # This should be configured via SeleniumHAL, not standalone
-        raise NotImplementedError(
-            "Selenium mouse backend requires WebDriver. Use SeleniumHAL instead."
-        )
 
     elif backend == "native":
         return _create_native_mouse_controller(config)

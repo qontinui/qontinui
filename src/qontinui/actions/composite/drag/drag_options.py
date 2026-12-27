@@ -12,8 +12,7 @@ class DragOptions(ActionConfig):
 
     Port of DragOptions from Qontinui framework.
 
-    DragOptions configures a drag operation which is implemented as a chain of 6 actions:
-    Find source → Find target → MouseMove to source → MouseDown → MouseMove to target → MouseUp
+    The mouse is pressed at the source, moved to the destination and released there.
     """
 
     def __init__(self, builder: "DragOptionsBuilder") -> None:
@@ -27,6 +26,7 @@ class DragOptions(ActionConfig):
         self.delay_between_mouse_down_and_move: float = (
             builder.delay_between_mouse_down_and_move
         )
+        self.move_duration: float = builder.move_duration
         self.delay_after_drag: float = builder.delay_after_drag
 
     def get_mouse_press_options(self) -> MousePressOptions:
@@ -37,57 +37,13 @@ class DragOptions(ActionConfig):
         """Get delay between mouse down and move."""
         return self.delay_between_mouse_down_and_move
 
+    def get_move_duration(self) -> float:
+        """Get the seconds the mouse takes from the source to the destination."""
+        return self.move_duration
+
     def get_delay_after_drag(self) -> float:
         """Get delay after drag."""
         return self.delay_after_drag
-
-    def get_find_source_options(self) -> "ActionConfig":
-        """Get find source options.
-
-        Returns:
-            ActionConfig for finding the source
-        """
-        return self
-
-    def get_find_target_options(self) -> "ActionConfig":
-        """Get find target options.
-
-        Returns:
-            ActionConfig for finding the target
-        """
-        return self
-
-    def get_move_to_source_options(self) -> "ActionConfig":
-        """Get move to source options.
-
-        Returns:
-            ActionConfig for moving to source
-        """
-        return self
-
-    def get_mouse_down_options(self) -> MousePressOptions:
-        """Get mouse down options.
-
-        Returns:
-            MousePressOptions for mouse down
-        """
-        return self.mouse_press_options
-
-    def get_move_to_target_options(self) -> "ActionConfig":
-        """Get move to target options.
-
-        Returns:
-            ActionConfig for moving to target
-        """
-        return self
-
-    def get_mouse_up_options(self) -> MousePressOptions:
-        """Get mouse up options.
-
-        Returns:
-            MousePressOptions for mouse up
-        """
-        return self.mouse_press_options
 
 
 class DragOptionsBuilder(ActionConfigBuilder):
@@ -109,12 +65,14 @@ class DragOptionsBuilder(ActionConfigBuilder):
             self.delay_between_mouse_down_and_move = (
                 original.delay_between_mouse_down_and_move
             )
+            self.move_duration = original.move_duration
             self.delay_after_drag = original.delay_after_drag
         else:
             self.mouse_press_options = (
                 MousePressOptions.builder().set_button(MouseButton.LEFT).build()
             )
             self.delay_between_mouse_down_and_move = 0.5
+            self.move_duration = 0.5
             self.delay_after_drag = 0.5
 
     def set_mouse_press_options(
@@ -143,6 +101,18 @@ class DragOptionsBuilder(ActionConfigBuilder):
             This builder instance for chaining
         """
         self.delay_between_mouse_down_and_move = seconds
+        return self
+
+    def set_move_duration(self, seconds: float) -> "DragOptionsBuilder":
+        """Set how long the mouse takes from the source to the destination.
+
+        Args:
+            seconds: Duration in seconds
+
+        Returns:
+            This builder instance for chaining
+        """
+        self.move_duration = seconds
         return self
 
     def set_delay_after_drag(self, seconds: float) -> "DragOptionsBuilder":
