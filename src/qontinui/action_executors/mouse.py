@@ -199,8 +199,9 @@ class MouseActionExecutor(ActionExecutorBase):
         - ResultIndexTarget: Use specific match from last action result by index
         - ResultByImageTarget: Use match from specific image in last action result
         - ImageTarget, StateImageTarget, StateRegionTarget, StateLocationTarget,
-          StateStringTarget, TextTarget: Locate through TargetResolver, leaving
-          the last action result unchanged
+          StateStringTarget, TextTarget: Locate through TargetResolver, waiting
+          as long as the target's search options say and leaving the last action
+          result unchanged
         - None: Return None (no target specified)
 
         Args:
@@ -449,7 +450,7 @@ class MouseActionExecutor(ActionExecutorBase):
                 TextTarget,
             ),
         ):
-            located = await TargetResolver(self.context).locate(target)
+            located = await TargetResolver(self.context).wait_for(target)
             if located is None or not located.matches:
                 logger.error(f"{target.type} target was not found")
                 return None

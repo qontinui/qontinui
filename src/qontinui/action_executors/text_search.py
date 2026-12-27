@@ -273,7 +273,7 @@ class TextSearch:
         if target.search_options is None:
             return []
         given = target.search_options.model_dump(exclude_none=True).keys()
-        if unused := sorted(given - {"search_regions"}):
+        if unused := sorted(given - {"search_regions", "timeout", "polling"}):
             logger.warning(
                 f"Search options without effect on a text: {', '.join(unused)}"
             )

@@ -230,16 +230,28 @@ Control how targets are found:
 ```python
 {
     "similarity": 0.9,           # Image similarity threshold (0.0-1.0)
-    "timeout": 5000,             # Max search time (ms)
+    "timeout": 5000,             # How long to wait for the target (ms)
     "strategy": "FIRST",         # FIRST, ALL, BEST, EACH
     "maxMatches": 10,            # Max matches to return
     "minMatches": 1,             # Min matches required
     "polling": {
-        "interval": 500,         # Time between attempts (ms)
-        "maxAttempts": 10        # Max number of attempts
+        "interval": 500,         # Time between searches (ms, default 500)
+        "maxAttempts": 10        # Max number of searches
     }
 }
 ```
+
+Without a `timeout`, or with a timeout of 0, the screen is searched once, and
+`polling` has no effect. With one, the search is repeated until the target is
+found, the timeout has passed, `maxAttempts` searches were made or the run's
+deadline has passed.
+
+FIND, the mouse actions (clicks, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, SCROLL, DRAG
+and HIGHLIGHT) and the `clickTarget` of TYPE wait this way. FIND also takes
+`timeout` and `polling` from its own `searchOptions`, where the target does not
+set them. That is how a FIND waits for a `stateImage` or `stateString` target,
+which has no search options. VANISH ignores the timeout of its target and waits
+for `maxWaitTime`; conditions look once.
 
 ## Verification
 

@@ -99,7 +99,11 @@ class VisionActionExecutor(ActionExecutorBase):
             logger.debug(f"  Target config being passed: {typed_config.target}")
 
             # Resolve target to ActionResult
-            result = await self.target_resolver.resolve(typed_config.target)
+            result = await self.target_resolver.resolve(
+                typed_config.target,
+                wait=True,
+                search_options=typed_config.search_options,
+            )
 
             logger.debug("STEP 2: Target resolution completed")
             logger.debug(f"  Result is None: {result is None}")
