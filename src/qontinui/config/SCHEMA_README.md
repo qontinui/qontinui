@@ -286,7 +286,8 @@ FIND returns the best match of an image, or up to `maxMatches` if that is above 
 only `minMatches` is above 1, and every match of a text. Of a target with several images or
 patterns, `searchStrategy` selects those of the first that is found (`FIRST`, the default) or
 of the one with the best match (`BEST`), every match of all of them (`ALL`), or the best match
-of each (`EACH`). Matches of several images or patterns at the same place count once.
+of each (`EACH`). Matches of several images or patterns at the same place count once. Only
+the best of them is kept, so a later `resultByImage` finds no match for the other images there.
 
 A target with fewer matches than `minMatches`, of which those that overlap count once, is not
 found, so a wait goes on. With `FIRST` and `BEST` that holds for each image or pattern, and

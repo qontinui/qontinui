@@ -237,10 +237,16 @@ class TestFindDelegation:
 class TestSorting:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "criteria, found", [("similarity", [1, 2, 0]), ("position", [0, 1, 2]), ("size", [2, 0, 1])]
+        "criteria, found", [("similarity", [1, 2, 3, 0]), ("position", [0, 3, 1, 2]), ("size", [2, 0, 3, 1])]
     )
     async def test_the_matches_are_sorted(self, sample_pattern, criteria, found):
-        places = [(0, 0, 20, 20, 0.8), (0, 100, 10, 10, 0.95), (0, 200, 30, 40, 0.9)]
+        # The last one is at the height of the second, and left of it
+        places = [
+            (50, 0, 20, 20, 0.8),
+            (50, 100, 10, 10, 0.95),
+            (0, 200, 30, 40, 0.9),
+            (0, 100, 15, 15, 0.85),
+        ]
         matches = [
             ModelMatch(target=Location(x=x, y=y, region=Region(x, y, w, h)), score=score)
             for x, y, w, h, score in places
@@ -249,7 +255,7 @@ class TestSorting:
         find = Find(sample_pattern).find_all().sort_by(criteria)
         with patch.object(find._find_action, "find", new=AsyncMock(return_value=result)):
             results = await find.execute()
-        assert [match.region.y // 100 for match in results.matches] == found
+        assert [match.match_object for match in results.matches] == [matches[i] for i in found]
 
     def test_unknown_criteria_are_refused(self, sample_pattern):
         with pytest.raises(ValueError, match="Unknown sort criteria: colour"):

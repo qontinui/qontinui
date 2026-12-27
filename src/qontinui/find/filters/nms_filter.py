@@ -82,11 +82,14 @@ class NMSFilter(MatchFilter):
             )
         self.iou_threshold = iou_threshold
 
-    def filter[M: LocatedMatch](self, matches: list[M]) -> list[M]:
+    def filter[M: LocatedMatch](
+        self, matches: list[M], limit: int | None = None
+    ) -> list[M]:
         """Apply Non-Maximum Suppression to remove overlapping matches.
 
         Args:
             matches: List of matches to filter
+            limit: How many matches to keep at most, the best ones (None = all)
 
         Returns:
             Filtered list of matches with overlaps removed
@@ -102,6 +105,8 @@ class NMSFilter(MatchFilter):
 
         kept_matches: list[M] = []
         for match in sorted_matches:
+            if len(kept_matches) == limit:
+                break
             # Skip matches without regions
             if match.region is None:
                 continue
