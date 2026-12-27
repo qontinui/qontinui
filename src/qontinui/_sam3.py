@@ -123,8 +123,8 @@ class Sam3Model:
         except ImportError as e:
             raise ImportError(
                 f"SAM3 requires the sam3 package, which could not be imported ({e}). "
-                f"Install it with: {INSTALL_PACKAGE} and then: {INSTALL_REQUIREMENTS} "
-                "on Linux (this keeps numpy 2, with which the package has not been tried)"
+                f"It runs on Linux only. Install it with: {INSTALL_PACKAGE} and then: {INSTALL_REQUIREMENTS} "
+                "(this keeps numpy 2, with which the package has not been tried)"
             ) from e
         # The package puts tensors on the GPU while it builds, whatever the device is
         if not self._torch.cuda.is_available():
