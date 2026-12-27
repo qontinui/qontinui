@@ -168,14 +168,11 @@ def test_a_while_loop_fails_when_the_search_failed(rig: Rig, condition_type: str
     assert event["iterations_completed"] == 0
 
 
-def test_the_executor_s_own_control_flow_searches_with_its_context(rig: Rig):
+def test_a_dispatched_condition_searches_with_the_executor_s_context(rig: Rig):
     executor = DelegatingActionExecutor(SimpleNamespace(workflows=[]))
     executor.context.monitor_index = 1
-    assert executor.context.control_flow_executor is executor.control_flow_executor
 
-    result = asyncio.run(
-        executor.control_flow_executor.execute_if(_if("image_exists", "desktop"))
-    )
+    outcome = asyncio.run(executor.run_action(_if("image_exists", "desktop")))
 
-    assert result["branch_taken"] == "then"
+    assert outcome.success
     assert searched(rig) == [("desktop", 0.85, 1)]

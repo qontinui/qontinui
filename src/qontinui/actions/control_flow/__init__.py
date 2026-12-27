@@ -1,48 +1,26 @@
-"""Control flow action executor - Re-export module.
+"""Control flow actions: LOOP, IF, SWITCH, TRY_CATCH, BREAK and CONTINUE.
 
-This module provides backward-compatible access to control flow components
-that have been refactored into a modular structure.
-
-The original monolithic ControlFlowExecutor has been split into specialized
-executors for better separation of concerns:
-- LoopExecutor: Handles FOR, WHILE, and FOREACH loops
-- ConditionalExecutor: Handles IF/ELSE conditional branching
-- SwitchExecutor: Handles SWITCH case-based branching
-- TryCatchExecutor: Handles TRY_CATCH error handling
-- FlowControlExecutor: Handles BREAK and CONTINUE statements
-
-This module exports both the specialized executors and a wrapper ControlFlowExecutor
-that maintains the original API for backward compatibility.
-
-Exports:
-    - ControlFlowExecutor: Main executor class (wrapper for backward compatibility)
-    - BreakLoop: Exception raised to break out of loops
-    - ContinueLoop: Exception raised to skip to next loop iteration
-    - LoopExecutor: Specialized executor for loop operations
-    - ConditionalExecutor: Specialized executor for conditional branching
-    - SwitchExecutor: Specialized executor for case-based branching
-    - TryCatchExecutor: Specialized executor for error handling
-    - FlowControlExecutor: Specialized executor for flow control statements
-    - ConditionEvaluator: Condition evaluation utility
+ControlFlowExecutor runs them all through one specialized executor each, which share
+a ControlFlowContext: the variables of the run, and a way to run nested actions.
 """
 
-import logging
-from collections.abc import Awaitable, Callable
-from typing import Any, cast
+from typing import Any
 
-from qontinui.config import Action, LoopActionConfig, get_typed_config
+from qontinui.actions.data_operations import VariableContext
+from qontinui.config import Action, get_typed_config
 
 from .condition_evaluator import ConditionEvaluator
 from .conditional_executor import ConditionalExecutor
-from .exceptions import BreakLoop, ContinueLoop, inside_loop, loop_iterators
+from .context import ActionRunner, ControlFlowContext
+from .exceptions import BreakLoop, ContinueLoop, inside_loop
 from .flow_control_executor import FlowControlExecutor
 from .loop_executor import LoopExecutor
 from .switch_executor import SwitchExecutor
 from .try_catch_executor import TryCatchExecutor
 
-logger = logging.getLogger(__name__)
-
 __all__ = [
+    "ActionRunner",
+    "ControlFlowContext",
     "ControlFlowExecutor",
     "BreakLoop",
     "ContinueLoop",
@@ -57,17 +35,15 @@ __all__ = [
 
 
 class ControlFlowExecutor:
-    """Backward-compatible wrapper for control flow execution.
+    """Runs LOOP, IF, SWITCH, TRY_CATCH, BREAK and CONTINUE actions.
 
-    This class maintains the original ControlFlowExecutor API while delegating
-    to specialized executors internally. It provides a unified interface for
-    executing loop, conditional, and flow control actions.
-
-    The executor manages its own variable context and provides action execution
-    through a callback function, matching the original API signature.
+    The variables live in one VariableContext, which the nested actions change
+    directly: conditions and expressions always see the current values.
 
     Example:
-        >>> executor = ControlFlowExecutor()
+        >>> async def run_action(action_id: str) -> dict[str, Any]:
+        ...     return {"success": True}
+        >>> executor = ControlFlowExecutor(run_action)
         >>> loop_action = Action(
         ...     id='loop-1',
         ...     type='LOOP',
@@ -78,51 +54,33 @@ class ControlFlowExecutor:
         ...         'actions': ['action-1', 'action-2']
         ...     }
         ... )
-        >>> result = executor.execute_loop(loop_action)
-
-    Architecture:
-        This wrapper creates a simple ExecutionContext internally to bridge
-        between the old callback-based API and the new context-based executors.
-        It maintains the same public interface as the original ControlFlowExecutor
-        for seamless migration.
+        >>> result = await executor.execute_loop(loop_action)
     """
 
     def __init__(
         self,
-        action_executor: (
-            Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None
-        ) = None,
-        variables: dict[str, Any] | None = None,
+        action_executor: ActionRunner,
+        variables: VariableContext | None = None,
         action_context: Any | None = None,
     ) -> None:
         """Initialize the control flow executor.
 
         Args:
-            action_executor: Function to execute actions by ID. Should accept
-                           (action_id, variables) and return execution result.
-                           If None, actions will be logged but not executed.
-            variables: Initial variable context. If None, starts with empty dict.
+            action_executor: Runs a nested action by its ID and returns its result
+            variables: Variables to read and set, shared with whatever runs the
+                       nested actions. If None, starts with an empty context.
             action_context: Execution context of the action executors, which image
-                           conditions search with. If None, they raise.
+                           conditions and match collections search with. If None,
+                           they raise.
         """
-        self.action_executor = action_executor
-        self.variables = variables if variables is not None else {}
+        self.variables = variables if variables is not None else VariableContext()
+        context = ControlFlowContext(self.variables, action_executor, action_context)
 
-        # Create minimal execution context for specialized executors
-        self._context = self._create_execution_context()
-
-        # Initialize specialized executors
-        self._loop_executor = LoopExecutor(self._context, action_context)
-        self._conditional_executor = ConditionalExecutor(self._context, action_context)
-        self._flow_control_executor = FlowControlExecutor(
-            self._context, action_context
-        )
-        self._switch_executor = SwitchExecutor(self._context, action_context)
-        self._try_catch_executor = TryCatchExecutor(self._context)
-
-        logger.debug(
-            "ControlFlowExecutor initialized with %d variables", len(self.variables)
-        )
+        self._loop_executor = LoopExecutor(context)
+        self._conditional_executor = ConditionalExecutor(context)
+        self._flow_control_executor = FlowControlExecutor(context)
+        self._switch_executor = SwitchExecutor(context)
+        self._try_catch_executor = TryCatchExecutor(context)
 
     async def execute_loop(self, action: Action) -> dict[str, Any]:
         """Execute a LOOP action (FOR, WHILE, or FOREACH).
@@ -141,18 +99,8 @@ class ControlFlowExecutor:
         Raises:
             ValueError: If loop configuration is invalid
         """
-        config = cast(LoopActionConfig, get_typed_config(action))
-        iterator = config.iterator_variable
-        around = loop_iterators.get()
-        # A loop around this one that counts with the same variable needs its value back
-        outer = {k: v for k, v in self.variables.items() if k in around and k == iterator}
-        token = loop_iterators.set(around | {iterator} if iterator else around)
-        try:
-            return await self._loop_executor.execute_loop(config, action.id)
-        finally:
-            loop_iterators.reset(token)
-            for name, value in outer.items():
-                self.set_variable(name, value)
+        config = get_typed_config(action)
+        return await self._loop_executor.execute_loop(config, action.id)  # type: ignore[arg-type]
 
     async def execute_if(self, action: Action) -> dict[str, Any]:
         """Execute an IF action (conditional branching).
@@ -229,94 +177,3 @@ class ControlFlowExecutor:
         """
         config = get_typed_config(action)
         return await self._try_catch_executor.execute_try_catch(action, config)  # type: ignore[arg-type]
-
-    # ========================================================================
-    # Variable Management (maintain API compatibility)
-    # ========================================================================
-
-    def set_variable(self, name: str, value: Any) -> None:
-        """Set a variable in the execution context.
-
-        Args:
-            name: Variable name
-            value: Variable value
-        """
-        logger.debug("Setting variable: %s = %s", name, value)
-        self.variables[name] = value
-        self._context.set_variable(name, value)
-
-    def get_variable(self, name: str, default: Any = None) -> Any:
-        """Get a variable from the execution context.
-
-        Args:
-            name: Variable name
-            default: Default value if variable not found
-
-        Returns:
-            Variable value or default
-        """
-        return self.variables.get(name, default)
-
-    def clear_variables(self) -> None:
-        """Clear all variables from the execution context."""
-        logger.debug("Clearing all variables")
-        self.variables.clear()
-        self._context.clear_variables()
-
-    def get_all_variables(self) -> dict[str, Any]:
-        """Get all variables in the execution context.
-
-        Returns:
-            Copy of variables dictionary
-        """
-        return self.variables.copy()
-
-    # ========================================================================
-    # Internal Helper Methods
-    # ========================================================================
-
-    def _create_execution_context(self):
-        """Create a minimal execution context for specialized executors.
-
-        Returns:
-            ExecutionContext-like object with necessary interfaces
-        """
-        # Import here to avoid circular dependencies
-        from qontinui.orchestration.execution_context import ExecutionContext
-
-        # Create context with initial variables
-        context = ExecutionContext(initial_variables=self.variables)
-
-        # Add execute_action callback
-        async def execute_action_callback(action_id: str) -> dict[str, Any]:
-            """Execute action using the provided action_executor callback."""
-            if not self.action_executor:
-                logger.warning(
-                    f"No action executor configured, skipping action {action_id}"
-                )
-                return {"success": True}
-
-            try:
-                # Sync variables from context before execution
-                self.variables.update(context.variables)
-
-                try:
-                    # Execute via callback, which updates the variables
-                    return await self.action_executor(action_id, self.variables)
-                finally:
-                    # Sync variables back to context, also after a BREAK or CONTINUE
-                    for key, value in self.variables.items():
-                        context.set_variable(key, value)
-
-            except (BreakLoop, ContinueLoop):
-                # Control-flow exceptions are NOT errors — they signal loop
-                # termination and must propagate to the loop executor's try/except.
-                raise
-            except Exception as e:
-                logger.error(f"Action execution failed: {e}")
-                return {"success": False, "error": str(e)}
-
-        # Attach execute_action method to context
-        context.execute_action = execute_action_callback
-
-        return context

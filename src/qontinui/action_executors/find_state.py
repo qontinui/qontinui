@@ -132,10 +132,8 @@ class FindStateExecutor(ActionExecutorBase):
         active_states = [sid for sid in searches if sid in visibility.found]
 
         # Store result
-        if config.output_variable and active_states:
-            self.context.variable_context.set_variable(
-                config.output_variable, active_states
-            )
+        if config.output_variable:
+            self.context.variable_context.set(config.output_variable, active_states)
 
         # Emit success event with results
         self._emit_action_success(

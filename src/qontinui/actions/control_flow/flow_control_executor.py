@@ -6,12 +6,11 @@ flow control operations within loops.
 """
 
 import logging
-from typing import Any
 
 from qontinui.config import Action, BreakActionConfig, ContinueActionConfig, get_typed_config
-from qontinui.orchestration.execution_context import ExecutionContext
 
 from .condition_evaluator import ConditionEvaluator
+from .context import ControlFlowContext
 from .exceptions import BreakLoop, ContinueLoop
 
 logger = logging.getLogger(__name__)
@@ -25,11 +24,10 @@ class FlowControlExecutor:
     It uses ConditionEvaluator for condition evaluation and raises appropriate
     exceptions (BreakLoop, ContinueLoop) to signal flow control to loop executors.
 
-    The executor is designed as a standalone component that integrates with
-    the ExecutionContext for variable access and state management.
-
     Example:
-        >>> context = ExecutionContext({"counter": 5})
+        >>> context = ControlFlowContext(
+        ...     VariableContext({"counter": 5}), run_action
+        ... )
         >>> executor = FlowControlExecutor(context)
         >>> break_action = Action(
         ...     id='break-1',
@@ -50,21 +48,17 @@ class FlowControlExecutor:
         ...     print(f"Loop broken: {e.message}")
     """
 
-    def __init__(
-        self, context: ExecutionContext, action_context: Any | None = None
-    ) -> None:
+    def __init__(self, context: ControlFlowContext) -> None:
         """Initialize the flow control executor.
 
         Args:
-            context: ExecutionContext providing variable access and state management.
-                    This context is used by the ConditionEvaluator for condition
-                    evaluation and variable substitution.
-            action_context: Execution context of the action executors, for image
-                conditions
+            context: Variables, and a way to run the nested actions
         """
         self.context = context
-        self.condition_evaluator = ConditionEvaluator(context, action_context)
-        logger.debug("FlowControlExecutor initialized with context")
+        self.condition_evaluator = ConditionEvaluator(
+            context.variables, context.action_context
+        )
+        logger.debug("FlowControlExecutor initialized")
 
     async def execute_break(self, action: Action) -> None:
         """Execute a BREAK action to exit a loop.

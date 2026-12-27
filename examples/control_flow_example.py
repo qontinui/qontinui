@@ -4,6 +4,7 @@ This script shows how to use LOOP, IF, BREAK, and CONTINUE actions
 with the ControlFlowExecutor class.
 """
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -11,10 +12,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from qontinui.actions.control_flow import ControlFlowExecutor
+from qontinui.actions.data_operations import VariableContext
 from qontinui.config import Action
 
 
-def main():
+async def main():
     """Run control flow examples."""
     print("=" * 70)
     print("Qontinui Control Flow Examples")
@@ -22,15 +24,17 @@ def main():
 
     # Create mock action executor that tracks what was executed
     executed_actions = []
+    variables = VariableContext()
 
-    def mock_executor(action_id: str, variables: dict) -> dict:
+    async def mock_executor(action_id: str) -> dict:
         """Mock action executor that logs execution."""
-        executed_actions.append({"action_id": action_id, "variables": variables.copy()})
-        print(f"  Executed: {action_id} with variables: {variables}")
+        values = variables.get_all_variables()
+        executed_actions.append({"action_id": action_id, "variables": values})
+        print(f"  Executed: {action_id} with variables: {values}")
         return {"success": True}
 
     # Initialize executor
-    executor = ControlFlowExecutor(action_executor=mock_executor)
+    executor = ControlFlowExecutor(mock_executor, variables)
 
     # ========================================================================
     # Example 1: Simple FOR loop
@@ -51,7 +55,7 @@ def main():
         },
     )
 
-    result = executor.execute_loop(loop_action)
+    result = await executor.execute_loop(loop_action)
     print(f"\nResult: {result['iterations_completed']} iterations completed")
     print(f"Success: {result['success']}")
 
@@ -63,15 +67,15 @@ def main():
     print("=" * 70)
 
     executed_actions.clear()
-    executor.variables = {"counter": 0}
+    variables.set("counter", 0)
 
-    def incrementing_executor(action_id: str, variables: dict) -> dict:
+    async def incrementing_executor(action_id: str) -> dict:
         """Executor that increments counter."""
-        variables["counter"] = variables.get("counter", 0) + 1
-        print(f"  Executed: {action_id}, counter = {variables['counter']}")
+        variables.set("counter", variables.get("counter") + 1)
+        print(f"  Executed: {action_id}, counter = {variables.get('counter')}")
         return {"success": True}
 
-    executor.action_executor = incrementing_executor
+    counting_executor = ControlFlowExecutor(incrementing_executor, variables)
 
     while_action = Action(
         id="example-2",
@@ -88,9 +92,9 @@ def main():
         },
     )
 
-    result = executor.execute_loop(while_action)
+    result = await counting_executor.execute_loop(while_action)
     print(f"\nResult: {result['iterations_completed']} iterations completed")
-    print(f"Final counter value: {executor.variables['counter']}")
+    print(f"Final counter value: {variables.get('counter')}")
     print(f"Success: {result['success']}")
 
     # ========================================================================
@@ -101,8 +105,7 @@ def main():
     print("=" * 70)
 
     executed_actions.clear()
-    executor.action_executor = mock_executor
-    executor.variables = {"fruits": ["apple", "banana", "cherry"]}
+    variables.set("fruits", ["apple", "banana", "cherry"])
 
     foreach_action = Action(
         id="example-3",
@@ -115,7 +118,7 @@ def main():
         },
     )
 
-    result = executor.execute_loop(foreach_action)
+    result = await executor.execute_loop(foreach_action)
     print(f"\nResult: {result['iterations_completed']} iterations completed")
     print(f"Success: {result['success']}")
 
@@ -127,7 +130,7 @@ def main():
     print("=" * 70)
 
     executed_actions.clear()
-    executor.variables = {"temperature": 25}
+    variables.set("temperature", 25)
 
     print("\nTest 1: temperature = 25 (warm)")
     if_action = Action(
@@ -145,15 +148,15 @@ def main():
         },
     )
 
-    result = executor.execute_if(if_action)
+    result = await executor.execute_if(if_action)
     print(f"Condition result: {result['condition_result']}")
     print(f"Branch taken: {result['branch_taken']}")
 
     print("\nTest 2: temperature = 15 (cold)")
     executed_actions.clear()
-    executor.variables["temperature"] = 15
+    variables.set("temperature", 15)
 
-    result = executor.execute_if(if_action)
+    result = await executor.execute_if(if_action)
     print(f"Condition result: {result['condition_result']}")
     print(f"Branch taken: {result['branch_taken']}")
 
@@ -165,7 +168,8 @@ def main():
     print("=" * 70)
 
     executed_actions.clear()
-    executor.variables = {"x": 10, "y": 20}
+    variables.set("x", 10)
+    variables.set("y", 20)
 
     expr_if_action = Action(
         id="example-5",
@@ -177,7 +181,7 @@ def main():
         },
     )
 
-    result = executor.execute_if(expr_if_action)
+    result = await executor.execute_if(expr_if_action)
     print(f"Expression 'x + y > 25' evaluated to: {result['condition_result']}")
     print(f"Branch taken: {result['branch_taken']}")
 
@@ -201,7 +205,7 @@ def main():
         },
     )
 
-    result = executor.execute_loop(range_foreach_action)
+    result = await executor.execute_loop(range_foreach_action)
     print(f"\nResult: {result['iterations_completed']} iterations completed")
     print(f"Success: {result['success']}")
 
@@ -225,7 +229,7 @@ def main():
         },
     )
 
-    result = executor.execute_loop(safe_loop_action)
+    result = await executor.execute_loop(safe_loop_action)
     print("\nRequested iterations: 1,000,000")
     print(
         f"Actual iterations: {result['iterations_completed']} (capped by maxIterations)"
@@ -274,4 +278,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

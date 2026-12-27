@@ -24,9 +24,9 @@ import pytest
 
 from qontinui import navigation_api, registry
 from qontinui.action_executors.delegating_executor import DelegatingActionExecutor
+from qontinui.actions.data_operations import VariableContext
 from qontinui.config import Action, get_typed_config
 from qontinui.model.element import Image
-from qontinui.orchestration.execution_context import ExecutionContext
 
 logger = logging.getLogger(__name__)
 
@@ -417,11 +417,10 @@ class TestWorkflowExecutionE2E:
             name="test-img-exists",
         )
 
-        # Create execution context
-        context = ExecutionContext(initial_variables={})
+        variables = VariableContext()
 
         # Create condition evaluator
-        evaluator = ConditionEvaluator(context, action_context=SimpleNamespace())
+        evaluator = ConditionEvaluator(variables, action_context=SimpleNamespace())
 
         # Test with non-existent image (should raise ValueError)
         condition_missing = ConditionConfig(
@@ -437,11 +436,11 @@ class TestWorkflowExecutionE2E:
         from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
         from qontinui.config import ConditionConfig
 
-        # Create execution context with variables
-        context = ExecutionContext(initial_variables={"counter": 10, "name": "test"})
+        # Create variables
+        variables = VariableContext({"counter": 10, "name": "test"})
 
         # Create condition evaluator
-        evaluator = ConditionEvaluator(context)
+        evaluator = ConditionEvaluator(variables)
 
         # Test numeric comparison (>)
         condition = ConditionConfig(
@@ -476,11 +475,11 @@ class TestWorkflowExecutionE2E:
         from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
         from qontinui.config import ConditionConfig
 
-        # Create execution context with variables
-        context = ExecutionContext(initial_variables={"x": 10, "y": 20})
+        # Create variables
+        variables = VariableContext({"x": 10, "y": 20})
 
         # Create condition evaluator
-        evaluator = ConditionEvaluator(context)
+        evaluator = ConditionEvaluator(variables)
 
         # Test simple expression
         condition = ConditionConfig(type="expression", expression="x + y > 25")
@@ -600,8 +599,8 @@ class TestWorkflowExecutionE2E:
         from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
         from qontinui.config import ConditionConfig
 
-        context = ExecutionContext(initial_variables={"test_var": 42})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"test_var": 42})
+        evaluator = ConditionEvaluator(variables)
 
         # Test image_exists condition
         img_condition = ConditionConfig(
@@ -757,8 +756,8 @@ class TestConfigurationValidation:
     async def test_condition_without_required_fields(self):
         """Test that conditions without required fields can be created but fail at evaluation."""
         from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
+        from qontinui.actions.data_operations import VariableContext
         from qontinui.config import ConditionConfig
-        from qontinui.orchestration.execution_context import ExecutionContext
 
         # Variable condition without variable_name - will fail at evaluation, not creation
         condition = ConditionConfig(
@@ -772,8 +771,8 @@ class TestConfigurationValidation:
         assert condition is not None
 
         # But evaluation should fail
-        context = ExecutionContext(initial_variables={})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext()
+        evaluator = ConditionEvaluator(variables)
 
         with pytest.raises(ValueError, match="variable_name"):
             await evaluator.evaluate_condition(condition)
@@ -799,8 +798,8 @@ class TestErrorHandling:
         from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
         from qontinui.config import ConditionConfig
 
-        context = ExecutionContext(initial_variables={})
-        evaluator = ConditionEvaluator(context, action_context=SimpleNamespace())
+        variables = VariableContext()
+        evaluator = ConditionEvaluator(variables, action_context=SimpleNamespace())
 
         # Try to evaluate condition with non-existent image
         condition = ConditionConfig(type="image_exists", image_id="non-existent-image")

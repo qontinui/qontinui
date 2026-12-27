@@ -8,8 +8,8 @@ import logging
 from typing import Any
 
 from qontinui.config import Action, TryCatchActionConfig
-from qontinui.orchestration.execution_context import ExecutionContext
 
+from .context import ControlFlowContext
 from .exceptions import BreakLoop, ContinueLoop
 
 logger = logging.getLogger(__name__)
@@ -23,11 +23,12 @@ class TryCatchExecutor:
     are always executed regardless of success or failure. Error information
     can be captured to a variable for inspection in catch blocks.
 
-    The executor maintains no state between executions - all state is
-    managed by the ExecutionContext.
+    The executor maintains no state between executions.
 
     Example:
-        >>> context = ExecutionContext({"data": None})
+        >>> context = ControlFlowContext(
+        ...     VariableContext({"data": None}), run_action
+        ... )
         >>> executor = TryCatchExecutor(context)
         >>> try_catch_action = Action(
         ...     id='try-catch-1',
@@ -43,15 +44,14 @@ class TryCatchExecutor:
         >>> print(result['branch_taken'])  # 'try' or 'catch'
     """
 
-    def __init__(self, context: ExecutionContext) -> None:
+    def __init__(self, context: ControlFlowContext) -> None:
         """Initialize the try-catch executor.
 
         Args:
-            context: ExecutionContext providing variable access, action execution,
-                    and state management
+            context: Variables, and a way to run the nested actions
         """
         self.context = context
-        logger.debug("TryCatchExecutor initialized with context")
+        logger.debug("TryCatchExecutor initialized")
 
     async def execute_try_catch(
         self, action: Action, config: TryCatchActionConfig
@@ -101,7 +101,7 @@ class TryCatchExecutor:
         # Execute try block
         try:
             logger.debug("Executing TRY block with %d actions", len(config.try_actions))
-            try_result = await self._execute_action_sequence(config.try_actions)
+            try_result = await self.context.run_actions(config.try_actions)
             result["try_actions_executed"] = try_result["actions_executed"]
 
             # Check if try block had errors
@@ -142,7 +142,7 @@ class TryCatchExecutor:
         if error_caught and config.catch_actions:
             # Set error variable if specified
             if config.error_variable:
-                self.context.set_variable(config.error_variable, error_caught)
+                self.context.variables.set(config.error_variable, error_caught)
                 logger.debug(
                     "Set error variable '%s' = %s", config.error_variable, error_caught
                 )
@@ -151,7 +151,7 @@ class TryCatchExecutor:
                 logger.debug(
                     "Executing CATCH block with %d actions", len(config.catch_actions)
                 )
-                catch_result = await self._execute_action_sequence(config.catch_actions)
+                catch_result = await self.context.run_actions(config.catch_actions)
                 result["catch_actions_executed"] = catch_result["actions_executed"]
                 result["error_caught"] = error_caught
 
@@ -192,7 +192,7 @@ class TryCatchExecutor:
                     "Executing FINALLY block with %d actions",
                     len(config.finally_actions),
                 )
-                finally_result = await self._execute_action_sequence(
+                finally_result = await self.context.run_actions(
                     config.finally_actions
                 )
                 result["finally_actions_executed"] = finally_result["actions_executed"]
@@ -228,62 +228,4 @@ class TryCatchExecutor:
             # Every failure that no CATCH handled, whichever block sent the signal
             loop_signal.errors = result["errors"]
             raise loop_signal
-        return result
-
-    async def _execute_action_sequence(self, action_ids: list[str]) -> dict[str, Any]:
-        """Execute a sequence of actions by ID via the context callback.
-
-        Passes the action_id STRING straight to the context's execute_action
-        callback (the legacy ControlFlowExecutor contract). The callback —
-        one layer up, supplied by the user — owns id→action resolution.
-
-        Args:
-            action_ids: List of action IDs to execute in sequence
-
-        Returns:
-            Dictionary containing:
-                - actions_executed: Number of actions executed
-                - errors: List of errors encountered during execution
-
-        Raises:
-            Any exceptions from action execution are caught and logged
-            as errors in the result dictionary.
-        """
-        errors_list: list[dict[str, Any]] = []
-        result: dict[str, Any] = {"actions_executed": 0, "errors": errors_list}
-
-        execute_action = getattr(self.context, "execute_action", None)
-        if execute_action is None:
-            logger.warning(
-                "No execute_action callback in context, skipping %d actions",
-                len(action_ids),
-            )
-            return result
-
-        for action_id in action_ids:
-            logger.debug("Executing action: %s", action_id)
-            try:
-                action_result = await execute_action(action_id)
-                success = action_result.get("success", True)
-                if not success:
-                    errors_list.append(
-                        {
-                            "action_id": action_id,
-                            "message": action_result.get("error", "Action failed"),
-                        }
-                    )
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
-            except (BreakLoop, ContinueLoop) as e:
-                e.errors = [*errors_list, *e.errors]
-                raise
-            except Exception as e:
-                logger.error("Action %s raised: %s", action_id, e, exc_info=True)
-                errors_list.append(
-                    {
-                        "action_id": action_id,
-                        "type": type(e).__name__,
-                        "message": str(e),
-                    }
-                )
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
         return result

@@ -7,8 +7,8 @@ security warnings are documented.
 import pytest
 
 from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
+from qontinui.actions.data_operations import VariableContext
 from qontinui.config import ConditionConfig
-from qontinui.orchestration.execution_context import ExecutionContext
 
 
 class TestConditionEvaluatorSafety:
@@ -16,8 +16,8 @@ class TestConditionEvaluatorSafety:
 
     async def test_simple_expression_evaluation(self):
         """Test that simple expressions evaluate correctly."""
-        context = ExecutionContext({"x": 10, "y": 5})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"x": 10, "y": 5})
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(type="expression", expression="x > y")
         assert await evaluator.evaluate_condition(config) is True
@@ -27,8 +27,8 @@ class TestConditionEvaluatorSafety:
 
     async def test_variable_condition(self):
         """Test variable-based conditions."""
-        context = ExecutionContext({"counter": 10})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"counter": 10})
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(
             type="variable", variable_name="counter", operator=">", expected_value=5
@@ -37,24 +37,24 @@ class TestConditionEvaluatorSafety:
 
     async def test_complex_expression(self):
         """Test complex boolean expressions."""
-        context = ExecutionContext({"a": 5, "b": 10, "c": 15})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"a": 5, "b": 10, "c": 15})
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(type="expression", expression="a < b and b < c")
         assert await evaluator.evaluate_condition(config) is True
 
     async def test_arithmetic_in_expression(self):
         """Test arithmetic operations in expressions."""
-        context = ExecutionContext({"x": 10, "y": 5})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"x": 10, "y": 5})
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(type="expression", expression="x + y == 15")
         assert await evaluator.evaluate_condition(config) is True
 
     async def test_empty_builtins_prevents_dangerous_ops(self):
         """Test that empty __builtins__ prevents dangerous operations."""
-        context = ExecutionContext({})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext()
+        evaluator = ConditionEvaluator(variables)
 
         # Trying to use __import__ should fail due to empty builtins
         config = ConditionConfig(
@@ -70,8 +70,8 @@ class TestConditionEvaluatorErrorHandling:
 
     async def test_undefined_variable_in_expression(self):
         """Test that undefined variables raise appropriate errors."""
-        context = ExecutionContext({})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext()
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(type="expression", expression="undefined_var > 5")
 
@@ -80,8 +80,8 @@ class TestConditionEvaluatorErrorHandling:
 
     async def test_syntax_error_in_expression(self):
         """Test that syntax errors are caught."""
-        context = ExecutionContext({})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext()
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(type="expression", expression="x +")  # Invalid syntax
 
@@ -90,8 +90,8 @@ class TestConditionEvaluatorErrorHandling:
 
     async def test_type_error_in_expression(self):
         """Test that type errors are caught."""
-        context = ExecutionContext({"x": "string", "y": 5})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"x": "string", "y": 5})
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(
             type="expression", expression="x + y"
@@ -102,8 +102,8 @@ class TestConditionEvaluatorErrorHandling:
 
     async def test_division_by_zero(self):
         """Test that division by zero is caught."""
-        context = ExecutionContext({"x": 10})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"x": 10})
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(type="expression", expression="x / 0")
 
@@ -116,8 +116,8 @@ class TestConditionTypes:
 
     async def test_variable_condition_operators(self):
         """Test all supported operators for variable conditions."""
-        context = ExecutionContext({"x": 10})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"x": 10})
+        evaluator = ConditionEvaluator(variables)
 
         operators_tests = [
             ("==", 10, True),
@@ -148,8 +148,8 @@ class TestConditionTypes:
 
     async def test_contains_operator(self):
         """Test the contains operator."""
-        context = ExecutionContext({"text": "hello world", "items": [1, 2, 3]})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"text": "hello world", "items": [1, 2, 3]})
+        evaluator = ConditionEvaluator(variables)
 
         # String contains
         config = ConditionConfig(
@@ -171,8 +171,8 @@ class TestConditionTypes:
 
     async def test_matches_operator(self):
         """Test the matches (regex) operator."""
-        context = ExecutionContext({"text": "hello123"})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"text": "hello123"})
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(
             type="variable",
@@ -188,8 +188,8 @@ class TestVariableAccess:
 
     async def test_missing_variable_treated_as_none(self):
         """Test that missing variables are treated as None."""
-        context = ExecutionContext({})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext()
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(
             type="variable",
@@ -203,16 +203,16 @@ class TestVariableAccess:
 
     async def test_variables_accessible_in_expression(self):
         """Test that context variables are accessible in expressions."""
-        context = ExecutionContext({"a": 1, "b": 2, "c": 3})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"a": 1, "b": 2, "c": 3})
+        evaluator = ConditionEvaluator(variables)
 
         config = ConditionConfig(type="expression", expression="a + b == c")
         assert await evaluator.evaluate_condition(config) is True
 
     async def test_namespaced_variable_access(self):
         """Test that variables can be accessed via variables namespace."""
-        context = ExecutionContext({"x": 10})
-        evaluator = ConditionEvaluator(context)
+        variables = VariableContext({"x": 10})
+        evaluator = ConditionEvaluator(variables)
 
         # Should work both as 'x' and 'variables.x' (though latter not in current impl)
         config = ConditionConfig(type="expression", expression="x == 10")

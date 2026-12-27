@@ -46,8 +46,7 @@ class ExecutionContext:
     variable_context: Any  # VariableContext
     state_executor: Any | None  # StateExecutor
 
-    # Sub-executors for control flow and data operations
-    control_flow_executor: Any  # ControlFlowExecutor
+    # Sub-executor for data operations
     data_operations_executor: Any  # DataOperationsExecutor
 
     # Workflow execution (for RUN_WORKFLOW action and navigation)

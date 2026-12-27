@@ -7,13 +7,17 @@ and error handling.
 
 import logging
 import time
-from typing import Any
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
 from qontinui.config import LoopActionConfig, LoopCollection
-from qontinui.orchestration.execution_context import ExecutionContext
 
 from .condition_evaluator import ConditionEvaluator
+from .context import ControlFlowContext
 from .exceptions import BreakLoop, ContinueLoop, inside_loop
+
+if TYPE_CHECKING:
+    from qontinui.actions.action_result import ActionResult
 
 logger = logging.getLogger(__name__)
 
@@ -26,12 +30,11 @@ class LoopExecutor:
     - WHILE loops: Condition-based iteration
     - FOREACH loops: Iterate over collections
 
-    The executor uses an ExecutionContext to manage variables and track execution
-    state. It handles loop control flow exceptions (BreakLoop, ContinueLoop) and
-    integrates with ConditionEvaluator for WHILE loop conditions.
+    Iterator variables are set in the local scope. BREAK and CONTINUE reach the
+    executor as BreakLoop and ContinueLoop.
 
     Example:
-        >>> context = ExecutionContext()
+        >>> context = ControlFlowContext(VariableContext(), run_action)
         >>> executor = LoopExecutor(context)
         >>> config = LoopActionConfig(
         ...     loop_type="FOR",
@@ -42,20 +45,18 @@ class LoopExecutor:
         >>> result = executor.execute_loop(config)
     """
 
-    def __init__(
-        self, context: ExecutionContext, action_context: Any | None = None
-    ) -> None:
+    def __init__(self, context: ControlFlowContext) -> None:
         """Initialize the loop executor.
 
         Args:
-            context: ExecutionContext providing variable management and execution callback
-            action_context: Execution context of the action executors, for image
-                conditions
+            context: Variables, and a way to run the nested actions
         """
         self.context = context
-        self.action_context = action_context
-        self.condition_evaluator = ConditionEvaluator(context, action_context)
-        logger.debug("LoopExecutor initialized with context")
+        self.action_context = context.action_context
+        self.condition_evaluator = ConditionEvaluator(
+            context.variables, context.action_context
+        )
+        logger.debug("LoopExecutor initialized")
 
     async def execute_loop(
         self, config: LoopActionConfig, action_id: str
@@ -75,9 +76,6 @@ class LoopExecutor:
                 - duration_ms: Total execution time in milliseconds
                 - action_id: The action ID
                 - loop_type: The type of loop executed
-
-        Raises:
-            ValueError: If loop configuration is invalid
         """
         logger.info(
             "Starting %s loop (action_id=%s, max_iterations=%s)",
@@ -119,23 +117,10 @@ class LoopExecutor:
             result["iterations_completed"] = e.iterations_completed
             errors_list.extend(e.errors)
 
-        except ValueError as e:
-            logger.error("Loop configuration error: %s", str(e))
+        except Exception as e:
+            logger.error("Loop could not run: %s", e, exc_info=True)
             result["success"] = False
-            if isinstance(result["errors"], list):
-                errors_list.append({"type": "ValueError", "message": str(e)})
-
-        except KeyError as e:
-            logger.error("Loop variable lookup error: %s", str(e))
-            result["success"] = False
-            if isinstance(result["errors"], list):
-                errors_list.append({"type": "KeyError", "message": str(e)})
-
-        except RuntimeError as e:
-            logger.error("Loop execution error: %s", str(e))
-            result["success"] = False
-            if isinstance(result["errors"], list):
-                errors_list.append({"type": "RuntimeError", "message": str(e)})
+            errors_list.append({"type": type(e).__name__, "message": str(e)})
 
         finally:
             inside_loop.reset(token)
@@ -174,7 +159,7 @@ class LoopExecutor:
                 execute_loop never gets result then
         """
         try:
-            errors = (await self._execute_action_sequence(config.actions))["errors"]
+            errors = (await self.context.run_actions(config.actions))["errors"]
         except ContinueLoop as e:
             logger.debug("Continue to next iteration: %s", e.message)
             errors = e.errors
@@ -226,7 +211,7 @@ class LoopExecutor:
 
             # Set iterator variable if specified
             if config.iterator_variable:
-                self.context.set_variable(config.iterator_variable, i)
+                self.context.variables.set(config.iterator_variable, i)
                 logger.debug("Set %s = %d", config.iterator_variable, i)
 
             if not await self._run_iteration(config, result):
@@ -286,7 +271,7 @@ class LoopExecutor:
 
             # Set iterator variable if specified
             if config.iterator_variable:
-                self.context.set_variable(config.iterator_variable, iteration)
+                self.context.variables.set(config.iterator_variable, iteration)
 
             if not await self._run_iteration(config, result):
                 break
@@ -316,15 +301,13 @@ class LoopExecutor:
             Partial result dictionary with iterations_completed and errors
 
         Raises:
-            ValueError: If collection is not specified
+            ValueError: If collection is not specified, or its items cannot be read
+            VisualSearchError: If the screen could not be searched for the matches
         """
         if config.collection is None:
             raise ValueError("FOREACH loop requires 'collection' to be specified")
 
-        # Get collection items
-        # Let _get_collection's ValueError/KeyError propagate to execute_loop's
-        # outer catch — matches FOR/WHILE precondition-error handling.
-        items = self._get_collection(config.collection)
+        items = await self._get_collection(config.collection)
 
         if not items:
             logger.info("FOREACH collection is empty, skipping loop")
@@ -349,9 +332,12 @@ class LoopExecutor:
                 "FOREACH iteration %d/%d, item=%s", index + 1, len(items), item
             )
 
+            if config.collection.type == "matches":
+                item = self._publish_match(item)
+
             # Set iterator variable if specified
             if config.iterator_variable:
-                self.context.set_variable(config.iterator_variable, item)
+                self.context.variables.set(config.iterator_variable, item)
                 logger.debug("Set %s = %s", config.iterator_variable, item)
 
             if not await self._run_iteration(config, result):
@@ -359,13 +345,14 @@ class LoopExecutor:
 
         return result
 
-    def _get_collection(self, collection_config: LoopCollection) -> list[Any]:
+    async def _get_collection(self, collection_config: LoopCollection) -> list[Any]:
         """Get collection items for FOREACH loop.
 
         Supports three collection types:
         - variable: Read from a variable containing a list/tuple
         - range: Generate a range of numbers
-        - matches: Get matches from image finding (not yet implemented)
+        - matches: Search for a target and take every match, each as an
+            ActionResult of its own
 
         Args:
             collection_config: Collection configuration from LoopActionConfig
@@ -374,8 +361,9 @@ class LoopExecutor:
             List of items to iterate over
 
         Raises:
-            ValueError: If collection configuration is invalid or variable is not iterable
-            KeyError: If collection variable is not found
+            ValueError: If the configuration is invalid, or the variable is missing or
+                not iterable
+            VisualSearchError: If the screen could not be searched for the matches
         """
         logger.debug("Getting collection: type=%s", collection_config.type)
 
@@ -384,10 +372,10 @@ class LoopExecutor:
                 raise ValueError("Variable collection requires 'variable_name'")
 
             var_name = collection_config.variable_name
-            if not self.context.has_variable(var_name):
-                raise KeyError(f"Collection variable '{var_name}' not found")
+            if not self.context.variables.exists(var_name):
+                raise ValueError(f"Collection variable '{var_name}' not found")
 
-            items = self.context.get_variable(var_name)
+            items = self.context.variables.get(var_name)
             if not isinstance(items, list | tuple):
                 raise ValueError(
                     f"Collection variable '{var_name}' is not iterable (got {type(items).__name__})"
@@ -409,88 +397,65 @@ class LoopExecutor:
             return list(range(start, end, step))
 
         elif collection_config.type == "matches":
-            # Placeholder: Match-based collections require image finding integration
-            # Integration point: Use Find action to get matches, then extract locations/regions
-            # Example: find_result = find_action.perform(...); return [m.target for m in find_result.matches]
-            logger.warning(
-                "Match-based collections not implemented yet, returning empty list"
-            )
-            return []
+            return await self._find_matches(collection_config)
 
         else:
             raise ValueError(f"Unknown collection type: {collection_config.type}")
 
-    async def _execute_action_sequence(self, action_ids: list[str]) -> dict[str, Any]:
-        """Execute a sequence of actions in the current loop iteration.
-
-        Uses the ExecutionContext's execute_action callback to execute each action.
-        Handles control flow exceptions (BreakLoop, ContinueLoop) by propagating them
-        up to the loop handler.
+    async def _find_matches(
+        self, collection_config: LoopCollection
+    ) -> list["ActionResult"]:
+        """Search for the target as FIND does, but for all of its matches.
 
         Args:
-            action_ids: List of action IDs to execute in sequence
+            collection_config: Collection configuration with the target
 
         Returns:
-            Dictionary containing:
-                - actions_executed: Number of actions executed
-                - errors: List of errors encountered during execution
+            One result per match, empty if the target is not on screen
+
+        Raises:
+            ValueError: If there is no target, no action context to search with, or
+                the target cannot be searched for
+            VisualSearchError: If the screen could not be searched
         """
-        errors_list: list[dict[str, Any]] = []
-        result: dict[str, Any] = {"actions_executed": 0, "errors": errors_list}
-
-        # Check if execute_action callback is available
-        if not hasattr(self.context, "execute_action") or not callable(
-            self.context.execute_action
-        ):
-            logger.warning(
-                "No execute_action callback in context, skipping %d actions",
-                len(action_ids),
+        target = collection_config.target
+        if target is None:
+            raise ValueError("Matches collection requires 'target'")
+        if self.action_context is None:
+            raise ValueError(
+                "Matches collection requires an action context to search with"
             )
-            return result
 
-        for action_id in action_ids:
-            logger.debug("Executing action: %s", action_id)
+        # Import here to avoid circular dependencies
+        from ...action_executors.target_resolver import TargetResolver
 
-            try:
-                # Execute action using context callback
-                action_result = await self.context.execute_action(action_id)
+        found = await TargetResolver(self.action_context).resolve(
+            target, find_all=True
+        )
+        if found is None:
+            return []
 
-                # Check for success
-                if not action_result.get("success", True):
-                    logger.warning("Action %s failed", action_id)
-                    errors_list.append(
-                        {
-                            "action_id": action_id,
-                            "message": action_result.get("error", "Action failed"),
-                        }
-                    )
+        search_options = getattr(target, "search_options", None)
+        limit = search_options.max_matches if search_options else None
+        return [replace(found, matches=(match,)) for match in found.matches[:limit]]
 
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
+    def _publish_match(self, result: "ActionResult") -> dict[str, Any]:
+        """Make a match the last find result, so the loop's body can act on it.
 
-            except (BreakLoop, ContinueLoop) as e:
-                # Let control flow exceptions propagate to loop handler
-                e.errors = [*errors_list, *e.errors]
-                raise
+        Args:
+            result: Result that holds only this match
 
-            except ValueError as e:
-                logger.error("Action %s raised ValueError: %s", action_id, str(e))
-                errors_list.append(
-                    {"action_id": action_id, "type": "ValueError", "message": str(e)}
-                )
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
-
-            except RuntimeError as e:
-                logger.error("Action %s raised RuntimeError: %s", action_id, str(e))
-                errors_list.append(
-                    {"action_id": action_id, "type": "RuntimeError", "message": str(e)}
-                )
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
-
-            except KeyError as e:
-                logger.error("Action %s raised KeyError: %s", action_id, str(e))
-                errors_list.append(
-                    {"action_id": action_id, "type": "KeyError", "message": str(e)}
-                )
-                result["actions_executed"] = result["actions_executed"] + 1  # type: ignore[assignment]
-
-        return result
+        Returns:
+            The match as plain data for the iterator variable: its target point,
+            size and score, in the coordinates of the search
+        """
+        self.action_context.update_last_action_result(result)  # type: ignore[union-attr]
+        [match] = result.matches
+        region = match.region
+        return {
+            "x": match.x,
+            "y": match.y,
+            "width": region.width if region else 0,
+            "height": region.height if region else 0,
+            "score": float(match.score),
+        }

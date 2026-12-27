@@ -39,7 +39,6 @@ def mock_context():
     context.last_action_result = None
     context.variable_context = Mock()
     context.state_executor = None
-    context.control_flow_executor = Mock()
     context.data_operations_executor = Mock()
     context.workflow_executor = None
     context.emit_event = Mock()
