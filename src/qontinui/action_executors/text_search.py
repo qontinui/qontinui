@@ -43,7 +43,7 @@ from ..actions.find.mock_find_implementation import MockFindImplementation
 from ..config import StateStringTarget, TextTarget
 from ..config.framework_settings import FrameworkSettings
 from ..config.models.search import SearchOptions, TextSearchOptions
-from ..configured_search import first_monitor
+from ..configured_search import monitor_to_search
 from ..coordinates import CoordinateService
 from ..exceptions import VisualSearchError
 from ..execution.variable_utils import substitute_variables
@@ -511,7 +511,7 @@ def _state_string_search(
     return (
         string_id,
         search,
-        first_monitor(string.monitors) if string.monitors else monitor,
+        monitor_to_search(string.monitors or [], None, default=monitor),
     )
 
 

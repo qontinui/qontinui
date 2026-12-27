@@ -849,7 +849,7 @@ def test_the_first_of_two_patterns_naming_one_image_decides(rig: Rig, configure:
     assert rig.searches == [("light", 0.55)]
 
 
-@pytest.mark.parametrize("monitors, monitor", [([0], 0), ([-1], None), ([], 1)])
+@pytest.mark.parametrize("monitors, monitor", [([0], 0), ([-1], None), ([0, 1], None), ([], 1)])
 def test_an_unregistered_state_image_is_searched_on_its_configured_monitor(
     rig: Rig, configure: Any, monitors: list[int], monitor: int | None
 ):
