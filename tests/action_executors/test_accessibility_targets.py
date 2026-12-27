@@ -989,6 +989,34 @@ class TestBrowserPage:
             ("type", "Password", "secret", False),
         ]
 
+    @pytest.mark.parametrize("click_each", [True, False])
+    def test_typing_in_a_loop_over_fields(
+        self, rig: Rig, page: FakeCapture, click_each: bool
+    ):
+        page.elements.append(node("textbox", "Password", 10, 40))
+        assert rig.run("CLICK", target=on_page(name="Password"))
+        click = Action(id="c", type="CLICK", config={})
+        type_ = Action(id="t", type="TYPE", config={"text": "hi"})
+        find = on_page(role="textbox", nameContains="a")  # Email and Password
+        loop = Action(
+            id="l",
+            type="LOOP",
+            config={
+                "loopType": "FOREACH",
+                "collection": {"type": "matches", "target": find},
+                "iteratorVariable": "item",
+                "actions": ["c", "t"] if click_each else ["t"],
+            },
+        )
+        workflow = SimpleNamespace(id="w", name="w", actions=[click, type_, loop])
+        rig.executor.context.config.action_index = ActionIndex([workflow])
+        assert asyncio.run(rig.executor.run_action(loop)).success
+        # A CLICK without a target clicks the loop's element. TYPE alone stays in
+        # the field that was clicked before the loop, here not the first match.
+        fields = ["Email", "Password"] if click_each else ["Password", "Password"]
+        assert [entry[1] for entry in page.log if entry[0] == "type"] == fields
+        assert rig.input.log == []
+
     @pytest.mark.parametrize(
         "target, found", [(on_page(name="Nowhere"), False), (on_desktop(name="OK"), True)]
     )
