@@ -287,16 +287,17 @@ class DelegatingActionExecutor:
             return self._not_started(halted)
 
         # The action's own retry count, else that of the configuration, which must not
-        # repeat what a failed attempt did
+        # repeat what a failed attempt did, nor a wait for a target
         retry_count = action.execution.retry_count if action.execution else None
-        may_repeat = retry_count is not None or action.type in _WITHOUT_EFFECT
+        is_own = retry_count is not None
+        may_repeat = is_own or action.type in _WITHOUT_EFFECT
         if retry_count is None and settings:
             retry_count = settings.default_retry_count
         retry_count = retry_count or 0
         handling = getattr(typed_config, "error_handling", None)
         if handling and handling.on_error == "retry":
             retry_count = handling.retries_or(retry_count)
-            may_repeat = True
+            is_own = may_repeat = True
 
         logger.debug(f"Retry config: retry_count={retry_count}")
 
@@ -312,6 +313,7 @@ class DelegatingActionExecutor:
                 if halted := self.context.halt_reason():
                     return replace(outcome, error=outcome.error or halted)
             self._reported_errors.pop(action.id, None)
+            self.context.waited_in_vain = False
             logger.debug(f"Retry attempt {attempt + 1}/{total_attempts}")
             try:
                 # Delegate to specialized executor via registry
@@ -370,7 +372,8 @@ class DelegatingActionExecutor:
 
                     return outcome
 
-                if not (may_repeat or outcome.did_nothing):
+                has_waited = self.context.waited_in_vain and not is_own
+                if has_waited or not (may_repeat or outcome.did_nothing):
                     total_attempts = attempt + 1
                     break
 
@@ -442,8 +445,7 @@ class DelegatingActionExecutor:
 
     def _pause(self, seconds: float) -> None:
         """Wait between actions, no longer than the run may go on."""
-        if self.context.deadline is not None:
-            seconds = max(0.0, min(seconds, self.context.deadline - time.monotonic()))
+        seconds = self.context.within_time_limit(seconds)
         self.time_wrapper.wait(seconds, self.context.stop_event)
 
     def _outcome_of(self, action: Action, result: Any) -> ActionOutcome:

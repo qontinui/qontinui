@@ -437,7 +437,9 @@ class LoopExecutor:
         # Import here to avoid circular dependencies
         from ...action_executors.target_resolver import TargetResolver
 
-        found = await TargetResolver(self.action_context).resolve(target, find_all=True)
+        found = await TargetResolver(self.action_context).resolve(
+            target, find_all=True, wait=True
+        )
         if found is None:
             return []
 

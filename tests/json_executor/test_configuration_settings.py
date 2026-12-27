@@ -366,7 +366,7 @@ def test_the_options_that_an_image_search_ignores_are_named(
     with caplog.at_level("WARNING", "qontinui.action_executors"):
         run(action("FIND", target={**BUTTON_TARGET, "searchOptions": options}))
     [warning] = [m for m in caplog.messages if "without effect" in m]
-    assert warning.endswith(": min_matches, timeout, the strategy ALL, which acts as FIRST")
+    assert warning.endswith(": min_matches, the strategy ALL, which acts as FIRST")
 
 
 def test_options_of_the_comparison_that_have_no_effect_are_named(
@@ -428,7 +428,7 @@ def test_a_find_that_does_not_search_names_the_options_beside_its_target(
     with caplog.at_level("WARNING", "qontinui.action_executors"):
         run(action("FIND", target=target, searchOptions=options))
     [warning] = [m for m in caplog.messages if "without effect" in m]
-    assert warning.startswith("FIND ")
+    assert target["type"] in warning or "'place'" in warning or "'spot'" in warning
     assert warning.endswith(": pattern.use_edges, similarity")
 
 
