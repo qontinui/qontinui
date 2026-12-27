@@ -2,19 +2,19 @@
 
 import logging
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
 
-try:
-    # Try importing SAM3
-    from sam3 import Sam3Processor as Sam3ProcessorCore
-    from sam3.build_sam import build_sam3_image_model
-
-    HAS_SAM3 = True
-except ImportError:
-    HAS_SAM3 = False
-
+from ..._sam3 import (
+    Box,
+    Sam3Model,
+    Sam3PointSegment,
+    Sam3Segment,
+    find_checkpoint,
+    grid_points,
+)
 from ...exceptions import OCRError
 from ...text_reading import read_text_in
 from ..core import PixelLocation, SemanticObject, SemanticScene
@@ -42,38 +42,24 @@ class SAM3Processor(SemanticProcessor):
         """Initialize SAM3 processor.
 
         Args:
-            checkpoint_path: Path to model checkpoint (if None, uses default)
+            checkpoint_path: Path to model checkpoint (if None, uses the one on this
+                computer, or lets the sam3 package download it)
             description_generator: Generator for creating semantic descriptions
+
+        Raises:
+            ImportError: If torch or the sam3 package is missing
+            RuntimeError: If there is no CUDA GPU
         """
         super().__init__()
 
         self.checkpoint_path = checkpoint_path
-        self.sam3_model = None
-        self.processor = None
 
         # Use provided generator or fall back to basic
         self.description_generator = (
             description_generator or BasicDescriptionGenerator()
         )
 
-        if HAS_SAM3:
-            self._initialize_model()
-
-    def _initialize_model(self):
-        """Initialize SAM3 model."""
-        if not HAS_SAM3:
-            return
-
-        # Determine device
-        import torch
-
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-
-        # Load SAM3 model
-        self.sam3_model = build_sam3_image_model(self.checkpoint_path, device=device)
-
-        # Create processor for handling images and prompts
-        self.processor = Sam3ProcessorCore(self.sam3_model)
+        self._model = Sam3Model(checkpoint_path or find_checkpoint())
 
     def set_description_generator(self, generator: DescriptionGenerator) -> None:
         """Set the description generator for segments.
@@ -99,9 +85,6 @@ class SAM3Processor(SemanticProcessor):
         start_time = time.time()
         scene = SemanticScene(source_image=screenshot)
 
-        if not HAS_SAM3 or self.processor is None:
-            return scene
-
         # Convert numpy array to PIL Image
         from PIL import Image
 
@@ -115,101 +98,43 @@ class SAM3Processor(SemanticProcessor):
             ).astype(np.uint8)
             pil_image = Image.fromarray(normalized)
 
-        # Set image in processor
-        self.processor.set_image(pil_image)
+        self._model.set_image(pil_image)
 
-        if text_prompt:
-            # Use text-based concept segmentation
-            self.processor.set_text_prompt(text_prompt)
-            results = self.processor.segment()
-
-            if results and "masks" in results:
-                for i, mask in enumerate(results["masks"]):
-                    if self._check_timeout(start_time):
-                        break
-
-                    bbox = results.get("boxes", [])[i] if "boxes" in results else None
-                    confidence = (
-                        results.get("scores", [])[i] if "scores" in results else 1.0
-                    )
-
-                    mask_data = {
-                        "segmentation": mask,
-                        "bbox": (
-                            bbox if bbox is not None else self._mask_to_bbox_list(mask)
-                        ),
-                        "predicted_iou": confidence,
-                    }
-
-                    semantic_obj = self._mask_to_semantic_object(
-                        mask_data, screenshot, index=i
-                    )
-
-                    if (
-                        semantic_obj
-                        and semantic_obj.confidence >= self._config.min_confidence
-                    ):
-                        scene.add_object(semantic_obj)
-
-                    if len(scene.objects) >= self._config.max_objects:
-                        break
-        else:
-            # Automatic segmentation using grid of points
-            h, w = screenshot.shape[:2]
-            grid_size = 32
-            step_x = w // grid_size
-            step_y = h // grid_size
-
-            seen_masks = []
-
-            for i in range(grid_size):
-                for j in range(grid_size):
-                    if self._check_timeout(start_time):
-                        break
-
-                    x = step_x * i + step_x // 2
-                    y = step_y * j + step_y // 2
-
-                    # Use point prompt for segmentation
-                    results = self.processor.segment_from_point(x, y)
-
-                    if results and "masks" in results and len(results["masks"]) > 0:
-                        mask = results["masks"][0]
-
-                        # Skip if we've seen a similar mask
-                        if self._is_duplicate_mask(mask, seen_masks):
-                            continue
-
-                        seen_masks.append(mask)
-
-                        bbox = self._mask_to_bbox_list(mask)
-                        confidence = results.get("scores", [1.0])[0]
-
-                        mask_data = {
-                            "segmentation": mask,
-                            "bbox": bbox,
-                            "predicted_iou": confidence,
-                        }
-
-                        semantic_obj = self._mask_to_semantic_object(
-                            mask_data, screenshot, index=len(scene.objects)
-                        )
-
-                        if (
-                            semantic_obj
-                            and semantic_obj.confidence >= self._config.min_confidence
-                        ):
-                            scene.add_object(semantic_obj)
-
-                        if len(scene.objects) >= self._config.max_objects:
-                            break
-
-                if len(scene.objects) >= self._config.max_objects:
-                    break
+        for segment in self._segments(screenshot, text_prompt, start_time):
+            if len(scene.objects) >= self._config.max_objects or self._check_timeout(
+                start_time
+            ):
+                break
+            semantic_obj = self._to_semantic_object(segment, screenshot)
+            if semantic_obj and semantic_obj.confidence >= self._config.min_confidence:
+                scene.add_object(semantic_obj)
 
         self._warn_of_unread(scene)
         self._record_processing_time(start_time)
         return scene
+
+    def _segments(
+        self,
+        screenshot: np.ndarray[Any, Any],
+        text_prompt: str | None,
+        start_time: float,
+    ) -> Iterator[Sam3Segment]:
+        """What the text describes, or the different segments under a grid of points."""
+        if text_prompt:
+            yield from self._model.segment_text(
+                text_prompt, self._config.min_confidence
+            )
+            return
+
+        height, width = screenshot.shape[:2]
+        seen_masks: list[np.ndarray[Any, Any]] = []
+        for x, y in grid_points(width, height, per_side=32):
+            if self._check_timeout(start_time):
+                return
+            segment = self._model.segment_point(x, y)
+            if segment and not self._is_duplicate_mask(segment.mask, seen_masks):
+                seen_masks.append(segment.mask)
+                yield segment
 
     @staticmethod
     def _warn_of_unread(scene: SemanticScene) -> None:
@@ -225,38 +150,34 @@ class SAM3Processor(SemanticProcessor):
                 f"{len(scene.objects)} segments: {errors[0]}"
             )
 
-    def _mask_to_semantic_object(
-        self, mask_data: dict[str, Any], image: np.ndarray[Any, Any], index: int
+    def _to_semantic_object(
+        self, segment: Sam3Segment, image: np.ndarray[Any, Any]
     ) -> SemanticObject | None:
-        """Convert SAM mask to SemanticObject.
+        """Convert a segment to a SemanticObject.
 
         Args:
-            mask_data: SAM mask data dictionary
+            segment: Segment of the image
             image: Original image
-            index: Index of this mask
 
         Returns:
             SemanticObject, or None if the mask is empty
         """
-        # Extract mask
-        segmentation = mask_data["segmentation"]
-        if not np.any(segmentation):
+        if not segment.mask.any():
             return None
-        bbox = mask_data["bbox"]  # x, y, w, h format
-        confidence = mask_data.get("predicted_iou", 1.0)
+        bbox = segment.box
 
         # The mask is as large as the image, so its pixels are already in place
-        location = PixelLocation.from_mask(segmentation)
+        location = PixelLocation.from_mask(segment.mask)
 
         # Generate description
-        description = self._generate_description(image, segmentation, bbox)
+        description = self._generate_description(image, segment.mask, bbox)
 
         # Create semantic object
         obj = SemanticObject(
             location=location,
             description=description,
-            confidence=confidence,
-            object_type=self._classify_segment(segmentation, bbox),
+            confidence=segment.score,
+            object_type=self._classify_segment(segment.mask, bbox),
         )
 
         # Extract OCR text if enabled
@@ -266,14 +187,14 @@ class SAM3Processor(SemanticProcessor):
             except OCRError as e:
                 obj.add_attribute("ocr_error", str(e))
 
-        # Add additional attributes
-        obj.add_attribute("area", mask_data.get("area", 0))
-        obj.add_attribute("stability_score", mask_data.get("stability_score", 0))
+        obj.add_attribute("area", int(segment.mask.sum()))
+        if isinstance(segment, Sam3PointSegment):
+            obj.add_attribute("stability_score", segment.stability)
 
         return obj
 
     def _generate_description(
-        self, image: np.ndarray[Any, Any], mask: np.ndarray[Any, Any], bbox: list[int]
+        self, image: np.ndarray[Any, Any], mask: np.ndarray[Any, Any], bbox: Box
     ) -> str:
         """Generate semantic description for masked region.
 
@@ -286,13 +207,9 @@ class SAM3Processor(SemanticProcessor):
             Text description
         """
         # Use the modular description generator
-        return self.description_generator.generate(
-            image, mask=mask, bbox=tuple(bbox) if bbox else None
-        )
+        return self.description_generator.generate(image, mask=mask, bbox=bbox)
 
-    def _classify_segment(
-        self, mask: np.ndarray[Any, Any], bbox: list[int]
-    ) -> ObjectType:
+    def _classify_segment(self, mask: np.ndarray[Any, Any], bbox: Box) -> ObjectType:
         """Classify segment into object type.
 
         Args:
@@ -323,99 +240,6 @@ class SAM3Processor(SemanticProcessor):
             return ObjectType.BUTTON
 
         return ObjectType.UNKNOWN
-
-    def process_with_prompts(
-        self,
-        screenshot: np.ndarray[Any, Any],
-        point_prompts: list[tuple[Any, ...]] | None = None,
-        box_prompts: list[tuple[Any, ...]] | None = None,
-    ) -> SemanticScene:
-        """Process with specific point or box prompts.
-
-        Args:
-            screenshot: Screenshot to process
-            point_prompts: List of (x, y) points to segment
-            box_prompts: List of (x1, y1, x2, y2) boxes to segment
-
-        Returns:
-            SemanticScene with prompted segments, with "ocr_error" as in process()
-        """
-        if not HAS_SAM3 or self.processor is None:
-            return SemanticScene(source_image=screenshot)
-
-        start_time = time.time()
-        scene = SemanticScene(source_image=screenshot)
-
-        # Set image
-        self.predictor.set_image(screenshot)
-
-        # Process point prompts
-        if point_prompts:
-            for point in point_prompts:
-                if self._check_timeout(start_time):
-                    break
-
-                masks, scores, _ = self.predictor.predict(
-                    point_coords=np.array([[point[0], point[1]]]),
-                    point_labels=np.array([1]),  # 1 = foreground point
-                    multimask_output=False,
-                )
-
-                if len(masks) > 0:
-                    mask_data = {
-                        "segmentation": masks[0],
-                        "bbox": self._mask_to_bbox(masks[0]),
-                        "predicted_iou": scores[0],
-                    }
-                    obj = self._mask_to_semantic_object(mask_data, screenshot, 0)
-                    if obj:
-                        scene.add_object(obj)
-
-        # Process box prompts
-        if box_prompts:
-            for box in box_prompts:
-                if self._check_timeout(start_time):
-                    break
-
-                masks, scores, _ = self.predictor.predict(
-                    box=np.array(box), multimask_output=False
-                )
-
-                if len(masks) > 0:
-                    mask_data = {
-                        "segmentation": masks[0],
-                        "bbox": list[Any](box),
-                        "predicted_iou": scores[0],
-                    }
-                    obj = self._mask_to_semantic_object(mask_data, screenshot, 0)
-                    if obj:
-                        scene.add_object(obj)
-
-        self._warn_of_unread(scene)
-        self._record_processing_time(start_time)
-        return scene
-
-    def _mask_to_bbox_list(self, mask: np.ndarray[Any, Any]) -> list[int]:
-        """Convert mask to bounding box.
-
-        Args:
-            mask: Binary mask
-
-        Returns:
-            [x, y, w, h] bounding box
-        """
-        rows = np.any(mask, axis=1)
-        cols = np.any(mask, axis=0)
-
-        row_indices = np.where(rows)[0]
-        col_indices = np.where(cols)[0]
-
-        if len(row_indices) == 0 or len(col_indices) == 0:
-            return [0, 0, 0, 0]
-
-        rmin, rmax = row_indices[[0, -1]]
-        cmin, cmax = col_indices[[0, -1]]
-        return [int(cmin), int(rmin), int(cmax - cmin), int(rmax - rmin)]
 
     def _is_duplicate_mask(
         self,

@@ -19,7 +19,6 @@ The `experimental` module contains cutting-edge detection algorithms, research i
 The following experimental detectors have been migrated from `qontinui-web/research_env/detectors/` to this module:
 
 **Migrated Files:**
-- `sam3_detector.py` - SAM3 model integration
 - `hybrid_detector.py` - Multi-method consensus detection
 - `consistency_detector.py` - Multi-screenshot consistency analysis
 - `edge_detector.py` - Canny edge-based detection
@@ -55,17 +54,6 @@ This module serves as:
 - Evaluation of new ML models and techniques
 
 ## Current Experimental Features
-
-### Advanced ML Models
-
-#### Segment Anything Model 3 (SAM3)
-**Status**: Migrated from research_env
-**Module**: `sam3_detector.py`
-- Zero-shot image segmentation
-- Automatic mask generation via grid-based prompting
-- Text-guided concept-based segmentation
-- Interactive segmentation from point prompts
-- Requires SAM3 checkpoint files and PyTorch 2.7+
 
 ### Traditional Computer Vision Detectors
 
@@ -201,29 +189,6 @@ results = detector.detect_multi(
 # Results map screenshot_id -> List[BBox]
 for screenshot_id, boxes in results.items():
     print(f"Screenshot {screenshot_id}: {len(boxes)} consistent elements")
-```
-
-### SAM3 Advanced Detection
-
-```python
-from qontinui.discovery.experimental import SAM3Detector
-
-# Initialize SAM3 (requires checkpoint)
-detector = SAM3Detector()
-
-# Automatic grid-based segmentation
-boxes = detector.detect(
-    "screenshot.png",
-    grid_points=32,
-    min_area=100
-)
-
-# Or text-guided concept segmentation
-boxes = detector.detect(
-    "screenshot.png",
-    text_prompt="button",
-    min_area=100
-)
 ```
 
 ## Experimental Projects

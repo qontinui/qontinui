@@ -17,7 +17,6 @@ Key Areas:
     - Research prototypes
 
 Available Detectors:
-    - SAM3Detector: Segment Anything Model 3 for image segmentation
     - HybridDetector: Combines multiple detection strategies with consensus voting
     - ConsistencyDetector: Finds elements consistent across multiple screenshots
     - EdgeBasedDetector: Edge detection using Canny algorithm
@@ -43,7 +42,6 @@ from .hybrid_detector import HybridDetector
 from .mser_detector import MSERDetector
 
 # Import experimental detectors
-from .sam3_detector import SAM3Detector
 from .template_detector import TemplateDetector
 
 # Import type definitions
@@ -58,7 +56,6 @@ __all__: list[str] = [
     "BaseDetector",
     "MultiScreenshotDetector",
     # Experimental detectors
-    "SAM3Detector",
     "HybridDetector",
     "ConsistencyDetector",
     "EdgeBasedDetector",

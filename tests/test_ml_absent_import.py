@@ -32,7 +32,7 @@ TORCH_MODULES = [
     "qontinui.extraction.runtime.uitars.provider",
     "qontinui.perception.vectorization",
     "qontinui.perception.embeddings",
-    "qontinui.discovery.experimental.sam3_detector",
+    "qontinui._sam3",
     "qontinui.extraction.vision.sam3.sam3_segmenter",
 ]
 
