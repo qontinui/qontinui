@@ -18,10 +18,6 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from qontinui.discovery.state_construction.ocr_name_generator import (
-    HAS_EASYOCR,
-    HAS_TESSERACT,
-)
 from qontinui.discovery.state_construction.state_builder import (
     FallbackElementIdentifier,
     FallbackNameGenerator,
@@ -33,13 +29,6 @@ from tests.fixtures.screenshot_fixtures import (
     SyntheticScreenshotGenerator,
     create_dialog_screenshot,
     create_login_form_screenshot,
-)
-
-# StateBuilder's name generation needs a real OCR engine; the torch-free
-# default install ships neither (easyocr is in the [ml] extra).
-pytestmark = pytest.mark.skipif(
-    not (HAS_EASYOCR or HAS_TESSERACT),
-    reason="needs an OCR engine (easyocr via `pip install qontinui[ml]`, or pytesseract)",
 )
 
 
@@ -154,22 +143,7 @@ class TestStateNameGeneration:
 
         assert isinstance(name, str)
         assert len(name) > 0
-        assert (
-            name.replace("_", "")
-            .replace("x", "")
-            .replace("state", "")
-            .replace("0", "")
-            .replace("1", "")
-            .replace("2", "")
-            .replace("3", "")
-            .replace("4", "")
-            .replace("5", "")
-            .replace("6", "")
-            .replace("7", "")
-            .replace("8", "")
-            .replace("9", "")
-            .isalnum()
-        )
+        assert name.isidentifier()
 
     def test_generate_state_name_from_transitions(self, builder):
         """Test name generation with transition context.

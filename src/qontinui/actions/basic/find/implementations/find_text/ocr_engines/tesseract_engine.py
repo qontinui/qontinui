@@ -1,6 +1,5 @@
 """Tesseract OCR engine implementation."""
 
-import logging
 import shlex
 import sys
 
@@ -9,8 +8,6 @@ import numpy as np
 from .......exceptions import OCRError
 from .......model.element.region import Region
 from .base_ocr_engine import BaseOCREngine, OCRResult, allowed_characters
-
-logger = logging.getLogger(__name__)
 
 
 def _character_option(name: str, characters: str) -> str:
@@ -36,6 +33,8 @@ class TesseractEngine(BaseOCREngine):
     Traditional open-source OCR engine with broad language support. It takes
     grayscale and RGB images.
     """
+
+    package = "pytesseract"
 
     def __init__(
         self,
@@ -75,20 +74,6 @@ class TesseractEngine(BaseOCREngine):
                 "tessedit_char_blacklist", blacklist_chars
             )
 
-    def is_available(self) -> bool:
-        """Check if Tesseract is available.
-
-        Returns:
-            True if pytesseract is installed
-        """
-        try:
-            import pytesseract  # noqa: F401
-
-            return True
-        except ImportError:
-            logger.warning("Tesseract OCR not available")
-            return False
-
     def extract_text(
         self,
         image: np.ndarray,
@@ -114,7 +99,7 @@ class TesseractEngine(BaseOCREngine):
         """
         try:
             import pytesseract
-        except ImportError as e:
+        except Exception as e:
             raise OCRError(
                 f"Tesseract is not available ({e}). Install the tesseract program, "
                 "and its Python package with: pip install qontinui[tesseract]"

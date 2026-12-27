@@ -1,6 +1,5 @@
 """EasyOCR engine implementation."""
 
-import logging
 from typing import Any
 
 import numpy as np
@@ -10,8 +9,6 @@ from .......model.element.region import Region
 from ..writing_direction import read_drawn
 from .base_ocr_engine import BaseOCREngine, OCRResult, allowed_characters
 
-logger = logging.getLogger(__name__)
-
 _ARABIC_AS_DRAWN = "arabic, characters from left to right"
 
 
@@ -20,6 +17,8 @@ class EasyOCREngine(BaseOCREngine):
 
     Modern neural network-based OCR with support for 80+ languages.
     """
+
+    package = "easyocr"
 
     def __init__(
         self,
@@ -41,20 +40,6 @@ class EasyOCREngine(BaseOCREngine):
         self._allowlist = allowed_characters(whitelist_chars, blacklist_chars)
         self._blocklist = "" if self._allowlist else blacklist_chars
         self._readers = {} if readers is None else readers
-
-    def is_available(self) -> bool:
-        """Check if EasyOCR is available.
-
-        Returns:
-            True if easyocr is installed
-        """
-        try:
-            import easyocr  # noqa: F401
-
-            return True
-        except ImportError:
-            logger.debug("EasyOCR not available")
-            return False
 
     def extract_text(
         self,
@@ -80,7 +65,7 @@ class EasyOCREngine(BaseOCREngine):
         """
         try:
             import easyocr
-        except ImportError as e:
+        except Exception as e:
             raise OCRError(
                 f"EasyOCR is not available ({e}). "
                 "Install it with: pip install qontinui[ml]"

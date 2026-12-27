@@ -8,7 +8,6 @@ from typing import Any
 
 from ..actions.action_config import ActionConfig
 from ..actions.action_result import ActionResult, ActionResultBuilder
-from ..config.framework_settings import get_settings
 from ..coordinates import CoordinateService
 from ..model.element import Image, Location, Region
 from ..model.match import Match as MatchObject
@@ -211,21 +210,22 @@ class Match:
             duration: How long to show the box, in seconds
 
         Returns:
-            ActionResult that fails in headless mode, where nothing is drawn
+            ActionResult that fails if the box was not drawn, as in headless mode
         """
         if not self.exists():
             return _failure("Match does not exist")
-        if get_settings().core.headless:
-            return _failure("Nothing can be highlighted in headless mode")
-
-        # Local import: tkinter is only needed here
-        from ..action_executors.highlight_overlay import HighlightOverlay
 
         point = self.screen_point()
         size = max(self.region.width, self.region.height) if self.region else 100
-        HighlightOverlay(
-            point.x, point.y, duration_ms=int(duration * 1000), size=size
-        ).show()
+        try:
+            # Local import: tkinter is only needed here, and may be missing
+            from ..action_executors.highlight_overlay import HighlightOverlay
+
+            HighlightOverlay(
+                point.x, point.y, duration_ms=int(duration * 1000), size=size
+            ).show()
+        except (ImportError, RuntimeError) as e:
+            return _failure(str(e))
         builder = ActionResultBuilder().with_success(True)
         if self.region:
             builder.add_defined_region(self.region)

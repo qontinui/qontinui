@@ -2,7 +2,7 @@
 OCR-based text region detector using Tesseract.
 
 This analyzer uses Tesseract OCR to detect text in images and creates bounding boxes
-around detected text regions. It can detect individual words, lines, or blocks of text.
+around detected text regions. It can detect individual words or lines of text.
 
 Performance: 100-500ms depending on image size
 Accuracy: 85-95% for clear text, lower for stylized/game fonts
@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from qontinui.actions.basic.find.implementations.find_text import TesseractEngine
 from qontinui.discovery.region_analysis.base import (
     BaseRegionAnalyzer,
     BoundingBox,
@@ -24,13 +25,7 @@ from qontinui.discovery.region_analysis.base import (
     RegionAnalysisType,
     RegionType,
 )
-
-try:
-    import pytesseract
-
-    TESSERACT_AVAILABLE = True
-except ImportError:
-    TESSERACT_AVAILABLE = False
+from qontinui.model.element import Region
 
 
 class OCRTextDetector(BaseRegionAnalyzer):
@@ -58,11 +53,11 @@ class OCRTextDetector(BaseRegionAnalyzer):
 
         Args:
             config: Optional configuration parameters
+
+        Raises:
+            ValueError: If the level is neither "word" nor "line"
         """
         super().__init__(config)
-
-        if not TESSERACT_AVAILABLE:
-            raise ImportError("pytesseract is required for OCRTextDetector")
 
         params = self.get_default_parameters()
         if config:
@@ -70,19 +65,25 @@ class OCRTextDetector(BaseRegionAnalyzer):
 
         self.min_confidence = params["min_confidence"]
         self.level = params["level"]
+        if self.level not in ("word", "line"):
+            raise ValueError(f"level must be 'word' or 'line', not {self.level!r}")
         self.merge_nearby = params["merge_nearby"]
         self.merge_distance = params["merge_distance"]
 
     def get_default_parameters(self) -> dict[str, Any]:
         return {
             "min_confidence": 30.0,
-            "level": "word",  # word, line, or block
+            "level": "word",  # word or line
             "merge_nearby": True,
             "merge_distance": 10,
         }
 
     async def analyze(self, input_data: RegionAnalysisInput) -> RegionAnalysisResult:
-        """Detect text regions using OCR."""
+        """Detect text regions using OCR.
+
+        Raises:
+            OCRError: If a screenshot could not be read
+        """
         all_regions = []
 
         # Process each screenshot
@@ -123,43 +124,19 @@ class OCRTextDetector(BaseRegionAnalyzer):
         self, image: np.ndarray, screenshot_index: int
     ) -> list[DetectedRegion]:
         """Detect text regions in a single image."""
-        # Get OCR data
-        data = pytesseract.image_to_data(
-            image,
-            output_type=pytesseract.Output.DICT,
-            config="--psm 11",  # Sparse text
+        engine = TesseractEngine(
+            psm_mode=11,  # Sparse text
+            return_word_boxes=self.level == "word",
+            return_lines=self.level == "line",
         )
+        height, width = image.shape[:2]
+        area = Region(0, 0, width, height)
 
         regions = []
-        n_boxes = len(data["text"])
-
-        # Determine which level to use
-        level_map = {
-            "word": 5,  # Word level
-            "line": 4,  # Line level
-            "block": 2,  # Block level
-        }
-        target_level = level_map.get(self.level, 5)
-
-        for i in range(n_boxes):
-            # Skip if below target level or low confidence
-            if data["level"][i] != target_level:
-                continue
-
-            conf = float(data["conf"][i])
-            if conf < self.min_confidence:
-                continue
-
-            text = data["text"][i].strip()
-            if not text:
-                continue
-
-            x, y, w, h = (
-                data["left"][i],
-                data["top"][i],
-                data["width"][i],
-                data["height"][i],
-            )
+        for found in engine.extract_text(image, area, "eng", self.min_confidence / 100):
+            text = found.text
+            x, y = found.region.x, found.region.y
+            w, h = found.region.width, found.region.height
 
             # Skip very small regions
             if w < 5 or h < 5:
@@ -167,13 +144,13 @@ class OCRTextDetector(BaseRegionAnalyzer):
 
             region = DetectedRegion(
                 bounding_box=BoundingBox(x, y, w, h),
-                confidence=conf / 100.0,  # Normalize to 0-1
+                confidence=found.confidence,
                 region_type=RegionType.TEXT_AREA,
                 label=f"text: {text[:30]}",
                 screenshot_index=screenshot_index,
                 metadata={
                     "text": text,
-                    "ocr_confidence": conf,
+                    "ocr_confidence": found.confidence * 100,
                     "level": self.level,
                     "text_length": len(text),
                 },

@@ -303,3 +303,36 @@ class TestPyautoguiKeyAliases:
         ops = KeyboardOperations(MagicMock())
 
         assert ops._get_pynput_key("a") == "a"
+
+
+class TestMouseDrag:
+    """A drag that fails releases the button, but only if it was pressed."""
+
+    class _Controller(MagicMock):
+        """Moving to `blocked` raises."""
+
+        blocked: tuple[int, int] | None = None
+
+        def __setattr__(self, name: str, value: object) -> None:
+            if name == "position" and value == self.blocked:
+                raise OSError("mouse broke")
+            super().__setattr__(name, value)
+
+    @pytest.mark.parametrize("blocked, held", [((1, 1), False), ((9, 9), True)])
+    def test_a_move_that_fails(self, blocked: tuple[int, int], held: bool):
+        controller = self._Controller()
+        controller.blocked = blocked
+
+        with pytest.raises(InputControlError, match="mouse broke"):
+            MouseOperations(controller).mouse_drag(1, 1, 9, 9, duration=0.0)
+
+        assert controller.press.called is held
+        assert controller.release.called is held
+
+    def test_the_first_reason_is_given(self):
+        controller = self._Controller()
+        controller.blocked = (9, 9)
+        controller.release.side_effect = OSError("release broke")
+
+        with pytest.raises(InputControlError, match="mouse broke"):
+            MouseOperations(controller).mouse_drag(1, 1, 9, 9, duration=0.0)

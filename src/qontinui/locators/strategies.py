@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 from ..model.element import Location, Pattern, Region
+from ..text_reading import read_text
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +229,9 @@ class SemanticTextStrategy(LocatorStrategy):
 
         Returns:
             MatchResult if text found above threshold
+
+        Raises:
+            OCRError: If the screenshot could not be read
         """
         # Extract target text
         target_text = None
@@ -239,47 +243,20 @@ class SemanticTextStrategy(LocatorStrategy):
         if not target_text:
             return None
 
-        try:
-            # Try using pytesseract if available
-            try:
-                import pytesseract
-
-                # Perform OCR on screenshot
-                screenshot_rgb = cv2.cvtColor(context.screenshot, cv2.COLOR_BGR2RGB)
-                ocr_data = pytesseract.image_to_data(
-                    screenshot_rgb, output_type=pytesseract.Output.DICT
+        # Simple text matching (could be enhanced with fuzzy matching)
+        screenshot_rgb = cv2.cvtColor(context.screenshot, cv2.COLOR_BGR2RGB)
+        for word in read_text(
+            screenshot_rgb, "tesseract", min_confidence=min_confidence
+        ):
+            if target_text.lower() in word.text.lower():
+                return MatchResult(
+                    region=Region(word.x, word.y, word.width, word.height),
+                    confidence=word.confidence,
+                    strategy_name=self.get_name(),
+                    metadata={"text": word.text, "method": "ocr"},
                 )
 
-                # Search for matching text
-                for i, text in enumerate(ocr_data["text"]):
-                    if not text:
-                        continue
-
-                    # Simple text matching (could be enhanced with fuzzy matching)
-                    if target_text.lower() in text.lower():
-                        confidence = float(ocr_data["conf"][i]) / 100.0
-                        if confidence >= min_confidence:
-                            x = int(ocr_data["left"][i])
-                            y = int(ocr_data["top"][i])
-                            w = int(ocr_data["width"][i])
-                            h = int(ocr_data["height"][i])
-
-                            return MatchResult(
-                                region=Region(x=x, y=y, width=w, height=h),
-                                confidence=confidence,
-                                strategy_name=self.get_name(),
-                                metadata={"text": text, "method": "ocr"},
-                            )
-
-            except ImportError:
-                logger.debug("pytesseract not available for SemanticTextStrategy")
-                return None
-
-            return None
-
-        except Exception as e:
-            logger.error(f"SemanticTextStrategy error: {e}", exc_info=True)
-            return None
+        return None
 
     def get_name(self) -> str:
         """Get strategy name.

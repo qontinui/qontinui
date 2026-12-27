@@ -9,8 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
 OWN = {"qontinui", "qontinui_web"}
-# vga/shadow_log.py checks for it first and says that it does not store its samples
-CHECKED_FIRST = {"psycopg"}
+# Whoever needs one that is missing is told so: vga/shadow_log.py
+REPORTED_MISSING = {"psycopg"}
 
 
 def _required_imports(tree: ast.AST) -> set[str]:
@@ -41,7 +41,7 @@ def test_every_required_import_is_declared():
         if "tests" in file.parts[len(ROOT.parts) :]:
             continue
         for package in _required_imports(ast.parse(file.read_text(encoding="utf-8"))):
-            if package in sys.stdlib_module_names | OWN | CHECKED_FIRST:
+            if package in sys.stdlib_module_names | OWN | REPORTED_MISSING:
                 continue
             owners = {_normal(name) for name in distributions.get(package, [package])}
             if not owners & declared:

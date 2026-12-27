@@ -8,10 +8,12 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import BoundingBox, LocatorType
 
+from qontinui.text_reading import read_text
 from qontinui.vision.verification.locators.base import BaseLocator, LocatorMatch
 
 if TYPE_CHECKING:
@@ -37,10 +39,6 @@ class TextLocator(BaseLocator):
         # Regex match
         locator = TextLocator(r"Order #\\d+", regex=True)
     """
-
-    # Lazy-loaded OCR readers
-    _easyocr_reader: Any = None
-    _pytesseract_imported: bool = False
 
     def __init__(
         self,
@@ -124,32 +122,6 @@ class TextLocator(BaseLocator):
             return self._config.detection.ocr_confidence_threshold
         return 0.7
 
-    def _get_easyocr_reader(self) -> Any:
-        """Get or create EasyOCR reader.
-
-        Returns:
-            EasyOCR Reader instance.
-        """
-        if TextLocator._easyocr_reader is None:
-            try:
-                import easyocr
-
-                use_gpu = False
-                if self._config is not None:
-                    use_gpu = self._config.detection.ocr_gpu
-
-                lang = self._get_language()
-                # EasyOCR uses language list
-                langs = [lang] if lang != "en" else ["en"]
-
-                TextLocator._easyocr_reader = easyocr.Reader(langs, gpu=use_gpu)
-                logger.info(f"Initialized EasyOCR with languages: {langs}")
-            except ImportError:
-                logger.warning("EasyOCR not available")
-                raise
-
-        return TextLocator._easyocr_reader
-
     async def _find_matches(
         self,
         screenshot: NDArray[np.uint8],
@@ -163,6 +135,9 @@ class TextLocator(BaseLocator):
 
         Returns:
             List of matches.
+
+        Raises:
+            OCRError: If the screenshot could not be read.
         """
         # Crop to region if specified
         search_area = screenshot
@@ -171,45 +146,32 @@ class TextLocator(BaseLocator):
             search_area = self._crop_to_region(screenshot, region)
             offset_x, offset_y = region.x, region.y
 
-        # Run OCR
-        engine = self._get_ocr_engine()
-        if engine == "easyocr":
-            ocr_results = self._run_easyocr(search_area)
-        elif engine == "tesseract":
-            ocr_results = self._run_tesseract(search_area)
-        else:
-            # Auto: try easyocr first, fall back to tesseract
-            try:
-                ocr_results = self._run_easyocr(search_area)
-            except ImportError:
-                ocr_results = self._run_tesseract(search_area)
+        # Run OCR, which expects RGB
+        if search_area.ndim == 3 and search_area.shape[2] == 3:
+            search_area = cv2.cvtColor(search_area, cv2.COLOR_BGR2RGB).astype(np.uint8)
+        found = read_text(
+            search_area,
+            self._get_ocr_engine(),
+            [self._get_language()],
+            self._get_confidence_threshold(),
+            use_gpu=self._config is not None and self._config.detection.ocr_gpu,
+        )
 
         # Filter by text match
-        threshold = self._get_confidence_threshold()
-        matches = []
-
-        for result in ocr_results:
-            text, confidence, bounds = result
-
-            # Check confidence
-            if confidence < threshold:
-                continue
-
-            # Check text match
-            if self._matches_text(text):
-                match = LocatorMatch(
-                    bounds=BoundingBox(
-                        x=bounds[0] + offset_x,
-                        y=bounds[1] + offset_y,
-                        width=bounds[2],
-                        height=bounds[3],
-                    ),
-                    confidence=confidence,
-                    text=text,
-                )
-                matches.append(match)
-
-        return matches
+        return [
+            LocatorMatch(
+                bounds=BoundingBox(
+                    x=text.x + offset_x,
+                    y=text.y + offset_y,
+                    width=text.width,
+                    height=text.height,
+                ),
+                confidence=text.confidence,
+                text=text.text,
+            )
+            for text in found
+            if self._matches_text(text.text)
+        ]
 
     def _matches_text(self, detected_text: str) -> bool:
         """Check if detected text matches the target.
@@ -234,93 +196,6 @@ class TextLocator(BaseLocator):
             return candidate.strip() == target.strip()
         else:
             return target in candidate
-
-    def _run_easyocr(
-        self,
-        image: NDArray[np.uint8],
-    ) -> list[tuple[str, float, tuple[int, int, int, int]]]:
-        """Run EasyOCR on image.
-
-        Args:
-            image: Image to process.
-
-        Returns:
-            List of (text, confidence, (x, y, w, h)) tuples.
-        """
-        reader = self._get_easyocr_reader()
-
-        # EasyOCR expects RGB
-        if len(image.shape) == 3 and image.shape[2] == 3:
-            rgb_image = image[:, :, ::-1]  # BGR to RGB
-        else:
-            rgb_image = image
-
-        results = reader.readtext(rgb_image)
-
-        ocr_results = []
-        for bbox, text, confidence in results:
-            # EasyOCR returns [[x1,y1], [x2,y1], [x2,y2], [x1,y2]]
-            x1 = int(min(p[0] for p in bbox))
-            y1 = int(min(p[1] for p in bbox))
-            x2 = int(max(p[0] for p in bbox))
-            y2 = int(max(p[1] for p in bbox))
-
-            ocr_results.append(
-                (
-                    text,
-                    float(confidence),
-                    (x1, y1, x2 - x1, y2 - y1),
-                )
-            )
-
-        return ocr_results
-
-    def _run_tesseract(
-        self,
-        image: NDArray[np.uint8],
-    ) -> list[tuple[str, float, tuple[int, int, int, int]]]:
-        """Run Tesseract OCR on image.
-
-        Args:
-            image: Image to process.
-
-        Returns:
-            List of (text, confidence, (x, y, w, h)) tuples.
-        """
-        try:
-            import pytesseract
-        except ImportError:
-            logger.error("pytesseract not available")
-            raise
-
-        # Get bounding box data
-        lang = self._get_language()
-        data = pytesseract.image_to_data(
-            image,
-            lang=lang,
-            output_type=pytesseract.Output.DICT,
-        )
-
-        ocr_results = []
-        n_boxes = len(data["text"])
-
-        for i in range(n_boxes):
-            text = data["text"][i].strip()
-            if not text:
-                continue
-
-            confidence = float(data["conf"][i]) / 100.0
-            if confidence < 0:
-                continue
-
-            x = int(data["left"][i])
-            y = int(data["top"][i])
-            w = int(data["width"][i])
-            h = int(data["height"][i])
-
-            ocr_results.append((text, confidence, (x, y, w, h)))
-
-        return ocr_results
 
 
 __all__ = ["TextLocator"]

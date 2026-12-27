@@ -1,6 +1,5 @@
 """PaddleOCR engine implementation."""
 
-import logging
 from typing import Any
 
 import cv2
@@ -9,8 +8,6 @@ import numpy as np
 from .......exceptions import OCRError
 from .......model.element.region import Region
 from .base_ocr_engine import BaseOCREngine, OCRResult
-
-logger = logging.getLogger(__name__)
 
 
 class PaddleOCREngine(BaseOCREngine):
@@ -23,6 +20,8 @@ class PaddleOCREngine(BaseOCREngine):
     paddlepaddle 3.3.1 and the model arabic_PP-OCRv5_mobile_rec.
     """
 
+    package = "paddleocr"
+
     def __init__(self, use_gpu: bool = False) -> None:
         """Initialize PaddleOCR engine.
 
@@ -31,20 +30,6 @@ class PaddleOCREngine(BaseOCREngine):
         """
         self.use_gpu = use_gpu
         self._pipelines: dict[str, Any] = {}
-
-    def is_available(self) -> bool:
-        """Check if PaddleOCR is available.
-
-        Returns:
-            True if paddleocr is installed
-        """
-        try:
-            from paddleocr import PaddleOCR  # noqa: F401
-
-            return True
-        except ImportError:
-            logger.debug("PaddleOCR not available")
-            return False
 
     def extract_text(
         self,
@@ -70,7 +55,7 @@ class PaddleOCREngine(BaseOCREngine):
         """
         try:
             from paddleocr import PaddleOCR
-        except ImportError as e:
+        except Exception as e:
             raise OCRError(
                 f"PaddleOCR is not available ({e}). "
                 "Install it with: pip install qontinui[omniparser]"

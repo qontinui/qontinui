@@ -277,12 +277,8 @@ class TestMouseOperationsErrorHandling:
         mock_mouse = Mock(spec=mouse.Controller)
         mock_mouse.position = (0, 0)
 
-        # Simulate error during drag
-        call_count = [0]
-
-        def position_setter(value):
-            call_count[0] += 1
-            if call_count[0] == 5:  # Fail during movement
+        def position_setter(_mouse, value):
+            if mock_mouse.press.called:  # Fail while the button is held
                 raise OSError("Mouse error")
 
         type(mock_mouse).position = property(lambda self: (0, 0), position_setter)
@@ -293,8 +289,7 @@ class TestMouseOperationsErrorHandling:
         with pytest.raises(InputControlError):
             mouse_ops.mouse_drag(0, 0, 100, 100)
 
-        # Verify release was attempted (cleanup)
-        assert mock_mouse.release.called
+        mock_mouse.release.assert_called_once()
 
     def test_mouse_error_messages(self):
         """Test that error messages are clear."""

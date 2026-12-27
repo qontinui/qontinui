@@ -36,6 +36,7 @@ import numpy as np
 from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import BoundingBox
 
+from qontinui.exceptions import OCRError
 from qontinui.vision.verification.errors import UnsearchableTemplateError
 
 if TYPE_CHECKING:
@@ -896,7 +897,7 @@ class ElementsVerifier:
 
         try:
             bounds_list = await self._find_bounds(screenshot)
-        except UnsearchableTemplateError as e:
+        except (UnsearchableTemplateError, OCRError) as e:
             return self._unsearchable(e)
 
         if len(bounds_list) < 2:
@@ -953,7 +954,7 @@ class ElementsVerifier:
 
         try:
             bounds_list = await self._find_bounds(screenshot)
-        except UnsearchableTemplateError as e:
+        except (UnsearchableTemplateError, OCRError) as e:
             return self._unsearchable(e)
 
         if len(bounds_list) < 3:
@@ -1005,7 +1006,7 @@ class ElementsVerifier:
 
         try:
             found_count = len(await self._find_bounds(screenshot))
-        except UnsearchableTemplateError as e:
+        except (UnsearchableTemplateError, OCRError) as e:
             return self._unsearchable(e)
 
         passed = found_count == expected

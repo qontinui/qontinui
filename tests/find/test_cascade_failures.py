@@ -372,8 +372,10 @@ def omniparser(
     detector._run_yolo = lambda *_a: [
         (20 * i, 0, 20 * i + 16, 16, confidence, 0) for i in range(len(texts))
     ]
-    detector._ocr_reader = MagicMock()
-    detector._ocr_reader.readtext.side_effect = texts
+    detector._ocr_engine = MagicMock()
+    detector._ocr_engine.extract_text.side_effect = [
+        text if text is BROKEN else " ".join(text) for text in texts
+    ]
     detector._caption_model = MagicMock()
     detector._caption_processor = MagicMock()
     detector._caption_processor.batch_decode.side_effect = [[caption]] * 9

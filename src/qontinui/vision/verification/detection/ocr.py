@@ -16,6 +16,8 @@ from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import BoundingBox
 from qontinui_schemas.testing.environment import GUIEnvironment, Typography
 
+from qontinui.text_reading import choose_engine, read_text
+
 
 class BoundsLike(Protocol):
     """Protocol for objects with bounding box properties."""
@@ -39,7 +41,6 @@ class OCRResult:
     text: str
     confidence: float
     bounds: BoundingBox
-    line_number: int = 0
     word_index: int = 0
     font_size_estimate: int | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -60,17 +61,12 @@ class OCREngine:
     - Use typography hints for better recognition
     - Filter results by expected text sizes
     - Optimize preprocessing based on theme
-    - Cache OCR readers for performance
 
     Usage:
         engine = OCREngine(config, environment)
         results = await engine.detect_text(screenshot)
         results = await engine.find_text("Submit", screenshot)
     """
-
-    # Class-level reader cache
-    _easyocr_readers: dict[str, Any] = {}
-    _tesseract_available: bool | None = None
 
     def __init__(
         self,
@@ -134,54 +130,6 @@ class OCREngine:
             return self._config.detection.ocr_confidence_threshold
         return 0.7
 
-    def _get_easyocr_reader(self, language: str) -> Any:
-        """Get or create EasyOCR reader for language.
-
-        Args:
-            language: Language code.
-
-        Returns:
-            EasyOCR Reader instance.
-        """
-        if language not in OCREngine._easyocr_readers:
-            try:
-                import easyocr
-
-                use_gpu = False
-                if self._config is not None:
-                    use_gpu = self._config.detection.ocr_gpu
-
-                # Map common language codes
-                lang_map = {"en": ["en"], "eng": ["en"], "ja": ["ja"], "ko": ["ko"]}
-                langs = lang_map.get(language, [language])
-
-                reader = easyocr.Reader(langs, gpu=use_gpu)
-                OCREngine._easyocr_readers[language] = reader
-                logger.info(f"Initialized EasyOCR for language: {language}")
-
-            except ImportError:
-                logger.error("EasyOCR not installed")
-                raise
-
-        return OCREngine._easyocr_readers[language]
-
-    def _check_tesseract(self) -> bool:
-        """Check if Tesseract is available.
-
-        Returns:
-            True if Tesseract is available.
-        """
-        if OCREngine._tesseract_available is None:
-            try:
-                import pytesseract
-
-                pytesseract.get_tesseract_version()
-                OCREngine._tesseract_available = True
-            except Exception:
-                OCREngine._tesseract_available = False
-
-        return OCREngine._tesseract_available
-
     def _preprocess_image(
         self,
         image: NDArray[np.uint8],
@@ -242,6 +190,9 @@ class OCREngine:
 
         Returns:
             List of OCR results.
+
+        Raises:
+            OCRError: If the OCR engine is not available or could not read the image.
         """
         if min_confidence is None:
             min_confidence = self._get_confidence_threshold()
@@ -253,16 +204,30 @@ class OCREngine:
         offset_x = region.x if region else 0
         offset_y = region.y if region else 0
 
-        # Run OCR
-        engine = self._get_engine_name()
-
-        if engine == "easyocr" or (engine == "auto" and True):
-            results = self._run_easyocr(processed, min_confidence)
-        elif engine == "tesseract" or (engine == "auto" and self._check_tesseract()):
-            results = self._run_tesseract(processed, min_confidence)
-        else:
-            logger.warning("No OCR engine available")
-            return []
+        # Run OCR, which expects RGB
+        if processed.ndim == 3:
+            processed = cv2.cvtColor(processed, cv2.COLOR_BGR2RGB).astype(np.uint8)
+        engine = choose_engine(self._get_engine_name())
+        found = read_text(
+            processed,
+            engine,
+            [self._get_language()],
+            min_confidence,
+            use_gpu=self._config is not None and self._config.detection.ocr_gpu,
+        )
+        results = [
+            OCRResult(
+                text=text.text,
+                confidence=text.confidence,
+                bounds=BoundingBox(
+                    x=text.x, y=text.y, width=text.width, height=text.height
+                ),
+                word_index=i,
+                font_size_estimate=self._estimate_font_size(text.height),
+                metadata={"engine": engine},
+            )
+            for i, text in enumerate(found)
+        ]
 
         # Adjust coordinates for region offset
         for result in results:
@@ -276,124 +241,6 @@ class OCREngine:
         # Apply typography-based filtering if available
         if self._typography is not None:
             results = self._filter_by_typography(results)
-
-        return results
-
-    def _run_easyocr(
-        self,
-        image: NDArray[np.uint8],
-        min_confidence: float,
-    ) -> list[OCRResult]:
-        """Run EasyOCR on image.
-
-        Args:
-            image: Preprocessed image.
-            min_confidence: Minimum confidence.
-
-        Returns:
-            List of OCR results.
-        """
-        language = self._get_language()
-        reader = self._get_easyocr_reader(language)
-
-        # EasyOCR expects RGB
-        if len(image.shape) == 3:
-            rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        else:
-            rgb_image = image
-
-        raw_results = reader.readtext(rgb_image)
-
-        results = []
-        for i, (bbox, text, confidence) in enumerate(raw_results):
-            if confidence < min_confidence:
-                continue
-
-            # EasyOCR bbox format: [[x1,y1], [x2,y1], [x2,y2], [x1,y2]]
-            x1 = int(min(p[0] for p in bbox))
-            y1 = int(min(p[1] for p in bbox))
-            x2 = int(max(p[0] for p in bbox))
-            y2 = int(max(p[1] for p in bbox))
-
-            # Estimate font size from height
-            height = y2 - y1
-            font_size = self._estimate_font_size(height)
-
-            results.append(
-                OCRResult(
-                    text=text,
-                    confidence=float(confidence),
-                    bounds=BoundingBox(x=x1, y=y1, width=x2 - x1, height=y2 - y1),
-                    word_index=i,
-                    font_size_estimate=font_size,
-                    metadata={"engine": "easyocr"},
-                )
-            )
-
-        return results
-
-    def _run_tesseract(
-        self,
-        image: NDArray[np.uint8],
-        min_confidence: float,
-    ) -> list[OCRResult]:
-        """Run Tesseract on image.
-
-        Args:
-            image: Preprocessed image.
-            min_confidence: Minimum confidence.
-
-        Returns:
-            List of OCR results.
-        """
-        try:
-            import pytesseract
-        except ImportError:
-            logger.error("pytesseract not installed")
-            return []
-
-        language = self._get_language()
-
-        # Map language codes for Tesseract
-        lang_map = {"en": "eng", "ja": "jpn", "ko": "kor", "zh": "chi_sim"}
-        tess_lang = lang_map.get(language, language)
-
-        data = pytesseract.image_to_data(
-            image,
-            lang=tess_lang,
-            output_type=pytesseract.Output.DICT,
-        )
-
-        results = []
-        n_boxes = len(data["text"])
-
-        for i in range(n_boxes):
-            text = data["text"][i].strip()
-            if not text:
-                continue
-
-            confidence = float(data["conf"][i]) / 100.0
-            if confidence < min_confidence:
-                continue
-
-            x = int(data["left"][i])
-            y = int(data["top"][i])
-            w = int(data["width"][i])
-            h = int(data["height"][i])
-
-            font_size = self._estimate_font_size(h)
-
-            results.append(
-                OCRResult(
-                    text=text,
-                    confidence=confidence,
-                    bounds=BoundingBox(x=x, y=y, width=w, height=h),
-                    line_number=int(data["line_num"][i]),
-                    word_index=int(data["word_num"][i]),
-                    font_size_estimate=font_size,
-                    metadata={"engine": "tesseract", "block_num": data["block_num"][i]},
-                )
-            )
 
         return results
 

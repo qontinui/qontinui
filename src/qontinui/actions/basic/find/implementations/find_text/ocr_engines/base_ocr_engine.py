@@ -3,8 +3,11 @@
 Abstract base class for OCR engine implementations.
 """
 
+import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from importlib.util import find_spec
+from typing import ClassVar
 
 import numpy as np
 
@@ -49,14 +52,19 @@ class BaseOCREngine(ABC):
     Implements the Strategy pattern for different OCR backends.
     """
 
-    @abstractmethod
-    def is_available(self) -> bool:
-        """Check if this OCR engine is available.
+    package: ClassVar[str]
+    """The Python package that the engine reads with."""
 
-        Returns:
-            True if engine dependencies are installed
+    @classmethod
+    def is_installed(cls) -> bool:
+        """Whether the package of the engine is installed.
+
+        The package is not imported, so one whose import fails counts as
+        installed. Extracting text tells why it cannot be used.
         """
-        pass
+        if cls.package in sys.modules:
+            return sys.modules[cls.package] is not None
+        return find_spec(cls.package) is not None
 
     @abstractmethod
     def extract_text(

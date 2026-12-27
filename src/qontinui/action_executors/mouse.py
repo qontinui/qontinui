@@ -48,6 +48,7 @@ import logging
 import time
 from typing import Any
 
+from ..actions.held_input import released
 from ..config.schema import (
     Action,
     ClickActionConfig,
@@ -1012,16 +1013,12 @@ class MouseActionExecutor(ActionExecutorBase):
         self.context.time.wait(start_delay)
         logger.debug("Step 2: Press left button")
         self.context.mouse.down(button=HALMouseButton.LEFT)
-
-        # Step 3: Move to end position (dragging)
-        self.context.time.wait(start_delay)
-        logger.debug("Step 3: Move to end (dragging)")
-        self.context.mouse.move(end[0], end[1], duration)
-
-        # Step 4: Release button
-        self.context.time.wait(end_delay)
-        logger.debug("Step 4: Release left button")
-        self.context.mouse.up(button=HALMouseButton.LEFT)
+        with released(lambda: self.context.mouse.up(button=HALMouseButton.LEFT)):
+            # Step 3: Move to end position (dragging)
+            self.context.time.wait(start_delay)
+            logger.debug("Step 3: Move to end (dragging)")
+            self.context.mouse.move(end[0], end[1], duration)
+            self.context.time.wait(end_delay)
 
         logger.info("[COMBINED ACTION: DRAG] Completed")
         return True

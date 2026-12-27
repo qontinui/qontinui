@@ -1,5 +1,6 @@
 """SAM3 processor for semantic segmentation."""
 
+import logging
 import time
 from typing import Any
 
@@ -14,10 +15,14 @@ try:
 except ImportError:
     HAS_SAM3 = False
 
+from ...exceptions import OCRError
+from ...text_reading import read_text_in
 from ..core import PixelLocation, SemanticObject, SemanticScene
 from ..core.semantic_object import ObjectType
 from ..description import BasicDescriptionGenerator, DescriptionGenerator
 from .base import SemanticProcessor
+
+logger = logging.getLogger(__name__)
 
 
 class SAM3Processor(SemanticProcessor):
@@ -88,7 +93,8 @@ class SAM3Processor(SemanticProcessor):
             text_prompt: Optional text description for concept-based segmentation
 
         Returns:
-            SemanticScene with segmented objects
+            SemanticScene with segmented objects. If OCR is enabled, an object whose
+            text could not be read has the reason in its attribute "ocr_error".
         """
         start_time = time.time()
         scene = SemanticScene(source_image=screenshot)
@@ -201,8 +207,23 @@ class SAM3Processor(SemanticProcessor):
                 if len(scene.objects) >= self._config.max_objects:
                     break
 
+        self._warn_of_unread(scene)
         self._record_processing_time(start_time)
         return scene
+
+    @staticmethod
+    def _warn_of_unread(scene: SemanticScene) -> None:
+        """Log how many objects have text that could not be read, and why."""
+        errors = [
+            obj.get_attribute("ocr_error")
+            for obj in scene.objects
+            if "ocr_error" in obj.attributes
+        ]
+        if errors:
+            logger.warning(
+                f"Could not read the text of {len(errors)} of "
+                f"{len(scene.objects)} segments: {errors[0]}"
+            )
 
     def _mask_to_semantic_object(
         self, mask_data: dict[str, Any], image: np.ndarray[Any, Any], index: int
@@ -240,9 +261,10 @@ class SAM3Processor(SemanticProcessor):
 
         # Extract OCR text if enabled
         if self._config.enable_ocr:
-            ocr_text = self._extract_text_from_region(image, bbox)
-            if ocr_text:
-                obj.ocr_text = ocr_text
+            try:
+                obj.ocr_text = read_text_in(image, bbox)
+            except OCRError as e:
+                obj.add_attribute("ocr_error", str(e))
 
         # Add additional attributes
         obj.add_attribute("area", mask_data.get("area", 0))
@@ -302,47 +324,6 @@ class SAM3Processor(SemanticProcessor):
 
         return ObjectType.UNKNOWN
 
-    def _extract_text_from_region(
-        self, image: np.ndarray[Any, Any], bbox: list[int]
-    ) -> str | None:
-        """Extract OCR text from bounding box region.
-
-        Args:
-            image: Full image
-            bbox: Bounding box [x, y, w, h]
-
-        Returns:
-            Extracted text or None
-        """
-        try:
-            import pytesseract
-
-            x, y, w, h = bbox
-            region = image[y : y + h, x : x + w]
-
-            # Convert to grayscale if needed
-            if len(region.shape) == 3:
-                import cv2
-
-                gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
-            else:
-                gray = region
-
-            # Extract text
-            text = pytesseract.image_to_string(gray).strip()
-            return text if text else None
-
-        except ImportError:
-            return None
-        except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
-            # Handle OCR and image processing errors:
-            # - OSError: File/system errors during OCR processing
-            # - RuntimeError: Tesseract processing failures
-            # - ValueError: Invalid image dimensions or color space
-            # - TypeError: Invalid array types or operations
-            # - AttributeError: Missing cv2 or pytesseract methods
-            return None
-
     def process_with_prompts(
         self,
         screenshot: np.ndarray[Any, Any],
@@ -357,7 +338,7 @@ class SAM3Processor(SemanticProcessor):
             box_prompts: List of (x1, y1, x2, y2) boxes to segment
 
         Returns:
-            SemanticScene with prompted segments
+            SemanticScene with prompted segments, with "ocr_error" as in process()
         """
         if not HAS_SAM3 or self.processor is None:
             return SemanticScene(source_image=screenshot)
@@ -410,6 +391,7 @@ class SAM3Processor(SemanticProcessor):
                     if obj:
                         scene.add_object(obj)
 
+        self._warn_of_unread(scene)
         self._record_processing_time(start_time)
         return scene
 

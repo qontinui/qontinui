@@ -18,10 +18,6 @@ import cv2
 import numpy as np
 import pytest
 
-from qontinui.discovery.state_construction.ocr_name_generator import (
-    HAS_EASYOCR,
-    HAS_TESSERACT,
-)
 from qontinui.discovery.state_construction.state_builder import StateBuilder, TransitionInfo
 from qontinui.discovery.state_detection.differential_consistency_detector import (
     DifferentialConsistencyDetector,
@@ -30,13 +26,6 @@ from qontinui.discovery.state_detection.differential_consistency_detector import
     StateRegion as DetectedStateRegion,
 )
 from qontinui.model.state.state import State
-
-# The pipeline's StateBuilder naming needs a real OCR engine; the torch-free
-# default install ships neither (easyocr is in the [ml] extra).
-pytestmark = pytest.mark.skipif(
-    not (HAS_EASYOCR or HAS_TESSERACT),
-    reason="needs an OCR engine (easyocr via `pip install qontinui[ml]`, or pytesseract)",
-)
 
 
 @pytest.fixture
@@ -429,35 +418,27 @@ class TestCompleteStatePipeline:
         # Note: May be None if not enough transitions or detection failed
         assert hasattr(state, "usable_area")
 
-    def test_state_completeness_verification(self, synthetic_screenshots):
-        """Test that constructed State has all required components."""
-        builder = StateBuilder()
-
-        state = builder.build_state_from_screenshots(
-            synthetic_screenshots, state_name="complete_test_state"
+    def test_the_state_holds_what_the_screenshots_show(self, synthetic_screenshots):
+        """The buttons become images with their pixels, and the panel a region."""
+        state = StateBuilder().build_state_from_screenshots(
+            synthetic_screenshots, state_name="menu"
         )
 
-        # Verify State object completeness
-        assert state.name == "complete_test_state"
+        assert state.name == "menu"
+        images = {image.metadata["bbox"]: image for image in state.state_images}
+        for button in [(299, 199, 202, 52), (299, 299, 202, 52)]:  # with their edges
+            image = images[button]
+            assert image.metadata["context"] == "button"
+            x, y, w, h = button
+            [pattern] = image.patterns
+            np.testing.assert_array_equal(
+                pattern.pixel_data, synthetic_screenshots[0][y : y + h, x : x + w]
+            )
 
-        # State structure properties
-        assert hasattr(state, "_objects")
-        assert hasattr(state, "_transitions")
-        assert hasattr(state, "_visibility")
-        assert hasattr(state, "_metrics")
-
-        # State methods exist
-        assert callable(state.exists)
-        assert callable(state.wait_for)
-        assert callable(state.add_state_image)
-        assert callable(state.add_state_region)
-        assert callable(state.add_state_location)
-
-        # State properties
-        assert isinstance(state.state_text, set)
-        assert isinstance(state.state_images, list)
-        assert isinstance(state.state_regions, list)
-        assert isinstance(state.state_locations, list)
+        panels = [r for r in state.state_regions if r.metadata["type"] == "panel"]
+        assert [panel.metadata["bbox"] for panel in panels] == [(51, 101, 199, 399)]
+        for element in [*state.state_images, *state.state_regions]:
+            assert element.owner_state is state
 
 
 class TestOCRNamingIntegration:

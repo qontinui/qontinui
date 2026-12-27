@@ -1,6 +1,6 @@
 """Comprehensive tests for OCRNameGenerator with mocked OCR engines.
 
-This test suite uses mocking to avoid external OCR dependencies (tesseract, easyocr)
+This test suite puts stand-ins in the place of tesseract and easyocr,
 while thoroughly testing the OCR name generator functionality.
 
 Key test areas:
@@ -13,391 +13,172 @@ Key test areas:
 - Integration with mocked OCR
 """
 
-from unittest.mock import Mock, patch
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
+from qontinui import text_reading
 from qontinui.discovery.state_construction.ocr_name_generator import (
-    HAS_EASYOCR,
     NameValidator,
     OCRNameGenerator,
     generate_element_name,
     generate_state_name_from_screenshot,
 )
+from qontinui.exceptions import OCRError
 from tests.fixtures.screenshot_fixtures import (
     ElementSpec,
     SyntheticScreenshotGenerator,
     create_button_screenshot,
 )
 
-# This suite's mocks patch through the real `ocr_name_generator.easyocr`
-# module attribute (e.g. `easyocr.Reader`), which only exists when easyocr is
-# importable; the torch-free default install doesn't ship it ([ml] extra).
-pytestmark = pytest.mark.skipif(
-    not HAS_EASYOCR,
-    reason="needs easyocr installed (`pip install qontinui[ml]`)",
-)
+IMAGE = np.zeros((200, 300, 3), dtype=np.uint8)
+
+
+class Engines:
+    """Stands in for both OCR packages, and reads `texts` with them.
+
+    A text is given as (text, width, height, confidence).
+    """
+
+    def __init__(self):
+        self.texts = []
+        self.error = None
+        self.seen = []
+
+    def _look(self, image):
+        self.seen.append(np.asarray(image))
+        if self.error:
+            raise self.error
+
+    def easyocr(self):
+        def reader(languages, gpu, **_kwargs):
+            assert (languages, gpu) == (["en"], False)
+            return SimpleNamespace(readtext=lines)
+
+        def lines(image, detail=1):
+            self._look(image)
+            return [
+                ([[0, 0], [w, 0], [w, h], [0, h]], text, confidence)
+                for text, w, h, confidence in self.texts
+            ]
+
+        return SimpleNamespace(Reader=reader)
+
+    def pytesseract(self):
+        def image_to_data(image, **_kwargs):
+            self._look(image)
+            texts, widths, heights, confidences = zip(
+                *self.texts, ("", 300, 200, -0.01), strict=True
+            )
+            places = [0] * len(texts)
+            return {
+                "text": texts,
+                "width": widths,
+                "height": heights,
+                "conf": [confidence * 100 for confidence in confidences],
+            } | dict.fromkeys(("left", "top", "block_num", "par_num", "line_num"), places)
+
+        return SimpleNamespace(
+            image_to_data=image_to_data, Output=SimpleNamespace(DICT="dict")
+        )
+
+
+@pytest.fixture(autouse=True)
+def engines(monkeypatch):
+    text_reading._easyocr.cache_clear()
+    found = Engines()
+    monkeypatch.setitem(sys.modules, "easyocr", found.easyocr())
+    monkeypatch.setitem(sys.modules, "pytesseract", found.pytesseract())
+    yield found
+    text_reading._easyocr.cache_clear()
 
 
 class TestOCREngineSelection:
-    """Test OCR engine selection and initialization."""
+    """Test OCR engine selection."""
 
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-        True,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_TESSERACT",
-        True,
-    )
-    def test_auto_prefers_easyocr(self):
-        """Test that 'auto' mode prefers easyocr when available.
+    def test_auto_takes_the_first_installed_engine(self, monkeypatch):
+        assert OCRNameGenerator(engine="auto").engine == "easyocr"
 
-        Verifies:
-            - EasyOCR is selected over tesseract when both available
-        """
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-        ):
-            generator = OCRNameGenerator(engine="auto")
-            assert generator.engine == "easyocr"
+        monkeypatch.setitem(sys.modules, "easyocr", None)
+        assert OCRNameGenerator(engine="auto").engine == "tesseract"
 
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-        False,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_TESSERACT",
-        True,
-    )
-    def test_auto_fallback_to_tesseract(self):
-        """Test that 'auto' mode falls back to tesseract.
-
-        Verifies:
-            - Tesseract is used when easyocr unavailable
-        """
-        generator = OCRNameGenerator(engine="auto")
-        assert generator.engine == "tesseract"
-
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-        False,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_TESSERACT",
-        False,
-    )
-    def test_auto_raises_when_none_available(self):
-        """Test error when no OCR engine available.
-
-        Verifies:
-            - ValueError raised with helpful message
-        """
-        with pytest.raises(ValueError) as exc_info:
+        monkeypatch.setitem(sys.modules, "pytesseract", None)
+        with pytest.raises(OCRError, match="Neither easyocr nor pytesseract"):
             OCRNameGenerator(engine="auto")
 
-        assert "no ocr engine available" in str(exc_info.value).lower()
-        assert "pytesseract" in str(exc_info.value).lower()
-        assert "easyocr" in str(exc_info.value).lower()
-
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_TESSERACT",
-        False,
+    @pytest.mark.parametrize(
+        "engine, package", [("easyocr", "easyocr"), ("tesseract", "pytesseract")]
     )
-    def test_explicit_tesseract_unavailable(self):
-        """Test error when requesting unavailable tesseract.
-
-        Verifies:
-            - ValueError raised when tesseract explicitly requested but unavailable
-        """
-        with pytest.raises(ValueError) as exc_info:
-            OCRNameGenerator(engine="tesseract")
-
-        assert "tesseract not available" in str(exc_info.value).lower()
-
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-        False,
-    )
-    def test_explicit_easyocr_unavailable(self):
-        """Test error when requesting unavailable easyocr.
-
-        Verifies:
-            - ValueError raised when easyocr explicitly requested but unavailable
-        """
-        with pytest.raises(ValueError) as exc_info:
-            OCRNameGenerator(engine="easyocr")
-
-        assert "easyocr not available" in str(exc_info.value).lower()
-
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-        True,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-    )
-    def test_easyocr_reader_initialization(self, mock_reader_class):
-        """Test that easyocr reader is initialized correctly.
-
-        Verifies:
-            - Reader is created with correct parameters
-            - English language is specified
-            - GPU is disabled for testing
-        """
-        generator = OCRNameGenerator(engine="easyocr")
-
-        mock_reader_class.assert_called_once_with(["en"], gpu=False, verbose=False)
-        assert generator.reader is not None
+    def test_an_engine_that_is_not_installed(self, monkeypatch, engine, package):
+        monkeypatch.setitem(sys.modules, package, None)
+        with pytest.raises(OCRError, match=f"'{engine}' is not installed"):
+            OCRNameGenerator(engine=engine)
 
 
-class TestTextExtractionMocked:
-    """Test text extraction with mocked OCR engines."""
+@pytest.mark.parametrize("engine", ["easyocr", "tesseract"])
+class TestTextExtraction:
+    """Test reading with both engines."""
 
-    @pytest.fixture
-    def mock_generator_easyocr(self):
-        """Create generator with mocked easyocr."""
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-            True,
-        ):
-            with patch(
-                "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-            ) as mock_reader_class:
-                mock_reader = Mock()
-                mock_reader_class.return_value = mock_reader
-                generator = OCRNameGenerator(engine="easyocr")
-                generator.reader = mock_reader
-                return generator
+    def test_the_texts_are_joined(self, engines, engine):
+        engines.texts = [("Save", 9, 9, 0.9), ("File", 9, 9, 0.9), ("As", 9, 9, 0.2)]
+        assert OCRNameGenerator(engine)._extract_text(IMAGE) == "Save File As"
 
-    @pytest.fixture
-    def mock_generator_tesseract(self):
-        """Create generator with mocked tesseract."""
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.HAS_TESSERACT",
-            True,
-        ):
-            generator = OCRNameGenerator(engine="tesseract")
-            return generator
+    def test_no_text(self, engine):
+        assert OCRNameGenerator(engine)._extract_text(IMAGE) == ""
+        assert OCRNameGenerator(engine)._extract_prominent_text(IMAGE) == ""
 
-    def test_extract_text_easyocr_success(self, mock_generator_easyocr):
-        """Test successful text extraction with easyocr.
+    @pytest.mark.parametrize("image", [None, np.array([])])
+    def test_no_image(self, engines, engine, image):
+        engines.texts = [("Save", 9, 9, 0.9)]
+        assert OCRNameGenerator(engine)._extract_text(image) == ""
+        assert OCRNameGenerator(engine)._extract_prominent_text(image) == ""
 
-        Verifies:
-            - Extracts text correctly
-            - Joins multiple text regions
-        """
-        image = np.zeros((100, 200, 3), dtype=np.uint8)
+    def test_the_engine_gets_rgb(self, engines, engine):
+        blue = IMAGE.copy()
+        blue[:, :, 0] = 255
+        OCRNameGenerator(engine)._extract_text(blue)
+        [seen] = engines.seen
+        assert seen[0, 0].tolist() == [0, 0, 255]
 
-        # Mock easyocr results
-        mock_generator_easyocr.reader.readtext.return_value = ["Save", "File", "As"]
-
-        text = mock_generator_easyocr._extract_text(image)
-
-        assert text == "Save File As"
-
-    def test_extract_text_easyocr_empty(self, mock_generator_easyocr):
-        """Test easyocr with no text found.
-
-        Verifies:
-            - Returns empty string when no text detected
-        """
-        image = np.zeros((100, 200, 3), dtype=np.uint8)
-        mock_generator_easyocr.reader.readtext.return_value = []
-
-        text = mock_generator_easyocr._extract_text(image)
-
-        assert text == ""
-
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_TESSERACT",
-        True,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.pytesseract",
-        create=True,
-    )
-    def test_extract_text_tesseract_success(
-        self, mock_pytesseract, mock_generator_tesseract
+    def test_a_failed_reading_gives_a_fallback_name_and_the_reason(
+        self, engines, engine, caplog
     ):
-        """Test successful text extraction with tesseract.
+        engines.error = RuntimeError("out of memory")
+        generator = OCRNameGenerator(engine)
 
-        Verifies:
-            - Extracts text correctly
-            - Strips whitespace
-        """
-        image = np.zeros((100, 200, 3), dtype=np.uint8)
-        mock_pytesseract.image_to_string.return_value = "  Main Menu  \n"
+        name = generator.generate_name_from_image(IMAGE, "button")
+        assert name.startswith("button_300x200_")
+        assert "out of memory" in caplog.text
 
-        text = mock_generator_tesseract._extract_text(image)
-
-        assert text == "Main Menu"
-
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_TESSERACT",
-        True,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.pytesseract",
-        create=True,
-    )
-    def test_extract_text_tesseract_empty(
-        self, mock_pytesseract, mock_generator_tesseract
-    ):
-        """Test tesseract with no text found.
-
-        Verifies:
-            - Returns empty string
-        """
-        image = np.zeros((100, 200, 3), dtype=np.uint8)
-        mock_pytesseract.image_to_string.return_value = ""
-
-        text = mock_generator_tesseract._extract_text(image)
-
-        assert text == ""
-
-    def test_extract_text_empty_image(self, mock_generator_easyocr):
-        """Test with empty/None image.
-
-        Verifies:
-            - Handles empty images gracefully
-        """
-        text = mock_generator_easyocr._extract_text(np.array([]))
-        assert text == ""
-
-        text = mock_generator_easyocr._extract_text(None)
-        assert text == ""
-
-    def test_extract_text_exception_handling(self, mock_generator_easyocr):
-        """Test that OCR exceptions are caught.
-
-        Verifies:
-            - Returns empty string on OCR failure
-            - No exception propagates
-        """
-        image = np.zeros((100, 200, 3), dtype=np.uint8)
-        mock_generator_easyocr.reader.readtext.side_effect = RuntimeError("OCR failed")
-
-        text = mock_generator_easyocr._extract_text(image)
-
-        assert text == ""
+        caplog.clear()
+        assert generator._extract_prominent_text(IMAGE) == ""
+        assert "out of memory" in caplog.text
+        assert generator.generate_state_name(IMAGE).startswith("state_300x200_")
 
 
 class TestProminentTextExtraction:
     """Test extraction of prominent text (headings, titles)."""
 
-    @pytest.fixture
-    def mock_generator_easyocr(self):
-        """Create generator with mocked easyocr."""
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-            True,
-        ):
-            with patch(
-                "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-            ) as mock_reader_class:
-                mock_reader = Mock()
-                mock_reader_class.return_value = mock_reader
-                generator = OCRNameGenerator(engine="easyocr")
-                generator.reader = mock_reader
-                return generator
-
-    def test_extract_prominent_easyocr_largest_bbox(self, mock_generator_easyocr):
-        """Test that largest text region is selected.
-
-        Verifies:
-            - Text with largest bounding box is returned as prominent
-        """
-        image = np.zeros((200, 300, 3), dtype=np.uint8)
-
-        # Mock results with different bbox sizes
-        mock_generator_easyocr.reader.readtext.return_value = [
-            ([[10, 10], [60, 10], [60, 30], [10, 30]], "Small", 0.9),  # 50x20 = 1000
-            (
-                [[10, 50], [200, 50], [200, 90], [10, 90]],
-                "Large Heading",
-                0.95,
-            ),  # 190x40 = 7600
-            (
-                [[10, 100], [80, 100], [80, 120], [10, 120]],
-                "Medium",
-                0.85,
-            ),  # 70x20 = 1400
+    def test_easyocr_takes_the_largest_line(self, engines):
+        engines.texts = [
+            ("Tall", 20, 50, 0.9),
+            ("Large Heading", 190, 40, 0.3),
+            ("Medium", 70, 20, 0.85),
         ]
+        prominent = OCRNameGenerator("easyocr")._extract_prominent_text(IMAGE)
+        assert prominent == "Large Heading"
 
-        text = mock_generator_easyocr._extract_prominent_text(image)
-
-        assert text == "Large Heading"
-
-    def test_extract_prominent_easyocr_empty(self, mock_generator_easyocr):
-        """Test with no text found.
-
-        Verifies:
-            - Returns empty string when no text detected
-        """
-        image = np.zeros((200, 300, 3), dtype=np.uint8)
-        mock_generator_easyocr.reader.readtext.return_value = []
-
-        text = mock_generator_easyocr._extract_prominent_text(image)
-
-        assert text == ""
-
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_TESSERACT",
-        True,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.pytesseract",
-        create=True,
-    )
-    def test_extract_prominent_tesseract_largest_height(self, mock_pytesseract):
-        """Test tesseract prominence based on font height.
-
-        Verifies:
-            - Text with largest height (font size) is selected
-        """
-        generator = OCRNameGenerator(engine="tesseract")
-        image = np.zeros((200, 300, 3), dtype=np.uint8)
-
-        # Mock tesseract data
-        mock_pytesseract.image_to_data.return_value = {
-            "text": ["", "Small", "Large", "Medium", ""],
-            "height": [0, 12, 36, 18, 0],
-            "conf": [0, 85, 92, 88, 0],
-        }
-
-        text = generator._extract_prominent_text(image)
-
-        assert text == "Large"
-
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_TESSERACT",
-        True,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.pytesseract",
-        create=True,
-    )
-    def test_extract_prominent_tesseract_confidence_filter(self, mock_pytesseract):
-        """Test that low-confidence text is filtered out.
-
-        Verifies:
-            - Only high-confidence text is considered
-        """
-        generator = OCRNameGenerator(engine="tesseract")
-        image = np.zeros((200, 300, 3), dtype=np.uint8)
-
-        mock_pytesseract.image_to_data.return_value = {
-            "text": ["LowConf", "HighConf"],
-            "height": [50, 30],  # LowConf is larger
-            "conf": [40, 85],  # But has low confidence
-        }
-
-        text = generator._extract_prominent_text(image)
-
-        # Should pick HighConf despite smaller size
-        assert text == "HighConf"
+    def test_tesseract_takes_the_tallest_word_it_is_sure_of(self, engines):
+        engines.texts = [
+            ("Doubtful", 100, 50, 0.4),
+            ("Wide", 200, 12, 0.85),
+            ("Tall", 20, 36, 0.92),
+        ]
+        prominent = OCRNameGenerator("tesseract")._extract_prominent_text(IMAGE)
+        assert prominent == "Tall"
 
 
 class TestGenerateNameFromImage:
@@ -406,15 +187,7 @@ class TestGenerateNameFromImage:
     @pytest.fixture
     def mock_generator(self):
         """Create generator with mocked extraction."""
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-            True,
-        ):
-            with patch(
-                "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-            ):
-                generator = OCRNameGenerator(engine="easyocr")
-                return generator
+        return OCRNameGenerator(engine="easyocr")
 
     def test_generate_with_extracted_text(self, mock_generator):
         """Test name generation when text is extracted.
@@ -482,15 +255,7 @@ class TestGenerateStateName:
     @pytest.fixture
     def mock_generator(self):
         """Create generator with mocked extraction."""
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-            True,
-        ):
-            with patch(
-                "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-            ):
-                generator = OCRNameGenerator(engine="easyocr")
-                return generator
+        return OCRNameGenerator(engine="easyocr")
 
     def test_generate_from_title_bar(self, mock_generator):
         """Test name generation from title bar text.
@@ -603,14 +368,7 @@ class TestTextSanitizationComprehensive:
     @pytest.fixture
     def generator(self):
         """Create generator (engine doesn't matter for sanitization)."""
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-            True,
-        ):
-            with patch(
-                "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-            ):
-                return OCRNameGenerator(engine="easyocr")
+        return OCRNameGenerator(engine="easyocr")
 
     def test_sanitize_special_chars_comprehensive(self, generator):
         """Test sanitization of various special characters.
@@ -803,32 +561,7 @@ class TestEmptyAndCorruptImages:
     @pytest.fixture
     def mock_generator(self):
         """Create generator with mocked extraction."""
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-            True,
-        ):
-            with patch(
-                "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-            ):
-                return OCRNameGenerator(engine="easyocr")
-
-    def test_none_image(self, mock_generator):
-        """Test with None image.
-
-        Verifies:
-            - Returns empty string, doesn't crash
-        """
-        text = mock_generator._extract_text(None)
-        assert text == ""
-
-    def test_empty_array(self, mock_generator):
-        """Test with empty numpy array.
-
-        Verifies:
-            - Handles empty array gracefully
-        """
-        text = mock_generator._extract_text(np.array([]))
-        assert text == ""
+        return OCRNameGenerator(engine="easyocr")
 
     def test_single_pixel(self, mock_generator):
         """Test with single pixel image.
@@ -836,7 +569,7 @@ class TestEmptyAndCorruptImages:
         Verifies:
             - Handles minimal image
         """
-        with patch.object(mock_generator, "_extract_text_easyocr", return_value=""):
+        with patch.object(mock_generator, "_extract_text", return_value=""):
             tiny = np.zeros((1, 1, 3), dtype=np.uint8)
             name = mock_generator.generate_name_from_image(tiny, "element")
 
@@ -848,7 +581,7 @@ class TestEmptyAndCorruptImages:
         Verifies:
             - Handles different dtypes gracefully
         """
-        with patch.object(mock_generator, "_extract_text_easyocr", return_value=""):
+        with patch.object(mock_generator, "_extract_text", return_value=""):
             float_img = np.random.random((100, 100, 3)).astype(np.float64)
             # Should handle without crashing
             name = mock_generator.generate_name_from_image(float_img, "element")
@@ -861,7 +594,7 @@ class TestEmptyAndCorruptImages:
         Verifies:
             - Handles unusual dimensions
         """
-        with patch.object(mock_generator, "_extract_text_easyocr", return_value=""):
+        with patch.object(mock_generator, "_extract_text", return_value=""):
             # 1D array
             arr_1d = np.zeros(100, dtype=np.uint8)
             name = mock_generator.generate_name_from_image(arr_1d, "element")
@@ -871,46 +604,24 @@ class TestEmptyAndCorruptImages:
 class TestConvenienceFunctionsWithMocking:
     """Test convenience functions with mocked OCR."""
 
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-        True,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-    )
-    def test_generate_element_name_convenience(self, mock_reader_class):
+    def test_generate_element_name_convenience(self):
         """Test convenience function for element names.
 
         Verifies:
             - Function creates generator and generates name
         """
-        mock_reader = Mock()
-        mock_reader.readtext.return_value = []
-        mock_reader_class.return_value = mock_reader
-
         image = np.zeros((50, 100, 3), dtype=np.uint8)
         name = generate_element_name(image, "button")
 
         assert isinstance(name, str)
         assert name.isidentifier()
 
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-        True,
-    )
-    @patch(
-        "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-    )
-    def test_generate_state_name_convenience(self, mock_reader_class):
+    def test_generate_state_name_convenience(self):
         """Test convenience function for state names.
 
         Verifies:
             - Function creates generator and generates name
         """
-        mock_reader = Mock()
-        mock_reader.readtext.return_value = []
-        mock_reader_class.return_value = mock_reader
-
         screenshot = np.zeros((600, 800, 3), dtype=np.uint8)
         name = generate_state_name_from_screenshot(screenshot)
 
@@ -924,14 +635,7 @@ class TestIntegrationWithSyntheticScreenshots:
     @pytest.fixture
     def mock_generator(self):
         """Create generator with mocked extraction."""
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-            True,
-        ):
-            with patch(
-                "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-            ):
-                return OCRNameGenerator(engine="easyocr")
+        return OCRNameGenerator(engine="easyocr")
 
     def test_button_screenshot_naming(self, mock_generator):
         """Test naming from synthetic button screenshot.
@@ -971,34 +675,7 @@ class TestErrorRecovery:
     @pytest.fixture
     def mock_generator(self):
         """Create generator with mocked extraction."""
-        with patch(
-            "qontinui.discovery.state_construction.ocr_name_generator.HAS_EASYOCR",
-            True,
-        ):
-            with patch(
-                "qontinui.discovery.state_construction.ocr_name_generator.easyocr.Reader"
-            ):
-                return OCRNameGenerator(engine="easyocr")
-
-    def test_ocr_exception_recovery(self, mock_generator):
-        """Test recovery from OCR exceptions.
-
-        Verifies:
-            - Falls back gracefully when OCR throws exception
-        """
-        image = np.zeros((100, 200, 3), dtype=np.uint8)
-
-        with patch.object(
-            mock_generator,
-            "_extract_text_easyocr",
-            side_effect=RuntimeError("OCR failed"),
-        ):
-            # Should not crash, should use fallback
-            name = mock_generator.generate_name_from_image(image, "button")
-
-        assert isinstance(name, str)
-        assert name.isidentifier()
-        assert "button" in name
+        return OCRNameGenerator(engine="easyocr")
 
     def test_cv2_exception_recovery(self, mock_generator):
         """Test recovery from cv2 exceptions.

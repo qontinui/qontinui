@@ -219,24 +219,50 @@ async def test_a_search_that_cannot_run_says_why(mock_mode, picture, region, rea
     assert reason in error
 
 
-async def test_the_given_image_leaves_the_action_cache_alone(tmp_path, mock_mode):
+async def test_the_given_image_leaves_the_action_cache_alone(
+    tmp_path, mock_mode, monkeypatch
+):
     from qontinui.actions.find import FindAction, FindOptions
 
+    used = []
+    for method in ("try_get", "store"):
+        monkeypatch.setattr(
+            ActionCache, method, lambda *_args, _m=method, **_kwargs: used.append(_m)
+        )
     previous = get_action_cache()
     set_action_cache(ActionCache(cache_dir=tmp_path / "cache"))
+    options = FindOptions(
+        similarity=0.9,
+        image=_picture((50, 30)),
+        use_cache=True,
+        store_in_cache=True,
+    )
     try:
-        for place in ((50, 30), (90, 60)):
-            result = await FindAction().find(
-                _pattern(),
-                FindOptions(
-                    similarity=0.9,
-                    image=_picture(place),
-                    use_cache=True,
-                    store_in_cache=True,
-                    collect_debug=True,
-                ),
-            )
-            assert (result.best_match.region.x, result.best_match.region.y) == place
-            assert result.debug_data["match_source"] == "template_matching"
+        result = await FindAction().find(_pattern(), options)
     finally:
         set_action_cache(previous)
+
+    assert result.found
+    assert used == []
+
+
+async def test_healing_that_looks_at_the_screen_is_no_match_in_the_image(
+    mock_mode, monkeypatch, caplog
+):
+    from qontinui.actions.find import FindAction, FindOptions
+    from qontinui.healing import ElementLocation, HealingResult, HealingStrategy
+
+    def heal_by(strategy):
+        place = ElementLocation(x=60, y=40, confidence=0.95, region=(50, 30, W, H))
+        healed = HealingResult(success=True, strategy=strategy, location=place)
+        healer = SimpleNamespace(heal=lambda *_args: healed)
+        monkeypatch.setattr("qontinui.healing.get_vision_healer", lambda: healer)
+
+    options = FindOptions(similarity=0.9, image=_picture(), enable_healing=True)
+
+    heal_by(HealingStrategy.VISUAL_SEARCH)
+    assert (await FindAction().find(_pattern(), options)).found
+
+    heal_by(HealingStrategy.UIA_SELECTOR)
+    assert not (await FindAction().find(_pattern(), options)).found
+    assert "not in the image to search" in caplog.text

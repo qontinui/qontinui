@@ -13,6 +13,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ....hal.interfaces.ocr_engine import TextRegion
+from ....text_reading import is_installed, read_text
 from ..models import BoundingBox, ExtractedStateImageCandidate, OCRConfig, OCRResult
 
 logger = logging.getLogger(__name__)
@@ -34,62 +36,12 @@ class OCRDetector:
             config: OCR configuration. Uses defaults if not provided.
         """
         self.config = config or OCRConfig()
-        self._ocr_engine = None
-        self._ocr_available = False
         self._result_counter = 0
-
-        if self.config.enabled:
-            self._try_load_ocr()
-
-    def _try_load_ocr(self) -> None:
-        """Try to load OCR engine."""
-        if self.config.engine == "easyocr":
-            self._try_load_easyocr()
-        elif self.config.engine == "tesseract":
-            self._try_load_tesseract()
-        else:
-            logger.warning(f"Unknown OCR engine: {self.config.engine}")
-
-    def _try_load_easyocr(self) -> None:
-        """Try to load EasyOCR."""
-        try:
-            import easyocr
-
-            self._ocr_engine = easyocr.Reader(
-                self.config.languages,
-                gpu=True,  # Will fall back to CPU if GPU not available
-            )
-            self._ocr_available = True
-            logger.info(f"EasyOCR loaded with languages: {self.config.languages}")
-
-        except ImportError:
-            logger.warning("EasyOCR not installed. Install with: pip install easyocr")
-        except Exception as e:
-            logger.warning(f"Failed to load EasyOCR: {e}")
-
-    def _try_load_tesseract(self) -> None:
-        """Try to load Tesseract OCR."""
-        try:
-            import pytesseract
-
-            # Test that tesseract is available
-            pytesseract.get_tesseract_version()
-
-            self._ocr_engine = pytesseract
-            self._ocr_available = True
-            logger.info("Tesseract OCR loaded")
-
-        except ImportError:
-            logger.warning(
-                "pytesseract not installed. Install with: pip install pytesseract"
-            )
-        except Exception as e:
-            logger.warning(f"Failed to load Tesseract: {e}")
 
     @property
     def is_available(self) -> bool:
-        """Check if OCR is available."""
-        return self._ocr_available
+        """Whether OCR is enabled and the package of its engine is installed."""
+        return self.config.enabled and is_installed(self.config.engine)
 
     def detect(
         self,
@@ -107,12 +59,11 @@ class OCRDetector:
             Tuple of:
                 - List of OCRResult
                 - OCR overlay image (debug visualization)
+
+        Raises:
+            OCRError: If the configured engine is not available or could not read.
         """
         if not self.config.enabled:
-            return [], None
-
-        if not self._ocr_available:
-            logger.warning("OCR not available, skipping text detection")
             return [], None
 
         logger.info("Running OCR detection...")
@@ -120,122 +71,46 @@ class OCRDetector:
         # Convert BGR to RGB
         image_rgb = cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB)
 
-        try:
-            if self.config.engine == "easyocr":
-                results = self._detect_with_easyocr(image_rgb)
-            else:
-                results = self._detect_with_tesseract(image_rgb)
-
-            # Filter by confidence
-            filtered_results = [
-                r for r in results if r.confidence >= self.config.confidence_threshold
-            ]
-
-            # Filter by text height
-            filtered_results = [
-                r
-                for r in filtered_results
-                if self.config.min_text_height
-                <= r.bbox.height
-                <= self.config.max_text_height
-            ]
-
-            # Create debug overlay
-            overlay = self._create_ocr_overlay(screenshot, filtered_results)
-
-            logger.info(
-                f"OCR found {len(results)} text regions, {len(filtered_results)} passed filters"
+        results = [
+            self._result(found)
+            for found in read_text(
+                image_rgb, self.config.engine, self.config.languages or ["en"]
             )
+        ]
 
-            return filtered_results, overlay
+        # Filter by confidence
+        filtered_results = [
+            r for r in results if r.confidence >= self.config.confidence_threshold
+        ]
 
-        except Exception as e:
-            logger.error(f"OCR detection failed: {e}")
-            return [], None
+        # Filter by text height
+        filtered_results = [
+            r
+            for r in filtered_results
+            if self.config.min_text_height
+            <= r.bbox.height
+            <= self.config.max_text_height
+        ]
 
-    def _detect_with_easyocr(self, image_rgb: np.ndarray) -> list[OCRResult]:
-        """Detect text using EasyOCR."""
-        results: list[OCRResult] = []
+        # Create debug overlay
+        overlay = self._create_ocr_overlay(screenshot, filtered_results)
 
-        # Run OCR
-        assert self._ocr_engine is not None, "EasyOCR engine not loaded"
-        ocr_results = self._ocr_engine.readtext(image_rgb)
-
-        for bbox_points, text, confidence in ocr_results:
-            # Convert bbox format from [[x1,y1],[x2,y1],[x2,y2],[x1,y2]] to (x,y,w,h)
-            x_coords = [int(p[0]) for p in bbox_points]
-            y_coords = [int(p[1]) for p in bbox_points]
-            x = min(x_coords)
-            y = min(y_coords)
-            w = max(x_coords) - x
-            h = max(y_coords) - y
-
-            self._result_counter += 1
-            result_id = f"ocr_{self._result_counter:06d}"
-
-            result = OCRResult(
-                id=result_id,
-                bbox=BoundingBox(x=x, y=y, width=w, height=h),
-                text=text,
-                confidence=float(confidence),
-                language=self.config.languages[0] if self.config.languages else "en",
-                word_boxes=[
-                    {
-                        "points": [[int(p[0]), int(p[1])] for p in bbox_points],
-                        "text": text,
-                        "confidence": float(confidence),
-                    }
-                ],
-            )
-            results.append(result)
-
-        return results
-
-    def _detect_with_tesseract(self, image_rgb: np.ndarray) -> list[OCRResult]:
-        """Detect text using Tesseract."""
-        results: list[OCRResult] = []
-
-        # Convert to PIL Image
-        pil_image = Image.fromarray(image_rgb)
-
-        # Get detailed OCR data
-        assert self._ocr_engine is not None, "Tesseract engine not loaded"
-        data = self._ocr_engine.image_to_data(
-            pil_image,
-            output_type=self._ocr_engine.Output.DICT,
-            lang="+".join(self.config.languages) if self.config.languages else "eng",
+        logger.info(
+            f"OCR found {len(results)} text regions, {len(filtered_results)} passed filters"
         )
 
-        # Group by block/line to get text regions
-        n_boxes = len(data["text"])
+        return filtered_results, overlay
 
-        for i in range(n_boxes):
-            text = data["text"][i].strip()
-            if not text:
-                continue
-
-            conf = float(data["conf"][i])
-            if conf < 0:  # Tesseract returns -1 for invalid
-                continue
-
-            x = int(data["left"][i])
-            y = int(data["top"][i])
-            w = int(data["width"][i])
-            h = int(data["height"][i])
-
-            self._result_counter += 1
-            result_id = f"ocr_{self._result_counter:06d}"
-
-            result = OCRResult(
-                id=result_id,
-                bbox=BoundingBox(x=x, y=y, width=w, height=h),
-                text=text,
-                confidence=conf / 100.0,  # Tesseract returns 0-100
-                language=self.config.languages[0] if self.config.languages else "en",
-            )
-            results.append(result)
-
-        return results
+    def _result(self, found: TextRegion) -> OCRResult:
+        """Give a text its ID."""
+        self._result_counter += 1
+        return OCRResult(
+            id=f"ocr_{self._result_counter:06d}",
+            bbox=BoundingBox(x=found.x, y=found.y, width=found.width, height=found.height),
+            text=found.text,
+            confidence=found.confidence,
+            language=self.config.languages[0] if self.config.languages else "en",
+        )
 
     def _create_ocr_overlay(
         self,

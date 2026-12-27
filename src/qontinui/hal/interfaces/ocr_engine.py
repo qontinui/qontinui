@@ -184,6 +184,9 @@ class IOCREngine(ABC):
 
         Returns:
             Preprocessed image
+
+        Raises:
+            OCRError: If the image could not be prepared
         """
         pass
 
@@ -199,5 +202,8 @@ class IOCREngine(ABC):
                 - angle: Rotation angle in degrees
                 - confidence: Confidence score
                 - script: Detected script type
+
+        Raises:
+            OCRError: If the image could not be read
         """
         pass

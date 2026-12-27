@@ -282,13 +282,18 @@ class MouseOperations(IMouseController):
             # Press button
             pynput_button = self._get_pynput_button(button)
             self._mouse.press(pynput_button)
-
-            # Move to end position
-            TimeWrapper().wait(seconds=0.1)  # Small delay before drag
-            self.mouse_move(end_x, end_y, duration)
-
-            # Release button
-            TimeWrapper().wait(seconds=0.1)  # Small delay before release
+            try:
+                # Move to end position
+                TimeWrapper().wait(seconds=0.1)  # Small delay before drag
+                self.mouse_move(end_x, end_y, duration)
+                TimeWrapper().wait(seconds=0.1)  # Small delay before release
+            except BaseException:
+                # Never leave the button down; the error of the move comes first
+                try:
+                    self._mouse.release(pynput_button)
+                except Exception as e:
+                    logger.warning(f"Releasing after a failed drag failed too: {e}")
+                raise
             self._mouse.release(pynput_button)
 
             logger.debug(
@@ -296,19 +301,8 @@ class MouseOperations(IMouseController):
             )
             return True
 
-        except (OSError, RuntimeError, ValueError, TypeError, InputControlError) as e:
+        except (OSError, RuntimeError, ValueError, TypeError) as e:
             logger.error(f"Mouse drag failed: {e}")
-            # Always attempt to release the button so a failed drag never
-            # leaves it held down. The inner mouse_move/press calls re-raise
-            # as InputControlError, so that must be caught here too — otherwise
-            # this cleanup is dead code whenever a sub-operation fails.
-            try:
-                self._mouse.release(self._get_pynput_button(button))
-            except (OSError, RuntimeError):
-                # OK to ignore release errors in error handler
-                pass
-            if isinstance(e, InputControlError):
-                raise
             raise InputControlError("mouse_drag", str(e)) from e
 
     def mouse_scroll(

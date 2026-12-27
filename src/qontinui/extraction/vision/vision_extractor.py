@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from ...exceptions import OCRError
+from ...text_reading import read_text
 from ..abstract_extractor import (
     AbstractExtractor,
     ExtractedElement,
@@ -52,7 +54,6 @@ class VisionExtractor(AbstractExtractor):
 
     def __init__(self) -> None:
         """Initialize the vision extractor."""
-        self._ocr_engine = None  # Lazy loaded
         self._ml_detector = None  # Lazy loaded
         self._segmenter = None  # Lazy loaded
         self._element_counter = 0
@@ -90,8 +91,10 @@ class VisionExtractor(AbstractExtractor):
                 return result
 
             # Extract elements using configured methods
-            elements = await self.extract_elements(context, config)
+            elements, ocr_error = await self._detect_elements(screenshot, config)
             result.elements = self.filter_elements(elements, config)
+            if ocr_error is not None:
+                result.add_warning(str(ocr_error))
 
             # Detect states if enabled
             if config.detect_states:
@@ -128,11 +131,24 @@ class VisionExtractor(AbstractExtractor):
         - Classical CV detection
         - ML-based detection (if enabled)
         - OCR text detection (if enabled)
+
+        Raises:
+            OCRError: If the text could not be read. extract() warns instead and
+                returns what the other methods found.
         """
         screenshot = self._load_screenshot(context)
         if screenshot is None:
             return []
 
+        elements, ocr_error = await self._detect_elements(screenshot, config)
+        if ocr_error is not None:
+            raise ocr_error
+        return elements
+
+    async def _detect_elements(
+        self, screenshot: np.ndarray, config: "ExtractorConfig"
+    ) -> tuple[list[ExtractedElement], OCRError | None]:
+        """Elements found by the configured methods, and why OCR failed if it did."""
         vision_config = config.vision
         all_elements: list[ExtractedElement] = []
 
@@ -149,16 +165,20 @@ class VisionExtractor(AbstractExtractor):
             all_elements.extend(ml_elements)
 
         # OCR text detection
+        ocr_error: OCRError | None = None
         if vision_config.use_ocr:
-            ocr_elements = await self._detect_with_ocr(screenshot, vision_config)
-            all_elements.extend(ocr_elements)
+            try:
+                all_elements += await self._detect_with_ocr(screenshot, vision_config)
+            except OCRError as e:
+                logger.error(str(e))
+                ocr_error = e
 
         # Deduplicate overlapping elements
         deduplicated = self._deduplicate_elements(
             all_elements, vision_config.iou_threshold
         )
 
-        return deduplicated
+        return deduplicated, ocr_error
 
     async def extract_states(
         self,
@@ -359,62 +379,30 @@ class VisionExtractor(AbstractExtractor):
         """
         Detect text elements using OCR.
 
-        TODO: Integrate with existing OCR from HAL
+        Raises:
+            OCRError: If the text could not be read
         """
         elements: list[ExtractedElement] = []
 
-        try:
-            # Lazy load OCR engine
-            if self._ocr_engine is None:
-                if config.ocr_engine == "easyocr":
-                    import easyocr
+        # The engines expect RGB
+        rgb = cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB)
+        for found in read_text(
+            rgb, config.ocr_engine, min_confidence=config.text_confidence_threshold
+        ):
+            self._element_counter += 1
+            element = ExtractedElement(
+                id=f"ocr_element_{self._element_counter:04d}",
+                element_type="text",
+                bbox=found.bounds,
+                confidence=found.confidence,
+                text=found.text,
+                is_interactive=False,
+                extraction_method="vision",
+                source_backend="ocr",
+            )
+            elements.append(element)
 
-                    self._ocr_engine = easyocr.Reader(["en"])
-                else:
-                    logger.warning(f"OCR engine {config.ocr_engine} not supported")
-                    return []
-
-            # Ensure OCR engine is available
-            if self._ocr_engine is None:
-                return []
-
-            # Convert BGR to RGB for OCR
-            rgb = cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB)
-
-            # Run OCR
-            results = self._ocr_engine.readtext(rgb)
-
-            for bbox, text, confidence in results:
-                if confidence < config.text_confidence_threshold:
-                    continue
-
-                # Convert bbox format
-                x_coords = [int(p[0]) for p in bbox]
-                y_coords = [int(p[1]) for p in bbox]
-                x = min(x_coords)
-                y = min(y_coords)
-                w = max(x_coords) - x
-                h = max(y_coords) - y
-
-                self._element_counter += 1
-                element = ExtractedElement(
-                    id=f"ocr_element_{self._element_counter:04d}",
-                    element_type="text",
-                    bbox=(x, y, w, h),
-                    confidence=confidence,
-                    text=text,
-                    is_interactive=False,
-                    extraction_method="vision",
-                    source_backend="ocr",
-                )
-                elements.append(element)
-
-            logger.debug(f"OCR detected {len(elements)} text elements")
-
-        except ImportError:
-            logger.warning("EasyOCR not installed, skipping OCR detection")
-        except Exception as e:
-            logger.error(f"OCR detection failed: {e}")
+        logger.debug(f"OCR detected {len(elements)} text elements")
 
         return elements
 

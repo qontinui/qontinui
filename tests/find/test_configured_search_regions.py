@@ -16,8 +16,11 @@ import pytest
 from qontinui import navigation_api, registry
 from qontinui.action_executors.find_state import FindStateExecutor
 from qontinui.action_executors.target_resolver import TargetResolver
-from qontinui.actions.action_result import ActionResultBuilder
+from qontinui.actions import Action as Performer
+from qontinui.actions import Actions
+from qontinui.actions.action_result import ActionResult, ActionResultBuilder
 from qontinui.actions.basic.find import Find, PatternFindOptionsBuilder
+from qontinui.actions.composite.drag import DragOptionsBuilder
 from qontinui.actions.find import FindAction
 from qontinui.actions.find.find_options_builder import (
     CascadeContext,
@@ -27,14 +30,17 @@ from qontinui.actions.find.real_find_implementation import RealFindImplementatio
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.config import Action, ImageTarget, get_typed_config
 from qontinui.config.models.search import SearchOptions
+from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find import Find as FluentFind
 from qontinui.hal.factory import HALFactory
 from qontinui.json_executor.config_parser import State as ConfigState
-from qontinui.model.element import Image, Pattern, Region
+from qontinui.mock import MockModeManager
+from qontinui.model.element import Image, Location, Pattern, Region
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
 from qontinui.navigation_visibility import VisualSearchError
+from qontinui.wrappers.mouse import Mouse
 
 from .test_search_region_applied_once import ICON, OTHER_ICON, FakeScreen
 
@@ -470,3 +476,84 @@ async def test_the_fluent_find_uses_the_regions_of_its_pattern(draw):
 
     around = Region(*AROUND_ON_LEFT)
     assert (await FluentFind(pattern).search_region(around).execute()).found
+
+
+@pytest.fixture
+def pointer(monkeypatch):
+    """What the mouse did, and where, on the monitors of the drawn screen."""
+    log: list[tuple[str, int, int]] = []
+
+    class Controller:
+        def __getattr__(self, name: str) -> Any:
+            return lambda x, y, *_args, **_kwargs: not log.append((name, x, y))
+
+    bounds = ((-800, 0, 1800, 900), *MONITORS)
+    keys = ("left", "top", "width", "height")
+    service = CoordinateService.__new__(CoordinateService)
+    service._virtual_desktop = VirtualDesktopInfo.from_mss_monitors(
+        [dict(zip(keys, monitor, strict=True)) for monitor in bounds]
+    )
+    monkeypatch.setattr(CoordinateService, "_instance", service)
+    monkeypatch.setattr(MockModeManager, "is_mock_mode", lambda: False)
+    monkeypatch.setattr(Mouse, "_get_controller", lambda: Controller())
+    return log
+
+
+def _limited(monitor: int | None, bounds: tuple[int, int, int, int]) -> StateImage:
+    regions = SearchRegions([Region(*bounds)])
+    regions.monitor_index = monitor
+    state_image = StateImage(image=Image.from_numpy(ICON.copy(), name="icon"))
+    return state_image.set_search_regions(regions)
+
+
+async def _click(target: StateImage | Pattern) -> ActionResult:
+    if isinstance(target, Pattern):
+        return await Actions().click(target)
+    return await Performer().click(target)
+
+
+async def _drag(target: StateImage | Pattern) -> ActionResult:
+    if isinstance(target, Pattern):
+        return await Actions().drag(target, (5, 5))
+    ends = [
+        ObjectCollectionBuilder().with_images(target).build(),
+        ObjectCollectionBuilder().with_locations(Location(5, 5)).build(),
+    ]
+    return await Performer().perform(DragOptionsBuilder().build(), *ends)
+
+
+AS_EITHER = pytest.mark.parametrize("as_pattern", [False, True])
+
+
+@AS_EITHER
+@pytest.mark.parametrize("monitor, bounds", [(LEFT, AROUND), (None, AROUND_ON_LEFT)])
+async def test_click_and_drag_use_the_copy_in_the_region(
+    draw, pointer, as_pattern, monitor, bounds
+):
+    draw((100, 100), ON_LEFT)
+    target = _limited(monitor, bounds)
+    target = target.get_pattern() if as_pattern else target
+
+    assert (await _click(target)).success
+    assert pointer == [("mouse_click", -185, 560)]
+
+    pointer.clear()
+    assert (await _drag(target)).success
+    assert pointer == [
+        ("mouse_down", -185, 560),
+        ("mouse_move", 5, 5),
+        ("mouse_up", None, None),  # where the mouse is
+    ]
+
+
+@AS_EITHER
+async def test_a_copy_outside_the_region_is_not_acted_on(draw, pointer, as_pattern):
+    draw((100, 100))
+    target = _limited(LEFT, AROUND)
+    target = target.get_pattern() if as_pattern else target
+
+    for act in (_click, _drag):
+        result = await act(target)
+        assert not result.success
+        assert "not in its search regions" in result.output_text
+    assert pointer == []

@@ -4,8 +4,8 @@ This script demonstrates how to use the OCR Name Generator to create
 meaningful names for GUI elements and states.
 
 Requirements:
-    - pytesseract (pip install pytesseract) or
-    - easyocr (pip install easyocr)
+    - pytesseract (pip install "qontinui[tesseract]") or
+    - easyocr (pip install "qontinui[ml]")
     - opencv-python (pip install opencv-python)
     - numpy (pip install numpy)
 
@@ -22,6 +22,7 @@ from qontinui.discovery.state_construction import (
     generate_element_name,
     generate_state_name_from_screenshot,
 )
+from qontinui.exceptions import OCRError
 
 
 def create_demo_button_image(text: str = "Save") -> np.ndarray:
@@ -98,7 +99,7 @@ def demo_basic_usage():
 
         print()
 
-    except ValueError as e:
+    except OCRError as e:
         print(f"Error: {e}")
         print("Please install pytesseract or easyocr to run this demo.")
 
@@ -129,7 +130,7 @@ def demo_text_sanitization():
 
         print()
 
-    except ValueError as e:
+    except OCRError as e:
         print(f"Skipping: {e}\n")
 
 
@@ -154,7 +155,7 @@ def demo_fallback_strategies():
 
         print()
 
-    except ValueError as e:
+    except OCRError as e:
         print(f"Skipping: {e}\n")
 
 
@@ -220,7 +221,7 @@ def demo_convenience_functions():
 
         print()
 
-    except ValueError as e:
+    except OCRError as e:
         print(f"Skipping: {e}\n")
 
 
@@ -250,7 +251,7 @@ def demo_batch_processing():
         print(f"\nTotal unique names: {len(existing_names)}")
         print()
 
-    except ValueError as e:
+    except OCRError as e:
         print(f"Skipping: {e}\n")
 
 
