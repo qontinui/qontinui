@@ -3,7 +3,7 @@
 import logging
 import math
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
 
@@ -47,20 +47,45 @@ class ScheduleType(Enum):
 def next_cron_time(expression: str, after: datetime) -> datetime:
     """The first time of a cron expression, in local time, after another time.
 
+    When the clock goes back, it shows an hour twice. As in cron, an expression with a *
+    in its minutes or hours keeps its rhythm and is due in both, and any other, such as
+    "30 2 * * *", is due once. A time that the clock skips is due an hour later.
+
     Raises:
         ValueError: If the expression is invalid or never due
     """
     try:
         # On local clock time without zone, so 9:00 stays 9:00 when the offset changes
-        times = croniter(expression, after.astimezone().replace(tzinfo=None))
+        clock = after.astimezone().replace(tzinfo=None)
+        times = croniter(expression, clock)
+        is_rhythm = any("*" in field for field in times.expressions[:2])
         while True:
-            clock_time: datetime = times.get_next(datetime)
-            # An hour that the clock shows twice has each of its times twice
-            for moment in (clock_time.replace(fold=0), clock_time.replace(fold=1)):
-                if moment.astimezone() > after:
-                    return moment.astimezone()
+            due, again = _moments(times.get_next(datetime))
+            if due > after:
+                break
+            if is_rhythm and again > after:
+                return again
+        went_back = _offset(after) - _offset(due)
+        if is_rhythm and went_back > timedelta():
+            # The times that were due since then can be due again before this one
+            times = croniter(expression, clock - went_back)
+            first, again = _moments(times.get_next(datetime))
+            while first < due:
+                if again > max(first, after):
+                    return min(again, due)
+                first, again = _moments(times.get_next(datetime))
+        return due
     except (CroniterError, AttributeError, TypeError) as e:
         raise ValueError(f"invalid cron expression {expression!r}: {e}") from e
+
+
+def _moments(clock_time: datetime) -> tuple[datetime, datetime]:
+    """When the clock shows a time first and last; it can also be skipped."""
+    return clock_time.replace(fold=0).astimezone(), clock_time.replace(fold=1).astimezone()
+
+
+def _offset(moment: datetime) -> timedelta:
+    return moment.astimezone().utcoffset() or timedelta()
 
 
 # Fields that a number, a flag or a list of states must fill
@@ -160,7 +185,8 @@ class ScheduleConfig:
 
     cron_expression: str | None = None
     """When a TIME schedule runs, in local time (e.g. '0 9 * * *'). A time that comes
-    while its last run goes on is left out."""
+    while its last run goes on is left out. See next_cron_time() for the nights in which
+    the clock changes."""
 
     start_time: datetime | None = None
     """No run starts before."""
