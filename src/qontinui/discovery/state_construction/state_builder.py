@@ -203,6 +203,7 @@ class StateBuilder:
         transitions_to_state: list[TransitionInfo] | None = None,
         transitions_from_state: list[TransitionInfo] | None = None,
         state_name: str | None = None,
+        monitor_index: int | None = 0,
     ) -> State:
         """Build a complete State object from screenshot data.
 
@@ -214,6 +215,9 @@ class StateBuilder:
             transitions_to_state: Transitions leading TO this state (for boundary detection)
             transitions_from_state: Transitions leading FROM this state (for click points)
             state_name: Optional explicit name (otherwise generated from OCR)
+            monitor_index: 0-based index of the monitor that the screenshots show, or
+                None if they show the virtual desktop. The regions are found in their
+                pixels, so this decides where on the screen those are
 
         Returns:
             Fully constructed State object with StateImages, StateRegions, StateLocations
@@ -251,7 +255,7 @@ class StateBuilder:
         state_images = self._identify_state_images(screenshot_sequence)
 
         # 3. Identify StateRegions (functional areas)
-        state_regions = self._identify_state_regions(screenshot_sequence)
+        state_regions = self._identify_state_regions(screenshot_sequence, monitor_index)
 
         # 4. Identify StateLocations (click points from transitions)
         state_locations = self._identify_state_locations(transitions_from_state)
@@ -525,7 +529,9 @@ class StateBuilder:
 
         return "element"
 
-    def _identify_state_regions(self, screenshots: list[np.ndarray]) -> list[StateRegion]:
+    def _identify_state_regions(
+        self, screenshots: list[np.ndarray], monitor_index: int | None = 0
+    ) -> list[StateRegion]:
         """Identify StateRegions - functional areas like panels, grids, or lists.
 
         StateRegions represent interactive or significant areas within a state.
@@ -539,10 +545,12 @@ class StateBuilder:
 
         Args:
             screenshots: Screenshots of the state
+            monitor_index: The monitor that they show, or None for the virtual desktop
 
         Returns:
             List of StateRegion objects
         """
+        from qontinui.coordinates import CoordinateService
         from qontinui.model.element.region import Region
         from qontinui.model.state.state_region import StateRegion
 
@@ -560,10 +568,15 @@ class StateBuilder:
 
             # Create Region object
             x, y, w, h = bounds
+            monitors = [monitor_index] if monitor_index is not None else []
+            if monitor_index is None:
+                # A region without a monitor is absolute
+                corner = CoordinateService.get_instance().to_screen(x, y)
+                x, y = corner.x, corner.y
             region_obj = Region(x, y, w, h)
 
             # Create StateRegion
-            state_region = StateRegion(region=region_obj, name=name)
+            state_region = StateRegion(region=region_obj, name=name, monitors=monitors)
             state_region._interaction_region = True
             state_region.metadata["type"] = region_type_name
             state_region.metadata["bbox"] = bounds

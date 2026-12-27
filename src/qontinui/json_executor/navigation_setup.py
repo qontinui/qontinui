@@ -89,6 +89,8 @@ class NavigationSetup:
                 registered = registry.get_workflow(workflow_id)
                 if registered is not before.get(workflow_id):
                     self._workflows[workflow_id] = registered
+        # Only now: which action an ID means depends on all of the workflows
+        config.action_index.refuse_child_cycles()
 
     def unload(self) -> None:
         """Take out what load() put in, unless something else has replaced it."""
@@ -170,4 +172,3 @@ class NavigationSetup:
         )
         config.workflow_map[workflow_id] = workflow
         config.action_index.add(workflow)
-        config.action_index.refuse_child_cycles()

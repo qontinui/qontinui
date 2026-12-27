@@ -34,7 +34,7 @@ class MockMatch:
 
 
 class CountingList(list[Any]):
-    """A list that counts how many of its elements are read one after the other."""
+    """A list that counts how many of its elements are read, at most."""
 
     read = 0
 
@@ -42,6 +42,36 @@ class CountingList(list[Any]):
         for element in super().__iter__():
             self.read += 1
             yield element
+
+    def __getitem__(self, index: Any) -> Any:
+        found = super().__getitem__(index)
+        self.read += len(found) if isinstance(index, slice) else 1
+        return found
+
+    def __contains__(self, element: object) -> bool:
+        self.read += len(self)
+        return super().__contains__(element)
+
+    def index(self, *args: Any) -> int:
+        self.read += len(self)
+        return super().index(*args)
+
+    def count(self, element: Any) -> int:
+        self.read += len(self)
+        return super().count(element)
+
+    def copy(self) -> list[Any]:
+        self.read += len(self)
+        return super().copy()
+
+
+class Name(str):
+    """A name whose every comparison is a call, so that count_calls() sees it."""
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        return str.__eq__(self, other)
 
 
 def calls_of(work: Callable[[], object]) -> int:
@@ -150,7 +180,7 @@ class TestStateRegistryPerformance:
 
     def test_registering_a_state_costs_the_same_however_many_there_are(self):
         registry = filled_registry(1)
-        second, last = new_state("second"), new_state("last")
+        second, last = new_state(Name("second")), new_state(Name("last"))
 
         early = calls_of(lambda: registry.register_state(second))
         for i in range(1000):
@@ -185,7 +215,8 @@ class TestStateRegistryPerformance:
         costs = []
         for num_states in (1, 1000):
             registry = filled_registry(num_states)
-            name = f"state_{num_states - 1}"  # A search would come to it last
+            # A search would come to it last
+            name = Name(f"state_{num_states - 1}")
             lock = registry._lock = CountingLock()  # type: ignore[assignment]
 
             def look_up(registry: StateRegistry = registry, name: str = name) -> None:

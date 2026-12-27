@@ -11,9 +11,12 @@ import pytest
 
 from qontinui import navigation_api
 from qontinui.action_executors import DelegatingActionExecutor
+from qontinui.config.models.nesting import ActionIndex
 from qontinui.exceptions import ActionExecutionError
 from qontinui.json_executor import JSONRunner
+from qontinui.json_executor.config_parser import QontinuiConfig
 
+from .._work_counter import count_lines
 from .test_entry_points_agree import (
     TRUE,
     _clean_registry,
@@ -570,15 +573,8 @@ def test_control_flow_actions_that_run_each_other_are_refused(
 def test_an_inline_workflow_is_refused_too(
     load: Load, capsys: pytest.CaptureFixture[str]
 ):
-    transition = {
-        "id": "t1",
-        "type": "OutgoingTransition",
-        "fromState": "s1",
-        "toState": "s2",
-        "workflows": [],
-        "inlineWorkflows": [workflow("inline", m=loop("l"))],
-    }
-    load(workflow("wf", l=loop("m")), transitions=[transition], loads=False)
+    transitions = [inline(workflow("inline", m=loop("l")))]
+    load(workflow("wf", l=loop("m")), transitions=transitions, loads=False)
     assert "l -> m -> l" in capsys.readouterr().out
 
 
@@ -610,14 +606,14 @@ def sets(value: str) -> Spec:
     return {"type": "SET_VARIABLE", "config": {"variableName": "x", "value": value}}
 
 
-def inline(spec: Spec) -> Spec:
+def inline(*specs: Spec) -> Spec:
     return {
         "id": "t1",
         "type": "OutgoingTransition",
         "fromState": "s1",
         "toState": "s2",
         "workflows": [],
-        "inlineWorkflows": [spec],
+        "inlineWorkflows": list(specs),
     }
 
 
@@ -700,3 +696,78 @@ def test_a_cycle_that_a_later_workflow_hides_is_refused(
         loads=False,
     )
     assert "l -> m -> l" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("inline_ids", ["b c", "c b", "c"])
+def test_the_order_of_the_workflows_decides_nothing(
+    load: Load, values: list[Any], inline_ids: str
+):
+    """With b alone l would run itself, but which m it means is open with c."""
+    others = {
+        "b": workflow("b", m=loop("l", 1), l=sets("b")),
+        "c": workflow("c", m=sets("c")),
+    }
+    inlined = [others.pop(workflow_id) for workflow_id in inline_ids.split()]
+
+    runner = load(
+        workflow("wf", l=loop("m", 1)), *others.values(), transitions=[inline(*inlined)]
+    )
+
+    [error] = summary_of(runner)["errors"]
+    assert "several others have one" in error["error"]
+    assert summary_of(runner, "b")["success"]
+    assert values == ["b"]
+
+
+def test_a_cycle_beside_an_inline_workflow_is_refused(
+    load: Load, capsys: pytest.CaptureFixture[str]
+):
+    load(
+        workflow("wf", l=loop("m")),
+        workflow("other", m=loop("l")),
+        transitions=[inline(workflow("inline", x=sets("inline")))],
+        loads=False,
+    )
+    assert "l -> m -> l" in capsys.readouterr().out
+
+
+def test_a_cycle_through_two_workflows_is_refused_without_loading():
+    """As the validate command does, which only reads the file."""
+    workflows = [workflow("wf", l=loop("m")), workflow("other", m=loop("l"))]
+    data = {"version": "2.0.0", "metadata": {"name": "runs"}, "workflows": workflows}
+    with pytest.raises(ValueError, match="l -> m -> l"):
+        QontinuiConfig.model_validate(data)
+
+
+def _index_of(number: int) -> ActionIndex:
+    """Workflows that all have an l, which runs m; every other one has an m."""
+    actions = [
+        SimpleNamespace(id="l", type="LOOP", config={"actions": ["m"]}),
+        SimpleNamespace(id="m", type="WAIT", config={}),
+    ]
+    workflows = [
+        SimpleNamespace(id=f"w{i}", name="", actions=actions[: 1 + i % 2])
+        for i in range(number)
+    ]
+    return ActionIndex(workflows)
+
+
+def test_finding_an_action_costs_the_same_however_many_workflows_have_it():
+    costs = []
+    for number in (10, 1000):
+        index = _index_of(number)
+        running = index._workflows[-1]  # A search would come to it last
+        with count_lines() as lines:
+            assert index.find("l", running) is running.actions[0]
+        costs.append(lines.number)
+    assert costs[0] == costs[1]
+
+
+def test_looking_for_cycles_costs_the_same_for_every_workflow():
+    costs = []
+    for number in (100, 200, 300):
+        index = _index_of(number)
+        with count_lines() as lines:
+            index.refuse_child_cycles()
+        costs.append(lines.number)
+    assert costs[2] - costs[1] == costs[1] - costs[0]

@@ -117,14 +117,15 @@ class ActionIndex:
 
     def __init__(self, workflows: Iterable[_Workflow] = ()) -> None:
         self._workflows: list[_Workflow] = []
-        self._found: dict[str, list[tuple[_Workflow, Any]]] = {}
+        # By ID of the action, then by identity of the workflow that has it
+        self._found: dict[str, dict[int, tuple[_Workflow, Any]]] = {}
         for workflow in workflows:
             self.add(workflow)
 
     def add(self, workflow: _Workflow) -> None:
         self._workflows.append(workflow)
         for action_id, action in {a.id: a for a in workflow.actions}.items():
-            self._found.setdefault(action_id, []).append((workflow, action))
+            self._found.setdefault(action_id, {})[id(workflow)] = (workflow, action)
 
     def find(self, action_id: str, running: _Workflow | None) -> Any | None:
         """The action that an action of the running workflow means, or None.
@@ -132,17 +133,24 @@ class ActionIndex:
         Raises:
             ValueError: Names the workflows, if several others have such an action
         """
-        found = self._found.get(action_id, [])
-        for workflow, action in found:
-            if workflow is running:
-                return action
-        if len(found) > 1:
-            names = ", ".join(f"'{w.name}' ({w.id})" for w, _ in found)
+        action = self._meant(action_id, running)
+        if action is None and (found := self._found.get(action_id)):
+            names = ", ".join(f"'{w.name}' ({w.id})" for w, _ in found.values())
             raise ValueError(
                 f"the running workflow has no action '{action_id}', and several others "
                 f"have one: {names}"
             )
-        return found[0][1] if found else None
+        return action
+
+    def _meant(self, action_id: str, running: _Workflow | None) -> Any | None:
+        """The action, or None if there is none or if several others have one."""
+        found = self._found.get(action_id, {})
+        if own := found.get(id(running)):
+            return own[1]
+        if len(found) != 1:
+            return None
+        [(_, action)] = found.values()
+        return action
 
     def refuse_child_cycles(self) -> None:
         """Refuse a workflow whose run would come to an action inside itself.
@@ -153,9 +161,7 @@ class ActionIndex:
         for workflow in self._workflows:
 
             def find(action_id: str, running: _Workflow = workflow) -> _Action | None:
-                try:
-                    return self.find(action_id, running)
-                except ValueError:
-                    return None  # Running it fails, so it runs nothing
+                # None if several have it: running it fails, so it runs nothing
+                return self._meant(action_id, running)
 
             _refuse_cycles_from((action.id for action in workflow.actions), find)

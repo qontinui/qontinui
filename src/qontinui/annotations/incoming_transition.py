@@ -30,7 +30,7 @@ def incoming_transition(
         @incoming_transition
         def verify_arrival(self) -> bool:
             logger.info("Verifying arrival at Pricing state (incoming transition)")
-            return self.action.find(self.pricing_state.start_for_free_button).is_success()
+            return self.action.find(self.pricing_state.start_for_free_button).is_success
 
     Args:
         description: Optional description of this arrival verification.

@@ -19,7 +19,9 @@ class Calls:
 def count_calls() -> Iterator[Calls]:
     """Count the calls of the body of the with statement, and of threads it starts.
 
-    A loop in Python over every pixel or every element makes some for each of them.
+    Only calls: a loop that makes none for each element, such as one that compares them
+    with == or is, does not show. count_lines() sees such a loop, and an element whose
+    __eq__ is written in Python makes every comparison a call.
     """
     calls = Calls()
 
@@ -36,6 +38,33 @@ def count_calls() -> Iterator[Calls]:
     finally:
         sys.setprofile(before)
         threading.setprofile(before_in_threads)  # type: ignore[arg-type]
+
+
+class Lines:
+    """How many lines of Python were run, once for every pass of a loop."""
+
+    number = 0
+
+
+@contextmanager
+def count_lines() -> Iterator[Lines]:
+    """Count the lines that the functions called in the with statement run.
+
+    A loop inside a function written in C, such as list.index, does not show.
+    """
+    lines = Lines()
+
+    def trace(_frame: Any, event: str, _arg: Any) -> Any:
+        if event == "line":
+            lines.number += 1
+        return trace
+
+    before = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        yield lines
+    finally:
+        sys.settrace(before)
 
 
 class CountingLock:
