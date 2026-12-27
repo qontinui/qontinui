@@ -136,15 +136,16 @@ class FindStateExecutor(ActionExecutorBase):
         if config.output_variable:
             self.context.variable_context.set(config.output_variable, active_states)
 
-        # Emit success event with results
-        self._emit_action_success(
-            action,
-            {
-                "active_states": active_states,
-                "checked_states": state_ids,
-                "images_searched": visibility.patterns_searched,
-            },
-        )
+        details = {
+            "active_states": active_states,
+            "checked_states": state_ids,
+            "images_searched": visibility.patterns_searched,
+        }
+        if active_states:
+            self._emit_action_success(action, details)
+        else:
+            reason = f"none of these states is on screen: {', '.join(state_ids)}"
+            self._emit_action_failure(action, reason, details)
 
         logger.info(
             f"FIND_STATE complete: {len(active_states)}/{len(state_ids)} states active"

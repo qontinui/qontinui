@@ -139,5 +139,5 @@ def test_a_place_whose_image_is_not_on_screen_is_not_there(
 
     [error] = act_on(kind, place, tmp_path, runners, act)
 
-    assert "the action did not succeed" in error
+    assert f"the state{kind} target was not found: place" in error
     assert mouse.clicks == []

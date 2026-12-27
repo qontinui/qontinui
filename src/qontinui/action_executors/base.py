@@ -70,7 +70,14 @@ class TargetNotFoundError(RuntimeError):
     """An action did nothing, because its target is not there."""
 
     def __init__(self, target: Any) -> None:
-        super().__init__(f"the {getattr(target, 'type', 'given')} target was not found")
+        names: list[str] = []
+        for name in ("region_id", "location_id", "image_id", "text"):
+            names += filter(None, [getattr(target, name, None)])
+        names += getattr(target, "image_ids", None) or []
+        super().__init__(
+            f"the {getattr(target, 'type', 'given')} target was not found"
+            + (f": {', '.join(names)}" if names else "")
+        )
 
 
 def failure_reason(error: Exception) -> str:

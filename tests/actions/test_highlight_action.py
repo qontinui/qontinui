@@ -20,6 +20,7 @@ from qontinui.model.match import Match as ModelMatch
 from src.qontinui.action_executors.base import ExecutionContext
 from src.qontinui.action_executors.mouse import MouseActionExecutor
 from src.qontinui.config.schema import Action, Coordinates, CoordinatesTarget, HighlightActionConfig
+from src.qontinui.exceptions import ActionExecutionError
 
 # The display of the test run itself: a shared fixture replaces both variables per test
 DISPLAY = os.environ.get("DISPLAY", "")
@@ -249,7 +250,7 @@ class TestHighlightAction:
 
     @pytest.mark.asyncio
     async def test_highlight_overlay_exception_handling(self, mouse_executor):
-        """Test HIGHLIGHT action handles overlay exceptions gracefully."""
+        """An overlay that cannot be created fails the action with its reason."""
         # Arrange
         action = Action(
             id="test-highlight-6",
@@ -270,11 +271,9 @@ class TestHighlightAction:
         ) as mock_overlay_class:
             mock_overlay_class.side_effect = RuntimeError("Overlay creation failed")
 
-            # Act
-            result = await mouse_executor.execute(action, config)
-
-            # Assert
-            assert result is False
+            # Act and assert
+            with pytest.raises(ActionExecutionError, match="Overlay creation failed"):
+                await mouse_executor.execute(action, config)
 
 
 class TestHighlightOverlay:
@@ -381,7 +380,8 @@ class TestShowingTheOverlay:
 
         assert not result.success
         assert "no display name" in result.output_text
-        assert not await self._by_executor()
+        with pytest.raises(RuntimeError, match="no display name"):
+            await self._by_executor()
 
     async def test_headless_mode_fails(self, drawn):
         self.settings.core.headless = True
@@ -390,7 +390,8 @@ class TestShowingTheOverlay:
 
         assert not result.success
         assert "headless" in result.output_text
-        assert not await self._by_executor()
+        with pytest.raises(RuntimeError, match="headless"):
+            await self._by_executor()
         assert drawn == []
 
     def test_a_drawing_that_takes_too_long_fails(self, drawn, monkeypatch):
