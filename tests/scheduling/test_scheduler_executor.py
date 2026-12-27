@@ -216,8 +216,8 @@ from qontinui.scheduling import ScheduleConfig, SchedulerExecutor, TriggerType
 class Runner:
     def run(self, workflow_id, timeout, stop):
         print("began", flush=True)
-        stop.wait(20)
-        print("released", flush=True)
+        stopped = stop.wait(20)
+        print("released" if stopped else "timed-out", flush=True)
 
 every_hour = ScheduleConfig(
     "s", "S", "wf", trigger_type=TriggerType.INTERVAL, interval_seconds=3600
