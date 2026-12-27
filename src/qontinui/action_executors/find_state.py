@@ -18,6 +18,7 @@ from ..navigation_visibility import (
 )
 from .base import ActionExecutorBase
 from .registry import register_executor
+from .search_options import options_without_effect
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,9 @@ class FindStateExecutor(ActionExecutorBase):
             # Fall back to looking up images directly from registry if available
             # This allows the action to work even without full state model
             return self._execute_without_state_map(action, config)
+
+        if ignored := options_without_effect(config.search_options, "state"):
+            self.context.warn_once(f"FIND_STATE '{action.id}': {ignored}")
 
         searches: dict[str, list[ImageSearch]] = {}
         for state_id in state_ids:

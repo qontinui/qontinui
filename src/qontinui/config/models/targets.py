@@ -59,6 +59,7 @@ class StateStringTarget(BaseModel):
     state_id: str = Field(alias="stateId")
     string_ids: list[str] = Field(alias="stringIds")
     use_all: bool | None = Field(None, alias="useAll")
+    search_options: SearchOptions | None = Field(None, alias="searchOptions")
 
     model_config = {"populate_by_name": True}
 
@@ -225,6 +226,7 @@ class StateImageTarget(BaseModel):
         image_ids: List of StateImage IDs to search for.
         state_name: Optional human-readable state name (for debugging).
         image_names: Optional list of human-readable image names.
+        search_options: How to search, before what the StateImages are configured with.
 
     Example:
         {
@@ -239,6 +241,7 @@ class StateImageTarget(BaseModel):
     image_ids: list[str] = Field(default_factory=list, alias="imageIds")
     state_name: str | None = Field(None, alias="stateName")
     image_names: list[str] | None = Field(None, alias="imageNames")
+    search_options: SearchOptions | None = Field(None, alias="searchOptions")
 
     model_config = {"populate_by_name": True}
 

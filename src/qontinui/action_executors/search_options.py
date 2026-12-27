@@ -1,0 +1,40 @@
+"""Which search options have an effect on what is searched for."""
+
+from ..config.models.search import SearchOptions
+
+_ON_STATES = {
+    "capture_image",
+    "pattern.scale_invariant",
+    "pattern.use_edges",
+    "pattern.use_grayscale",
+    "search_regions",
+    "similarity",
+}
+_ON_IMAGES = _ON_STATES | {"max_matches", "polling", "strategy", "timeout"}
+_ON_TEXTS = {"max_matches", "polling", "search_regions", "timeout"}
+
+_WITH_EFFECT = {"image": _ON_IMAGES, "state": _ON_STATES, "text": _ON_TEXTS}
+
+
+def options_without_effect(options: SearchOptions | None, kind: str) -> str | None:
+    """Say which of the given options are ignored.
+
+    Args:
+        options: Options of a target or action
+        kind: What is searched for: "image", "state" (its images) or "text"
+
+    Returns:
+        What to log about them, or None if every option has an effect
+    """
+    if options is None:
+        return None
+    given = options.model_dump(exclude_none=True)
+    names = given.keys() - {"pattern"}
+    names |= {f"pattern.{name}" for name in given.get("pattern", {})}
+    unused = sorted(names - _WITH_EFFECT[kind])
+    strategy = options.strategy and options.strategy.value
+    if kind == "image" and strategy in ("ALL", "EACH"):
+        unused.append(f"the strategy {strategy}, which acts as FIRST")
+    if not unused:
+        return None
+    return f"search options without effect: {', '.join(unused)}"

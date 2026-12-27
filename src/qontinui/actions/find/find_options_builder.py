@@ -305,7 +305,7 @@ def _cascade_find_all(ctx: CascadeContext, explicit: bool | None) -> bool:
 
     Priority:
     1. explicit parameter
-    2. SearchOptions.max_matches > 1 or min_matches > 1
+    2. SearchOptions.max_matches > 1
     3. False (default: find first match only)
 
     Args:
@@ -319,24 +319,12 @@ def _cascade_find_all(ctx: CascadeContext, explicit: bool | None) -> bool:
     if explicit is not None:
         return explicit
 
-    # Priority 2: Infer from SearchOptions max/min matches
+    # Priority 2: Infer from SearchOptions.max_matches
     if ctx.search_options:
         # If max_matches > 1, we need to find multiple
         if (
             ctx.search_options.max_matches is not None
             and ctx.search_options.max_matches > 1
-        ):
-            return True
-        # If min_matches > 1, we need to find multiple
-        if (
-            ctx.search_options.min_matches is not None
-            and ctx.search_options.min_matches > 1
-        ):
-            return True
-        # If max_matches_to_act_on > 1, find multiple
-        if (
-            ctx.search_options.max_matches_to_act_on is not None
-            and ctx.search_options.max_matches_to_act_on > 1
         ):
             return True
 

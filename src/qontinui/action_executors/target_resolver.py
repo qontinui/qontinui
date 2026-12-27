@@ -39,6 +39,7 @@ from ..exceptions import VisualSearchError
 from ..find.match import Match as FindMatch
 from ..model.element import Location, Pattern, Position, Region
 from ..model.match import Match as ModelMatch
+from .search_options import options_without_effect
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import Pattern as ConfigPattern
@@ -46,15 +47,16 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# A search succeeds with any match
-_WITHOUT_EFFECT_ON_IMAGES = {
-    "adjustment",
-    "max_matches_to_act_on",
-    "min_matches",
-    "use_defined_region",
-}
-
 DEFAULT_POLL_INTERVAL_MS = 500
+
+
+def _name(target: Any) -> str:
+    """Name a target that has search options, for a message about it."""
+    if isinstance(target, TextTarget):
+        return f"Text '{target.text}'"
+    if isinstance(target, StateStringTarget):
+        return f"Strings {target.string_ids}"
+    return f"Images {target.image_ids}"
 
 
 def _configured_similarity(
@@ -249,7 +251,7 @@ class TargetResolver:
 
         None means the target is not on screen, which VANISH reads as success.
         A target that cannot be looked for raises instead. The maxMatches of its search
-        options limits the matches of an image or text, of which the best come first.
+        options limits the matches of an image or text to the first, which are the best.
 
         Args:
             target_config: Target configuration
@@ -266,8 +268,14 @@ class TargetResolver:
             VisualSearchError: If no image was found and one could not be searched for,
                 or the screen could not be read for a text
         """
-        result = await self._locate_all(target_config, find_all)
         search_options = getattr(target_config, "search_options", None)
+        is_text = isinstance(target_config, TextTarget | StateStringTarget)
+        if ignored := options_without_effect(
+            search_options, "text" if is_text else "image"
+        ):
+            self.context.warn_once(f"{_name(target_config)}: {ignored}")
+
+        result = await self._locate_all(target_config, find_all)
         limit = search_options.max_matches if search_options else None
         if result is None or not limit or len(result.matches) <= limit:
             return result
@@ -390,16 +398,6 @@ class TargetResolver:
                 else target.search_options.strategy
             )
         logger.debug(f"  Resolved strategy: {strategy}")
-
-        if target.search_options:
-            given = target.search_options.model_dump(exclude_none=True).keys()
-            unused = sorted(given & _WITHOUT_EFFECT_ON_IMAGES)
-            if strategy in ("ALL", "EACH"):
-                unused.append(f"the strategy {strategy}, which acts as FIRST")
-            if unused:
-                logger.warning(
-                    f"Search options without effect on an image: {', '.join(unused)}"
-                )
 
         patterns, errors = self._load_patterns(image_ids, owner_state_name)
         if not patterns:
@@ -963,7 +961,7 @@ class TargetResolver:
         and use the existing image resolution logic.
 
         Args:
-            target: StateImageTarget with state_id and image_ids
+            target: StateImageTarget with state_id, image_ids and search options
             find_all: Whether an image search returns every match. None leaves it to
                 the target's search options
 
@@ -982,7 +980,7 @@ class TargetResolver:
         image_target = ImageTarget(
             type="image",
             image_ids=target.image_ids,
-            search_options=None,
+            search_options=target.search_options,
         )
 
         logger.debug(f"  Converted to ImageTarget: {image_target}")

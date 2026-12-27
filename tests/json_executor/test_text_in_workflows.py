@@ -152,6 +152,7 @@ def test_foreach_acts_on_every_place_of_a_text(
     assert [y for _, y in mouse.clicks] == [110, 210, 310]
 
 
+@TARGETS
 @pytest.mark.parametrize("limit, clicks", [(2, 2), (9, 3)])
 def test_foreach_takes_as_many_places_of_a_text_as_it_asks_for(
     load: Load,
@@ -160,16 +161,32 @@ def test_foreach_takes_as_many_places_of_a_text_as_it_asks_for(
     caplog: pytest.LogCaptureFixture,
     limit: int,
     clicks: int,
+    target: Spec,
 ):
     three(screen)
     click = act("CLICK", "click", target={"type": "lastFindResult"})
-    loop = for_each(OK | {"searchOptions": {"maxMatches": limit}}, "click")
+    loop = for_each(target | {"searchOptions": {"maxMatches": limit}}, "click")
 
     with caplog.at_level(logging.WARNING, "qontinui.action_executors"):
-        assert errors_of(load(workflow(loop, click))) == []
+        assert errors_of(load(workflow(loop, click), states=STATES)) == []
 
     assert len(mouse.clicks) == clicks
     assert "without effect" not in caplog.text
+
+
+def test_the_strings_of_a_state_are_searched_for_in_the_regions_of_the_action(
+    load: Load, screen: Screen, mouse: FakeInput, caplog: pytest.LogCaptureFixture
+):
+    three(screen)
+    region = {"x": -1920, "y": 150, "width": 400, "height": 100}
+    options = {"searchRegions": [region], "similarity": 0.9}
+    click = act("CLICK", target=STRING | {"searchOptions": options})
+
+    assert errors_of(load(steps(click), states=STATES)) == []
+
+    assert [y for _, y in mouse.clicks] == [210]
+    [warning] = [m for m in caplog.messages if "without effect" in m]
+    assert warning.endswith(": similarity")
 
 
 def test_foreach_fails_when_the_screen_could_not_be_read(load: Load, screen: Screen):

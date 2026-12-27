@@ -5,9 +5,9 @@ This module provides configuration models for actions that locate elements
 on screen, including finding, waiting, and checking existence/disappearance.
 """
 
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .search import SearchOptions
 from .targets import TargetConfig
@@ -18,8 +18,20 @@ class FindActionConfig(BaseModel):
 
     target: TargetConfig
     search_options: SearchOptions | None = Field(None, alias="searchOptions")
+    """For a target that has options, what it does not say itself."""
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def _complete_target(self) -> Self:
+        if self.search_options and "search_options" in type(self.target).model_fields:
+            options = self.search_options.model_dump(exclude_none=True)
+            if own := getattr(self.target, "search_options", None):
+                options |= own.model_dump(exclude_none=True)
+            self.target = self.target.model_copy(
+                update={"search_options": SearchOptions.model_validate(options)}
+            )
+        return self
 
 
 class FindStateImageActionConfig(BaseModel):
