@@ -34,7 +34,9 @@ def run(*start: str, **configs: tuple[str, dict[str, Any]]) -> tuple[list[str], 
     actions = {i: Action(id=i, type=t, config=c) for i, (t, c) in configs.items()}
     executor = DelegatingActionExecutor(
         SimpleNamespace(
-            action_index=ActionIndex([SimpleNamespace(actions=list(actions.values()))]),
+            action_index=ActionIndex(
+                [SimpleNamespace(id="main", actions=list(actions.values()))]
+            ),
             workflow_map={},
         )
     )

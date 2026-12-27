@@ -1,8 +1,10 @@
 """What a run of JSONRunner reports, where it starts, and how it is stopped."""
 
+import copy
 import json
 import logging
-from collections.abc import Callable
+import pickle
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +16,7 @@ from qontinui.action_executors import DelegatingActionExecutor
 from qontinui.config.models.nesting import ActionIndex
 from qontinui.exceptions import ActionExecutionError
 from qontinui.json_executor import JSONRunner
-from qontinui.json_executor.config_parser import QontinuiConfig
+from qontinui.json_executor.config_parser import ConfigParser, QontinuiConfig
 
 from .._work_counter import count_lines
 from .test_entry_points_agree import (
@@ -731,12 +733,79 @@ def test_a_cycle_beside_an_inline_workflow_is_refused(
     assert "l -> m -> l" in capsys.readouterr().out
 
 
-def test_a_cycle_through_two_workflows_is_refused_without_loading():
-    """As the validate command does, which only reads the file."""
+def parse(*workflows: Spec, inlined: Sequence[Spec] = ()) -> QontinuiConfig:
+    """Only parse a configuration, as a program does that loads navigation itself."""
+    return ConfigParser().parse_config(
+        {
+            "version": "2.0.0",
+            "metadata": {"name": "runs"},
+            "workflows": list(workflows),
+            "transitions": [inline(*inlined)],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "inlined",
+    [
+        [],
+        [workflow("inline", x=sets("inline"))],
+        # Has an l too, but wf runs its own
+        [workflow("inline", l=sets("inline"))],
+    ],
+    ids=["none", "unrelated", "only what the workflow has itself"],
+)
+def test_parsing_refuses_a_cycle_that_no_inline_workflow_undoes(inlined: list[Spec]):
     workflows = [workflow("wf", l=loop("m")), workflow("other", m=loop("l"))]
-    data = {"version": "2.0.0", "metadata": {"name": "runs"}, "workflows": workflows}
     with pytest.raises(ValueError, match="l -> m -> l"):
-        QontinuiConfig.model_validate(data)
+        parse(*workflows, inlined=inlined)
+
+
+def test_parsing_accepts_a_cycle_that_an_inline_workflow_undoes():
+    workflows = [workflow("wf", l=loop("m")), workflow("b", m=loop("l"), l=sets("b"))]
+    with pytest.raises(ValueError, match="l -> m -> l"):
+        parse(*workflows)
+    parse(*workflows, inlined=[workflow("c", m=sets("c"))])
+
+
+@pytest.mark.parametrize(
+    "copied",
+    [
+        lambda config: config.model_copy(deep=True),
+        copy.deepcopy,
+        lambda config: pickle.loads(pickle.dumps(config)),
+    ],
+    ids=["model_copy", "deepcopy", "pickle"],
+)
+def test_a_copied_configuration_finds_the_actions_of_its_workflows(
+    copied: Callable[[QontinuiConfig], QontinuiConfig],
+):
+    config = copied(
+        parse(workflow("wf", c=sets("wf")), workflow("other", c=sets("other")))
+    )
+    for running in config.workflows:
+        assert config.workflow_map[running.id] is running
+        assert config.action_index.find("c", running) is running.actions[0]
+
+
+@pytest.mark.asyncio
+async def test_without_a_running_workflow_an_ambiguous_child_is_refused():
+    """As in a program that runs single actions."""
+    config = parse(
+        workflow("wf", l=loop("c", 1), c=sets("wf")), workflow("other", c=sets("other"))
+    )
+    wf = config.workflow_map["wf"]
+    executor = DelegatingActionExecutor(config)
+
+    outcome = await executor.run_action(wf.actions[0])
+
+    assert not outcome.success
+    assert "no workflow is running, and several have an action 'c'" in str(
+        outcome.error
+    )
+    assert "'wf' (wf), 'other' (other)" in str(outcome.error)
+    with executor.context.inside_workflow(wf):
+        assert (await executor.run_action(wf.actions[0])).success
 
 
 def _index_of(number: int) -> ActionIndex:

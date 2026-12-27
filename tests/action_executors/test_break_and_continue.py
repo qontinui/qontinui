@@ -27,7 +27,7 @@ class Run:
     def __init__(
         self, actions: dict[str, Action], start: str, *called: Workflow, strategy: str = "stop"
     ) -> None:
-        workflows = [SimpleNamespace(actions=list(actions.values())), *called]
+        workflows = [SimpleNamespace(id="main", actions=list(actions.values())), *called]
         executor = DelegatingActionExecutor(
             SimpleNamespace(
                 workflows=workflows,
@@ -402,7 +402,7 @@ def test_a_while_loop_ends_at_the_time_limit(monkeypatch: pytest.MonkeyPatch):
     wait = Action(id="w", type="SET_VARIABLE", config={"variableName": "w", "value": 1})
     executor = DelegatingActionExecutor(
         SimpleNamespace(
-            action_index=ActionIndex([SimpleNamespace(actions=[loop_action, wait])]),
+            action_index=ActionIndex([SimpleNamespace(id="main", actions=[loop_action, wait])]),
             workflow_map={},
         )
     )

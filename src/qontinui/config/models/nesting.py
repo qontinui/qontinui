@@ -1,6 +1,6 @@
 """Which actions a control-flow action runs itself, as its children."""
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from typing import Any, Protocol
 
 _CONTROL_FLOW_TYPES = {"IF", "LOOP", "SWITCH", "TRY_CATCH"}
@@ -110,22 +110,22 @@ def _find_child_cycle(
 class ActionIndex:
     """The actions of all workflows of a configuration, by ID.
 
-    An ID is unique in its workflow only. An action that runs another one by ID means
-    that of the running workflow, or if this has none, that of the only other
+    An action ID is unique in its workflow only. An action that runs another one by ID
+    means that of the running workflow, or if this has none, that of the only other
     workflow which has one.
     """
 
     def __init__(self, workflows: Iterable[_Workflow] = ()) -> None:
         self._workflows: list[_Workflow] = []
-        # By ID of the action, then by identity of the workflow that has it
-        self._found: dict[str, dict[int, tuple[_Workflow, Any]]] = {}
+        # By ID of the action, then by ID of the workflow that has it
+        self._found: dict[str, dict[str, tuple[_Workflow, Any]]] = {}
         for workflow in workflows:
             self.add(workflow)
 
     def add(self, workflow: _Workflow) -> None:
         self._workflows.append(workflow)
         for action_id, action in {a.id: a for a in workflow.actions}.items():
-            self._found.setdefault(action_id, {})[id(workflow)] = (workflow, action)
+            self._found.setdefault(action_id, {})[workflow.id] = (workflow, action)
 
     def find(self, action_id: str, running: _Workflow | None) -> Any | None:
         """The action that an action of the running workflow means, or None.
@@ -136,6 +136,11 @@ class ActionIndex:
         action = self._meant(action_id, running)
         if action is None and (found := self._found.get(action_id)):
             names = ", ".join(f"'{w.name}' ({w.id})" for w, _ in found.values())
+            if running is None:
+                raise ValueError(
+                    f"no workflow is running, and several have an action '{action_id}': "
+                    f"{names}"
+                )
             raise ValueError(
                 f"the running workflow has no action '{action_id}', and several others "
                 f"have one: {names}"
@@ -145,15 +150,23 @@ class ActionIndex:
     def _meant(self, action_id: str, running: _Workflow | None) -> Any | None:
         """The action, or None if there is none or if several others have one."""
         found = self._found.get(action_id, {})
-        if own := found.get(id(running)):
+        if running is not None and (own := found.get(running.id)):
             return own[1]
         if len(found) != 1:
             return None
         [(_, action)] = found.values()
         return action
 
-    def refuse_child_cycles(self) -> None:
+    def _has(self, workflow: _Workflow, action_id: str) -> bool:
+        return workflow.id in self._found.get(action_id, {})
+
+    def refuse_child_cycles(self, still_to_come: Collection[str] = ()) -> None:
         """Refuse a workflow whose run would come to an action inside itself.
+
+        Args:
+            still_to_come: IDs of actions of workflows that are not added yet. One that
+                the running workflow does not have itself may mean several actions then,
+                so no cycle through it is certain
 
         Raises:
             ValueError: Names the actions along the first cycle
@@ -162,6 +175,9 @@ class ActionIndex:
 
             def find(action_id: str, running: _Workflow = workflow) -> _Action | None:
                 # None if several have it: running it fails, so it runs nothing
-                return self._meant(action_id, running)
+                action = self._meant(action_id, running)
+                if action_id in still_to_come and not self._has(running, action_id):
+                    return None
+                return action
 
             _refuse_cycles_from((action.id for action in workflow.actions), find)
