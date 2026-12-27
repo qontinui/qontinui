@@ -6,6 +6,8 @@ import pytest
 
 from qontinui.coordinates.service import CoordinateService
 from qontinui.coordinates.types import ScreenPoint, VirtualPoint
+from qontinui.hal import config as hal_config
+from qontinui.hal.config import HALConfig
 
 
 @pytest.fixture
@@ -155,6 +157,28 @@ class TestCoordinateServiceMatchToScreen:
 
             assert screen_point.x == -1820  # 100 + (-1920)
             assert screen_point.y == 100  # 100 + 0
+
+
+class TestCoordinateServiceMultiMonitorOff:
+    """With multi-monitor support off, a capture holds the first monitor only."""
+
+    def test_match_is_relative_to_the_first_monitor(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            hal_config, "_config", HALConfig(enable_multi_monitor=False)
+        )
+        monitors = [
+            {"left": 0, "top": 0, "width": 3840, "height": 1380},  # Virtual desktop
+            {"left": 1920, "top": 300, "width": 1920, "height": 1080},  # First
+            {"left": 0, "top": 0, "width": 1920, "height": 1080},  # Left and above
+        ]
+        with patch("mss.mss") as mock_mss:
+            mock_mss.return_value.__enter__.return_value.monitors = monitors
+            service = CoordinateService()
+
+        assert service.match_to_screen(100, 200) == ScreenPoint(2020, 500)
+        assert service.screen_to_match(2020, 500) == VirtualPoint(100, 200)
 
 
 class TestCoordinateServiceScreenToMatch:

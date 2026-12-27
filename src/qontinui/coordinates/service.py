@@ -111,15 +111,30 @@ class CoordinateService:
         with mss.mss() as sct:
             self._virtual_desktop = VirtualDesktopInfo.from_mss_monitors(sct.monitors)
 
+    def _capture_origin(self) -> tuple[int, int]:
+        """Get the screen position of a capture of all monitors.
+
+        With multi-monitor support off, such a capture holds only the first
+        monitor, so a monitor to its left or above does not move the origin.
+        """
+        # Local import: the HAL imports packages that use this service
+        from ..hal.config import get_config
+
+        vd = self.get_virtual_desktop()
+        if not get_config().enable_multi_monitor and vd.monitors:
+            return vd.monitors[0].x, vd.monitors[0].y
+        return vd.origin_x, vd.origin_y
+
     def match_to_screen(self, match_x: int, match_y: int) -> ScreenPoint:
         """Convert FIND result coordinates to absolute screen coordinates.
 
         FIND captures the entire virtual desktop (MSS monitors[0]). Match
         coordinates are relative to the virtual desktop origin (min_x, min_y).
+        With QONTINUI_MULTI_MONITOR=false it captures the first monitor only,
+        and they are relative to that monitor's origin.
 
-        This method adds the virtual desktop origin offset to convert from
-        virtual-relative coordinates to absolute screen coordinates that
-        the input controllers can use.
+        This method adds the origin of the capture to convert them to absolute
+        screen coordinates that the input controllers can use.
 
         Args:
             match_x: X coordinate from FIND result (virtual-relative)
@@ -135,10 +150,10 @@ class CoordinateService:
             >>> print(screen_point)  # ScreenPoint(x=-1855, y=1372)
             >>> # Now you can click at (screen_point.x, screen_point.y)
         """
-        vd = self.get_virtual_desktop()
+        origin_x, origin_y = self._capture_origin()
         return ScreenPoint(
-            x=match_x + vd.origin_x,
-            y=match_y + vd.origin_y,
+            x=match_x + origin_x,
+            y=match_y + origin_y,
         )
 
     def screen_to_match(self, screen_x: int, screen_y: int) -> VirtualPoint:
@@ -161,10 +176,10 @@ class CoordinateService:
             >>> print(virtual_point)  # VirtualPoint(x=65, y=1372)
             >>> # This would be at pixel (65, 1372) in a FIND screenshot
         """
-        vd = self.get_virtual_desktop()
+        origin_x, origin_y = self._capture_origin()
         return VirtualPoint(
-            x=screen_x - vd.origin_x,
-            y=screen_y - vd.origin_y,
+            x=screen_x - origin_x,
+            y=screen_y - origin_y,
         )
 
     def monitor_to_screen(self, x: int, y: int, monitor_index: int) -> ScreenPoint:

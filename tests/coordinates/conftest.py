@@ -13,3 +13,14 @@ allowing the coordinates module to be tested in isolation.
 """
 
 # Pytest configuration kept minimal - use standalone runner instead
+
+import pytest
+
+from qontinui.hal import config as hal_config
+from qontinui.hal.config import HALConfig
+
+
+@pytest.fixture(autouse=True)
+def multi_monitor_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep QONTINUI_MULTI_MONITOR in the environment out of these tests."""
+    monkeypatch.setattr(hal_config, "_config", HALConfig(enable_multi_monitor=True))
