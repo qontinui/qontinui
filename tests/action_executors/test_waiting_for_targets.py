@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from qontinui.action_executors.control_flow import ControlFlowExecutorAdapter
+from qontinui.actions.find import FindAction
 from qontinui.config import Action, get_typed_config
 from qontinui.exceptions import ActionExecutionError
 
@@ -166,8 +167,9 @@ def test_a_target_on_the_screen_is_not_waited_for(
         {},
         {"timeout": 0},
         {"polling": {"interval": 100, "maxAttempts": 5}},
+        {"polling": {"interval": 0, "maxAttempts": 0}},
     ],
-    ids=["none", "zero", "polling-only"],
+    ids=["none", "zero", "polling-only", "unused-polling"],
 )
 @pytest.mark.parametrize("action_type", ["CLICK", "FIND"])
 def test_without_a_timeout_the_screen_is_searched_once(
@@ -215,6 +217,40 @@ def test_a_target_that_appears_as_the_timeout_ends_is_found(
     assert rig.run("CLICK", target=scene.target(timeout=700)) is True
 
 
+@pytest.mark.parametrize("appears_at", [1.0, 2.6, 2.9])
+def test_a_slow_look_does_not_use_up_the_wait(
+    rig: Rig, clock: Clock, monkeypatch: pytest.MonkeyPatch, appears_at: float
+):
+    on_screen = rig.on_screen = {}
+    clock.at(appears_at, lambda: on_screen.update(desktop=match_at(65, 72)))
+    look = FindAction.find
+
+    async def slow_find(self: Any, pattern: Any, options: Any) -> Any:
+        result = await look(self, pattern, options)  # the screen at the start
+        clock.wait(2.0)
+        return result
+
+    monkeypatch.setattr(FindAction, "find", slow_find)
+    target = plain_image("desktop", timeout=3000)
+    assert rig.run("MOUSE_MOVE", target=target) is True
+    assert len(rig.searches) == (2 if appears_at < 2.5 else 3)
+
+
+def test_a_slow_miss_ends_after_the_look_at_the_timeout(
+    rig: Rig, clock: Clock, monkeypatch: pytest.MonkeyPatch
+):
+    rig.on_screen = {}
+    look = FindAction.find
+
+    async def slow_find(self: Any, pattern: Any, options: Any) -> Any:
+        clock.wait(4.0)
+        return await look(self, pattern, options)
+
+    monkeypatch.setattr(FindAction, "find", slow_find)
+    assert rig.fails("MOUSE_MOVE", target=plain_image("desktop", timeout=3000))
+    assert (len(rig.searches), clock.waits) == (2, [4.0, 4.0])
+
+
 def test_the_deadline_of_the_run_ends_the_wait(rig: Rig, clock: Clock, scene: Scene):
     rig.context.is_past_deadline = lambda: clock.elapsed >= 1.0
     clock.at(1.5, scene.show)
@@ -247,12 +283,16 @@ def test_a_target_that_is_configured_wrongly_is_not_waited_for(rig: Rig, clock: 
     assert clock.waits == []
 
 
-def test_a_look_that_failed_is_repeated(rig: Rig, clock: Clock, scene: Scene):
+def test_a_look_that_failed_is_repeated(
+    rig: Rig, clock: Clock, scene: Scene, caplog: pytest.LogCaptureFixture
+):
     scene.show()
     scene.break_search()
-    clock.at(0.5, lambda: scene.break_search(False))
+    clock.at(1.0, lambda: scene.break_search(False))
     assert rig.run("CLICK", target=scene.target(timeout=5000)) is True
-    assert scene.looks == 2
+    assert scene.looks == 3
+    warnings = [r for r in caplog.records if "A look for" in r.getMessage()]
+    assert len(warnings) == 1  # the same reason is reported once
 
 
 def test_a_wait_that_ends_with_a_failed_look_says_so(

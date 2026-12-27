@@ -77,10 +77,10 @@ class _Wait(NamedTuple):
             sources: Search options, the first that sets a field decides it
 
         Returns:
-            The wait. Without a timeout it is a single look
+            The wait. Without a timeout it is a single look, whatever the polling
 
         Raises:
-            ValueError: If a value is out of range
+            ValueError: If a value that is used is out of range
         """
 
         def first(name: str, lowest: int, values: list[int | None]) -> int | None:
@@ -90,14 +90,16 @@ class _Wait(NamedTuple):
             return value
 
         given = [options for options in sources if options is not None]
-        polling = [options.polling for options in given if options.polling is not None]
         timeout = first("timeout", 0, [options.timeout for options in given])
+        if not timeout:
+            return cls(timeout=0, interval=0, max_attempts=1)
+        polling = [options.polling for options in given if options.polling is not None]
         interval = first("polling.interval", 1, [p.interval for p in polling])
         max_attempts = first(
             "polling.maxAttempts", 1, [p.max_attempts for p in polling]
         )
         return cls(
-            timeout=(timeout or 0) / 1000,
+            timeout=timeout / 1000,
             interval=(interval or DEFAULT_POLL_INTERVAL_MS) / 1000,
             max_attempts=max_attempts,
         )
@@ -157,10 +159,11 @@ class TargetResolver:
     ) -> ActionResult | None:
         """Look for a target until it is found or its configured timeout has passed.
 
-        Without a timeout this is a single look. Otherwise it looks at least
-        once more when the timeout ends, unless polling.maxAttempts or the
-        deadline of the run ends the wait earlier. A look that failed counts as
-        a miss, since a later one can succeed.
+        Without a timeout this is a single look. Otherwise the last look starts
+        when the timeout has passed, however long the looks before it took,
+        unless polling.maxAttempts or the deadline of the run ends the wait
+        earlier. A look that failed counts as a miss, since a later one can
+        succeed.
 
         Args:
             target_config: Target configuration
@@ -185,23 +188,34 @@ class TargetResolver:
         time = self.context.time
         start = time.now()
         looks = 0
+        reported = ""
         while True:
             failure: VisualSearchError | None = None
+            # A look shows the screen as it was when the look started
+            waited = (time.now() - start).total_seconds()
             try:
                 result = await self.locate(target_config)
                 if result is not None:
                     return result
             except VisualSearchError as error:
                 failure = error
+                if str(error) != reported:
+                    reported = str(error)
+                    logger.warning(f"A look for the target failed: {error}")
             looks += 1
 
-            left = wait.timeout - (time.now() - start).total_seconds()
-            if left <= 0 or looks == wait.max_attempts or self.context.is_past_deadline():
+            if (
+                waited >= wait.timeout
+                or looks == wait.max_attempts
+                or self.context.is_past_deadline()
+            ):
                 logger.debug(f"Target not found in {looks} looks")
                 if failure is not None:
                     raise failure
                 return None
-            time.wait(min(wait.interval, left))
+            left = wait.timeout - (time.now() - start).total_seconds()
+            if left > 0:
+                time.wait(min(wait.interval, left))
 
     async def locate(self, target_config: Any) -> ActionResult | None:
         """Look for a target once, without changing the last action result.
