@@ -16,7 +16,7 @@ from ..actions.control_flow import (
     BreakLoop,
     ContinueLoop,
     describe_failures,
-    inside_loop,
+    loop_iterators,
 )
 from ..config import Action, get_typed_config
 from ..exceptions import ActionExecutionError
@@ -496,11 +496,11 @@ class DelegatingActionExecutor:
 
         # Any other action, such as RUN_WORKFLOW, may run a workflow of its own,
         # whose BREAK must not end a loop of the workflow that called it
-        token = inside_loop.set(False)
+        token = loop_iterators.set(None)
         try:
             return await executor.execute(action, typed_config)
         finally:
-            inside_loop.reset(token)
+            loop_iterators.reset(token)
 
     # Event emission methods (cross-cutting concern kept in delegating executor)
 

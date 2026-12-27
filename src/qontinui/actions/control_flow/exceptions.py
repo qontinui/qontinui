@@ -7,13 +7,11 @@ including breaking out of loops and continuing to the next iteration.
 from contextvars import ContextVar
 from typing import Any
 
-inside_loop: ContextVar[bool] = ContextVar("inside_loop", default=False)
-"""Whether the running action is in the body of a loop that these can reach."""
-
-loop_iterators: ContextVar[frozenset[str]] = ContextVar(
-    "loop_iterators", default=frozenset()
+loop_iterators: ContextVar[frozenset[str] | None] = ContextVar(
+    "loop_iterators", default=None
 )
-"""The variables that the loops around the running action count with."""
+"""The variables that the loops around the running action count with, None if it is not
+in the body of a loop that these can reach."""
 
 
 class LoopSignal(Exception):
