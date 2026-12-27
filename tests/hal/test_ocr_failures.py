@@ -376,6 +376,21 @@ class TestSegments:
                 self._vectorizer().vectorize_screenshot(picture)
             assert self._vectorizer(enable_ocr=False).vectorize_screenshot(picture)
 
+    def test_the_vectorizer_gives_the_reason_for_a_sam3_segment(
+        self, monkeypatch, sam, no_tesseract
+    ):
+        monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", True)
+        monkeypatch.setattr(segment_vectorizer, "SAM3Processor", lambda **_kwargs: sam)
+
+        with pytest.raises(OCRError, match=no_tesseract):
+            self._vectorizer().vectorize_screenshot(PIXELS)
+        [segment] = self._vectorizer(enable_ocr=False).vectorize_screenshot(PIXELS)
+        assert segment.ocr_text is None
+        assert segment.bbox == (5, 5, 40, 20)
+        mask = np.zeros((40, 60), dtype=bool)
+        mask[5:25, 5:45] = True
+        assert (segment.mask == mask).all()
+
     def test_the_vectorizer_lets_sam3_read_nothing(self, monkeypatch, sam):
         # The vectorizer reads each segment itself, and only if it is asked to
         monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", True)

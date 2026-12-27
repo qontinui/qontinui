@@ -162,7 +162,7 @@ class SegmentVectorizer:
         self._clip_embedder: CLIPEmbedder | None = None
 
         # Initialize SAM3 processor
-        self._sam3_processor: Any = None
+        self._sam3_processor: SAM3Processor | None = None
 
         # Initialize description generator
         self._description_generator = (
@@ -185,7 +185,7 @@ class SegmentVectorizer:
         return self._clip_embedder
 
     @property
-    def sam3_processor(self) -> Any:
+    def sam3_processor(self) -> SAM3Processor | None:
         """Lazy-load SAM3 processor."""
         if self._sam3_processor is None and HAS_SAM3 and SAM3Processor is not None:
             logger.info("loading_sam3_processor", checkpoint=self.sam3_checkpoint)
@@ -308,13 +308,12 @@ class SegmentVectorizer:
                     continue
 
                 # Get mask from semantic object
-                mask = obj.location.to_mask(np_image.shape[:2])
+                height, width = np_image.shape[:2]
+                mask = obj.location.to_mask((height, width))
 
                 # Get bbox from location
-                x, y = obj.location.min_x, obj.location.min_y
-                w = obj.location.max_x - obj.location.min_x
-                h = obj.location.max_y - obj.location.min_y
-                bbox = (x, y, w, h)
+                box = obj.location.to_bounding_box()
+                bbox = (box.x, box.y, box.width, box.height)
 
                 try:
                     segment_vec = self.vectorize_segment(

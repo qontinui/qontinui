@@ -203,6 +203,23 @@ class PixelLocation:
             height=max_y - min_y + 1,
         )
 
+    def to_mask(self, shape: tuple[int, int]) -> np.ndarray[Any, Any]:
+        """Convert to a boolean mask, the inverse of from_mask.
+
+        Args:
+            shape: Height and width of the mask
+
+        Returns:
+            2D boolean array where True indicates pixels in the shape. Pixels
+            outside the array are left out.
+        """
+        height, width = shape
+        mask = np.zeros(shape, dtype=bool)
+        for pixel in self.pixels:
+            if 0 <= pixel.x < width and 0 <= pixel.y < height:
+                mask[pixel.y, pixel.x] = True
+        return mask
+
     def get_centroid(self) -> Point:
         """Get the centroid (center of mass) of the shape.
 

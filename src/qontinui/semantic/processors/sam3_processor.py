@@ -243,10 +243,8 @@ class SAM3Processor(SemanticProcessor):
         bbox = mask_data["bbox"]  # x, y, w, h format
         confidence = mask_data.get("predicted_iou", 1.0)
 
-        # Create PixelLocation from mask
-        location = PixelLocation.from_mask(
-            segmentation, offset_x=int(bbox[0]), offset_y=int(bbox[1])
-        )
+        # The mask is as large as the image, so its pixels are already in place
+        location = PixelLocation.from_mask(segmentation)
 
         # Generate description
         description = self._generate_description(image, segmentation, bbox)
