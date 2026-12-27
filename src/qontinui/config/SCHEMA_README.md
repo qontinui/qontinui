@@ -244,14 +244,15 @@ Control how targets are found:
 Without a `timeout`, or with a timeout of 0, the screen is searched once, and
 `polling` has no effect. With one, the search is repeated until the target is
 found, the timeout has passed, `maxAttempts` searches were made or the run's
-deadline has passed.
+deadline has passed. The last search starts when the timeout has passed, so the
+action can take as much longer as that search does.
 
 FIND, the mouse actions (clicks, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, SCROLL, DRAG
 and HIGHLIGHT) and the `clickTarget` of TYPE wait this way. FIND also takes
 `timeout` and `polling` from its own `searchOptions`, where the target does not
 set them. That is how a FIND waits for a `stateImage` or `stateString` target,
 which has no search options. VANISH ignores the timeout of its target and waits
-for `maxWaitTime`; conditions look once.
+for `maxWaitTime`. FIND_STATE and conditions look once.
 
 ## Verification
 
