@@ -1131,6 +1131,8 @@ class QontinuiConfig(BaseModel):
         them. Until then only the cycles that they cannot undo are refused.
         """
         config = handler(data)
+        if isinstance(data, QontinuiConfig):
+            return config  # Checked when it was parsed
         config.action_index.refuse_child_cycles(_inline_action_ids(data))
         return config
 
@@ -1142,7 +1144,7 @@ class QontinuiConfig(BaseModel):
         self.workflow_map = parser.build_workflow_map(self.workflows)
         # Control-flow executors resolve nested action references (then/else/loop
         # body) in it
-        self.action_index = ActionIndex(self.workflows)
+        self.action_index = ActionIndex(self.workflow_map.values())
         self.state_map = {s.id: s for s in self.states}
         self.schedule_map = {s.id: s for s in self.schedules}
         # Images only: a StateImage has several, one per pattern, so no single
