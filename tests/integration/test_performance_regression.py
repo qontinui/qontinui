@@ -55,53 +55,53 @@ class TestActionResultPerformance:
         print(f"Rate: {num_matches / elapsed:.0f} matches/sec")
 
     def test_concurrent_match_addition_overhead(self):
-        """Measure overhead of concurrent builder match addition."""
+        """Measure overhead of concurrent builder match addition.
+
+        Each side takes the fastest of several rounds. The baseline lasts about
+        10 ms, so a single preemption of the threads can exceed the bound in one
+        round without the builder being slower.
+        """
         num_threads = 10
         matches_per_thread = 1000
+        rounds = 5
 
-        # Baseline: single-threaded
-        builder_baseline = ActionResultBuilder()
-        start_baseline = time.time()
+        def time_baseline() -> float:
+            builder = ActionResultBuilder()
+            start = time.perf_counter()
+            for i in range(num_threads * matches_per_thread):
+                builder.add_match(MockMatch(i, i, f"baseline_{i}"))
+            return time.perf_counter() - start
 
-        for i in range(num_threads * matches_per_thread):
-            match = MockMatch(i, i, f"baseline_{i}")
-            builder_baseline.add_match(match)
+        def time_concurrent() -> float:
+            builder = ActionResultBuilder()
+            errors: list[Exception] = []
+            lock = threading.Lock()
 
-        baseline_time = time.time() - start_baseline
+            def add_matches(thread_id: int) -> None:
+                try:
+                    for i in range(matches_per_thread):
+                        builder.add_match(
+                            MockMatch(thread_id * 1000 + i, i, f"concurrent_{thread_id}_{i}")
+                        )
+                except Exception as e:
+                    with lock:
+                        errors.append(e)
 
-        # Concurrent
-        builder_concurrent = ActionResultBuilder()
-        errors: list[Exception] = []
-        lock = threading.Lock()
+            threads = [threading.Thread(target=add_matches, args=(i,)) for i in range(num_threads)]
+            start = time.perf_counter()
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            elapsed = time.perf_counter() - start
 
-        def add_matches(thread_id: int):
-            try:
-                for i in range(matches_per_thread):
-                    match = MockMatch(
-                        thread_id * 1000 + i, i, f"concurrent_{thread_id}_{i}"
-                    )
-                    builder_concurrent.add_match(match)
-            except Exception as e:
-                with lock:
-                    errors.append(e)
+            # Verify correctness in every round
+            assert len(errors) == 0
+            assert len(builder.build().matches) == num_threads * matches_per_thread
+            return elapsed
 
-        start_concurrent = time.time()
-
-        threads = [
-            threading.Thread(target=add_matches, args=(i,)) for i in range(num_threads)
-        ]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        concurrent_time = time.time() - start_concurrent
-
-        result_concurrent = builder_concurrent.build()
-
-        # Verify correctness
-        assert len(errors) == 0
-        assert len(result_concurrent.matches) == num_threads * matches_per_thread
+        baseline_time = min(time_baseline() for _ in range(rounds))
+        concurrent_time = min(time_concurrent() for _ in range(rounds))
 
         # Calculate overhead
         overhead_percent = ((concurrent_time - baseline_time) / baseline_time) * 100
