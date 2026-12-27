@@ -391,6 +391,14 @@ class TestSegments:
         mask[5:25, 5:45] = True
         assert (segment.mask == mask).all()
 
+    def test_an_empty_mask_is_not_a_segment(self, monkeypatch, sam):
+        monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", True)
+        monkeypatch.setattr(segment_vectorizer, "SAM3Processor", lambda **_kwargs: sam)
+        nothing = {"masks": [np.zeros((40, 60), dtype=bool)]}
+        sam.processor.segment_from_point = lambda _x, _y: nothing
+
+        assert self._vectorizer(enable_ocr=False).vectorize_screenshot(PIXELS) == []
+
     def test_the_vectorizer_lets_sam3_read_nothing(self, monkeypatch, sam):
         # The vectorizer reads each segment itself, and only if it is asked to
         monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", True)

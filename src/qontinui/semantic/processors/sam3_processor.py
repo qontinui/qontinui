@@ -236,10 +236,12 @@ class SAM3Processor(SemanticProcessor):
             index: Index of this mask
 
         Returns:
-            SemanticObject or None if conversion fails
+            SemanticObject, or None if the mask is empty
         """
         # Extract mask
         segmentation = mask_data["segmentation"]
+        if not np.any(segmentation):
+            return None
         bbox = mask_data["bbox"]  # x, y, w, h format
         confidence = mask_data.get("predicted_iou", 1.0)
 
