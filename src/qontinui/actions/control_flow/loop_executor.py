@@ -436,12 +436,12 @@ class LoopExecutor:
 
         search_options = getattr(target, "search_options", None)
         limit = search_options.max_matches if search_options else None
-        if found.limit_reached and (limit is None or limit > len(found.matches)):
+        if found.limit_reached and (not limit or limit > len(found.matches)):
             raise ValueError(
                 f"the target has more than the {len(found.matches)} matches that a "
                 "search returns; raise its similarity or set maxMatches"
             )
-        return [replace(found, matches=(match,)) for match in found.matches[:limit]]
+        return [replace(found, matches=(match,)) for match in found.matches]
 
     def _publish_match(self, result: "ActionResult") -> dict[str, Any]:
         """Make a match the last find result, so the loop's body can act on it.
@@ -451,7 +451,8 @@ class LoopExecutor:
 
         Returns:
             The match as plain data for the iterator variable: its target point in
-            the screen coordinates that a click takes, its size and its score
+            the screen coordinates that a click takes, its size, its score, and the
+            text that was read there if a text was searched for
         """
         self.action_context.update_last_action_result(result)  # type: ignore[union-attr]
         [match] = result.matches
@@ -463,4 +464,5 @@ class LoopExecutor:
             "width": region.width if region else 0,
             "height": region.height if region else 0,
             "score": float(match.score),
+            "text": match.match_object.ocr_text,
         }
