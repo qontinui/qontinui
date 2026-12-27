@@ -64,6 +64,10 @@ class _Use(Enum):
     HEADLESS = auto()
 
 
+def _nothing() -> None:
+    """Ends a use that needs no end."""
+
+
 class _Users:
     """Counts who needs simulation or headless mode, and sets the switches."""
 
@@ -100,22 +104,29 @@ class _Users:
     @contextmanager
     def real_run(self) -> Iterator[None]:
         with self._lock:
-            simulated = is_mock_mode_requested()
-            if (
-                self._uses[_Use.SIMULATE_CONFIGURATION]
-                and not self._uses[_Use.SIMULATE_PROCESS]
-                and not (self._before and self._before.simulates())
-            ):
+            with redirect_stdout(sys.stderr):
+                set_outside = (self._before or _Settings.current()).simulates()
+            if self._uses[_Use.SIMULATE_PROCESS]:
+                # Its later actions are simulated too, even if the others leave
+                leave = self.enter(_Use.SIMULATE_PROCESS)
+            elif set_outside:
+                leave = _nothing
+            elif self._uses[_Use.SIMULATE_CONFIGURATION]:
                 raise RuntimeError(
                     'another loaded configuration has the execution mode "mock", which '
                     "would simulate this run too; clean up its runner first"
                 )
-            self._real_runs += not simulated
+            else:
+                leave = self._leave_real_run
+                self._real_runs += 1
         try:
             yield
         finally:
-            with self._lock:
-                self._real_runs -= not simulated
+            leave()
+
+    def _leave_real_run(self) -> None:
+        with self._lock:
+            self._real_runs -= 1
 
     def _set_switches(self) -> None:
         if self._setting:

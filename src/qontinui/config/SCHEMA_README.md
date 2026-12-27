@@ -390,6 +390,11 @@ one at a time. The CLI starts no schedules. A stop also ends the workflow that i
 before its next action. A file with an invalid value, an unknown workflow or an unknown
 state does not load.
 
+A schedule also waits while the program itself runs a workflow on the same `JSONRunner`.
+The other way round, `run()` is refused while the workflow of a schedule runs, since its
+caller can decide what to do instead. A schedule whose turn does not come because a stopped
+workflow does not end within 30 seconds has failed.
+
 | Field | Effect |
 |-------|--------|
 | `triggerType` | `"INTERVAL"` repeats, `"TIME"` follows `cronExpression`, `"STATE"` runs whenever `triggerState` becomes active, `"MANUAL"` runs only through `execute_schedule()`. The settings of the other triggers are not read |
