@@ -362,11 +362,11 @@ def test_every_search_keeps_to_the_regions_of_the_image(
 def test_the_options_that_an_image_search_ignores_are_named(
     run: Run, caplog: pytest.LogCaptureFixture
 ):
-    options = {"similarity": 0.8, "timeout": 5, "minMatches": 2, "searchStrategy": "ALL"}
+    options = {"similarity": 0.8, "timeout": 5, "maxMatchesToActOn": 2, "useDefinedRegion": True}
     with caplog.at_level("WARNING", "qontinui.action_executors"):
         run(action("FIND", target={**BUTTON_TARGET, "searchOptions": options}))
     [warning] = [m for m in caplog.messages if "without effect" in m]
-    assert warning.endswith(": min_matches, the strategy ALL, which acts as FIRST")
+    assert warning.endswith(": max_matches_to_act_on, use_defined_region")
 
 
 def test_options_of_the_comparison_that_have_no_effect_are_named(
@@ -479,11 +479,11 @@ def test_the_search_options_of_an_action_win(
 
 
 @pytest.mark.parametrize("option", ["minMatches", "maxMatchesToActOn", "maxMatches"])
-def test_only_max_matches_makes_find_look_for_several(
+def test_what_makes_find_look_for_several(
     run: Run, searches: list[FindOptions], option: str
 ):
     run(action("FIND", target={**BUTTON_TARGET, "searchOptions": {option: 3}}))
-    assert [search.find_all for search in searches] == [option == "maxMatches"]
+    assert [search.find_all for search in searches] == [option != "maxMatchesToActOn"]
 
 
 def test_a_failed_action_is_tried_again_as_often_as_the_file_says(

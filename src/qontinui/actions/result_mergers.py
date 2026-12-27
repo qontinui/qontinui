@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from .action_result import ActionResult, ActionResultBuilder
 
 
-def _add_matches(builder: ActionResultBuilder, *results: ActionResult) -> None:
+def add_matches(builder: ActionResultBuilder, *results: ActionResult) -> None:
     """Add the matches of the results, each keeping its place on the screen.
 
     Matches of one coordinate system stay as they are, and the merged result gets
@@ -72,7 +72,7 @@ class ResultMerger:
         builder = ActionResultBuilder(target.action_config)
         builder.with_success(target.success)
 
-        _add_matches(builder, target, *([source] if source else []))
+        add_matches(builder, target, *([source] if source else []))
 
         # Preserve other target fields
         if target.text:
@@ -116,7 +116,7 @@ class ResultMerger:
         builder = ActionResultBuilder(target.action_config)
         builder.with_success(target.success)
 
-        _add_matches(builder, target)
+        add_matches(builder, target)
 
         # Merge text fields (source overrides target if present)
         if source and source.text:
@@ -178,7 +178,7 @@ class ResultMerger:
         builder = ActionResultBuilder(target.action_config)
         builder.with_success(target.success or source.success)
 
-        _add_matches(builder, target, source)
+        add_matches(builder, target, source)
 
         # Merge text fields (source overrides target if present)
         if source.text:

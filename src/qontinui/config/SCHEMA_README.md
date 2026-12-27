@@ -262,24 +262,33 @@ at once. A `timeout` or `polling` that is out of range fails the action.
 FIND, the mouse actions (clicks, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, SCROLL, DRAG
 and HIGHLIGHT), the `clickTarget` of TYPE and a FOREACH loop over matches wait this way.
 A FIND of a region or location of a state waits for the image that it is linked to.
-VANISH ignores the timeout of its target and waits for `maxWaitTime`. FIND_STATE and
-conditions look once.
+VANISH ignores the timeout of its target and waits for `maxWaitTime`, where 0 is a single
+look. FIND_STATE and conditions look once.
 
 An action with a `retryCount` of its own waits again for each retry. After a wait
 `execution.defaultRetryCount` does not try the action again.
 
 The targets `image`, `stateImage`, `text` and `stateString` have `searchOptions`. Those
 of a FIND action are for its target, whose own come first, option by option, also within
-`pattern`. Options that are not valid, such as a negative `maxMatches`, are refused when the
-configuration is loaded.
+`pattern`. Options that are not valid, such as a negative `maxMatches` or a `minMatches` above
+a `maxMatches` that is not 0, are refused when the configuration is loaded.
 
 Images, texts and the strings of a state are searched for in the same way by actions,
 conditions and loops. `similarity` and `recognition.defaultThreshold` compare images only: how
 well a text has to be read and matched is said by `confidenceThreshold` and, for the match
 type `FUZZY`, `fuzzyThreshold` in its `textOptions`.
 
-FIND returns the best match of an image, or up to `maxMatches` if that is above 1, and every
-match of a text. `pattern` says how images are compared, with `useGrayscale`, `useEdges`
+FIND returns the best match of an image, or up to `maxMatches` if that is above 1, or all if
+only `minMatches` is above 1, and every match of a text. Of a target with several images or
+patterns, `searchStrategy` selects those of the first that is found (`FIRST`, the default) or
+of the one with the best match (`BEST`), every match of all of them (`ALL`), or the best match
+of each (`EACH`). Matches of several images or patterns at the same place count once.
+
+A target with fewer matches than `minMatches`, of which those that overlap count once, is not
+found, so a wait goes on. With `FIRST` and `BEST` that holds for each image or pattern, and
+without `useAll` for each string. VANISH ignores it: a target is gone when it has no match.
+
+`pattern` says how images are compared, with `useGrayscale`, `useEdges`
 and `scaleInvariant`.
 
 An image is searched for on the `monitors` of its state image, else on its own, and a
@@ -300,12 +309,11 @@ has none.
 - Any other option or setting without effect is accepted, and the action goes on. The log
   has one warning in a run that names it if it is a recognition setting or one of
   `searchOptions`. For an image, also one of a state, these search options are
-  `adjustment`, `useDefinedRegion`, `minMatches`, `maxMatchesToActOn`, the
-  strategies `ALL` and `EACH`, and in `pattern` all but `useGrayscale`, `useEdges` and
-  `scaleInvariant`; for a text or the strings of a state all but `searchRegions`,
-  `maxMatches`, `timeout` and `polling`; for FIND_STATE those of an image, `searchStrategy`
-  and `maxMatches`; for a FIND of any other target all of them. `timeout` and `polling` are
-  among them where nothing is waited for, as in VANISH, FIND_STATE and a FIND of
+  `adjustment`, `useDefinedRegion`, `maxMatchesToActOn`, and in `pattern` all but
+  `useGrayscale`, `useEdges` and `scaleInvariant`; for a text or the strings of a state all
+  but `searchRegions`, `minMatches`, `maxMatches`, `timeout` and `polling`; for FIND_STATE
+  those of an image, `searchStrategy`, `minMatches` and `maxMatches`; for a FIND of any other
+  target all of them. `minMatches`, `timeout` and `polling` are among them where nothing is waited for, as in VANISH, FIND_STATE and a FIND of
   coordinates, and so is `polling` without a `timeout`.
 - The whole screen is searched for a state image or pattern if one of its regions is
   linked to another image. Regions that the web extraction wrote do not limit a search

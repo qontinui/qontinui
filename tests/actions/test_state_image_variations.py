@@ -7,6 +7,7 @@ import pytest
 
 from qontinui.actions.action_result import ActionResultBuilder
 from qontinui.actions.basic.find import Find, PatternFindOptionsBuilder
+from qontinui.actions.basic.find.pattern_find_options import DoOnEach, Strategy
 from qontinui.actions.basic.mouse import MouseMoveOptionsBuilder, MoveMouse
 from qontinui.actions.find import FindAction, FindOptions, FindResult
 from qontinui.actions.find.matches import Matches
@@ -57,7 +58,7 @@ class _FindAction(FindAction):
         self.regions.append(options.search_regions)
         return [
             FindResult(
-                matches=Matches(list(self.shown.get(p.name, []))),
+                matches=Matches(self.shown.get(p.name, [])[: None if options.find_all else 1]),
                 found=p.name in self.shown,
                 pattern_name=p.name,
                 debug_data=({"error": self.errors[p.name]} if p.name in self.errors else None),
@@ -82,6 +83,55 @@ async def _find(find_action: FindAction, *state_images: StateImage) -> Any:
     result = ActionResultBuilder(PatternFindOptionsBuilder().build())
     await Find(find_action=find_action).perform(result, _collection(*state_images))
     return result.build()
+
+
+@pytest.mark.parametrize(
+    "strategy, on_each, found, searches",
+    [
+        (None, None, [0, 20, 40, 60], 3),
+        (Strategy.ALL, None, [0, 20, 40, 60], 3),
+        (Strategy.FIRST, None, [0], 2),
+        (Strategy.BEST, None, [60], 3),
+        (Strategy.EACH, DoOnEach.BEST, [20, 60], 3),
+    ],
+)
+async def test_the_strategy_selects_the_matches(
+    strategy: Strategy | None, on_each: DoOnEach | None, found: list[int], searches: int
+):
+    find_action = _FindAction(
+        {
+            "a": [_match(0, 0.8), _match(20, 0.85)],
+            "b": [_match(40, 0.82), _match(60, 0.9)],
+        }
+    )
+    builder = PatternFindOptionsBuilder()
+    if strategy:
+        builder.set_strategy(strategy)
+    if on_each:
+        builder.set_do_on_each(on_each)
+    result = ActionResultBuilder(builder.build())
+
+    await Find(find_action=find_action).perform(
+        result, _collection(_state_image("gone"), _state_image("a"), _state_image("b"))
+    )
+
+    assert [m.region.x for m in result.build().matches] == found
+    assert len(find_action.calls) == searches
+
+
+@pytest.mark.parametrize("on_each, found", [(DoOnEach.FIRST, 0), (DoOnEach.BEST, 50)])
+async def test_each_takes_the_first_or_the_best_image_of_a_state_image(
+    on_each: DoOnEach, found: int
+):
+    find_action = _FindAction({"light": [_match(0, 0.8)], "hover": [_match(50, 0.9)]})
+    options = PatternFindOptionsBuilder().set_strategy(Strategy.EACH).set_do_on_each(on_each)
+    result = ActionResultBuilder(options.build())
+
+    await Find(find_action=find_action).perform(
+        result, _collection(_in_regions(light=TOP, hover=BOTTOM))
+    )
+
+    assert [m.region.x for m in result.build().matches] == [found]
 
 
 async def test_find_sees_the_second_variation():

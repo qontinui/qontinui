@@ -5,9 +5,9 @@ This module provides models for configuring target search behavior,
 including image matching, polling, pattern options, and match adjustments.
 """
 
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .base_types import SearchStrategy
 from .geometry import Coordinates, Region
@@ -81,7 +81,8 @@ class SearchOptions(BaseModel):
     strategy: SearchStrategy | None = Field(None, alias="searchStrategy")
     use_defined_region: bool | None = Field(None, alias="useDefinedRegion")
     max_matches_to_act_on: int | None = Field(None, alias="maxMatchesToActOn")
-    min_matches: int | None = Field(None, alias="minMatches")
+    min_matches: int | None = Field(None, alias="minMatches", ge=0)
+    """With fewer matches, a target that is looked for is not found."""
     max_matches: int | None = Field(None, alias="maxMatches", ge=0)
     """The best matches to return at most; 0 is no limit."""
     polling: PollingConfig | None = None
@@ -90,6 +91,14 @@ class SearchOptions(BaseModel):
     capture_image: bool | None = Field(None, alias="captureImage")
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def _refuse_a_minimum_above_the_maximum(self) -> Self:
+        if self.max_matches and (self.min_matches or 0) > self.max_matches:
+            raise ValueError(
+                f"minMatches ({self.min_matches}) is above maxMatches ({self.max_matches})"
+            )
+        return self
 
 
 class TextSearchOptions(BaseModel):

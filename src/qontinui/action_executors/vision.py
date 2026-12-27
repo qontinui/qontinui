@@ -167,8 +167,12 @@ class VisionActionExecutor(ActionExecutorBase):
         logger.debug(f"Executing VANISH action: {action.id}")
 
         # Get timeout from config
-        max_wait_time = typed_config.max_wait_time or 30000  # Default 30 seconds
-        poll_interval = typed_config.poll_interval or 500  # Default 500ms
+        max_wait_time = typed_config.max_wait_time
+        if max_wait_time is None:
+            max_wait_time = 30000
+        poll_interval = typed_config.poll_interval
+        if poll_interval is None:
+            poll_interval = 500
 
         timeout_seconds = max_wait_time / 1000.0
         poll_seconds = poll_interval / 1000.0
@@ -181,7 +185,7 @@ class VisionActionExecutor(ActionExecutorBase):
             start_time = self.context.time.now()
             elapsed = 0.0
 
-            while elapsed < timeout_seconds:
+            while True:
                 # Check if target still exists
                 result = await self.target_resolver.resolve(typed_config.target)
 
@@ -191,9 +195,12 @@ class VisionActionExecutor(ActionExecutorBase):
                     )
                     return True
 
-                # Wait before next poll
-                self.context.wait(poll_seconds)
+                # Wait before next poll, unless this was to be the only look
+                if timeout_seconds:
+                    self.context.wait(poll_seconds)
                 elapsed = (self.context.time.now() - start_time).total_seconds()
+                if elapsed >= timeout_seconds:
+                    break
 
             error_msg = f"the target is still there after {timeout_seconds}s"
             logger.warning(f"VANISH action failed: {error_msg}")

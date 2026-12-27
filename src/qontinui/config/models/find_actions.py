@@ -7,7 +7,7 @@ on screen, including finding, waiting, and checking existence/disappearance.
 
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .search import SearchOptions
 from .targets import TargetConfig
@@ -37,8 +37,14 @@ class FindActionConfig(BaseModel):
             options = self.search_options.model_dump(exclude_none=True)
             if own := getattr(self.target, "search_options", None):
                 options = _completed(own.model_dump(exclude_none=True), options)
+            try:
+                completed = SearchOptions.model_validate(options)
+            except ValidationError as e:
+                # Both are valid, but not together
+                reasons = "; ".join(str(problem["msg"]) for problem in e.errors())
+                raise ValueError(f"searchOptions beside the target: {reasons}") from e
             self.target = self.target.model_copy(
-                update={"search_options": SearchOptions.model_validate(options)}
+                update={"search_options": completed}
             )
         return self
 
@@ -85,8 +91,9 @@ class VanishActionConfig(BaseModel):
     """VANISH action configuration."""
 
     target: TargetConfig
-    max_wait_time: int | None = Field(None, alias="maxWaitTime")
-    poll_interval: int | None = Field(None, alias="pollInterval")
+    max_wait_time: int | None = Field(None, alias="maxWaitTime", ge=0)
+    """In milliseconds; 0 is a single look."""
+    poll_interval: int | None = Field(None, alias="pollInterval", ge=1)
 
     model_config = {"populate_by_name": True}
 

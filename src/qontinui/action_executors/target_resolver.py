@@ -17,12 +17,14 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import registry
 from ..actions.action_result import ActionResult, ActionResultBuilder
+from ..actions.result_mergers import add_matches
 from ..config import (
     CoordinatesTarget,
     ImageTarget,
     LastFindResultTarget,
     RegionTarget,
     SearchOptions,
+    SearchStrategy,
     StateImageTarget,
     StateLocationTarget,
     StateRegionTarget,
@@ -36,10 +38,12 @@ from ..configured_search import (
     state_image_monitors,
 )
 from ..exceptions import VisualSearchError
+from ..find.filters import NMSFilter
 from ..find.match import Match as FindMatch
 from ..model.element import Location, Pattern, Position, Region
 from ..model.match import Match as ModelMatch
-from .search_options import options_without_effect
+from ..model.match import MatchMetadata
+from .search_options import enough_matches, options_without_effect
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import Pattern as ConfigPattern
@@ -128,6 +132,23 @@ class _Wait(NamedTuple):
         )
 
 
+def _for_any_match(target: Any) -> Any:
+    """Get the target without the minMatches of its search options."""
+    options = getattr(target, "search_options", None)
+    if options is None or options.min_matches is None:
+        return target
+    options = options.model_copy(update={"min_matches": None})
+    return target.model_copy(update={"search_options": options})
+
+
+class _SearchedPattern(NamedTuple):
+    """A pattern to search for."""
+
+    pattern: Pattern
+    monitor: int | None  # None for all monitors
+    image_id: str  # of the target, which can stand for several patterns
+
+
 class TargetResolver:
     """Resolves different target types into ActionResult objects.
 
@@ -191,6 +212,7 @@ class TargetResolver:
     ) -> ActionResult | None:
         """Look for a target until it is found or its configured timeout has passed.
 
+        A target with fewer matches than its minMatches is not found.
         Without a timeout this is a single look. Otherwise the last look starts
         when the timeout has passed, however long the looks before it took,
         unless polling.maxAttempts or the deadline of the run ends the wait
@@ -261,8 +283,9 @@ class TargetResolver:
         """Look for a target once, without changing the last action result.
 
         None means the target is not on screen, which VANISH reads as success.
-        A target that cannot be looked for raises instead. The maxMatches of its search
-        options limits the matches of an image or text to the first, which are the best.
+        So minMatches has no effect here: one match is enough. A target that cannot be
+        looked for raises instead. The maxMatches of its search options limits the
+        matches of an image or text to the first, which are the best.
 
         Args:
             target_config: Target configuration
@@ -281,7 +304,7 @@ class TargetResolver:
         """
         search_options = getattr(target_config, "search_options", None)
         self._name_ignored(target_config, search_options, waits=False)
-        return await self._look(target_config, find_all)
+        return await self._look(_for_any_match(target_config), find_all)
 
     def _name_ignored(
         self, target: Any, options: SearchOptions | None, *, waits: bool
@@ -301,7 +324,10 @@ class TargetResolver:
     async def _look(
         self, target_config: Any, find_all: bool | None
     ) -> ActionResult | None:
-        """Look for a target as locate() does, without a word about its options."""
+        """Look for a target as locate() does, without a word about its options.
+
+        Fewer matches than minMatches are none.
+        """
         search_options = getattr(target_config, "search_options", None)
         result = await self._locate_all(target_config, find_all)
         limit = search_options.max_matches if search_options else None
@@ -385,11 +411,15 @@ class TargetResolver:
                 the target's search options
 
         Returns:
-            ActionResult with found matches or None
+            ActionResult with found matches, by the strategy of the search options: those
+            of the first pattern that is found, of the one with the best match (BEST),
+            every match of every pattern (ALL) or the best of each (EACH). Matches of
+            several patterns at the same place count once, the best of them.
+            None if there are fewer than minMatches
 
         Raises:
             ValueError: If no image has a file to search for
-            VisualSearchError: If nothing was found and an image could not be
+            VisualSearchError: If the target was not found and an image could not be
                 searched for, so whether the target is on screen is unknown
         """
         logger.debug("_resolve_image_target() called")
@@ -416,171 +446,103 @@ class TargetResolver:
             getattr(self.context, "config", None), "recognition_settings", None
         )
 
-        # Extract search strategy from search_options if provided
-        strategy = "FIRST"  # Default strategy
-        if target.search_options and target.search_options.strategy:
-            # Convert enum to string value
-            strategy = (
-                target.search_options.strategy.value
-                if hasattr(target.search_options.strategy, "value")
-                else target.search_options.strategy
-            )
-        logger.debug(f"  Resolved strategy: {strategy}")
+        search_options = target.search_options
+        strategy = search_options and search_options.strategy or SearchStrategy.FIRST
+        if strategy == SearchStrategy.ALL:
+            find_all = True
+        elif strategy == SearchStrategy.EACH:
+            find_all = False
+        elif (
+            find_all is None
+            and search_options
+            and (search_options.min_matches or 0) > 1
+        ):
+            find_all = True
 
         patterns, errors = self._load_patterns(image_ids, owner_state_name)
         if not patterns:
             raise ValueError(f"No image file to search for in {image_ids}")
 
-        logger.debug(
-            f"  Loaded {len(patterns)} patterns, using FindAction with cascade"
-        )
-
+        logger.debug(f"  Strategy {strategy} with {len(patterns)} patterns")
         action = FindAction()
-
-        if strategy == "BEST" and len(patterns) > 1:
-            logger.debug(
-                "  BEST strategy with multiple patterns - finding all and picking best"
+        found: list[ActionResult] = []
+        for pattern, monitor, image_id in patterns:
+            ctx = CascadeContext(
+                search_options=search_options,
+                pattern=pattern,
+                state_image=None,  # Not available in this context
+                recognition=recognition,
+                project_config=project_config,
+                monitor_index=monitor,
             )
-            # Find all patterns and pick the one with highest score
-            best_result = None
-            best_score = 0.0
-            best_pattern = None
-            best_monitor: int | None = None
-
-            for pattern, monitor in patterns:
-                # Build options with cascade for this pattern
-                ctx = CascadeContext(
-                    search_options=target.search_options,
-                    pattern=pattern,
-                    state_image=None,  # Not available in this context
-                    recognition=recognition,
-                    project_config=project_config,
-                    monitor_index=monitor,
-                )
-                options = build_find_options(ctx, explicit_find_all=find_all)
-                logger.debug(
-                    f"    Finding pattern {pattern.name} with similarity={options.similarity}, monitor={options.monitor_index}"
-                )
-
-                find_result = await action.find(pattern, options)
-                if find_result.found and find_result.matches:
-                    score = find_result.matches[0].score
-                    logger.debug(f"    Pattern {pattern.name}: score={score}")
-                    if score > best_score:
-                        best_score = score
-                        best_result = find_result
-                        best_pattern = pattern
-                        best_monitor = monitor
-                elif cause := (find_result.debug_data or {}).get("error"):
+            options = build_find_options(ctx, explicit_find_all=find_all)
+            logger.debug(
+                f"    Searching for '{pattern.name}' with similarity={options.similarity}, monitor={options.monitor_index}"
+            )
+            find_result = await action.find(pattern, options)
+            if not (find_result.found and find_result.matches):
+                if cause := (find_result.debug_data or {}).get("error"):
                     errors.append(f"image '{pattern.name}': {cause}")
+                continue
 
-            if best_result and best_pattern:
-                logger.debug(f"  Best match score: {best_score}")
-                # Convert FindResult to ActionResult
-                # Pass monitor_index so coordinate transformation knows which system to use
-                builder = (
-                    ActionResultBuilder()
-                    .with_success(True)
-                    .with_monitor_index(best_monitor)
-                    .with_limit_reached(best_result.limit_reached)
-                )
-                for match_obj in best_result.matches:
-                    # Set search_image from the Pattern that was used
-                    match_obj.search_image = best_pattern.image
-                    # Ensure metadata is initialized (required by FindMatch)
-                    if not hasattr(match_obj, "metadata"):
-                        from ..model.match import MatchMetadata
-
-                        match_obj.metadata = MatchMetadata()
-                    builder.add_match(FindMatch(match_object=match_obj))
-                result = builder.build()
-            else:
-                logger.debug("  No matches found")
-                result = None
-        else:
-            logger.debug(
-                f"  Using FIRST strategy - trying {len(patterns)} pattern(s) until one matches"
+            # The monitor tells which system the coordinates are in
+            builder = (
+                ActionResultBuilder()
+                .with_success(True)
+                .with_monitor_index(monitor)
+                .with_limit_reached(find_result.limit_reached)
             )
-            # Try each pattern until one is found (FIRST = first match wins)
-            result = None
-            matched_pattern = None
+            for match_obj in find_result.matches:
+                match_obj.search_image = pattern.image
+                # Required by FindMatch
+                if not hasattr(match_obj, "metadata"):
+                    match_obj.metadata = MatchMetadata()
+                match_obj.metadata.source_image_id = image_id
+                builder.add_match(FindMatch(match_object=match_obj))
+            found.append(builder.build())
+            if strategy == SearchStrategy.FIRST and enough_matches(
+                found[-1].matches, search_options
+            ):
+                break
 
-            for i, (pattern, monitor) in enumerate(patterns):
-                logger.debug(
-                    f"    Trying pattern {i + 1}/{len(patterns)}: {pattern.name}"
+        together = strategy in (SearchStrategy.ALL, SearchStrategy.EACH)
+        candidates = [
+            result
+            for result in ([self._merged(found)] if together and found else found)
+            if enough_matches(result.matches, search_options)
+        ]
+        if candidates:
+            if together and errors:
+                logger.warning(
+                    f"Not all of {image_ids} could be searched for: {'; '.join(errors)}"
                 )
-
-                # Build options with cascade for this pattern
-                ctx = CascadeContext(
-                    search_options=target.search_options,
-                    pattern=pattern,
-                    state_image=None,  # Not available in this context
-                    recognition=recognition,
-                    project_config=project_config,
-                    monitor_index=monitor,
-                )
-                options = build_find_options(ctx, explicit_find_all=find_all)
-                logger.debug(
-                    f"      Using cascaded options: similarity={options.similarity}, timeout={options.timeout}, monitor={options.monitor_index}"
-                )
-
-                find_result = await action.find(pattern, options)
-
-                if find_result.found and find_result.matches:
-                    logger.debug(
-                        f"    Pattern '{pattern.name}' found! {len(find_result.matches)} matches - stopping search"
-                    )
-                    # Convert FindResult to ActionResult
-                    # Pass monitor_index so coordinate transformation knows which system to use
-                    builder = (
-                        ActionResultBuilder()
-                        .with_success(True)
-                        .with_monitor_index(monitor)
-                        .with_limit_reached(find_result.limit_reached)
-                    )
-                    for match_obj in find_result.matches:
-                        # Set search_image from the Pattern that was used
-                        match_obj.search_image = pattern.image
-                        # Ensure metadata is initialized (required by FindMatch)
-                        if not hasattr(match_obj, "metadata"):
-                            from ..model.match import MatchMetadata
-
-                            match_obj.metadata = MatchMetadata()
-                        builder.add_match(FindMatch(match_object=match_obj))
-                    result = builder.build()
-                    matched_pattern = pattern
-                    break  # First match wins - stop searching
-                else:
-                    logger.debug(f"    Pattern '{pattern.name}' not found, trying next")
-                    if cause := (find_result.debug_data or {}).get("error"):
-                        errors.append(f"image '{pattern.name}': {cause}")
-
-            if result is None:
-                logger.debug("  No patterns matched")
-            else:
-                logger.debug(
-                    f"  Match found with pattern: {matched_pattern.name if matched_pattern else 'unknown'}"
-                )
-
-        logger.debug(f"  Final result: {result}")
-        logger.debug(f"  result is None: {result is None}")
-
-        if result:
-            logger.debug(f"  result.success: {result.success}")
-            logger.debug(
-                f"  result.matches count: {len(result.matches) if result.matches else 0}"
-            )
-            return result
+            # Only BEST can have several candidates
+            return max(candidates, key=lambda result: result.matches[0].score)
         if errors:
             raise VisualSearchError(
                 f"Could not tell whether {image_ids} is on screen: {'; '.join(errors)}"
             )
-        logger.debug("  Returning None (no result)")
+        logger.debug("  No match, or fewer than minMatches")
         return None
+
+    @staticmethod
+    def _merged(results: list[ActionResult]) -> ActionResult:
+        """Put the matches of several patterns into one result, the best first."""
+        if len(results) == 1:
+            return results[0]
+        builder = ActionResultBuilder().with_success(True)
+        add_matches(builder, *results)
+        merged = builder.build()
+        return replace(
+            merged,
+            matches=tuple(NMSFilter().filter(list(merged.matches))),
+            # As those of several monitors are
+            in_screen_coordinates=merged.matches[0].in_screen_coordinates,
+        )
 
     def _load_patterns(
         self, image_ids: list[str], owner_state_name: str | None
-    ) -> tuple[list[tuple[Pattern, int | None]], list[str]]:
+    ) -> tuple[list[_SearchedPattern], list[str]]:
         """Load the patterns to search for, in the order they are configured.
 
         A StateImage ID stands for all patterns of that StateImage, each at the
@@ -593,12 +555,12 @@ class TargetResolver:
             owner_state_name: Name of the state the images identify, if any
 
         Returns:
-            Each pattern with the monitor to search it on (None = all monitors):
-            that of its StateImage, else of the image, else of the context.
+            Each pattern with the monitor to search it on: that of its StateImage,
+            else of the image, else of the context.
             And why each of the other images cannot be searched for
         """
         image_map = self._config_map("image_map")
-        patterns: list[tuple[Pattern, int | None]] = []
+        patterns: list[_SearchedPattern] = []
         errors: list[str] = []
 
         for image_id in image_ids:
@@ -646,7 +608,7 @@ class TargetResolver:
                     pattern.search_regions = configured_search_regions(
                         configured, owner
                     )
-                patterns.append((pattern, monitor))
+                patterns.append(_SearchedPattern(pattern, monitor, image_id))
 
         return patterns, errors
 

@@ -10,7 +10,7 @@ class MatchSorters:
     """Sort operations for match collections.
 
     Provides various sorting methods for matches based on
-    similarity and position.
+    similarity, position and size.
     """
 
     @staticmethod
@@ -22,6 +22,21 @@ class MatchSorters:
             reverse: True for descending order (best first)
         """
         matches.sort(key=lambda m: m.similarity, reverse=reverse)
+
+    @staticmethod
+    def by_size(matches: list[Match], reverse: bool = True) -> None:
+        """Sort matches by the area of their regions in place.
+
+        Args:
+            matches: List of matches to sort
+            reverse: True for descending order (largest first)
+        """
+
+        def area(match: Match) -> int:
+            region = match.region
+            return region.width * region.height if region else 0
+
+        matches.sort(key=area, reverse=reverse)
 
     @staticmethod
     def by_position(
