@@ -831,6 +831,9 @@ class MouseActionExecutor(ActionExecutorBase):
             clicked = await self._click_itself(element)
             if clicked is not None:
                 require(clicked, "accessibility_click", "the element")
+                # No mouse.clicked event: no coordinate was clicked
+                if typed_config.pause_after_release:
+                    self.context.time.wait(typed_config.pause_after_release / 1000.0)
                 return True
 
         # Check if target is None or currentPosition (pure action)
