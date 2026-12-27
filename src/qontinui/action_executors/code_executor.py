@@ -16,7 +16,7 @@ import logging
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .. import navigation_api
 from ..actions.action_result import ActionResultBuilder
@@ -27,10 +27,23 @@ from ..config.models.code_actions import (
 )
 from ..util.common.file_loader import PythonFileLoader
 from .base import ActionExecutorBase
+from .private_copy import PrivateCopier
 from .registry import register_executor
 from .time_limit import run_with_time_limit
 
+if TYPE_CHECKING:
+    from .function_registry import FunctionContext
+
 logger = logging.getLogger(__name__)
+
+# Under these names a code block finds the variables of the workflow
+_VARIABLE_DICTS = {
+    "variables",
+    "execution_vars",
+    "workflow_vars",
+    "workflow_state",
+    "global_vars",
+}
 
 # Modules that are safe to import in sandboxed code execution
 # These modules don't provide file system, network, or process control access
@@ -228,7 +241,10 @@ class CodeExecutor(ActionExecutorBase):
 
         # Build execution context
         execution_context = self._build_execution_context(config)
-        merged = execution_context["variables"]
+        given = {
+            **execution_context,
+            "variables": dict(execution_context["variables"]),
+        }
 
         # Execute code with timeout
         timeout = config.timeout or 30
@@ -242,35 +258,39 @@ class CodeExecutor(ActionExecutorBase):
             sandbox_mode=sandbox_mode,
         )
 
-        if result["success"]:
-            # The result last, so that it wins over a variable of the same name
-            self._keep_variable_changes(execution_context, merged)
-            self._store_result(config, result["result"])
+        error = result["error"]
+        if error is None:
+            try:
+                # Both checked before either is kept, so that a failure changes nothing
+                outputs = self._outputs_of(config, result["result"])
+                changes = self._variable_changes(execution_context, given)
+            except ValueError as e:
+                error = str(e)
+        if error is not None:
+            return self._handle_error(action, config, error)
 
-            # Update action result
-            action_result = (
-                ActionResultBuilder()
-                .with_success(True)
-                .add_text(f"Code executed in {result['execution_time_ms']:.2f}ms")
-                .build()
-            )
-            self.context.update_last_action_result(action_result)
+        variables = self.context.variable_context
+        for scope, changed in changes:
+            scope.clear()
+            scope.update(changed)
+        # The result last, so that it wins over a variable of the same name
+        for name, value in outputs.items():
+            variables.set(name, value)
 
-            self._emit_action_success(
-                action,
-                {
-                    "execution_time_ms": result["execution_time_ms"],
-                    "output": str(result["result"])[:100],  # Truncate for logging
-                },
-            )
-            return True
-        else:
-            # Handle error based on error handling config
-            if config.error_handling:
-                return self._handle_execution_error(action, config, result["error"])
-            else:
-                self._emit_action_failure(action, result["error"])
-                return False
+        self.context.update_last_action_result(
+            ActionResultBuilder()
+            .with_success(True)
+            .add_text(f"Code executed in {result['execution_time_ms']:.2f}ms")
+            .build()
+        )
+        self._emit_action_success(
+            action,
+            {
+                "execution_time_ms": result["execution_time_ms"],
+                "output": str(result["result"])[:100],  # Truncate for logging
+            },
+        )
+        return True
 
     def _get_inline_code(self, config: CodeBlockActionConfig) -> str:
         """Get inline code from config.
@@ -387,11 +407,9 @@ class CodeExecutor(ActionExecutorBase):
             )
             return False
 
-        # Build function context
-        function_context = self._build_function_context()
-
-        # Resolve input variables
-        inputs = self._resolve_inputs(config.inputs or {})
+        copier = PrivateCopier()
+        function_context = self._build_function_context(copier)
+        inputs = copier.copy(self._resolve_inputs(config.inputs or {}))
 
         # Execute function
         timeout = config.timeout or func.timeout
@@ -403,8 +421,9 @@ class CodeExecutor(ActionExecutorBase):
                 timeout=timeout,
             )
 
-            # Store outputs in variable context
-            self._store_function_outputs(config.outputs or {}, result)
+            outputs = self._function_outputs(config, result)
+            for name, value in outputs.items():
+                self.context.variable_context.set(name, value)
 
             # Update action result
             action_result = (
@@ -426,21 +445,16 @@ class CodeExecutor(ActionExecutorBase):
             )
             return True
 
-        except TimeoutError as e:
-            self._emit_action_failure(action, f"Function timeout: {str(e)}")
-            return False
-
         except Exception as e:
-            # Handle error based on error handling config
-            error_msg = f"Function execution failed: {type(e).__name__}: {str(e)}"
-            if config.error_handling:
-                return self._handle_function_error(action, config, error_msg)
-            else:
-                self._emit_action_failure(action, error_msg)
-                return False
+            return self._handle_error(
+                action, config, f"Function execution failed: {type(e).__name__}: {e}"
+            )
 
-    def _build_function_context(self):
+    def _build_function_context(self, copier: PrivateCopier) -> "FunctionContext":
         """Build FunctionContext for custom function execution.
+
+        Args:
+            copier: Copies the variables
 
         Returns:
             FunctionContext with current workflow state
@@ -456,8 +470,8 @@ class CodeExecutor(ActionExecutorBase):
 
         variables = self.context.variable_context
         return FunctionContext(
-            variables=variables.get_all_variables(),
-            workflow_state=dict(variables.process_vars),
+            variables=copier.copy(variables.get_all_variables()),
+            workflow_state=copier.copy(variables.process_vars),
             active_states=set(navigation_api.get_active_states()),
             previous_result=previous_result,
         )
@@ -477,62 +491,68 @@ class CodeExecutor(ActionExecutorBase):
         resolve = self.context.variable_context.resolve
         return {key: resolve(value) for key, value in inputs.items()}
 
-    def _store_function_outputs(
-        self, output_mapping: dict[str, str], result: dict[str, Any]
-    ) -> None:
-        """Store function outputs in variable context.
+    def _function_outputs(
+        self, config: CustomFunctionActionConfig, result: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The variables that the result of a function sets.
 
         Args:
-            output_mapping: Maps result keys to variable names
+            config: Function configuration, whose outputs map result keys to variables
             result: Function result dictionary
 
         Raises:
             ValueError: If the result lacks one of the outputs
         """
-        missing = [key for key in output_mapping if key not in result]
+        outputs = config.outputs or {}
+        missing = [key for key in outputs if key not in result]
         if missing:
             raise ValueError(f"the result has no {', '.join(missing)}")
-        for result_key, var_name in output_mapping.items():
-            self.context.variable_context.set(var_name, result[result_key])
+        return {name: result[key] for key, name in outputs.items()}
 
-    def _handle_function_error(
-        self, action: Action, config: CustomFunctionActionConfig, error: str
+    def _handle_error(
+        self,
+        action: Action,
+        config: CodeBlockActionConfig | CustomFunctionActionConfig,
+        error: str,
     ) -> bool:
-        """Handle function execution error based on config.
+        """Do what the action's error handling says after its code failed.
+
+        For "retry" the action fails, which makes the caller try it again.
 
         Args:
             action: Action that failed
-            config: Function configuration
-            error: Error message
+            config: Its configuration
+            error: Why it failed
 
         Returns:
-            bool: True if error was handled and execution should continue
+            Whether the action succeeds in spite of the error
         """
-        error_handling = config.error_handling
-
-        if error_handling is None:
-            self._emit_action_failure(action, error)
-            return False
-
-        if error_handling.on_error == "skip":
+        handling = config.error_handling
+        on_error = handling.on_error if handling else "fail"
+        if handling and on_error == "fallback":
+            fallback = handling.fallback_value
+            try:
+                if isinstance(config, CodeBlockActionConfig):
+                    outputs = self._outputs_of(config, fallback)
+                else:
+                    outputs = self._function_outputs(
+                        config, fallback if isinstance(fallback, dict) else {}
+                    )
+            except ValueError as e:
+                error = f"{error}; and of the fallback value, {e}"
+            else:
+                for name, value in outputs.items():
+                    self.context.variable_context.set(name, value)
+                self._emit_action_success(
+                    action, {"used_fallback": True, "error": error}
+                )
+                return True
+        elif on_error == "skip":
             self._emit_action_success(action, {"skipped": True, "error": error})
             return True
 
-        elif error_handling.on_error == "fallback":
-            fallback = error_handling.fallback_value
-            self._store_function_outputs(
-                config.outputs or {}, fallback if isinstance(fallback, dict) else {}
-            )
-            self._emit_action_success(action, {"used_fallback": True, "error": error})
-            return True
-
-        elif error_handling.on_error == "retry":
-            self._emit_action_failure(action, f"Retry not yet implemented: {error}")
-            return False
-
-        else:  # "fail" or default
-            self._emit_action_failure(action, error)
-            return False
+        self._emit_action_failure(action, error)
+        return False
 
     def _build_execution_context(self, config: CodeBlockActionConfig) -> dict[str, Any]:
         """Build execution context for code.
@@ -547,13 +567,16 @@ class CodeExecutor(ActionExecutorBase):
         - User-defined inputs
 
         A change that the code makes to one of the dicts of a single scope is kept
-        when it succeeds.
+        when it succeeds. So is another dict that it assigns to the name.
 
         Args:
             config: Code block configuration
 
         Returns:
             dict: Execution context
+
+        Raises:
+            ValueError: If an input has the name of one of the dicts of variables
         """
         context: dict[str, Any] = {}
 
@@ -565,16 +588,25 @@ class CodeExecutor(ActionExecutorBase):
         else:
             context["action_result"] = None
 
+        # Copies, so that code that fails has changed nothing. An input that refers to a
+        # variable gets the same copy as the scope of that variable.
+        copier = PrivateCopier()
         variables = self.context.variable_context
-        context["variables"] = variables.get_all_variables()
-        context["execution_vars"] = dict(variables.local_vars)
-        context["workflow_vars"] = dict(variables.process_vars)
+        context["variables"] = copier.copy(variables.get_all_variables())
+        context["execution_vars"] = copier.copy(variables.local_vars)
+        context["workflow_vars"] = copier.copy(variables.process_vars)
         context["workflow_state"] = context["workflow_vars"]
-        context["global_vars"] = dict(variables.global_vars)
+        context["global_vars"] = copier.copy(variables.global_vars)
 
         context["active_states"] = set(navigation_api.get_active_states())
 
-        inputs = self._resolve_inputs(config.inputs or {})
+        inputs = copier.copy(self._resolve_inputs(config.inputs or {}))
+        reserved = sorted(_VARIABLE_DICTS & inputs.keys())
+        if reserved:
+            raise ValueError(
+                f"an input cannot be called {', '.join(reserved)}: the code finds the "
+                "variables of the workflow under that name"
+            )
         context.update(inputs)
         context["function_inputs"] = inputs
 
@@ -785,7 +817,7 @@ class CodeExecutor(ActionExecutorBase):
                 "execution_time_ms": (time.time() - start_time) * 1000,
             }
 
-        except (Exception, SystemExit) as e:
+        except Exception as e:
             return {
                 "success": False,
                 "result": None,
@@ -798,109 +830,71 @@ class CodeExecutor(ActionExecutorBase):
             if enable_imports and project_root and project_root in sys.path:
                 sys.path.remove(project_root)
 
-    def _store_result(self, config: CodeBlockActionConfig, result: Any) -> None:
-        """Store code execution result in variable context.
+    def _outputs_of(self, config: CodeBlockActionConfig, result: Any) -> dict[str, Any]:
+        """The variables that the result of a code block sets.
 
         Args:
             config: Code block configuration
-            result: Execution result to store
+            result: What the code assigned to result
 
         Raises:
             ValueError: If the result lacks one of several output variables
         """
         if not config.output_variable:
-            return
-
-        # Single output variable
+            return {}
         if isinstance(config.output_variable, str):
-            self.context.variable_context.set(config.output_variable, result)
+            return {config.output_variable: result}
 
-        # Multiple output variables (destructure dict result)
-        else:
-            values = result if isinstance(result, dict) else {}
-            missing = [name for name in config.output_variable if name not in values]
-            if missing:
-                raise ValueError(
-                    "the result must be a dict with every output variable, but has no "
-                    + ", ".join(missing)
-                )
-            for name in config.output_variable:
-                self.context.variable_context.set(name, values[name])
-
-    def _handle_execution_error(
-        self, action: Action, config: CodeBlockActionConfig, error: str
-    ) -> bool:
-        """Handle code execution error based on error handling config.
-
-        Args:
-            action: Action that failed
-            config: Code block configuration
-            error: Error message
-
-        Returns:
-            bool: True if error was handled and execution should continue
-        """
-        error_handling = config.error_handling
-
-        if error_handling is None:
-            # No error handling configured, fail the action
-            self._emit_action_failure(action, error)
-            return False
-
-        if error_handling.on_error == "skip":
-            # Skip and continue
-            self._emit_action_success(action, {"skipped": True, "error": error})
-            return True
-
-        elif error_handling.on_error == "fallback":
-            # Use fallback value
-            self._store_result(config, error_handling.fallback_value)
-            self._emit_action_success(
-                action,
-                {"used_fallback": True, "error": error},
+        values = result if isinstance(result, dict) else {}
+        missing = [name for name in config.output_variable if name not in values]
+        if missing:
+            raise ValueError(
+                "the result must be a dict with every output variable, but has no "
+                + ", ".join(missing)
             )
-            return True
+        return {name: values[name] for name in config.output_variable}
 
-        elif error_handling.on_error == "retry":
-            # Retry logic would go here (Phase 2)
-            self._emit_action_failure(action, f"Retry not yet implemented: {error}")
-            return False
-
-        else:  # "fail" or default
-            self._emit_action_failure(action, error)
-            return False
-
-    def _keep_variable_changes(
-        self, execution_context: dict[str, Any], merged: dict[str, Any]
-    ) -> None:
-        """Take over what the code changed in the dicts of the variable scopes.
+    def _variable_changes(
+        self, left: dict[str, Any], given: dict[str, Any]
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Each scope of variables with what the code wants to be in it.
 
         Args:
-            execution_context: The namespace that the code ran in
-            merged: The dict of all variables that it was given
+            left: The namespace that the code ran in, as it left it
+            given: The names in it before
 
         Raises:
             ValueError: If the code changed variables in a way that cannot be kept
         """
-        variables = self.context.variable_context
-        before = variables.get_all_variables()
-        if merged.keys() != before.keys() or any(
-            merged[name] is not before[name] for name in before
+        merged = left.get("variables")
+        before = given["variables"]
+        if isinstance(merged, dict) and (
+            merged.keys() != before.keys()
+            or any(merged[name] is not before[name] for name in before)
         ):
             raise ValueError(
                 "the code changed 'variables', which is only for reading; change "
                 "execution_vars, workflow_vars or global_vars instead"
             )
 
-        scopes = {
-            "execution_vars": variables.local_vars,
-            "workflow_vars": variables.process_vars,
-            "global_vars": variables.global_vars,
-        }
-        for name in scopes:
-            if not isinstance(execution_context.get(name), dict):
+        process = "workflow_vars"
+        state = left.get("workflow_state")
+        if left.get(process) is given[process]:
+            process = "workflow_state"
+        elif state is not given[process] and state is not left.get(process):
+            raise ValueError(
+                "the code replaced both 'workflow_vars' and 'workflow_state', which "
+                "are the same variables, by different values"
+            )
+        variables = self.context.variable_context
+        changes = []
+        for name, scope in (
+            ("execution_vars", variables.local_vars),
+            (process, variables.process_vars),
+            ("global_vars", variables.global_vars),
+        ):
+            changed = left.get(name)
+            if not isinstance(changed, dict):
                 raise ValueError(f"the code replaced '{name}' by something else")
-        for name, scope in scopes.items():
-            changed = dict(execution_context[name])
-            scope.clear()
-            scope.update(changed)
+            changes.append((scope, dict(changed)))
+        return changes

@@ -1,6 +1,7 @@
 """What the actions of a configuration find when JSONRunner runs them."""
 
 import json
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ import pytest
 
 from qontinui import navigation_api, registry
 from qontinui.action_executors import function_registry
+from qontinui.action_executors.code_executor import CodeExecutor
 from qontinui.action_executors.function_registry import (
     FunctionContext,
     register_function,
@@ -16,6 +18,7 @@ from qontinui.action_executors.function_registry import (
 )
 from qontinui.config.mock_switches import is_mock_mode_requested
 from qontinui.json_executor import JSONRunner
+from qontinui.wrappers.time_wrapper import TimeWrapper
 
 from ..cli.test_cli_execution import (
     BUTTON_CENTRE,
@@ -345,6 +348,9 @@ assert global_vars == {}
         ("workflow_vars = 3", {}, "replaced 'workflow_vars'"),
         ("result = 3", {"outputVariable": ["a", "b"]}, "has no a, b"),
         ("result = {'a': 1}", {"outputVariable": ["a", "b"]}, "has no b"),
+        ("workflow_vars = {}; workflow_state = {}", {}, "replaced both"),
+        ("variables = 3; global_vars = 3", {}, "replaced 'global_vars'"),
+        ("x = 1", {"inputs": {"workflow_vars": "3"}}, "cannot be called workflow_vars"),
         ("result = n", {"inputs": {"n": "${gone}"}}, "no variable 'gone'"),
         ("raise SystemExit(3)", {}, "SystemExit: 3"),
         ("while True: pass", {"timeout": 1}, "exceeded 1s timeout"),
@@ -365,6 +371,196 @@ def test_code_that_fails_changes_no_variable(load: Load):
 
     assert len(errors) == 1
     assert "division by zero" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "source, config",
+    [
+        ("execution_vars['L'].append(1)", {}),
+        ("variables['L'][0]['k'] = 2", {}),
+        ("workflow_state['P']['k'] = 2", {}),
+        ("given.append(1)", {"inputs": {"given": "${L}"}}),
+        ("given.append(1)", {"inputs": {"given": "${mixed}"}}),
+        ("workflow_vars['new'] = 1; result = 3", {"outputVariable": ["a", "b"]}),
+    ],
+)
+@pytest.mark.parametrize("keeps", [False, True])
+def test_code_changes_the_inside_of_a_variable_only_if_it_succeeds(
+    load: Load, source: str, config: Spec, keeps: bool
+):
+    if keeps:
+        config = {**config, "outputVariable": None}
+    else:
+        source = source if "outputVariable" in config else f"{source}; 1 / 0"
+    change = {**code("x", source, **config), "continueOnError": True}
+    check = """
+before = (L, P, len(mixed), "new" in variables) == ([{"k": 1}], {"k": 1}, 1, False)
+assert before is not keeps, (L, P, mixed)
+"""
+    names = {name: f"${{{name}}}" for name in ("L", "P", "mixed")}
+    runner = load(
+        steps(
+            function("w", lambda context: threading.Lock(), result="lock"),
+            code("m", "execution_vars['mixed'] = [variables['lock']]"),
+            change,
+            code("y", f"keeps = {keeps}\n{check}", inputs=names),
+            variables={"local": {"L": [{"k": 1}]}, "process": {"P": {"k": 1}}},
+        )
+    )
+
+    assert len(errors_of(runner)) == (0 if keeps else 1)
+
+
+@pytest.mark.parametrize("name", ["workflow_vars", "workflow_state"])
+def test_code_can_replace_the_process_variables(load: Load, name: str):
+    runner = load(
+        steps(
+            code("x", f"{name} = {{**{name}, 'k': 1}}"),
+            code("y", "assert workflow_state == workflow_vars == {'old': 0, 'k': 1}"),
+            variables={"process": {"old": 0}},
+        )
+    )
+
+    assert errors_of(runner) == []
+
+
+def function(action_id: str, body: Any, **config: Any) -> Spec:
+    """A custom function, with the outputs that the keywords name."""
+    register_function(action_id)(body)
+    handling = config.pop("errorHandling", None)
+    timeout = config.pop("timeout", None)
+    return {
+        "id": action_id,
+        "type": "CUSTOM_FUNCTION",
+        "config": {
+            "functionId": action_id,
+            "functionName": action_id,
+            "outputs": config,
+            "errorHandling": handling,
+            "timeout": timeout,
+        },
+    }
+
+
+def test_a_custom_function_cannot_change_variables_in_place(load: Load):
+    def change(context: FunctionContext, given: list[int]) -> int:
+        given.append(2)
+        context.variables["L"].append(2)
+        context.workflow_state["P"].append(2)
+        return len(given)
+
+    action = function("f", change, result="n")
+    action["config"]["inputs"] = {"given": "${L}"}
+    check = "assert (variables['L'], variables['P'], variables['n']) == ([1], [1], 3)"
+    declared = {"local": {"L": [1]}, "process": {"P": [1]}}
+
+    assert errors_of(load(steps(action, code("y", check), variables=declared))) == []
+
+
+def endless(context: FunctionContext) -> None:
+    while True:
+        pass
+
+
+def exits(context: FunctionContext) -> None:
+    raise SystemExit(3)
+
+
+@pytest.mark.parametrize(
+    "body, reason", [(endless, "exceeded 1s timeout"), (exits, "SystemExit: 3")]
+)
+@pytest.mark.parametrize("on_error", [None, "fail", "skip", "fallback"])
+def test_a_custom_function_that_does_not_return_is_a_failure_like_others(
+    load: Load, mouse: FakeInput, body: Any, reason: str, on_error: str | None
+):
+    handling = on_error and {"onError": on_error, "fallbackValue": {"result": 7}}
+    action = function("f", body, result="r", timeout=1, errorHandling=handling)
+    expected = {"fallback": 7}.get(on_error or "")
+    check = code("y", f"assert variables.get('r') == {expected}, variables")
+
+    errors = errors_of(load(steps(action, check, click("z", 1))))
+
+    if on_error in ("skip", "fallback"):
+        assert errors == []
+        assert mouse.clicks == [(1, 1)]
+    else:
+        assert reason in errors[0]
+        assert mouse.clicks == []
+
+
+def test_a_fallback_without_the_outputs_fails_for_both_reasons(load: Load):
+    handling = {"onError": "fallback", "fallbackValue": {"a": 1}}
+    action = code("x", "1 / 0", outputVariable=["a", "b"], errorHandling=handling)
+
+    [error] = errors_of(load(steps(action)))
+
+    assert "division by zero" in error
+    assert "has no b" in error
+
+
+@pytest.mark.parametrize(
+    "handling, execution, default, attempts",
+    [
+        ({"retries": 2}, None, 0, 3),
+        ({"retries": 0}, {"retryCount": 2}, 2, 1),
+        ({}, {"retryCount": 2}, 0, 3),
+        ({}, None, 2, 3),
+        ({}, None, 0, 2),
+    ],
+)
+@pytest.mark.parametrize("kind", ["CUSTOM_FUNCTION", "CODE_BLOCK"])
+def test_code_is_tried_again(
+    load: Load,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    handling: Spec,
+    execution: Spec | None,
+    default: int,
+    attempts: int,
+):
+    monkeypatch.setattr(TimeWrapper, "wait", lambda *_: None)
+    tried = []
+
+    def fail(context: FunctionContext) -> None:
+        tried.append(1)
+        raise ValueError("not yet")
+
+    on_error = {"onError": "retry", **handling}
+    action = function("f", fail, errorHandling=on_error)
+    if kind == "CODE_BLOCK":
+        run = CodeExecutor._execute_with_timeout
+
+        def count(self: Any, *args: Any, **kwargs: Any) -> Any:
+            tried.append(1)
+            return run(self, *args, **kwargs)
+
+        monkeypatch.setattr(CodeExecutor, "_execute_with_timeout", count)
+        action = code("f", "raise ValueError('not yet')", errorHandling=on_error)
+    if execution:
+        action["execution"] = execution
+    settings = {"execution": {"defaultRetryCount": default}}
+
+    [error] = errors_of(load(steps(action), settings=settings))
+
+    assert len(tried) == attempts
+    assert "not yet" in error
+
+
+def test_code_that_succeeds_when_tried_again_is_no_failure(
+    load: Load, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(TimeWrapper, "wait", lambda *_: None)
+    answers = iter([ValueError("not yet"), 5])
+
+    def answer(context: FunctionContext) -> int:
+        value = next(answers)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    action = function("f", answer, result="r", errorHandling={"onError": "retry"})
+
+    assert errors_of(load(steps(action, code("y", "assert variables['r'] == 5")))) == []
 
 
 def test_the_functions_of_code_see_each_other_and_its_imports(load: Load):

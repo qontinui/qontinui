@@ -257,7 +257,7 @@ def run(
 
     try:
         if headless:
-            use_headless_mode()
+            click.get_current_context().call_on_close(use_headless_mode())
 
         # Set execution mode
         if mock or is_mock_mode_requested():
@@ -356,7 +356,7 @@ def test(
 
     try:
         if headless:
-            use_headless_mode()
+            click.get_current_context().call_on_close(use_headless_mode())
 
         if is_mock_mode_requested():
             click.get_current_context().call_on_close(use_mock_mode())

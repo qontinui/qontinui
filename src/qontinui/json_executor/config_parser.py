@@ -420,23 +420,57 @@ class StateImage(BaseModel):
         return self.monitors[0] if self.monitors else 0
 
 
-class StateRegion(BaseModel):
+class PositionInImage(BaseModel):
+    """Point of an image, as fractions of its size from the top left corner."""
+
+    percent_w: float = Field(default=0.5, ge=0.0, le=1.0, alias="percentW")
+    percent_h: float = Field(default=0.5, ge=0.0, le=1.0, alias="percentH")
+
+    model_config = {"populate_by_name": True}
+
+
+class StatePlace(BaseModel):
+    """What a region and a location of a state have in common.
+
+    Attributes:
+        id: Unique identifier.
+        name: Human-readable name.
+        fixed: If True, the place is where it was drawn, whatever else is set.
+        reference_image_id: StateImage that the place is linked to. It is then where that
+            image is found, and not where it was drawn.
+        position: Which point of the linked image the place is at, the centre by default.
+        offset_x: Pixels from there to the right, for a linked place.
+        offset_y: Pixels from there down, for a linked place.
+        monitors: Monitors the place is on. Its coordinates are relative to the first;
+            without one they are absolute.
+    """
+
+    id: str = ""
+    name: str = ""
+    fixed: bool = False
+    reference_image_id: str | None = Field(default=None, alias="referenceImageId")
+    position: PositionInImage | None = None
+    offset_x: int = Field(default=0, alias="offsetX")
+    offset_y: int = Field(default=0, alias="offsetY")
+    monitors: list[int] | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class StateRegion(StatePlace):
     """Rectangular region associated with a state for search or interaction.
 
     StateRegions define rectangular areas within a state that have special meaning,
     such as search regions for limiting image searches or interaction regions for
     targeting actions.
 
+    One that is linked to an image has the position and size of the image that is found.
+
     Attributes:
-        id: Unique identifier for this region.
-        name: Human-readable name (e.g., "sidebar", "content_area").
         bounds: Dictionary with keys 'x', 'y', 'width', 'height' defining the rectangle.
             A file may also give the four keys beside the others, without 'bounds'.
-        fixed: If True, bounds are absolute screen coordinates. If False, relative to state position.
         is_search_region: If True, this region can be used to limit image search areas.
         is_interaction_region: If True, this region defines an area for user interactions.
-        monitors: Monitors the region is on. The bounds are relative to the first; without
-            one they are absolute.
 
     Example:
         >>> sidebar_region = StateRegion(
@@ -447,15 +481,9 @@ class StateRegion(BaseModel):
         ... )
     """
 
-    id: str = ""
-    name: str = ""
     bounds: dict[str, int] = Field(default_factory=dict)  # {x, y, width, height}
-    fixed: bool = True
     is_search_region: bool = Field(default=False, alias="isSearchRegion")
     is_interaction_region: bool = Field(default=False, alias="isInteractionRegion")
-    monitors: list[int] | None = None
-
-    model_config = {"populate_by_name": True}
 
     @model_validator(mode="before")
     @classmethod
@@ -466,21 +494,16 @@ class StateRegion(BaseModel):
         return data
 
 
-class StateLocation(BaseModel):
+class StateLocation(StatePlace):
     """Specific point location associated with a state.
 
     StateLocations represent precise points within a state that can be used as
     click targets, anchors for relative positioning, or verification points.
 
     Attributes:
-        id: Unique identifier for this location.
-        name: Human-readable name (e.g., "submit_button_center", "logo_position").
         x: X coordinate of the location.
         y: Y coordinate of the location.
         anchor: If True, this location serves as a reference point for relative positioning.
-        fixed: If True, coordinates are absolute screen positions. If False, relative to state.
-        monitors: Monitors the location is on. The coordinates are relative to the first;
-            without one they are absolute.
 
     Example:
         >>> button_location = StateLocation(
@@ -492,15 +515,9 @@ class StateLocation(BaseModel):
         ... )
     """
 
-    id: str = ""
-    name: str = ""
     x: int = 0
     y: int = 0
     anchor: bool = False
-    fixed: bool = True
-    monitors: list[int] | None = None
-
-    model_config = {"populate_by_name": True}
 
 
 class StateString(BaseModel):
