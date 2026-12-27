@@ -237,10 +237,10 @@ class MockFindImplementation:
         regions = options.search_regions
         region = regions[0] if regions else Region(0, 0, 1920, 1080)
 
-        x = region.x + random.randint(0, max(0, region.width - 100))
-        y = region.y + random.randint(0, max(0, region.height - 50))
-        width = random.randint(50, 200)
-        height = random.randint(30, 100)
+        width = min(random.randint(50, 200), region.width)
+        height = min(random.randint(30, 100), region.height)
+        x = region.x + random.randint(0, region.width - width)
+        y = region.y + random.randint(0, region.height - height)
 
         match = Match(
             target=Location(

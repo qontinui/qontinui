@@ -18,8 +18,9 @@ class PaddleOCREngine(BaseOCREngine):
 
     High-performance OCR based on PaddlePaddle framework.
 
-    The text of a line is taken to be in reading order. Whether that holds for
-    Arabic lines that contain Latin words has not been checked with a real model.
+    The text of a line is in reading order, also for an Arabic line that contains
+    Latin words or numbers. Measured with paddleocr 3.5.0, paddlex 3.5.2,
+    paddlepaddle 3.3.1 and the model arabic_PP-OCRv5_mobile_rec.
     """
 
     def __init__(self, use_gpu: bool = False) -> None:

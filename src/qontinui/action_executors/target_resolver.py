@@ -27,10 +27,10 @@ from ..config import (
     TextTarget,
 )
 from ..configured_search import configured_search_regions, first_monitor
+from ..exceptions import VisualSearchError
 from ..find.match import Match as FindMatch
 from ..model.element import Location, Pattern, Region
 from ..model.match import Match as ModelMatch
-from ..navigation_visibility import VisualSearchError
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import Pattern as ConfigPattern
@@ -111,8 +111,8 @@ class TargetResolver:
 
         Raises:
             ValueError: If the target type is not supported, the target is not
-                registered or configured, a registered region has no area, or there is no last
-                find result
+                registered or configured, a registered region has no area, there is no last
+                find result, or a text uses a variable that has no value
             VisualSearchError: If no image was found and one could not be searched for,
                 or the screen could not be read for a text
         """
@@ -144,7 +144,9 @@ class TargetResolver:
             from .text_search import locate_text
 
             return await locate_text(
-                target_config, getattr(self.context, "monitor_index", None)
+                target_config,
+                getattr(self.context, "monitor_index", None),
+                self._variables(),
             )
         elif isinstance(target_config, StateStringTarget):
             from .text_search import locate_state_strings
@@ -153,6 +155,7 @@ class TargetResolver:
                 target_config,
                 self._config_map("state_map"),
                 getattr(self.context, "monitor_index", None),
+                self._variables(),
             )
         else:
             raise ValueError(f"Unsupported target type: {type(target_config)}")
@@ -432,6 +435,11 @@ class TargetResolver:
                 patterns.append((pattern, monitor))
 
         return patterns, errors
+
+    def _variables(self) -> dict[str, Any]:
+        """Get the values of the variables as they are now."""
+        variables = getattr(self.context, "variable_context", None)
+        return variables.get_all_variables() if variables is not None else {}
 
     def _config_map(self, name: str) -> dict[str, Any]:
         """Get a lookup map of the configuration, empty if there is none."""

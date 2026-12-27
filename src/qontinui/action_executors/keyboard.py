@@ -18,6 +18,7 @@ from ..config.schema import (
     TypeActionConfig,
 )
 from ..exceptions import ActionExecutionError
+from ..execution.variable_utils import substitute_variables
 from .base import ActionExecutorBase
 from .mouse import MouseActionExecutor
 from .registry import register_executor
@@ -504,27 +505,13 @@ class KeyboardActionExecutor(ActionExecutorBase):
                 self._emit_action_failure(action, error_msg)
                 return False
 
-        # Resolve variables in text if variable context is available
+        # An unknown variable is typed as it is written
         if text and self.context.variable_context:
-            try:
-                # Variables in the format ${varName} are automatically resolved
-                # by the variable context if the text contains them
-                import re
-
-                var_pattern = r"\$\{([^}]+)\}"
-                matches = re.findall(var_pattern, text)
-
-                for var_name in matches:
-                    var_value = self.context.variable_context.get(var_name)
-                    if var_value is not None:
-                        text = text.replace(f"${{{var_name}}}", str(var_value))
-                        logger.debug(f"Resolved variable '{var_name}' to '{var_value}'")
-                    else:
-                        logger.warning(f"Variable '{var_name}' not found in context")
-
-            except Exception as e:
-                logger.warning(f"Error resolving variables: {e}")
-                # Continue with unresolved text
+            text, unknown = substitute_variables(
+                text, self.context.variable_context.get_all_variables()
+            )
+            for name in unknown:
+                logger.warning(f"Variable '{name}' not found in context")
 
         # Try accessibility-pattern type first when the last FIND came from an
         # accessibility backend (metadata contains a 'ref').

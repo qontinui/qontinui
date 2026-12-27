@@ -27,21 +27,24 @@ Element detection serves as the first step in understanding the structure of an 
 ## Usage Pattern
 
 ```python
-from qontinui.discovery.element_detection import ElementDetector
+from uuid import uuid4
 
-# Initialize detector with configuration
-detector = ElementDetector(
-    methods=['template', 'feature', 'ocr'],
-    confidence_threshold=0.7
+from qontinui.discovery.element_detection import AnalysisInput, InputFieldDetector
+
+# Detect elements in a screenshot, given as the bytes of an image file
+detector = InputFieldDetector()
+result = await detector.analyze(
+    AnalysisInput(
+        annotation_set_id=uuid4(),
+        screenshots=[{"id": "screen1"}],
+        screenshot_data=[image_bytes],
+    )
 )
 
-# Detect elements in screenshot
-elements = detector.detect(screenshot)
-
 # Process detected elements
-for element in elements:
-    print(f"Element: {element.type}")
-    print(f"Location: {element.bounds}")
+for element in result.elements:
+    print(f"Element: {element.label}")
+    print(f"Location: {element.bounding_box}")
     print(f"Confidence: {element.confidence}")
 ```
 

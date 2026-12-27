@@ -10,6 +10,11 @@ from typing import Any
 inside_loop: ContextVar[bool] = ContextVar("inside_loop", default=False)
 """Whether the running action is in the body of a loop that these can reach."""
 
+loop_iterators: ContextVar[frozenset[str]] = ContextVar(
+    "loop_iterators", default=frozenset()
+)
+"""The variables that the loops around the running action count with."""
+
 
 class LoopSignal(Exception):
     """Ends an iteration of the enclosing loop from within its body.

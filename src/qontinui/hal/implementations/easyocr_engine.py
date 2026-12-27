@@ -233,31 +233,14 @@ class EasyOCREngine(IOCREngine):
             confidence: Minimum confidence threshold
 
         Returns:
-            TextMatch if found, None otherwise
+            The most similar TextMatch, or None if the text is not found
 
         Raises:
             OCRError: If the text could not be read. An empty result always
                 means that the image was read and holds no such text.
         """
-        regions = self.get_text_regions(image, min_confidence=confidence)
-
-        target = text if case_sensitive else text.lower()
-
-        for region in regions:
-            region_text = region.text if case_sensitive else region.text.lower()
-
-            # Check for exact match
-            if target == region_text:
-                return TextMatch(text=region.text, region=region, similarity=1.0)
-
-            # Check for partial match with similarity
-            similarity = difflib.SequenceMatcher(None, target, region_text).ratio()
-            if similarity >= confidence:
-                return TextMatch(text=region.text, region=region, similarity=similarity)
-
-        logger.debug("text_not_found", target=text, regions_checked=len(regions))
-
-        return None
+        matches = self.find_all_text(image, text, case_sensitive, confidence)
+        return matches[0] if matches else None
 
     def find_all_text(
         self,

@@ -122,6 +122,14 @@ def test_text_that_was_read_is_returned(reader):
     assert reader.loaded == [["en"]]
 
 
+def test_an_exact_match_goes_before_a_similar_one(reader):
+    reader.results = [(BOX, "Saved", 0.9), (BOX, "Save", 0.9)]
+
+    match = EasyOCREngine().find_text(IMAGE, "Save")
+
+    assert (match.text, match.similarity) == ("Save", 1.0)
+
+
 def test_every_listed_language_is_one_easyocr_has():
     languages = EasyOCREngine().get_supported_languages()
 

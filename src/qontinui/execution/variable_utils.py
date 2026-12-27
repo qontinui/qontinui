@@ -10,10 +10,13 @@ This module provides helper functions for:
 import json
 import logging
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
 logger = logging.getLogger(__name__)
+
+_VARIABLE = re.compile(r"\$\{([^}]+)\}")
 
 
 def load_variables_from_json(file_path: Path | str) -> dict[str, Any]:
@@ -191,7 +194,7 @@ def validate_variable_name(name: str) -> bool:
 def interpolate_variables(
     text: str,
     variables: dict[str, Any],
-    pattern: str = r"\$\{([^}]+)\}",
+    pattern: str | re.Pattern[str] = _VARIABLE,
 ) -> str:
     """Interpolate variable references in text.
 
@@ -222,6 +225,31 @@ def interpolate_variables(
             return cast(str, match.group(0))
 
     return re.sub(pattern, replace_var, text)
+
+
+def substitute_variables(
+    text: str, variables: Mapping[str, Any], *, for_regex: bool = False
+) -> tuple[str, list[str]]:
+    """Replace the ``${name}`` references in the text of an action.
+
+    Args:
+        text: Text containing variable references
+        variables: Variable values by name
+        for_regex: Whether the text is a regular expression. The value is escaped
+            but not grouped, so it can be used in [...]; write (?:${name})+ to
+            repeat all of it.
+
+    Returns:
+        The text, and the names that have no value. Their references stay in the
+        text; a variable that is None has no value.
+    """
+    values = {
+        name: re.escape(str(value)) if for_regex else str(value)
+        for name, value in variables.items()
+        if value is not None
+    }
+    unknown = [name for name in _VARIABLE.findall(text) if name not in values]
+    return interpolate_variables(text, values), list(dict.fromkeys(unknown))
 
 
 def resolve_variable_reference(

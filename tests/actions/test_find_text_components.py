@@ -236,7 +236,7 @@ def test_a_blacklist_must_leave_something_of_the_whitelist(engine):
 @pytest.mark.parametrize(
     "engine, name, install",
     [
-        (TesseractEngine, "Tesseract", "pip install pytesseract"),
+        (TesseractEngine, "Tesseract", "pip install qontinui[tesseract]"),
         (EasyOCREngine, "EasyOCR", "pip install qontinui[ml]"),
         (PaddleOCREngine, "PaddleOCR", "pip install qontinui[omniparser]"),
     ],

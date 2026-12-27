@@ -483,7 +483,8 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
             Args:
                 action_id: Action ID to execute
-                variables: Variable context for execution
+                variables: Variable context for execution. Gets the values that
+                    the action leaves behind.
 
             Returns:
                 Result dictionary with at least {"success": bool}
@@ -492,9 +493,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
             try:
                 # Update variable context before execution
-                if self.context.variable_context:
-                    for key, value in variables.items():
-                        self.context.variable_context.set(key, value)
+                self._set_changed_variables(variables)
 
                 # Get action from config
                 action = self._get_action_by_id(action_id)
@@ -503,7 +502,13 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
                     return {"success": False, "error": f"Action not found: {action_id}"}
 
                 # Execute via context callback
-                success = await self.context.execute_action(action)
+                try:
+                    success = await self.context.execute_action(action)
+                finally:
+                    if self.context.variable_context:
+                        variables.update(
+                            self.context.variable_context.get_all_variables()
+                        )
 
                 return {"success": success}
 
@@ -531,6 +536,20 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             action_map = self.context.config.action_map
             return action_map.get(action_id)  # type: ignore[no-any-return]
         return None
+
+    def _set_changed_variables(self, variables: dict[str, Any]) -> None:
+        """Set the variables that differ from those in the ExecutionContext.
+
+        Setting makes a local variable, which would hide later changes of an
+        unchanged one of a wider scope.
+        """
+        context = self.context.variable_context
+        if not context:
+            return
+        current = context.get_all_variables()
+        for key, value in variables.items():
+            if key not in current or current[key] is not value:
+                context.set(key, value)
 
     def _sync_variables_to_wrapped(self) -> None:
         """Sync variables from ExecutionContext to wrapped executor.
@@ -566,8 +585,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             variables = self._wrapped_executor.get_all_variables()
 
             # Update context variables
-            for key, value in variables.items():
-                self.context.variable_context.set(key, value)
+            self._set_changed_variables(variables)
 
             logger.debug(f"Synced {len(variables)} variables from wrapped executor")
 

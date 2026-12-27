@@ -19,6 +19,7 @@ import pytest
 
 from qontinui.action_executors.mouse import MouseActionExecutor
 from qontinui.actions.basic.find.implementations.find_text import OCRResult
+from qontinui.actions.data_operations import VariableContext
 from qontinui.config import Action, get_typed_config
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.exceptions import ActionExecutionError
@@ -245,6 +246,64 @@ def click(rig: Rig, target: dict[str, Any]) -> bool:
     return asyncio.run(executor.execute(action, get_typed_config(action)))
 
 
+# Variables
+
+
+def set_variables(rig: Rig, **values: Any) -> VariableContext:
+    rig.context.variable_context = VariableContext()
+    for name, value in values.items():
+        rig.context.variable_context.set(name, value)
+    return rig.context.variable_context
+
+
+def test_click_lands_on_the_value_of_a_variable(rig: Rig, screen: Screen):
+    set_variables(rig, name="Save", kind=2)
+    screen.write("${name} ${kind}", 100, 200)
+    screen.write("Save 2", 300, 400)
+    assert click(rig, text("${name} ${kind}")) is True
+    assert rig.mouse.moves == [(330 - 1920, 410)]
+
+
+def test_the_value_of_a_variable_is_read_at_every_search(rig: Rig, screen: Screen):
+    variables = set_variables(rig, name="Save")
+    screen.write("Save", 300, 400)
+    screen.write("Quit", 500, 400)
+    assert found(rig, text("${name}")) == [("Save", 320, 410)]
+    variables.set("name", "Quit")
+    assert found(rig, text("${name}")) == [("Quit", 520, 410)]
+
+
+def test_a_value_in_a_regex_stands_for_itself(rig: Rig, screen: Screen):
+    set_variables(rig, price="1.5")
+    screen.write("125 EUR", 100, 100)
+    screen.write("1.5 EUR", 100, 200)
+    assert found(rig, text(r"${price} \w+", matchType="REGEX")) == [
+        ("1.5 EUR", 135, 210)
+    ]
+
+
+@pytest.mark.parametrize("known", [None, {}, {"name": None}], ids=str)
+def test_a_variable_without_a_value_is_not_a_missing_text(
+    rig: Rig, screen: Screen, failures: list[str], known: dict[str, Any] | None
+):
+    if known is not None:
+        set_variables(rig, **known)
+    target = text("Hello ${name}")
+    assert rig.run("VANISH", target=target, maxWaitTime=1) is False
+    assert "variables without a value: 'name'" in failures[0]
+    assert "'name'" in why_not(rig, target)
+    assert screen.captured == []
+
+
+def test_type_enters_the_value_of_a_variable(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+):
+    set_variables(rig, name="${other}", other="x", nothing=None)
+    assert rig.run("TYPE", text="${name} ${nothing} ${missing}") is True
+    assert rig.typed == ["${other} ${nothing} ${missing}"]
+    assert "'missing' not found" in caplog.text
+
+
 # Where the actions act
 
 
@@ -390,6 +449,32 @@ def test_easyocr_tells_on_which_side_of_arabic_a_word_is(
     arabic = 7 - end, 7 - start  # The other word
     assert click(rig, text("\u062b\u062c\u062f", language="ar")) is True
     assert rig.mouse.moves[1:] == [(100 + 5 * sum(arabic) - 1920, 210)]
+
+
+def test_paddleocr_gives_an_arabic_line_in_reading_order(
+    rig: Rig, screen: Screen, monkeypatch: pytest.MonkeyPatch
+):
+    # What paddleocr 3.5.0 with arabic_PP-OCRv5_mobile_rec read from a line that is
+    # drawn, from left to right, as: now, Report, file, open (in Arabic but Report)
+    line = "\u0627\u0641\u062a\u062d \u0645\u0644\u0641 Report \u0627\u0644\u0622\u0646"
+    page = {
+        "rec_texts": [line],
+        "rec_scores": [0.9856],
+        "rec_polys": [[[40, 37], [495, 43], [494, 103], [39, 97]]],
+    }
+    paddleocr = SimpleNamespace(
+        PaddleOCR=lambda **_: SimpleNamespace(predict=lambda _image: [page])
+    )
+    monkeypatch.setitem(sys.modules, "paddleocr", paddleocr)
+
+    def where(wanted: str) -> int:
+        [(_, x, _y)] = found(rig, text(wanted, ocrEngine="PADDLEOCR", language="ar"))
+        return x
+
+    opened, file, report, now = (where(word) for word in line.split())
+    assert now < report < file < opened
+    # Report covers characters 5 to 11 of the 20 that are drawn
+    assert report == pytest.approx(39 + 456 * 8 / 20, abs=2)
 
 
 def test_a_match_does_not_cover_a_word_that_is_drawn_inside_it():
@@ -842,6 +927,21 @@ def test_a_string_can_be_a_regex(
     strings({"id": "page", "value": r"page \d+", pattern_key: True})
     screen.write("Page x Page 12", 100, 200)
     assert found(rig, state_string("page")) == [("Page 12", 205, 210)]
+
+
+def test_a_string_can_use_a_variable(
+    rig: Rig, screen: Screen, strings: Any, failures: list[str]
+):
+    strings(
+        {"id": "page", "value": r"${label} \d+", "regexPattern": True},
+        {"id": "plain", "value": "${label}"},
+    )
+    screen.write("Page? 12", 100, 200)
+    assert rig.run("VANISH", target=state_string("page"), maxWaitTime=1) is False
+    assert "without a value: 'label'" in failures[0]
+    set_variables(rig, label="page?")
+    assert found(rig, state_string("page")) == [("Page? 12", 140, 210)]
+    assert found(rig, state_string("plain")) == [("Page?", 125, 210)]
 
 
 def test_a_string_is_no_regex_by_default(rig: Rig, screen: Screen, strings: Any):

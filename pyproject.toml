@@ -102,6 +102,9 @@ bitsandbytes = { version = "^0.45", markers = "sys_platform != 'darwin' or platf
 paddleocr = { version = ">=3.0", optional = true }
 paddlepaddle = { version = ">=2.5", optional = true }
 
+# Optional: Python binding of the tesseract program, which is installed separately
+pytesseract = { version = "^0.3.13", optional = true }
+
 [tool.poetry.extras]
 ml = [
     "torch",
@@ -130,6 +133,9 @@ omniparser = [
     "ultralytics",
     "easyocr",
 ]
+# tesseract: the TESSERACT text engine. Also needs the tesseract program.
+# Enable: poetry install -E tesseract
+tesseract = ["pytesseract"]
 
 [tool.poetry.scripts]
 qontinui = "qontinui.cli.main:main"

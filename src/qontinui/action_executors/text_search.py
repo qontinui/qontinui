@@ -45,13 +45,14 @@ from ..config.framework_settings import FrameworkSettings
 from ..config.models.search import TextSearchOptions
 from ..configured_search import first_monitor
 from ..coordinates import CoordinateService
+from ..exceptions import VisualSearchError
+from ..execution.variable_utils import substitute_variables
 from ..find.filters import merge_areas
 from ..find.match import Match as FindMatch
 from ..find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
 from ..find.search_frame import crop_to_search_regions, to_bgr
 from ..model.element import Location, Region
 from ..model.match import Match as ModelMatch
-from ..navigation_visibility import VisualSearchError
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import State
@@ -380,28 +381,52 @@ class TextSearch:
         ]
 
 
-async def locate_text(target: TextTarget, monitor: int | None) -> ActionResult | None:
+def _with_values(text: str, variables: Mapping[str, Any], regex: bool) -> str:
+    """Put the values of variables into a text to search for.
+
+    An unknown variable raises. Its reference would be searched for as it is
+    written, and VANISH would succeed because that is never on screen.
+    """
+    result, unknown = substitute_variables(text, variables, for_regex=regex)
+    if unknown:
+        names = ", ".join(f"'{name}'" for name in unknown)
+        raise ValueError(f"The text '{text}' uses variables without a value: {names}")
+    return result
+
+
+async def locate_text(
+    target: TextTarget, monitor: int | None, variables: Mapping[str, Any]
+) -> ActionResult | None:
     """Locate a text target on a monitor.
 
     Args:
         target: Text to look for
         monitor: Monitor to search (None = all monitors)
+        variables: Values for the ${name} references in the text
 
     Returns:
         ActionResult with every occurrence, or None if the text is not on screen
 
     Raises:
-        ValueError: If the target cannot be searched for
+        ValueError: If the target cannot be searched for, or uses a variable that
+            has no value
         VisualSearchError: If the screen could not be captured or read
     """
-    matches = await TextSearch(target).find(monitor)
+    options = target.text_options
+    regex = options is not None and options.match_type == "REGEX"
+    text = _with_values(target.text, variables, regex)
+    search = TextSearch(target.model_copy(update={"text": text}))
+    matches = await search.find(monitor)
     if not matches:
         return None
     return _result(matches).with_monitor_index(monitor).build()
 
 
 async def locate_state_strings(
-    target: StateStringTarget, states: Mapping[str, State], monitor: int | None
+    target: StateStringTarget,
+    states: Mapping[str, State],
+    monitor: int | None,
+    variables: Mapping[str, Any],
 ) -> ActionResult | None:
     """Locate the strings of a state.
 
@@ -409,14 +434,15 @@ async def locate_state_strings(
         target: State and the IDs of its strings
         states: Configured states by ID
         monitor: Monitor to search for a string that has none (None = all monitors)
+        variables: Values for the ${name} references in the strings
 
     Returns:
         ActionResult with every occurrence of the first string that is on screen,
         or of all of them with use_all. None if none of them is on screen.
 
     Raises:
-        ValueError: If the state or a string is not configured, has no text, or
-            cannot be searched for
+        ValueError: If the state or a string is not configured, has no text,
+            uses a variable that has no value, or cannot be searched for
         VisualSearchError: If no string was found and one could not be searched for
     """
     state = states.get(target.state_id)
@@ -425,7 +451,7 @@ async def locate_state_strings(
     if not target.string_ids:
         raise ValueError(f"No strings of state '{state.name}' to search for")
     searches = [
-        _state_string_search(state, string_id, monitor)
+        _state_string_search(state, string_id, monitor, variables)
         for string_id in dict.fromkeys(target.string_ids)
     ]
 
@@ -466,7 +492,7 @@ async def locate_state_strings(
 
 
 def _state_string_search(
-    state: State, string_id: str, monitor: int | None
+    state: State, string_id: str, monitor: int | None, variables: Mapping[str, Any]
 ) -> tuple[str, TextSearch, int | None]:
     """Prepare the search for one string: its ID, the search and its monitor."""
     string = next((s for s in state.state_strings if s.id == string_id), None)
@@ -476,7 +502,10 @@ def _state_string_search(
         raise ValueError(f"String '{string_id}' of state '{state.name}' has no text")
     options = TextSearchOptions(match_type="REGEX" if string.regex else "CONTAINS")
     search = TextSearch(
-        TextTarget(text=string.value, text_options=options),
+        TextTarget(
+            text=_with_values(string.value, variables, string.regex),
+            text_options=options,
+        ),
         owner_state_name=state.name,
     )
     return (

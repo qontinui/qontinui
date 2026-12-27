@@ -10,6 +10,7 @@ import pytest
 
 from qontinui.action_executors.delegating_executor import DelegatingActionExecutor
 from qontinui.actions.control_flow.condition_evaluator import ConditionEvaluator
+from qontinui.actions.data_operations import VariableContext
 from qontinui.config import Action, ConditionConfig
 from qontinui.navigation_visibility import VisualSearchError
 from qontinui.orchestration.execution_context import ExecutionContext
@@ -88,3 +89,14 @@ def test_a_condition_needs_a_text_and_a_context(rig: Rig):
         evaluate(rig.context)
     with pytest.raises(ValueError, match="action context"):
         evaluate(None, text="OK")
+
+
+def test_a_condition_sees_a_changed_variable(rig: Rig, screen: Screen):
+    variables = rig.context.variable_context = VariableContext()
+    screen.write("Page 2", 300, 400)
+    variables.set("page", 1)
+    assert evaluate(rig.context, text="Page ${page}") is False
+    variables.set("page", 2)
+    assert evaluate(rig.context, text="Page ${page}") is True
+    with pytest.raises(ValueError, match="without a value: 'other'"):
+        evaluate(rig.context, text="${other}")

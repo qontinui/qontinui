@@ -19,9 +19,14 @@ from qontinui.action_executors.target_resolver import TargetResolver
 from qontinui.actions.action_result import ActionResultBuilder
 from qontinui.actions.basic.find import Find, PatternFindOptionsBuilder
 from qontinui.actions.find import FindAction
+from qontinui.actions.find.find_options_builder import (
+    CascadeContext,
+    cascade_search_regions,
+)
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.config import Action, ImageTarget, get_typed_config
+from qontinui.config.models.search import SearchOptions
 from qontinui.exceptions import ActionExecutionError
 from qontinui.hal.factory import HALFactory
 from qontinui.json_executor.config_parser import State as ConfigState
@@ -322,6 +327,13 @@ def test_the_regions_of_the_action_win(draw):
     assert locate(state_image, searchRegions=[around]) == [(1400, 550)]
 
 
+def test_an_action_does_not_search_the_screen_for_a_region_without_an_area(draw):
+    draw(ON_PRIMARY)
+    nowhere = {"x": 0, "y": 0, "width": 0, "height": 0}
+    with pytest.raises(ValueError, match="has no area"):
+        locate(button(), searchRegions=[nowhere])
+
+
 @EVERY_SEARCH
 def test_each_pattern_has_its_own_regions(draw, finds):
     screen = draw(ON_PRIMARY)
@@ -383,3 +395,11 @@ async def test_the_basic_find_uses_the_regions_of_a_state_image(draw):
 
     state_image.set_search_regions(SearchRegions([Region(*AROUND)]))
     assert await _basic_find(state_image)
+
+
+@pytest.mark.parametrize("size", [(0, 0), (0, 50), (50, 0), (-5, 50)], ids=str)
+def test_a_region_without_an_area_is_not_the_whole_screen(size: tuple[int, int]):
+    region = {"x": 1, "y": 2, "width": size[0], "height": size[1]}
+    options = SearchOptions.model_validate({"searchRegions": [region]})
+    with pytest.raises(ValueError, match="has no area"):
+        cascade_search_regions(CascadeContext(search_options=options))

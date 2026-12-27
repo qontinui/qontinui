@@ -28,13 +28,13 @@ Exports:
 
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, cast
 
-from qontinui.config import Action, get_typed_config
+from qontinui.config import Action, LoopActionConfig, get_typed_config
 
 from .condition_evaluator import ConditionEvaluator
 from .conditional_executor import ConditionalExecutor
-from .exceptions import BreakLoop, ContinueLoop, inside_loop
+from .exceptions import BreakLoop, ContinueLoop, inside_loop, loop_iterators
 from .flow_control_executor import FlowControlExecutor
 from .loop_executor import LoopExecutor
 from .switch_executor import SwitchExecutor
@@ -141,8 +141,18 @@ class ControlFlowExecutor:
         Raises:
             ValueError: If loop configuration is invalid
         """
-        config = get_typed_config(action)
-        return await self._loop_executor.execute_loop(config, action.id)  # type: ignore[arg-type]
+        config = cast(LoopActionConfig, get_typed_config(action))
+        iterator = config.iterator_variable
+        around = loop_iterators.get()
+        # A loop around this one that counts with the same variable needs its value back
+        outer = {k: v for k, v in self.variables.items() if k in around and k == iterator}
+        token = loop_iterators.set(around | {iterator} if iterator else around)
+        try:
+            return await self._loop_executor.execute_loop(config, action.id)
+        finally:
+            loop_iterators.reset(token)
+            for name, value in outer.items():
+                self.set_variable(name, value)
 
     async def execute_if(self, action: Action) -> dict[str, Any]:
         """Execute an IF action (conditional branching).
@@ -290,14 +300,13 @@ class ControlFlowExecutor:
                 # Sync variables from context before execution
                 self.variables.update(context.variables)
 
-                # Execute via callback
-                result = await self.action_executor(action_id, self.variables)
-
-                # Sync variables back to context after execution
-                for key, value in self.variables.items():
-                    context.set_variable(key, value)
-
-                return result
+                try:
+                    # Execute via callback, which updates the variables
+                    return await self.action_executor(action_id, self.variables)
+                finally:
+                    # Sync variables back to context, also after a BREAK or CONTINUE
+                    for key, value in self.variables.items():
+                        context.set_variable(key, value)
 
             except (BreakLoop, ContinueLoop):
                 # Control-flow exceptions are NOT errors — they signal loop

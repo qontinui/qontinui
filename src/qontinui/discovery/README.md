@@ -180,15 +180,23 @@ for state in states:
 ### Element Detection
 
 ```python
-from qontinui.discovery.element_detection import ElementDetector
+from uuid import uuid4
 
-# Detect elements in a screenshot
-detector = ElementDetector()
-elements = detector.detect(screenshot)
+from qontinui.discovery.element_detection import AnalysisInput, InputFieldDetector
+
+# Detect elements in a screenshot, given as the bytes of an image file
+detector = InputFieldDetector()
+result = await detector.analyze(
+    AnalysisInput(
+        annotation_set_id=uuid4(),
+        screenshots=[{"id": "screen1"}],
+        screenshot_data=[image_bytes],
+    )
+)
 
 # Process detected elements
-for element in elements:
-    print(f"{element.type} at {element.location}")
+for element in result.elements:
+    print(f"{element.label} at {element.bounding_box}")
 ```
 
 ### Region Analysis
@@ -450,7 +458,6 @@ state_detection/
 ### Element Detection (EXPANDED)
 ```
 element_detection/
-├── detector.py                     # Base implementation (244 lines)
 ├── Typography Detectors (8 types)
 │   ├── ocr_text_detector.py
 │   ├── mser_text_detector.py

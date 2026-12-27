@@ -117,7 +117,7 @@ class TesseractEngine(BaseOCREngine):
         except ImportError as e:
             raise OCRError(
                 f"Tesseract is not available ({e}). Install the tesseract program, "
-                "and its Python package with: pip install pytesseract"
+                "and its Python package with: pip install qontinui[tesseract]"
             ) from e
 
         try:
