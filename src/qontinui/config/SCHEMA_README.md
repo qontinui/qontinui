@@ -399,7 +399,7 @@ workflow does not end within 30 seconds has failed.
 |-------|--------|
 | `triggerType` | `"INTERVAL"` repeats, `"TIME"` follows `cronExpression`, `"STATE"` runs whenever `triggerState` becomes active, `"MANUAL"` runs only through `execute_schedule()`. The settings of the other triggers are not read |
 | `intervalSeconds`, `scheduleType` | For `INTERVAL`: from start to start with `"FIXED_RATE"`, from end to start with `"FIXED_DELAY"` |
-| `cronExpression` | For `TIME`: in local time. A time that comes during the schedule's last run is left out |
+| `cronExpression` | For `TIME`: in local time. A time that comes during the schedule's last run is left out. When the clock goes back, an expression with a `*` in its minutes or hours, such as `*/15 * * * *`, keeps its rhythm through both passes of the repeated hour, and any other, such as `30 2 * * *`, runs once. A time that the clock skips comes an hour later |
 | `triggerState` | For `STATE`: name or ID. It also counts as becoming active if it is active at the beginning |
 | `startTime`, `endTime` | No run starts before or after. A time without a zone is local |
 | `initialDelaySeconds` | Before the first run |
