@@ -27,6 +27,8 @@ from qontinui_schemas.accessibility import (
     AccessibilitySnapshot,
 )
 
+from ..interfaces.accessibility_capture import ConnectionLostError
+
 if TYPE_CHECKING:
     from ...config.models.targets import AccessibilityTarget
     from ..config import HALConfig
@@ -246,7 +248,8 @@ class AccessibilitySession:
 
         Raises:
             RuntimeError: If the element is not an editable text field of the
-                current snapshot, or the capture did not type
+                current snapshot, if other clients share the connection, or if the
+                capture did not type
         """
         _refuse_mock_run()
         await self._run(
@@ -375,16 +378,15 @@ class AccessibilitySession:
         # A capture that fails half-way leaves no snapshot its refs belong to
         source.snapshot = None
         options = AccessibilityCaptureOptions(include_screenshot=False)
-        # The runner has one connection for all its clients, and another one may
-        # have pointed it at a single window
-        shared = capture.get_backend_name() == "rust"
-        was_connected = capture.is_connected() and not shared
+        # Another client may have pointed a shared connection at a single window
+        was_connected = capture.is_connected() and not capture.is_shared
         if not was_connected:
             try:
                 await self._connect(capture, config)
             except Exception:
                 # The next attempt may choose another backend, for "auto"
                 del self._sources[key]
+                await _leave(capture)
                 raise
         try:
             snapshot = await capture.capture_tree(options)
@@ -478,9 +480,9 @@ class AccessibilitySession:
     ) -> tuple[_Source, AccessibilityNode] | None:
         """Like _current, for a capture that acts on the element that is meant."""
         current = await self._current(element)
-        # The runner resolves a ref in its own latest snapshot, which another
+        # A shared connection resolves a ref in its latest snapshot, which another
         # client may have replaced
-        if current is None or current[0].capture.get_backend_name() == "rust":
+        if current is None or current[0].capture.is_shared:
             return None
         return current
 
@@ -508,9 +510,12 @@ class AccessibilitySession:
                 ActionDispatchRegistry,
             )
 
-            return await ActionDispatchRegistry().dispatch(
-                node, "click", source.capture
-            )
+            try:
+                return await ActionDispatchRegistry().dispatch(
+                    node, "click", source.capture
+                )
+            except ConnectionLostError:
+                return None
 
     async def _type_text(
         self,
@@ -521,11 +526,12 @@ class AccessibilitySession:
         press_enter: bool,
     ) -> None:
         async with self._lock:
-            current = await self._current(element)
+            current = await self._usable(element)
             if current is None:
                 raise RuntimeError(
                     "The element to type into is no longer in the current "
-                    "accessibility snapshot; find it again"
+                    "accessibility snapshot, or other clients share the connection "
+                    "to it; find it again"
                 )
             source, node = current
             if not _is_text_field(node):
@@ -558,6 +564,13 @@ def _serve(loop: asyncio.AbstractEventLoop) -> None:
         loop.close()
 
 
+async def _leave(capture: IAccessibilityCapture) -> None:
+    try:
+        await capture.disconnect()
+    except Exception:
+        logger.warning("Accessibility disconnect failed", exc_info=True)
+
+
 def _shut_down(
     loop: asyncio.AbstractEventLoop,
     thread: threading.Thread,
@@ -569,10 +582,7 @@ def _shut_down(
         try:
             async with lock:  # let the operation in progress finish
                 for source in sources.values():
-                    try:
-                        await source.capture.disconnect()
-                    except Exception:
-                        logger.warning("Accessibility disconnect failed", exc_info=True)
+                    await _leave(source.capture)
                 for initializer in uia_initializers:
                     initializer.Uninitialize()
         finally:

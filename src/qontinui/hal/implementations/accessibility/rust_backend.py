@@ -8,6 +8,11 @@ This backend provides the fastest and most capable accessibility
 capture by leveraging Rust-native platform adapters (UIA on Windows,
 AT-SPI on Linux, AX on macOS).
 
+Each capture asks the runner for a connection of its own, so that other clients
+cannot change what it reads or what its refs name. The runner then names the
+connection by an id, which every request sends and every answer repeats. A runner
+that returns no id is older and has one connection for all its clients.
+
 Example:
     >>> capture = RustBackendCapture()
     >>> await capture.connect(target="desktop")
@@ -17,6 +22,8 @@ Example:
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
 from typing import Any, cast
@@ -32,9 +39,44 @@ from qontinui_schemas.accessibility import (
 )
 from qontinui_schemas.accessibility.enums import AccessibilityBackend
 
-from qontinui.hal.interfaces.accessibility_capture import IAccessibilityCapture
+from qontinui.hal.interfaces.accessibility_capture import (
+    ConnectionLostError,
+    IAccessibilityCapture,
+)
 
 logger = logging.getLogger(__name__)
+
+# By address, as the runner does not listen on the IPv6 address of "localhost"
+_RUNNER_URL = "http://127.0.0.1:9876"
+
+# Error codes of the runner
+_CONNECTION_UNKNOWN = "a11y_connection_unknown"
+_CONNECTION_LIMIT = "a11y_connection_limit"
+
+# Shorter than the time a closing accessibility session waits
+_RELEASE_TIMEOUT_S = 3.0
+
+
+class _RunnerRefusedError(RuntimeError):
+    """The runner answered with an error."""
+
+    def __init__(self, status: int, path: str, body: str) -> None:
+        super().__init__(f"Runner API error {status} on POST {path}: {body}")
+        try:
+            fields = json.loads(body)
+        except ValueError:
+            fields = None
+        if not isinstance(fields, dict):
+            fields = {}
+        self.code = fields.get("code")
+        self.connection_id = fields.get("connection_id")
+
+
+class _ForeignAnswerError(RuntimeError):
+    """The answer is not about this client's connection.
+
+    Unlike after ConnectionLostError, the request may have done something.
+    """
 
 
 class RustBackendCapture(IAccessibilityCapture):
@@ -45,18 +87,20 @@ class RustBackendCapture(IAccessibilityCapture):
     operations using its Rust-native adapters.
 
     Args:
-        runner_url: Base URL of the runner's HTTP API (default: http://localhost:9876).
+        runner_url: Base URL of the runner's HTTP API (default: http://127.0.0.1:9876).
         timeout: HTTP request timeout in seconds (default: 30).
     """
 
     def __init__(
         self,
-        runner_url: str = "http://localhost:9876",
+        runner_url: str = _RUNNER_URL,
         timeout: float = 30.0,
     ) -> None:
         self._runner_url = runner_url.rstrip("/")
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._connected = False
+        # Kept while disconnected, to move the same connection when reconnecting
+        self._connection_id: str | None = None
         self._last_snapshot: AccessibilitySnapshot | None = None
         self._session: aiohttp.ClientSession | None = None
 
@@ -86,13 +130,58 @@ class RustBackendCapture(IAccessibilityCapture):
         try:
             async with session.post(url, json=json or {}) as resp:
                 if resp.status >= 400:
-                    body = await resp.text()
-                    raise RuntimeError(
-                        f"Runner API error {resp.status} on POST {path}: {body}"
-                    )
+                    raise _RunnerRefusedError(resp.status, path, await resp.text())
                 return cast(dict[str, Any], await resp.json())
         except (aiohttp.ClientError, TimeoutError) as e:
             raise RuntimeError(f"Failed to reach runner at {url}: {e!r}") from e
+
+    async def _request(
+        self, path: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Make a POST request about the connection this capture holds.
+
+        Args:
+            path: API path
+            body: Optional JSON body, without the connection's id
+
+        Returns:
+            Response JSON dict
+
+        Raises:
+            ConnectionLostError: If the runner no longer has the connection
+            RuntimeError: If the request fails, or the answer is not about the
+                connection
+        """
+        held = self._connection_id
+        if held is None:
+            return await self._post(path, json=body)
+        refused: _RunnerRefusedError | None = None
+        try:
+            result = await self._post(path, json={**(body or {}), "connection_id": held})
+            answered = result.get("connection_id")
+        except _RunnerRefusedError as e:
+            if e.code == _CONNECTION_UNKNOWN:
+                self._forget_connection()
+                raise ConnectionLostError(
+                    "The runner has ended this client's accessibility connection"
+                ) from e
+            if e.connection_id == held:
+                raise
+            refused = e
+        else:
+            if answered == held:
+                return result
+        # As when the runner was replaced by an older one, which answers for the
+        # connection all its clients share
+        self._forget_connection()
+        raise _ForeignAnswerError(
+            f"The runner's answer to {path} does not name this client's "
+            "accessibility connection"
+        ) from refused
+
+    def _forget_connection(self) -> None:
+        self._connection_id = None
+        self._connected = False
 
     async def _get(
         self, path: str, params: dict[str, Any] | None = None
@@ -136,6 +225,9 @@ class RustBackendCapture(IAccessibilityCapture):
     ) -> bool:
         """Connect to an accessibility source via the Rust runner.
 
+        Connecting again moves this client's connection to the new target, and
+        opens a new one when the runner no longer has it.
+
         Args:
             target: Target identifier. Accepts:
                 - None or "desktop": entire desktop
@@ -147,6 +239,9 @@ class RustBackendCapture(IAccessibilityCapture):
 
         Returns:
             True if connection succeeded
+
+        Raises:
+            RuntimeError: If the runner has no room for another connection
         """
         # Build target string for the runner
         if target is None:
@@ -156,32 +251,51 @@ class RustBackendCapture(IAccessibilityCapture):
         else:
             target_str = str(target)
 
+        self._connected = False
+        body = {"target": target_str, "backend": "auto", "own_connection": True}
         try:
-            result = await self._post(
-                "/a11y/connect",
-                json={
-                    "target": target_str,
-                    "backend": "auto",
-                },
-            )
-            self._connected = result.get("connected", False)
-            logger.info(
-                "Rust backend connected: backend=%s",
-                result.get("backend", "unknown"),
-            )
-            return self._connected
-        except RuntimeError:
+            try:
+                result = await self._request("/a11y/connect", body)
+            except (ConnectionLostError, _ForeignAnswerError):
+                # The id is dropped, so this opens a new connection
+                result = await self._request("/a11y/connect", body)
+        except RuntimeError as e:
+            if isinstance(e, _RunnerRefusedError) and e.code == _CONNECTION_LIMIT:
+                raise
             logger.exception("Failed to connect via Rust backend")
-            self._connected = False
             return False
 
+        self._connection_id = result.get("connection_id")
+        self.is_shared = self._connection_id is None
+        self._connected = result.get("connected", False)
+        logger.info(
+            "Rust backend connected: backend=%s, shared=%s",
+            result.get("backend", "unknown"),
+            self.is_shared,
+        )
+        return self._connected
+
     async def disconnect(self) -> None:
-        """Leave the runner. Its connection stays, as all its clients share it."""
+        """End this client's connection. One that all clients share stays."""
         self._connected = False
         self._last_snapshot = None
-        if self._session and not self._session.closed:
-            await self._session.close()
-        self._session = None
+        try:
+            if self._connection_id is not None:
+                async with asyncio.timeout(_RELEASE_TIMEOUT_S):
+                    await self._request("/a11y/disconnect")
+        except ConnectionLostError:
+            pass  # it has ended already
+        except (RuntimeError, TimeoutError) as e:
+            logger.warning(
+                "The runner did not confirm the end of an accessibility connection, "
+                "which it ends by itself when unused: %r",
+                e,
+            )
+        finally:
+            self._connection_id = None
+            if self._session and not self._session.closed:
+                await self._session.close()
+            self._session = None
 
     def is_connected(self) -> bool:
         """Check if connected to an accessibility source."""
@@ -212,16 +326,15 @@ class RustBackendCapture(IAccessibilityCapture):
             max_depth = options.config.max_depth
 
         try:
-            result = await self._post(
+            result = await self._request(
                 "/a11y/capture",
-                json={
+                {
                     "include_hidden": include_hidden,
                     "max_depth": max_depth,
                 },
             )
         except RuntimeError:
-            # The runner has one connection for all its clients, and any of them
-            # or a restart can end it
+            # Another client can end a shared connection, and a restart any
             self._connected = False
             raise
 
@@ -274,7 +387,7 @@ class RustBackendCapture(IAccessibilityCapture):
         if selector.name_contains is not None:
             params["label_contains"] = selector.name_contains
 
-        result = await self._post("/a11y/query", json=params)
+        result = await self._request("/a11y/query", params)
 
         nodes_data = result.get("nodes", [])
         nodes = [_parse_query_node(n) for n in nodes_data]
@@ -296,8 +409,12 @@ class RustBackendCapture(IAccessibilityCapture):
 
         Returns:
             True if click succeeded
+
+        Raises:
+            ConnectionLostError: If nothing was clicked, as the connection ended
+            RuntimeError: If the request fails
         """
-        result = await self._post("/a11y/click", json={"ref_id": ref})
+        result = await self._request("/a11y/click", {"ref_id": ref})
         return bool(result.get("success", False))
 
     async def type_by_ref(
@@ -316,10 +433,14 @@ class RustBackendCapture(IAccessibilityCapture):
 
         Returns:
             True if typing succeeded
+
+        Raises:
+            ConnectionLostError: If nothing was typed, as the connection ended
+            RuntimeError: If the request fails
         """
-        result = await self._post(
+        result = await self._request(
             "/a11y/type_text",
-            json={
+            {
                 "ref_id": ref,
                 "text": text,
                 "clear_first": clear_first,
@@ -336,7 +457,7 @@ class RustBackendCapture(IAccessibilityCapture):
         Returns:
             True if focus succeeded
         """
-        result = await self._post("/a11y/focus", json={"ref_id": ref})
+        result = await self._request("/a11y/focus", {"ref_id": ref})
         return bool(result.get("success", False))
 
     def get_backend_name(self) -> str:
@@ -350,7 +471,7 @@ class RustBackendCapture(IAccessibilityCapture):
     @classmethod
     async def is_runner_available(
         cls,
-        runner_url: str = "http://localhost:9876",
+        runner_url: str = _RUNNER_URL,
         timeout: float = 2.0,
     ) -> bool:
         """Check if the Rust runner is reachable and has Rust accessibility enabled.

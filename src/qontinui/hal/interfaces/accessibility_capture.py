@@ -16,6 +16,10 @@ from qontinui_schemas.accessibility import (
 )
 
 
+class ConnectionLostError(RuntimeError):
+    """The connection ended before a request, which therefore did nothing."""
+
+
 class IAccessibilityCapture(ABC):
     """Interface for accessibility tree capture and interaction.
 
@@ -44,6 +48,10 @@ class IAccessibilityCapture(ABC):
     # Whether reading a part of the last tree failed, so that an element missing
     # from it may still be there
     is_partial: bool = False
+
+    # Whether other clients use the same connection. They can then point it
+    # elsewhere and replace its last tree, so that a ref names another element
+    is_shared: bool = False
 
     @abstractmethod
     async def connect(
