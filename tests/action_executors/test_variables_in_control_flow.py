@@ -100,6 +100,19 @@ def test_a_loop_keeps_its_own_iterator_around_another_with_the_same_name(key: st
     assert typed == ["0 1", "1 1"]
 
 
+def test_a_loop_keeps_its_iterator_around_one_two_levels_down():
+    kind, config = loop("innermost", "type")
+    typed, _ = run(
+        "outer",
+        outer=loop("middle"),
+        middle=(kind, {**config, "iteratorVariable": "j"}),
+        innermost=loop("set"),
+        set=set_to("i"),
+        type=("TYPE", {"text": "${i} ${j} ${n}"}),
+    )
+    assert typed == ["0 0 1", "0 1 1", "1 0 1", "1 1 1"]
+
+
 def test_the_iterator_of_a_nested_loop_tells_where_it_stopped():
     kind, config = loop("if")
     inner = kind, {**config, "iterations": 5, "iteratorVariable": "j"}
