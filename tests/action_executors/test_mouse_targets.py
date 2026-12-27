@@ -163,6 +163,7 @@ class Rig:
             monitor_index=None,
             last_action_result=None,
             wait=lambda seconds: self.context.time.wait(seconds),
+            within_time_limit=lambda seconds: seconds,
             halt_reason=lambda: None,
             warn_once=logging.getLogger(__name__).warning,
             emit_action_event=lambda *_args, **_kwargs: None,

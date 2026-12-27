@@ -256,11 +256,17 @@ Without a `timeout`, or with a timeout of 0, the screen is searched once, and
 `polling` has no effect. With one, the search is repeated until the target is
 found, the timeout has passed, `maxAttempts` searches were made or the run's
 deadline has passed. The last search starts when the timeout has passed, so the
-action can take as much longer as that search does.
+action can take as much longer as that search does. A stop of the run ends the wait
+at once. A `timeout` or `polling` that is out of range fails the action.
 
 FIND, the mouse actions (clicks, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, SCROLL, DRAG
-and HIGHLIGHT) and the `clickTarget` of TYPE wait this way. VANISH ignores the timeout
-of its target and waits for `maxWaitTime`. FIND_STATE and conditions look once.
+and HIGHLIGHT), the `clickTarget` of TYPE and a FOREACH loop over matches wait this way.
+A FIND of a region or location of a state waits for the image that it is linked to.
+VANISH ignores the timeout of its target and waits for `maxWaitTime`. FIND_STATE and
+conditions look once.
+
+An action with a `retryCount` of its own waits again for each retry. After a wait
+`execution.defaultRetryCount` does not try the action again.
 
 The targets `image`, `stateImage`, `text` and `stateString` have `searchOptions`. Those
 of a FIND action are for its target, whose own come first, option by option, also within
@@ -292,8 +298,10 @@ has none.
   `adjustment`, `useDefinedRegion`, `minMatches`, `maxMatchesToActOn`, the
   strategies `ALL` and `EACH`, and in `pattern` all but `useGrayscale`, `useEdges` and
   `scaleInvariant`; for a text or the strings of a state all but `searchRegions`,
-  `maxMatches`, `timeout` and `polling`; for FIND_STATE those of an image, `timeout`,
-  `polling`, `searchStrategy` and `maxMatches`; for a FIND of any other target all of them.
+  `maxMatches`, `timeout` and `polling`; for FIND_STATE those of an image, `searchStrategy`
+  and `maxMatches`; for a FIND of any other target all of them. `timeout` and `polling` are
+  among them where nothing is waited for, as in VANISH, FIND_STATE and a FIND of
+  coordinates, and so is `polling` without a `timeout`.
 - The whole screen is searched for a state image or pattern if one of its regions is
   linked to another image. Regions that the web extraction wrote do not limit a search
   either. The log says so in both cases.
@@ -461,7 +469,7 @@ nothing more specific is given:
 | Setting | Effect |
 |---------|--------|
 | `execution.failureStrategy` | See above |
-| `execution.defaultRetryCount` | How often a failed action without a `retryCount` of its own is tried again, if its failed attempt had no effect: searches, waits and screenshots, and mouse and `TYPE` actions whose target was not found. Any other action, such as `SHELL`, `CODE_BLOCK` or `AI_PROMPT`, is tried again only by a `retryCount` of its own |
+| `execution.defaultRetryCount` | How often a failed action without a `retryCount` of its own is tried again, if its failed attempt had no effect: searches, waits and screenshots, and mouse and `TYPE` actions whose target was not found, unless the action waited for it with a `timeout`. Any other action, such as `SHELL`, `CODE_BLOCK` or `AI_PROMPT`, is tried again only by a `retryCount` of its own |
 | `execution.actionDelay` | Milliseconds between two actions |
 | `execution.executionMode` | `"mock"` keeps every action off the real screen, mouse, keyboard and shell |
 | `execution.headless` | `true` opens no windows of our own |

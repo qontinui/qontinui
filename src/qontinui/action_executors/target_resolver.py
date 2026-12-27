@@ -51,12 +51,18 @@ DEFAULT_POLL_INTERVAL_MS = 500
 
 
 def _name(target: Any) -> str:
-    """Name a target that has search options, for a message about it."""
+    """Name a target, for a message about its search options."""
     if isinstance(target, TextTarget):
         return f"Text '{target.text}'"
     if isinstance(target, StateStringTarget):
         return f"Strings {target.string_ids}"
-    return f"Images {target.image_ids}"
+    if isinstance(target, StateRegionTarget):
+        return f"StateRegion '{target.region_id}'"
+    if isinstance(target, StateLocationTarget):
+        return f"StateLocation '{target.location_id}'"
+    if isinstance(target, ImageTarget | StateImageTarget):
+        return f"Images {target.image_ids}"
+    return f"FIND of a target of type {target.type}"
 
 
 def _configured_similarity(
@@ -188,8 +194,8 @@ class TargetResolver:
         Without a timeout this is a single look. Otherwise the last look starts
         when the timeout has passed, however long the looks before it took,
         unless polling.maxAttempts or the deadline of the run ends the wait
-        earlier. A look that failed counts as a miss, since a later one can
-        succeed.
+        earlier. A stop ends it without another look. A look that failed counts
+        as a miss, since a later one can succeed.
 
         Args:
             target_config: Target configuration
@@ -205,12 +211,15 @@ class TargetResolver:
                 the polling is out of range
             VisualSearchError: If the last look could not tell whether the
                 target is on screen
+            ExecutionStoppedException: If a stop ended the wait
+            TimeoutError: If the time limit of the run ended it, and the last look
+                did not fail
         """
-        wait = _Wait.configured(
-            getattr(target_config, "search_options", None), search_options
-        )
+        own_options = getattr(target_config, "search_options", None)
+        wait = _Wait.configured(own_options, search_options)
+        self._name_ignored(target_config, own_options or search_options, waits=True)
         if not wait.timeout:
-            return await self.locate(target_config, find_all=find_all)
+            return await self._look(target_config, find_all)
 
         time = self.context.time
         start = time.now()
@@ -221,7 +230,7 @@ class TargetResolver:
             # A look shows the screen as it was when the look started
             waited = (time.now() - start).total_seconds()
             try:
-                result = await self.locate(target_config, find_all=find_all)
+                result = await self._look(target_config, find_all)
                 if result is not None:
                     return result
             except VisualSearchError as error:
@@ -231,18 +240,20 @@ class TargetResolver:
                     logger.warning(f"A look for the target failed: {error}")
             looks += 1
 
-            if (
-                waited >= wait.timeout
-                or looks == wait.max_attempts
-                or self.context.halt_reason()
-            ):
+            is_over = waited >= wait.timeout or looks == wait.max_attempts
+            halted = self.context.halt_reason()
+            if is_over or halted:
                 logger.debug(f"Target not found in {looks} looks")
+                self.context.waited_in_vain = True
                 if failure is not None:
                     raise failure
+                if halted:
+                    raise halted
                 return None
             left = wait.timeout - (time.now() - start).total_seconds()
             if left > 0:
-                time.wait(min(wait.interval, left))
+                pause = min(wait.interval, left)
+                self.context.wait(self.context.within_time_limit(pause))
 
     async def locate(
         self, target_config: Any, *, find_all: bool | None = None
@@ -269,12 +280,29 @@ class TargetResolver:
                 or the screen could not be read for a text
         """
         search_options = getattr(target_config, "search_options", None)
-        is_text = isinstance(target_config, TextTarget | StateStringTarget)
-        if ignored := options_without_effect(
-            search_options, "text" if is_text else "image"
-        ):
-            self.context.warn_once(f"{_name(target_config)}: {ignored}")
+        self._name_ignored(target_config, search_options, waits=False)
+        return await self._look(target_config, find_all)
 
+    def _name_ignored(
+        self, target: Any, options: SearchOptions | None, *, waits: bool
+    ) -> None:
+        """Warn once of the search options that have no effect on this target."""
+        if isinstance(target, TextTarget | StateStringTarget):
+            kind = "text"
+        elif isinstance(target, ImageTarget | StateImageTarget):
+            kind = "image"
+        else:
+            kind = "place"
+            # The image that it is linked to is waited for
+            waits &= isinstance(target, StateRegionTarget | StateLocationTarget)
+        if ignored := options_without_effect(options, kind, waits=waits):
+            self.context.warn_once(f"{_name(target)}: {ignored}")
+
+    async def _look(
+        self, target_config: Any, find_all: bool | None
+    ) -> ActionResult | None:
+        """Look for a target as locate() does, without a word about its options."""
+        search_options = getattr(target_config, "search_options", None)
         result = await self._locate_all(target_config, find_all)
         limit = search_options.max_matches if search_options else None
         if result is None or not limit or len(result.matches) <= limit:

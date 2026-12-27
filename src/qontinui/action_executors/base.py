@@ -82,8 +82,11 @@ class TargetNotFoundError(RuntimeError):
             names += filter(None, [getattr(target, name, None)])
         for ids in ("image_ids", "string_ids"):
             names += getattr(target, ids, None) or []
+        options = getattr(target, "search_options", None)
+        timeout = options and options.timeout
         super().__init__(
             f"the {getattr(target, 'type', 'given')} target was not found"
+            + (f" with a timeout of {timeout} ms" if timeout else "")
             + (f": {', '.join(names)}" if names else "")
         )
 
@@ -166,6 +169,10 @@ class ExecutionContext:
     # going on would call them again at every level
     nesting_error: ExecutionStoppedException | None = field(default=None)
 
+    # Whether the action under way waited for its target as long as its options say,
+    # and did not find it
+    waited_in_vain: bool = field(default=False)
+
     # What warn_once() has logged
     warnings_given: set[str] = field(default_factory=set)
 
@@ -218,6 +225,12 @@ class ExecutionContext:
         """
         if not self.time.wait(seconds, self.stop_event):
             raise ExecutionStoppedException("a stop was requested")
+
+    def within_time_limit(self, seconds: float) -> float:
+        """This long, or as long as the run may still go on if that is shorter."""
+        if self.deadline is None:
+            return seconds
+        return max(0.0, min(seconds, self.deadline - time.monotonic()))
 
     def halt_reason(self) -> Exception | None:
         """Why no action may start any more, or None if one may."""
