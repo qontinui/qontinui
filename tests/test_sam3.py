@@ -2,6 +2,8 @@
 
 import logging
 import sys
+import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,6 +14,7 @@ from qontinui.extraction.vision.sam3 import SAM3Segmenter
 from qontinui.extraction.vision.sam3 import sam3_segmenter as segmenter_module
 from qontinui.rag import segment_vectorizer
 from qontinui.rag.segment_vectorizer import SegmentVectorizer
+from qontinui.semantic.processors import sam3_processor as processor_module
 from qontinui.semantic.processors.base import ProcessorConfig
 from qontinui.semantic.processors.sam3_processor import SAM3Processor
 from tests.sam3_stand_in import Sam3, rectangle
@@ -32,7 +35,8 @@ def sam3(monkeypatch):
     """The package, with a button and an icon on the screen."""
     package = install(monkeypatch, Sam3())
     package.by_text = [
-        (BUTTON > 0, (5.2, 6.1, 44.7, 25.9), 0.9),
+        # The box is an estimate of its own, here larger than the mask
+        (BUTTON > 0, (2.2, 3.1, 48.7, 29.9), 0.9),
         (ICON > 0, (50.0, 30.0, 58.0, 39.0), 0.6),
     ]
 
@@ -44,13 +48,13 @@ def sam3(monkeypatch):
         return [(np.full((40, 60), -5.0), 0.2)]
 
     package.at_point = at_point
-    monkeypatch.setattr(_sam3, "find_checkpoint", lambda: None)
+    for module in (processor_module, segment_vectorizer, segmenter_module):
+        monkeypatch.setattr(module, "find_checkpoint", lambda: "found.pt")
     return package
 
 
 @pytest.fixture
-def absent(monkeypatch):
-    install(monkeypatch, Sam3())
+def absent(monkeypatch, sam3):
     monkeypatch.setitem(sys.modules, "sam3", None)
     monkeypatch.setitem(sys.modules, "sam3.model", None)
     monkeypatch.setitem(sys.modules, "sam3.model.sam3_image_processor", None)
@@ -69,7 +73,7 @@ def boxes(scene):
 
 class TestProcessor:
     def test_without_the_package_it_raises(self, absent):
-        with pytest.raises(ImportError, match="facebookresearch/sam3.git"):
+        with pytest.raises(ImportError, match="--no-deps git.*facebookresearch/sam3.git@"):
             SAM3Processor()
 
     def test_without_torch_it_names_the_extra(self, monkeypatch, sam3):
@@ -84,7 +88,8 @@ class TestProcessor:
 
     def test_the_checkpoint_reaches_the_model(self, sam3):
         SAM3Processor("weights.pt")
-        assert sam3.built == ["weights.pt"]
+        SAM3Processor()
+        assert sam3.built == ["weights.pt", "found.pt"]
 
     def test_it_finds_what_the_text_describes(self, sam3):
         described = []
@@ -95,7 +100,7 @@ class TestProcessor:
 
         assert sam3.prompts == ["a control"]
         assert boxes(scene) == [(5, 6, 40, 20), (50, 30, 8, 9)]
-        # The model gives corners; what reads the box takes a width and a height
+        # What is read and described is what the object reports
         assert described == [(5, 6, 40, 20), (50, 30, 8, 9)]
         assert [obj.confidence for obj in scene.objects] == pytest.approx([0.9, 0.6])
 
@@ -107,6 +112,8 @@ class TestProcessor:
         assert len(scene.objects) == count
 
     def test_a_text_that_finds_nothing(self, sam3):
+        sam3.by_text = [(np.zeros((40, 60), dtype=bool), (1, 1, 2, 2), 0.9)]
+        assert processor().process(SCREEN, "a control").objects == []
         sam3.by_text = []
         assert processor().process(SCREEN, "a control").objects == []
 
@@ -123,6 +130,37 @@ class TestProcessor:
         assert first.confidence == pytest.approx(0.8)
         assert first.attributes["area"] == 800
         assert first.attributes["stability_score"] == 1.0
+
+    def test_a_weak_first_hit_does_not_hide_the_segment(self, sam3):
+        sam3.at_point = lambda _x, _y: [(BUTTON, 0.4 if len(sam3.points) == 1 else 0.95)]
+        [found] = processor(min_confidence=0.5).process(SCREEN).objects
+        assert found.confidence == pytest.approx(0.95)
+
+    @pytest.mark.parametrize("maximum", [1, 2])
+    def test_a_full_scene_asks_for_no_more_points(self, sam3, maximum):
+        every_point_another = {}
+
+        def at_point(x, y):
+            rank = every_point_another.setdefault((x, y), len(every_point_another))
+            return [(rectangle(rank * 10, 0, 8, 8), 0.9)]
+
+        sam3.at_point = at_point
+        scene = processor(max_objects=maximum).process(SCREEN)
+        assert len(scene.objects) == len(sam3.points) == maximum
+
+    @pytest.mark.parametrize("value", [0.0, 0.7])
+    def test_an_image_of_one_value(self, sam3, value):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            processor().process(np.full((40, 60, 3), value))
+        [image] = sam3.images
+        assert not image.any()
+
+    def test_an_image_of_fractions_is_scaled(self, sam3):
+        pixels = np.zeros((40, 60, 3))
+        pixels[6:26, 5:45] = 0.5
+        assert processor().process(pixels).objects
+        assert set(sam3.images[0].flat) == {0, 255}
 
     def test_the_points_cover_a_small_image(self, sam3):
         asked = set()
@@ -156,7 +194,14 @@ class TestSegmenter:
     def segmenter(self, monkeypatch, sam3):
         monkeypatch.setattr(segmenter_module, "sam3_installed", lambda: True)
         monkeypatch.setattr(segmenter_module, "find_checkpoint", lambda: "sam3.pt")
-        made = SAM3Segmenter(SAM3Config(min_mask_region_area=10))
+        made = SAM3Segmenter(
+            SAM3Config(
+                min_mask_region_area=10,
+                points_per_side=4,
+                pred_iou_thresh=0.7,
+                stability_score_thresh=0.4,
+            )
+        )
         assert made.is_available
         return made
 
@@ -177,6 +222,24 @@ class TestSegmenter:
         # Half of the mask is gone at the stricter threshold
         assert found.stability_score == pytest.approx(0.5)
         assert overlay[10, 10].any() and not overlay[35, 2].any()
+
+    @pytest.mark.parametrize(
+        ("inside", "score"), [(10.0, 0.6), (0.5, 0.8)], ids=["score", "stability"]
+    )
+    def test_a_weak_mask_is_left_out_but_not_remembered(
+        self, segmenter, sam3, inside, score
+    ):
+        weak = rectangle(5, 6, 40, 20, inside=inside)
+        sam3.at_point = lambda _x, _y: [(weak, score)]
+        assert segmenter.segment(SCREEN, "screen")[0] == []
+
+        sam3.points.clear()
+        sam3.at_point = lambda _x, _y: [
+            (weak, score) if len(sam3.points) == 1 else (BUTTON, 0.8)
+        ]
+        [found], _overlay = segmenter.segment(SCREEN, "screen")
+        assert found.predicted_iou == pytest.approx(0.8)
+        assert found.stability_score == 1.0
 
     def test_a_failure_is_not_an_empty_result(self, segmenter, sam3):
         sam3.at_point = out_of_memory
@@ -226,6 +289,20 @@ class TestVectorizer:
         assert event == "sam3_not_loaded_using_contours"
         assert "sam3 package" in about["error"]
 
+    def test_it_does_not_download_the_weights(self, monkeypatch, sam3, warnings):
+        monkeypatch.setattr(segment_vectorizer, "find_checkpoint", lambda: None)
+        assert SegmentVectorizer().sam3_processor is None
+        assert sam3.built == []
+        assert "No sam3.pt from facebook/sam3" in warnings[0][1]["error"]
+
+    def test_it_says_what_the_segments_come_from(self, monkeypatch, sam3):
+        monkeypatch.setattr(segment_vectorizer, "HAS_SAM3", True)
+        assert SegmentVectorizer().uses_sam3
+        assert sam3.built == ["found.pt"]
+        # The packages can be there and SAM3 not run
+        sam3.modules["torch"].cuda.is_available = lambda: False
+        assert not SegmentVectorizer().uses_sam3
+
     def test_a_named_checkpoint_asks_for_sam3(self, absent):
         with pytest.raises(ImportError, match="sam3 package"):
             _ = SegmentVectorizer(sam3_checkpoint="weights.pt").sam3_processor
@@ -260,3 +337,27 @@ def test_the_checkpoint_in_the_cache_is_found(monkeypatch, tmp_path):
     weights.parent.mkdir(parents=True)
     weights.touch()
     assert _sam3.find_checkpoint() == str(weights)
+
+
+@pytest.mark.parametrize(
+    ("cached", "found"),
+    [
+        ("/cache/snapshots/1/sam3.pt", "/cache/snapshots/1/sam3.pt"),
+        (None, None),
+        # What the library answers when it knows that the file does not exist
+        (object(), None),
+    ],
+)
+def test_the_checkpoint_that_hugging_face_downloaded_is_found(
+    monkeypatch, tmp_path, cached, found
+):
+    def try_to_load_from_cache(repo_id, filename, cache_dir=None, revision=None):
+        assert (repo_id, filename) == ("facebook/sam3", "sam3.pt")
+        return cached
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    library = SimpleNamespace(try_to_load_from_cache=try_to_load_from_cache)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", library)
+    assert _sam3.find_checkpoint() == found

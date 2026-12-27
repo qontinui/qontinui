@@ -88,8 +88,8 @@ torchvision = [
     { version = ">=0.26", source = "pytorch-cu128", markers = "sys_platform == 'linux' or sys_platform == 'win32'", optional = true },
     { version = ">=0.26,<0.27", markers = "sys_platform == 'darwin' and platform_machine == 'arm64'", optional = true },
 ]
-# SAM3: Install manually with: pip install git+https://github.com/facebookresearch/sam3.git
-# (Poetry cannot handle git dependencies without proper packaging)
+# SAM3: Install manually with the commands in src/qontinui/_sam3.py, which keep numpy 2.
+# (The sam3 package at that commit asks for numpy<2, so it cannot be a dependency here)
 accelerate = { version = "^1.15", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }  # SAM3 support (torch-carrier)
 timm = { version = ">=1.0.22", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }  # Required by SAM3 (torch-carrier)
 huggingface-hub = { version = ">=0.24", optional = true }  # downloads the OmniParser weights
@@ -160,7 +160,7 @@ types-pynput = "^1.8.1.20250809"
 types-reportlab = "^4.4.4.20250926"
 types-pyyaml = "^6.0.12.20250915"
 
-# Note: SAM3 must be installed manually (see README for instructions)
+# Note: SAM3 must be installed manually (see src/qontinui/_sam3.py)
 # Poetry extras removed since SAM3 cannot be installed via poetry
 types-requests = "^2.32.4.20250913"
 bandit = "^1.9.2"

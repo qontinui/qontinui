@@ -1,13 +1,12 @@
 """SAM3 behind one small interface: the only place that calls the ``sam3`` package.
 
-The package is not on PyPI and needs torch and a CUDA GPU, so it is imported when a
-model is loaded, never when this module is. The API used here is that of
-https://github.com/facebookresearch/sam3 at commit
-8a0d491a3db545df8ef4a72893a01dbb5de8a33d.
+The package needs torch and a CUDA GPU, so it is imported when a model is loaded, never
+when this module is. The API used here is that of the commit in INSTALL_PACKAGE. PyPI
+has a ``sam3`` that names the same homepage; whether its API is the same has not been
+checked.
 """
 
 import importlib.util
-import math
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -21,6 +20,18 @@ from ._ml_deps import require_torch
 
 REPOSITORY = "facebook/sam3"
 CHECKPOINT = "sam3.pt"
+
+INSTALL_PACKAGE = (
+    "pip install --no-deps git+https://github.com/facebookresearch/sam3.git"
+    "@8a0d491a3db545df8ef4a72893a01dbb5de8a33d"
+)
+"""Without its requirements: the package asks for numpy<2, and qontinui needs numpy 2."""
+
+INSTALL_REQUIREMENTS = (
+    'pip install "timm>=1.0.17" tqdm ftfy==6.1.1 regex "iopath>=0.1.10" '
+    'typing_extensions huggingface_hub einops pycocotools psutil "setuptools<82"'
+)
+"""Its other requirements, and what it imports without asking for it."""
 
 Box = tuple[int, int, int, int]
 """x, y, width, height in pixels."""
@@ -81,14 +92,6 @@ def mask_box(mask: np.ndarray[Any, Any]) -> Box | None:
     return x, y, int(columns[-1]) - x + 1, int(rows[-1]) - y + 1
 
 
-def _box_from_corners(corners: np.ndarray[Any, Any], width: int, height: int) -> Box:
-    """The whole pixels that x1, y1, x2, y2 touch, within the image."""
-    x1, y1, x2, y2 = (float(value) for value in corners)
-    left, top = max(0, math.floor(x1)), max(0, math.floor(y1))
-    right, bottom = min(width, math.ceil(x2)), min(height, math.ceil(y2))
-    return left, top, max(0, right - left), max(0, bottom - top)
-
-
 def grid_points(width: int, height: int, per_side: int) -> Iterator[tuple[int, int]]:
     """The middles of per_side x per_side equal cells, column by column."""
     for i in range(per_side):
@@ -120,8 +123,8 @@ class Sam3Model:
         except ImportError as e:
             raise ImportError(
                 f"SAM3 requires the sam3 package, which could not be imported ({e}). "
-                "Install it with: "
-                "pip install git+https://github.com/facebookresearch/sam3.git"
+                f"Install it with: {INSTALL_PACKAGE} and then: {INSTALL_REQUIREMENTS} "
+                "(this keeps numpy 2, with which the package has not been tried)"
             ) from e
         # The package puts tensors on the GPU while it builds, whatever the device is
         if not self._torch.cuda.is_available():
@@ -148,17 +151,16 @@ class Sam3Model:
         with self._inference():
             self._processor.set_confidence_threshold(min_score)
             found = self._processor.set_text_prompt(prompt=prompt, state=state)
-        width, height = state["original_width"], state["original_height"]
-        # masks is N x 1 x height x width
-        return [
-            Sam3Segment(mask[0], _box_from_corners(box, width, height), float(score))
-            for mask, box, score in zip(
-                found["masks"].detach().cpu().numpy(),
-                _floats(found["boxes"]),
-                _floats(found["scores"]),
-                strict=True,
-            )
-        ]
+        # masks is N x 1 x height x width. The boxes the model gives as well are its own
+        # estimate and can differ from the mask, which is what the segment is.
+        segments = []
+        for (mask,), score in zip(
+            found["masks"].detach().cpu().numpy(), _floats(found["scores"]), strict=True
+        ):
+            box = mask_box(mask)
+            if box is not None:
+                segments.append(Sam3Segment(mask, box, float(score)))
+        return segments
 
     def segment_point(self, x: int, y: int) -> Sam3PointSegment | None:
         """The best segment at a pixel, or None if the model marks nothing there."""

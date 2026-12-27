@@ -49,6 +49,8 @@ class Sam3:
         self.at_point = lambda _x, _y: []
         self.built = []
         self.prompts = []
+        self.points = []
+        self.images = []
         self.modules = self._modules(cuda)
 
     def _modules(self, cuda):
@@ -102,11 +104,12 @@ class Sam3:
         normalize_coords=True,
     ):
         assert point_coords.shape == (1, 2) and point_labels.tolist() == [1]
+        self.points.append(tuple(point_coords[0].tolist()))
         found = self.at_point(*point_coords[0].tolist())
         logits = np.array([logits for logits, _ in found], dtype=np.float32)
         scores = np.array([score for _, score in found], dtype=np.float32)
         masks = logits if return_logits else (logits > 0).astype(np.float32)
-        return masks, scores, np.zeros((len(found), 256, 256), dtype=np.float32)
+        return masks, scores, np.zeros((len(found), 288, 288), dtype=np.float32)
 
     def _processor_class(self):
         package = self
@@ -120,6 +123,7 @@ class Sam3:
 
             def set_image(self, image, state=None):
                 assert isinstance(image, Image.Image), "arrays are read as C x H x W"
+                package.images.append(np.asarray(image))
                 state = {} if state is None else state
                 state["original_width"], state["original_height"] = image.size
                 state["backbone_out"] = (

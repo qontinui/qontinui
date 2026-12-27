@@ -24,6 +24,7 @@ from qontinui.find.backends.omniparser_backend import OmniParserBackend
 from qontinui.hal.implementations.easyocr_engine import EasyOCREngine
 from qontinui.locators.multi_strategy import MultiStrategyLocator
 from qontinui.locators.strategies import ScreenContext, SemanticTextStrategy
+from qontinui.rag import segment_vectorizer
 from qontinui.rag.runtime import FindOptions, OCRFilter, ProjectDefaults, RuntimeElementFinder
 from qontinui.rag.segment_vectorizer import SegmentVectorizer
 from qontinui.semantic.processors import ProcessorManager, ocr_processor
@@ -335,6 +336,7 @@ class TestSegments:
         package.at_point = lambda _x, _y: [(logits, 0.9)]
         for name, module in package.modules.items():
             monkeypatch.setitem(sys.modules, name, module)
+        monkeypatch.setattr(segment_vectorizer, "find_checkpoint", lambda: "sam3.pt")
         return package
 
     @staticmethod

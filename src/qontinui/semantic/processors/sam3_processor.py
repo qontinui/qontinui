@@ -3,6 +3,7 @@
 import logging
 import time
 from collections.abc import Iterator
+from itertools import islice
 from typing import Any
 
 import numpy as np
@@ -85,29 +86,22 @@ class SAM3Processor(SemanticProcessor):
         start_time = time.time()
         scene = SemanticScene(source_image=screenshot)
 
-        # Convert numpy array to PIL Image
         from PIL import Image
 
-        if screenshot.dtype == np.uint8:
-            pil_image = Image.fromarray(screenshot)
-        else:
-            # Normalize to 0-255 if needed
-            normalized = (
-                (screenshot - screenshot.min())
-                * (255.0 / (screenshot.max() - screenshot.min()))
+        if screenshot.dtype != np.uint8:
+            # Normalize to 0-255. An image of one value has no range.
+            value_range = (screenshot.max() - screenshot.min()) or 1
+            screenshot = (
+                (screenshot - screenshot.min()) * (255.0 / value_range)
             ).astype(np.uint8)
-            pil_image = Image.fromarray(normalized)
+        self._model.set_image(Image.fromarray(screenshot))
 
-        self._model.set_image(pil_image)
-
-        for segment in self._segments(screenshot, text_prompt, start_time):
-            if len(scene.objects) >= self._config.max_objects or self._check_timeout(
-                start_time
-            ):
+        # islice does not ask for another segment once it has enough
+        segments = self._segments(screenshot, text_prompt, start_time)
+        for segment in islice(segments, self._config.max_objects):
+            if self._check_timeout(start_time):
                 break
-            semantic_obj = self._to_semantic_object(segment, screenshot)
-            if semantic_obj and semantic_obj.confidence >= self._config.min_confidence:
-                scene.add_object(semantic_obj)
+            scene.add_object(self._to_semantic_object(segment, screenshot))
 
         self._warn_of_unread(scene)
         self._record_processing_time(start_time)
@@ -119,11 +113,13 @@ class SAM3Processor(SemanticProcessor):
         text_prompt: str | None,
         start_time: float,
     ) -> Iterator[Sam3Segment]:
-        """What the text describes, or the different segments under a grid of points."""
+        """What the text describes, or the different segments under a grid of points.
+
+        All of them have the minimum confidence.
+        """
+        minimum = self._config.min_confidence
         if text_prompt:
-            yield from self._model.segment_text(
-                text_prompt, self._config.min_confidence
-            )
+            yield from self._model.segment_text(text_prompt, minimum)
             return
 
         height, width = screenshot.shape[:2]
@@ -132,7 +128,10 @@ class SAM3Processor(SemanticProcessor):
             if self._check_timeout(start_time):
                 return
             segment = self._model.segment_point(x, y)
-            if segment and not self._is_duplicate_mask(segment.mask, seen_masks):
+            # Another point may find the same segment with a better score
+            if segment is None or segment.score < minimum:
+                continue
+            if not self._is_duplicate_mask(segment.mask, seen_masks):
                 seen_masks.append(segment.mask)
                 yield segment
 
@@ -152,7 +151,7 @@ class SAM3Processor(SemanticProcessor):
 
     def _to_semantic_object(
         self, segment: Sam3Segment, image: np.ndarray[Any, Any]
-    ) -> SemanticObject | None:
+    ) -> SemanticObject:
         """Convert a segment to a SemanticObject.
 
         Args:
@@ -160,10 +159,8 @@ class SAM3Processor(SemanticProcessor):
             image: Original image
 
         Returns:
-            SemanticObject, or None if the mask is empty
+            SemanticObject
         """
-        if not segment.mask.any():
-            return None
         bbox = segment.box
 
         # The mask is as large as the image, so its pixels are already in place

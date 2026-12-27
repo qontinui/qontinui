@@ -193,22 +193,17 @@ for screenshot_id, boxes in results.items():
 
 ## Experimental Projects
 
-### 1. SAM Integration
-**Status**: Active development
-**Goal**: Leverage SAM for automatic UI element segmentation
-**Files**: `sam_detector.py`, `sam_integration.py`
-
-### 2. Semantic State Understanding
+### 1. Semantic State Understanding
 **Status**: Research phase
 **Goal**: Use NLP and vision models for semantic state labeling
 **Files**: `semantic_analyzer.py`, `clip_integration.py`
 
-### 3. Few-Shot Learning
+### 2. Few-Shot Learning
 **Status**: Prototype
 **Goal**: Enable state detection with minimal training examples
 **Files**: `few_shot_detector.py`, `meta_learning.py`
 
-### 4. Active Learning Pipeline
+### 3. Active Learning Pipeline
 **Status**: Planning
 **Goal**: Intelligently select examples for labeling
 **Files**: `active_learning.py`, `uncertainty_sampling.py`
@@ -239,9 +234,6 @@ When adding experimental features:
 Experimental features may require additional dependencies:
 
 ```python
-# SAM integration
-pip install segment-anything torch torchvision
-
 # YOLO integration
 pip install ultralytics
 
