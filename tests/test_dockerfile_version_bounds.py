@@ -6,15 +6,12 @@ the build still succeeds. Quote the specifier: ``"einops>=0.8"``.
 
 Only ``>`` is checked. An unquoted ``<4`` reads from a file named ``4``, which
 normally does not exist, so that build fails where it can be seen.
-
-Not read: a command nested in a quoted string (``sh -c "..."``, ``"$(...)"``)
-or behind ``ONBUILD``. A shell comment at the end of a ``RUN`` line is lexed as
-code.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import re
 import shlex
 from itertools import pairwise
 from pathlib import Path
@@ -37,22 +34,68 @@ def _load_parser():
 instructions = _load_parser().instructions
 
 
+# A quoted string or an escaped character (kept), or a comment (dropped).
+_SHELL_COMMENT = re.compile(r"""('[^']*'|"(?:\\.|[^"\\])*"|\\.)|(?<![^\s;&|()])#.*""")
+
+
+def _substitutions(text: str) -> list[str]:
+    """The command inside each ``$(...)`` of ``text``; ``$((...))`` is arithmetic."""
+    commands = []
+    for opening in re.finditer(r"\$\((?!\()", text):
+        depth = 1
+        for index in range(opening.end(), len(text)):
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            if not depth:
+                commands.append(text[opening.end() : index])
+                break
+    return commands
+
+
+def _shell_scripts(tokens: list[str]) -> list[str]:
+    """The strings that ``sh -c`` or ``bash -c`` runs, whatever options precede it."""
+    scripts = []
+    in_shell = False
+    for token, following in pairwise(tokens):
+        if token.rsplit("/", 1)[-1] in ("sh", "bash"):
+            in_shell = True
+        elif set(token) <= set("();<>|&"):
+            in_shell = False
+        elif in_shell and re.fullmatch(r"-[a-z]*c", token):
+            scripts.append(following)
+            in_shell = False
+    return scripts
+
+
+def _redirections(command: str) -> list[str]:
+    """The ``=X`` or ``X`` filenames that unquoted ``>`` writes in a shell command,
+    including one passed to ``sh -c`` or substituted with ``"$(...)"``."""
+    command = _SHELL_COMMENT.sub(lambda match: match.group(1) or "", command)
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    tokens = list(lexer)
+    found = [
+        target
+        for operator, target in pairwise(tokens)
+        if operator in (">", ">>") and target[:1] in "=0123456789"
+    ]
+    nested = _shell_scripts(tokens)
+    for token in tokens:
+        nested.extend(_substitutions(token))
+    for script in nested:
+        found.extend(_redirections(script))
+    return found
+
+
 def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
     """The filename each unquoted ``>=X`` or ``>X`` in a RUN instruction writes."""
     found: list[str] = []
     for instruction in instructions(dockerfile):
         keyword, _, command = instruction.partition(" ")
-        if keyword.upper() != "RUN":
-            continue
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        tokens = list(lexer)
-        found.extend(
-            target
-            for operator, target in pairwise(tokens)
-            if operator in (">", ">>") and target[:1] in "=0123456789"
-        )
+        if keyword.upper() == "ONBUILD":
+            keyword, _, command = command.strip().partition(" ")
+        if keyword.upper() == "RUN":
+            found.extend(_redirections(command))
     return found
 
 
@@ -71,6 +114,17 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
         ('RUN python -c "assert 2 >= 1"', []),
         ("RUN echo ok > /tmp/out 2>&1", []),
         ("# RUN pip install einops>=0.8", []),
+        ("RUN pip install x # don't, needs >=3", []),
+        ("RUN pip install x#egg>=3", ["=3"]),
+        ('RUN echo "# no" && pip install x>=1', ["=1"]),
+        ("ONBUILD RUN pip install x>=1", ["=1"]),
+        ('RUN /bin/sh -c "pip install x>=1"', ["=1"]),
+        ('RUN echo "$(pip install x>=1)"', ["=1"]),
+        ('RUN echo "$(nproc) jobs (it\'s)"', []),
+        ('RUN echo "$((2>1))"', []),
+        ('RUN bash -ec "pip install x>=1"', ["=1"]),
+        ('RUN bash -euo pipefail -c "pip install x>=1"', ["=1"]),
+        ('RUN sh build.sh && python -c "assert 2 >= 1"', []),
     ],
 )
 def test_detection(dockerfile: str, expected: list[str]) -> None:
