@@ -5,7 +5,7 @@ Represents a point on the screen in the framework.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from .position import Position
@@ -197,16 +197,11 @@ class Location:
         Returns:
             New offset location
         """
-        return Location(
-            x=self.x + dx,
-            y=self.y + dy,
-            name=self.name,
-            region=self.region,
-            position=self.position,
-            anchor=self.anchor,
-            offset_x=self.offset_x,
-            offset_y=self.offset_y,
-        )
+        moved = replace(self, x=self.x + dx, y=self.y + dy)
+        if self.region and self.position and not self.fixed:
+            moved.offset_x += dx
+            moved.offset_y += dy
+        return moved
 
     def __str__(self) -> str:
         """String representation."""

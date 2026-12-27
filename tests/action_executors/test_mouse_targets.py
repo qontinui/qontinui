@@ -304,6 +304,36 @@ def test_click_on_a_state_region_lands_on_its_centre(rig: Rig):
 
 
 @pytest.mark.parametrize(
+    "target, point",
+    [
+        ({"type": "coordinates", "coordinates": {"x": -1900, "y": -30}}, (-1900, -30)),
+        (
+            {
+                "type": "region",
+                "region": {"x": -1900, "y": 100, "width": 100, "height": 50},
+            },
+            (-1850, 125),
+        ),
+        (LAST, (-1850, 125)),
+    ],
+    ids=["coordinates", "region", "found-match"],
+)
+def test_click_left_of_the_primary_monitor(
+    rig: Rig, target: dict[str, Any], point: tuple[int, int]
+):
+    found = ModelMatch.from_region(Region(-1900, 100, 100, 50))
+    rig.context.last_action_result = (
+        ActionResultBuilder()
+        .with_success(True)
+        .with_screen_coordinates()
+        .add_match(FindMatch(match_object=found))
+        .build()
+    )
+    assert rig.run("CLICK", target=target) is True
+    assert rig.mouse.moves == [point]
+
+
+@pytest.mark.parametrize(
     "action_type",
     ["CLICK", "DOUBLE_CLICK", "RIGHT_CLICK", "MOUSE_MOVE", "SCROLL", "MOUSE_SCROLL"],
 )

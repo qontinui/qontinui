@@ -1,6 +1,5 @@
 """Find and MoveMouse see every image of a StateImage, not only the first."""
 
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -15,10 +14,23 @@ from qontinui.actions.find.real_find_implementation import RealFindImplementatio
 from qontinui.actions.find.state_image_find import find_state_images
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.coordinates import CoordinateService
+from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.model.element import Image, Location, Pattern, Region
 from qontinui.model.match import Match
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
+
+# A monitor left of the primary, so the virtual desktop starts at a negative x.
+LEFT = {"left": -1920, "top": 0, "width": 1920, "height": 1080}
+PRIMARY = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+DESKTOP = {"left": -1920, "top": 0, "width": 3840, "height": 1080}
+
+
+@pytest.fixture(autouse=True)
+def monitors(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = CoordinateService.__new__(CoordinateService)
+    service._virtual_desktop = VirtualDesktopInfo.from_mss_monitors([DESKTOP, LEFT, PRIMARY])
+    monkeypatch.setattr(CoordinateService, "_instance", service)
 
 
 def _match(x: int, similarity: float, width: int = 10) -> Match:
@@ -86,7 +98,7 @@ async def test_find_without_any_variation_on_screen_does_not_succeed():
     assert not result.success
 
 
-async def test_move_mouse_moves_once_per_state_image(monkeypatch: pytest.MonkeyPatch):
+async def test_move_mouse_moves_once_per_state_image():
     class Wrapper:
         def __init__(self) -> None:
             self.moves: list[tuple[int, int]] = []
@@ -105,12 +117,6 @@ async def test_move_mouse_moves_once_per_state_image(monkeypatch: pytest.MonkeyP
     result = ActionResultBuilder(MouseMoveOptionsBuilder().build())
 
     # The whole desktop is captured, so an image's own monitor shifts nothing
-    def to_screen(x: int, y: int, monitor_index: int | None = None) -> Location:
-        return Location(x if monitor_index is None else x + 1000, y)
-
-    monkeypatch.setattr(
-        CoordinateService, "get_instance", lambda: SimpleNamespace(to_screen=to_screen)
-    )
     ok = _state_image("ok")
     ok.monitors = [1]
 
@@ -118,7 +124,7 @@ async def test_move_mouse_moves_once_per_state_image(monkeypatch: pytest.MonkeyP
         result, _collection(_state_image("light", "dark"), ok)
     )
 
-    assert wrapper.moves == [(105, 5), (205, 5)]
+    assert wrapper.moves == [(-1815, 5), (-1715, 5)]
 
 
 async def test_similar_state_images_are_both_found(monkeypatch: pytest.MonkeyPatch):
