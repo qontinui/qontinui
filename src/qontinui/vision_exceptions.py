@@ -93,6 +93,10 @@ class PatternMatchError(PerceptionException):
         )
 
 
+class VisualSearchError(QontinuiException):
+    """The screen could not be searched, so what it shows is unknown."""
+
+
 class OCRError(PerceptionException):
     """Raised when OCR operation fails."""
 

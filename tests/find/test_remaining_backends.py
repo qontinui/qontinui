@@ -283,10 +283,10 @@ class TestOCRBackend:
         results = backend.find(123, None, {"needle_type": "text"})
         assert results == []
 
-    def test_find_none_haystack_returns_empty(self):
+    def test_find_none_haystack_raises(self):
         backend = self._make_backend()
-        results = backend.find("text", None, {"needle_type": "text"})
-        assert results == []
+        with pytest.raises(TypeError, match="NoneType"):
+            backend.find("text", None, {"needle_type": "text"})
 
 
 # ===========================================================================

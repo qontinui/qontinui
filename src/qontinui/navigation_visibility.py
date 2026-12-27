@@ -22,7 +22,7 @@ from qontinui.actions.find.find_options_builder import (
     build_find_options,
 )
 from qontinui.configured_search import configured_search_regions
-from qontinui.exceptions import QontinuiException
+from qontinui.exceptions import VisualSearchError
 from qontinui.model.element import Image, Pattern
 from qontinui.model.search_regions import SearchRegions
 
@@ -35,10 +35,6 @@ logger = logging.getLogger(__name__)
 
 SEARCH_TIMEOUT_SECONDS = 30.0
 MAX_CONCURRENT_SEARCHES = 15
-
-
-class VisualSearchError(QontinuiException):
-    """The screen could not be searched, so which states it shows is unknown."""
 
 
 class PositionUnknownError(VisualSearchError):

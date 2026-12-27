@@ -1407,7 +1407,7 @@ class RealFindImplementation:
                 for all of it. Returned matches use full frame coordinates.
 
         Returns:
-            List of ModelMatch from cascade (empty if all backends failed), with
+            List of ModelMatch from cascade (empty if it found nothing or failed), with
             limit_reached set if the backend stopped at its limit.
         """
         if self._cascade_detector is None:
@@ -1476,7 +1476,8 @@ class RealFindImplementation:
             )
 
         except Exception as e:
-            logger.debug(f"[CASCADE] Cascade fallback failed: {e}")
+            # The template match did complete, so its result stands
+            logger.warning(f"[CASCADE] Cascade fallback failed: {e}")
             return []
 
     def _try_healing(

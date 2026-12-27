@@ -89,8 +89,10 @@ class QATMBackend(DetectionBackend):
         template = self._to_bgr(needle)
         screenshot = self._to_bgr(haystack)
 
-        if template is None or screenshot is None:
-            logger.debug("QATMBackend: could not convert needle/haystack to BGR")
+        if screenshot is None:
+            raise TypeError(f"QATMBackend cannot search a {type(haystack).__name__}")
+        if template is None:
+            logger.debug("QATMBackend: could not convert the needle to BGR")
             return []
 
         # Crop to search region if specified
@@ -120,9 +122,6 @@ class QATMBackend(DetectionBackend):
                 min_confidence=min_confidence,
                 find_all=find_all,
             )
-        except Exception:
-            logger.exception("QATMBackend: matching failed")
-            return []
         finally:
             # Check inactivity unload *after* use, not before
             if matcher.should_unload():

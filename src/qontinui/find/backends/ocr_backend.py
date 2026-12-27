@@ -48,7 +48,7 @@ class OCRBackend(DetectionBackend):
         # Convert haystack to PIL if needed
         haystack_image = self._to_pil(haystack)
         if haystack_image is None:
-            return []
+            raise TypeError(f"OCRBackend cannot search a {type(haystack).__name__}")
 
         min_confidence = config.get("min_confidence", 0.8)
         find_all = config.get("find_all", False)

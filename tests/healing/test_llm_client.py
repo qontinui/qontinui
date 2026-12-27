@@ -162,14 +162,18 @@ class TestResponseParsing:
         assert client._parse_response("not_found: reason") is None
         assert client._parse_response("Not_Found: reason") is None
 
-    def test_parse_invalid_response(self):
-        """Parse invalid response returns None."""
-        client = DisabledVisionClient()
+    @pytest.mark.parametrize(
+        "response",
+        ["I found the element", "The button is at position 450, 320", "", "random text"],
+    )
+    def test_parse_invalid_response(self, response: str):
+        """A reply that answers nothing does not say that the element is absent."""
+        with pytest.raises(ValueError, match="gave no coordinates"):
+            DisabledVisionClient()._parse_response(response)
 
-        assert client._parse_response("I found the element") is None
-        assert client._parse_response("The button is at position 450, 320") is None
-        assert client._parse_response("") is None
-        assert client._parse_response("random text") is None
+    def test_a_line_break_in_the_key_is_dropped(self):
+        client = RemoteVisionClient(provider="google", api_key="google-key\n")
+        assert client.api_key == "google-key"
 
     def test_parse_coordinates_in_text(self):
         """Parse coordinates embedded in other text."""
@@ -326,19 +330,16 @@ class TestLocalVisionClient:
 
         with patch.dict(sys.modules, {"httpx": mock_httpx}):
             client = LocalVisionClient()
-            result = client.find_element(sample_screenshot, basic_context)
-
-        assert result is None
+            with pytest.raises(Exception, match="Connection refused"):
+                client.find_element(sample_screenshot, basic_context)
 
     def test_find_element_httpx_not_installed(self, sample_screenshot, basic_context):
         """Test when httpx is not installed."""
         # Simulate httpx import failure
         with patch.dict(sys.modules, {"httpx": None}):
             client = LocalVisionClient()
-            # The import will fail inside find_element, which should return None
-            result = client.find_element(sample_screenshot, basic_context)
-            # Should gracefully return None
-            assert result is None
+            with pytest.raises(ImportError):
+                client.find_element(sample_screenshot, basic_context)
 
     def test_is_available_true(self):
         """Test availability check when Ollama is running."""
@@ -486,9 +487,8 @@ class TestRemoteVisionClientOpenAI:
 
         with patch.dict(sys.modules, {"httpx": mock_httpx}):
             client = RemoteVisionClient(provider="openai", api_key="sk-test")
-            result = client.find_element(sample_screenshot, basic_context)
-
-        assert result is None
+            with pytest.raises(Exception, match="Rate limit exceeded"):
+                client.find_element(sample_screenshot, basic_context)
 
     def test_find_element_invalid_response_format(
         self, sample_screenshot, basic_context
@@ -510,9 +510,8 @@ class TestRemoteVisionClientOpenAI:
 
         with patch.dict(sys.modules, {"httpx": mock_httpx}):
             client = RemoteVisionClient(provider="openai", api_key="sk-test")
-            result = client.find_element(sample_screenshot, basic_context)
-
-        assert result is None
+            with pytest.raises(KeyError):
+                client.find_element(sample_screenshot, basic_context)
 
     def test_is_available_with_api_key(self):
         """Test availability with API key."""
@@ -640,9 +639,8 @@ class TestRemoteVisionClientAnthropic:
 
         with patch.dict(sys.modules, {"httpx": mock_httpx}):
             client = RemoteVisionClient(provider="anthropic", api_key="sk-ant-test")
-            result = client.find_element(sample_screenshot, basic_context)
-
-        assert result is None
+            with pytest.raises(Exception, match="Unauthorized"):
+                client.find_element(sample_screenshot, basic_context)
 
 
 # ============================================================================
@@ -688,8 +686,8 @@ class TestRemoteVisionClientGoogle:
         assert result.x == 750
         assert result.y == 850
 
-    def test_find_element_api_key_in_params(self, sample_screenshot, basic_context):
-        """Test Google API key is passed in params."""
+    def test_find_element_api_key_is_not_in_the_url(self, sample_screenshot, basic_context):
+        """Error messages repeat the URL, so the key goes into a header."""
         mock_httpx = MagicMock()
         mock_client_instance = MagicMock()
         mock_client_ctx = MagicMock()
@@ -708,10 +706,10 @@ class TestRemoteVisionClientGoogle:
             client = RemoteVisionClient(provider="google", api_key="google-key")
             client.find_element(sample_screenshot, basic_context)
 
-        # Verify API key in params
-        call_kwargs = mock_client_instance.post.call_args[1]
-        params = call_kwargs.get("params", {})
-        assert params.get("key") == "google-key"
+        call = mock_client_instance.post.call_args
+        assert call.kwargs["headers"] == {"x-goog-api-key": "google-key"}
+        assert "google-key" not in call.args[0]
+        assert "params" not in call.kwargs
 
 
 # ============================================================================
@@ -730,13 +728,13 @@ class TestRemoteVisionClientUnknown:
         assert "Unknown provider" in str(exc_info.value)
 
     def test_find_element_unknown_provider(self, sample_screenshot, basic_context):
-        """Test find_element with unknown provider returns None."""
+        """Test find_element with unknown provider raises."""
         # Create client with a valid provider, then change it
         client = RemoteVisionClient(provider="openai", api_key="test")
         client.provider = "unknown_provider"
 
-        result = client.find_element(sample_screenshot, basic_context)
-        assert result is None
+        with pytest.raises(ValueError, match="unknown_provider"):
+            client.find_element(sample_screenshot, basic_context)
 
 
 # ============================================================================

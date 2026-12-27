@@ -117,23 +117,10 @@ class TestBackendShape:
 
     def test_find_handles_unconvertible_inputs(self, enabled_env: None) -> None:
         b = ScaleAdaptiveBackend()
-        # Strings should convert to None and yield an empty result.
-        assert (
-            b.find(
-                needle="not_an_image",
-                haystack=np.zeros((32, 32, 3), dtype=np.uint8),
-                config={},
-            )
-            == []
-        )
-        assert (
-            b.find(
-                needle=np.zeros((8, 8, 3), dtype=np.uint8),
-                haystack="not_an_image",
-                config={},
-            )
-            == []
-        )
+        image = np.zeros((32, 32, 3), dtype=np.uint8)
+        assert b.find(needle="not_an_image", haystack=image, config={}) == []
+        with pytest.raises(TypeError, match="cannot search a str"):
+            b.find(needle=image, haystack="not_an_image", config={})
 
 
 # ===========================================================================

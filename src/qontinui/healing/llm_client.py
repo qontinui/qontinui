@@ -36,7 +36,11 @@ class VisionLLMClient(ABC):
             context: Healing context with element description.
 
         Returns:
-            ElementLocation if found, None otherwise.
+            ElementLocation if found, None if the model does not see it.
+
+        Raises:
+            Exception: If the model could not be asked, or its reply has an
+                unexpected format. Whether the element is there is then unknown.
         """
         pass
 
@@ -85,7 +89,10 @@ Do not include any other text in your response."""
             response: Raw LLM response text.
 
         Returns:
-            ElementLocation if coordinates found, None otherwise.
+            ElementLocation, or None if the model says that it does not see it.
+
+        Raises:
+            ValueError: If the response is neither
         """
         response = response.strip()
 
@@ -112,8 +119,7 @@ Do not include any other text in your response."""
             y = int(match.group(2))
             return ElementLocation(x=x, y=y, confidence=0.7)
 
-        logger.warning(f"Could not parse coordinates from response: {response[:100]}")
-        return None
+        raise ValueError(f"The model gave no coordinates: {response[:100]!r}")
 
 
 class DisabledVisionClient(VisionLLMClient):
@@ -190,11 +196,7 @@ class LocalVisionClient(VisionLLMClient):
         Returns:
             ElementLocation if found, None otherwise.
         """
-        try:
-            import httpx
-        except ImportError:
-            logger.error("httpx not installed. Run: pip install httpx")
-            return None
+        import httpx
 
         prompt = self._build_prompt(context)
         image_b64 = base64.b64encode(screenshot).decode("utf-8")
@@ -207,26 +209,18 @@ class LocalVisionClient(VisionLLMClient):
             "stream": False,
         }
 
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                response = client.post(
-                    f"{self.base_url}/api/generate",
-                    json=payload,
-                )
-                response.raise_for_status()
-                data = response.json()
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            response = client.post(
+                f"{self.base_url}/api/generate",
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
 
-            response_text = data.get("response", "")
-            logger.debug(f"Ollama response: {response_text[:200]}")
+        response_text = data["response"]
+        logger.debug(f"Ollama response: {response_text[:200]}")
 
-            return self._parse_response(response_text)
-
-        except httpx.HTTPError as e:
-            logger.error(f"Ollama API error: {e}")
-            return None
-        except Exception as e:
-            logger.error(f"Unexpected error calling Ollama: {e}")
-            return None
+        return self._parse_response(response_text)
 
     @property
     def is_available(self) -> bool:
@@ -297,7 +291,8 @@ class RemoteVisionClient(VisionLLMClient):
             timeout_seconds: Request timeout.
         """
         self.provider = provider.lower()
-        self.api_key = api_key
+        # httpx quotes a header value with a line break in its error
+        self.api_key = (api_key or "").strip()
         self.model = model or self.DEFAULT_MODELS.get(self.provider)
         self.base_url = base_url
         self.timeout_seconds = timeout_seconds
@@ -326,8 +321,7 @@ class RemoteVisionClient(VisionLLMClient):
         elif self.provider == "google":
             return self._call_google(screenshot, context)
         else:
-            logger.error(f"Unknown provider: {self.provider}")
-            return None
+            raise ValueError(f"Unknown provider: {self.provider}")
 
     def _call_openai(
         self,
@@ -335,11 +329,7 @@ class RemoteVisionClient(VisionLLMClient):
         context: HealingContext,
     ) -> ElementLocation | None:
         """Call OpenAI Vision API."""
-        try:
-            import httpx
-        except ImportError:
-            logger.error("httpx not installed. Run: pip install httpx")
-            return None
+        import httpx
 
         prompt = self._build_prompt(context)
         image_b64 = base64.b64encode(screenshot).decode("utf-8")
@@ -369,27 +359,19 @@ class RemoteVisionClient(VisionLLMClient):
             "max_tokens": 100,
         }
 
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                response = client.post(
-                    f"{base_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                )
-                response.raise_for_status()
-                data = response.json()
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            response = client.post(
+                f"{base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
 
-            response_text = data["choices"][0]["message"]["content"]
-            logger.debug(f"OpenAI response: {response_text}")
+        response_text = data["choices"][0]["message"]["content"]
+        logger.debug(f"OpenAI response: {response_text}")
 
-            return self._parse_response(response_text)
-
-        except httpx.HTTPError as e:
-            logger.error(f"OpenAI API error: {e}")
-            return None
-        except (KeyError, IndexError) as e:
-            logger.error(f"Unexpected OpenAI response format: {e}")
-            return None
+        return self._parse_response(response_text)
 
     def _call_anthropic(
         self,
@@ -397,11 +379,7 @@ class RemoteVisionClient(VisionLLMClient):
         context: HealingContext,
     ) -> ElementLocation | None:
         """Call Anthropic Vision API."""
-        try:
-            import httpx
-        except ImportError:
-            logger.error("httpx not installed. Run: pip install httpx")
-            return None
+        import httpx
 
         prompt = self._build_prompt(context)
         image_b64 = base64.b64encode(screenshot).decode("utf-8")
@@ -434,27 +412,19 @@ class RemoteVisionClient(VisionLLMClient):
             ],
         }
 
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                response = client.post(
-                    f"{base_url}/messages",
-                    headers=headers,
-                    json=payload,
-                )
-                response.raise_for_status()
-                data = response.json()
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            response = client.post(
+                f"{base_url}/messages",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
 
-            response_text = data["content"][0]["text"]
-            logger.debug(f"Anthropic response: {response_text}")
+        response_text = data["content"][0]["text"]
+        logger.debug(f"Anthropic response: {response_text}")
 
-            return self._parse_response(response_text)
-
-        except httpx.HTTPError as e:
-            logger.error(f"Anthropic API error: {e}")
-            return None
-        except (KeyError, IndexError) as e:
-            logger.error(f"Unexpected Anthropic response format: {e}")
-            return None
+        return self._parse_response(response_text)
 
     def _call_google(
         self,
@@ -462,11 +432,7 @@ class RemoteVisionClient(VisionLLMClient):
         context: HealingContext,
     ) -> ElementLocation | None:
         """Call Google Gemini Vision API."""
-        try:
-            import httpx
-        except ImportError:
-            logger.error("httpx not installed. Run: pip install httpx")
-            return None
+        import httpx
 
         prompt = self._build_prompt(context)
         image_b64 = base64.b64encode(screenshot).decode("utf-8")
@@ -492,27 +458,20 @@ class RemoteVisionClient(VisionLLMClient):
             },
         }
 
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                response = client.post(
-                    f"{base_url}/models/{self.model}:generateContent",
-                    params={"key": self.api_key},
-                    json=payload,
-                )
-                response.raise_for_status()
-                data = response.json()
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            response = client.post(
+                f"{base_url}/models/{self.model}:generateContent",
+                # Not in the URL, which error messages repeat
+                headers={"x-goog-api-key": self.api_key},
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
 
-            response_text = data["candidates"][0]["content"]["parts"][0]["text"]
-            logger.debug(f"Google response: {response_text}")
+        response_text = data["candidates"][0]["content"]["parts"][0]["text"]
+        logger.debug(f"Google response: {response_text}")
 
-            return self._parse_response(response_text)
-
-        except httpx.HTTPError as e:
-            logger.error(f"Google API error: {e}")
-            return None
-        except (KeyError, IndexError) as e:
-            logger.error(f"Unexpected Google response format: {e}")
-            return None
+        return self._parse_response(response_text)
 
     @property
     def is_available(self) -> bool:

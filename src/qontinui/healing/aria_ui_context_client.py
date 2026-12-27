@@ -106,11 +106,7 @@ class AriaUIContextClient(AriaUIClient):
         Returns:
             ElementLocation with absolute pixel coordinates, or None.
         """
-        try:
-            import httpx
-        except ImportError:
-            logger.error("httpx not installed. Run: pip install httpx")
-            return None
+        import httpx
 
         messages = self._build_context_messages(screenshot, context, action_history)
 
@@ -121,26 +117,18 @@ class AriaUIContextClient(AriaUIClient):
             "temperature": 0.0,
         }
 
-        try:
-            with httpx.Client(timeout=self._timeout) as client:
-                response = client.post(
-                    f"{self._endpoint}/v1/chat/completions",
-                    json=payload,
-                )
-                response.raise_for_status()
-                data = response.json()
+        with httpx.Client(timeout=self._timeout) as client:
+            response = client.post(
+                f"{self._endpoint}/v1/chat/completions",
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
 
-            response_text = data["choices"][0]["message"]["content"]
-            logger.debug(f"Aria-UI context response: {response_text}")
+        response_text = data["choices"][0]["message"]["content"]
+        logger.debug(f"Aria-UI context response: {response_text}")
 
-            return self._parse_aria_response(response_text, context)
-
-        except httpx.HTTPError as e:
-            logger.error(f"Aria-UI context API error: {e}")
-            return None
-        except (KeyError, IndexError) as e:
-            logger.error(f"Unexpected Aria-UI context response format: {e}")
-            return None
+        return self._parse_aria_response(response_text, context)
 
     def _build_context_messages(
         self,

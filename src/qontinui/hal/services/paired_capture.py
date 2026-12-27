@@ -54,7 +54,7 @@ class PairedCaptureResult:
     """How text was extracted: 'accessibility' or 'ocr'."""
 
     content_hash: str = ""
-    """SHA-256 of normalized text for deduplication, empty if OCR failed."""
+    """SHA-256 of normalized text for deduplication, empty if the text is unknown."""
 
     element_count: int = 0
     """Number of accessibility nodes or OCR text regions found."""
@@ -77,7 +77,9 @@ class PairedCaptureResult:
     metadata: dict = field(default_factory=dict)
     """Extensible metadata (backend name, interactive count, etc.).
 
-    ``ocr_error`` is set when OCR failed, so the text is unknown, not absent.
+    ``screenshot_error`` is set when the screenshot failed; ``screenshot`` is then
+    a blank placeholder. ``ocr_error`` is set when the text could not be read, so it
+    is unknown, not absent.
     """
 
 
@@ -126,10 +128,12 @@ class PairedCaptureService:
         result = PairedCaptureResult(screenshot=Image.new("RGB", (1, 1)))
 
         # Step 1: Capture screenshot
+        screenshot_error: str | None = None
         try:
             result.screenshot = self._screen.capture_screen(monitor)
         except Exception as e:
             logger.warning("Screenshot capture failed: %s", e)
+            screenshot_error = str(e) or type(e).__name__
 
         # Step 2: Try accessibility tree first (fast path)
         a11y_text, a11y_count, a11y_meta = await self._try_accessibility()
@@ -144,9 +148,13 @@ class PairedCaptureService:
             result.metadata = a11y_meta
         else:
             # Step 3: OCR fallback (slow path)
-            ocr_text, ocr_count, ocr_confidence, ocr_error = self._try_ocr(
-                result.screenshot
-            )
+            if screenshot_error is None:
+                ocr_text, ocr_count, ocr_confidence, ocr_error = self._try_ocr(
+                    result.screenshot
+                )
+            else:
+                ocr_text, ocr_count, ocr_confidence = "", 0, 0.0
+                ocr_error = f"There is no screenshot to read: {screenshot_error}"
             result.text_content = ocr_text
             result.source_type = "ocr"
             result.element_count = ocr_count
@@ -165,39 +173,21 @@ class PairedCaptureService:
             if ocr_error is not None:
                 result.metadata["ocr_error"] = ocr_error
 
+        if screenshot_error is not None:
+            result.metadata["screenshot_error"] = screenshot_error
+
         # Step 4: Compute content hash. A failed read gets none, because two of
         # them would look like the same content.
         if "ocr_error" not in result.metadata:
             result.content_hash = self._compute_hash(result.text_content)
 
         # Step 5: Optionally save screenshot
-        if save_screenshot and result.screenshot.size != (1, 1):
+        if save_screenshot and screenshot_error is None:
             result.screenshot_path = self._save_screenshot(
                 result.screenshot, screenshot_dir
             )
 
         result.capture_duration_ms = (time.monotonic() - start) * 1000
-        return result
-
-    async def capture_with_dedup(
-        self,
-        prev_hash: str | None = None,
-        monitor: int | None = None,
-    ) -> PairedCaptureResult | None:
-        """Capture but return None if content hash matches previous.
-
-        Useful for continuous background capture to skip identical frames.
-
-        Args:
-            prev_hash: Content hash from the previous capture.
-            monitor: Monitor index to capture.
-
-        Returns:
-            PairedCaptureResult if content changed, None if identical.
-        """
-        result = await self.capture(monitor=monitor)
-        if prev_hash and result.content_hash == prev_hash:
-            return None
         return result
 
     async def _try_accessibility(self) -> tuple[str, int, dict]:
@@ -235,10 +225,10 @@ class PairedCaptureService:
 
         Returns:
             (text, region_count, average_confidence, error) — error is None
-            unless OCR failed.
+            unless the text could not be read.
         """
         if not self._ocr:
-            return "", 0, 0.0, None
+            return "", 0, 0.0, "No OCR engine is available"
 
         try:
             regions = self._ocr.get_text_regions(screenshot)
@@ -250,7 +240,7 @@ class PairedCaptureService:
             return " ".join(text_parts), len(regions), avg_confidence, None
         except Exception as e:
             logger.warning("OCR extraction failed: %s", e)
-            return "", 0, 0.0, str(e)
+            return "", 0, 0.0, str(e) or type(e).__name__
 
     def _extract_text_from_tree(self, node: AccessibilityNode, depth: int = 0) -> str:
         """Recursively extract text content from accessibility tree nodes.

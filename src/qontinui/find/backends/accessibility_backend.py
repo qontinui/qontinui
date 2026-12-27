@@ -6,12 +6,9 @@ vision processing.
 """
 
 import asyncio
-import logging
 from typing import Any
 
 from .base import DetectionBackend, DetectionResult
-
-logger = logging.getLogger(__name__)
 
 
 class AccessibilityBackend(DetectionBackend):
@@ -49,71 +46,66 @@ class AccessibilityBackend(DetectionBackend):
 
         needle_type = config.get("needle_type", "accessibility_id")
 
-        try:
-            # Build selector based on needle type
-            from qontinui_schemas.accessibility import AccessibilitySelector
+        # Build selector based on needle type
+        from qontinui_schemas.accessibility import AccessibilitySelector
 
-            selector_kwargs: dict[str, Any] = {}
-            if needle_type == "accessibility_id":
-                selector_kwargs["automation_id"] = needle
-            elif needle_type == "role":
-                selector_kwargs["role"] = needle
-            elif needle_type == "label":
-                selector_kwargs["name"] = needle
-            else:
-                return []
-
-            selector = AccessibilitySelector(**selector_kwargs)
-
-            # Run async find_nodes synchronously
-            nodes = self._run_async(self._capture.find_nodes(selector))
-
-            results: list[DetectionResult] = []
-            for node in nodes:
-                bounds = getattr(node, "bounds", None)
-                if bounds is None:
-                    continue
-
-                # Handle both AccessibilityBounds objects and tuples
-                if hasattr(bounds, "x"):
-                    x, y, w, h = (
-                        int(bounds.x),
-                        int(bounds.y),
-                        int(bounds.width),
-                        int(bounds.height),
-                    )
-                elif isinstance(bounds, list | tuple) and len(bounds) >= 4:
-                    x, y, w, h = (
-                        int(bounds[0]),
-                        int(bounds[1]),
-                        int(bounds[2]),
-                        int(bounds[3]),
-                    )
-                else:
-                    continue
-
-                node_name = getattr(node, "name", "") or ""
-                results.append(
-                    DetectionResult(
-                        x=x,
-                        y=y,
-                        width=w,
-                        height=h,
-                        confidence=1.0,  # Accessibility matches are exact
-                        backend_name=self.name,
-                        label=node_name,
-                        metadata={
-                            "role": getattr(node, "role", None),
-                            "ref": getattr(node, "ref", None),
-                        },
-                    )
-                )
-
-            return results
-
-        except Exception:
-            logger.exception("AccessibilityBackend: query failed")
+        selector_kwargs: dict[str, Any] = {}
+        if needle_type == "accessibility_id":
+            selector_kwargs["automation_id"] = needle
+        elif needle_type == "role":
+            selector_kwargs["role"] = needle
+        elif needle_type == "label":
+            selector_kwargs["name"] = needle
+        else:
             return []
+
+        selector = AccessibilitySelector(**selector_kwargs)
+
+        # Run async find_nodes synchronously
+        nodes = self._run_async(self._capture.find_nodes(selector))
+
+        results: list[DetectionResult] = []
+        for node in nodes:
+            bounds = getattr(node, "bounds", None)
+            if bounds is None:
+                continue
+
+            # Handle both AccessibilityBounds objects and tuples
+            if hasattr(bounds, "x"):
+                x, y, w, h = (
+                    int(bounds.x),
+                    int(bounds.y),
+                    int(bounds.width),
+                    int(bounds.height),
+                )
+            elif isinstance(bounds, list | tuple) and len(bounds) >= 4:
+                x, y, w, h = (
+                    int(bounds[0]),
+                    int(bounds[1]),
+                    int(bounds[2]),
+                    int(bounds[3]),
+                )
+            else:
+                continue
+
+            node_name = getattr(node, "name", "") or ""
+            results.append(
+                DetectionResult(
+                    x=x,
+                    y=y,
+                    width=w,
+                    height=h,
+                    confidence=1.0,  # Accessibility matches are exact
+                    backend_name=self.name,
+                    label=node_name,
+                    metadata={
+                        "role": getattr(node, "role", None),
+                        "ref": getattr(node, "ref", None),
+                    },
+                )
+            )
+
+        return results
 
     def _run_async(self, coro: Any) -> Any:
         """Run an async coroutine from sync context."""

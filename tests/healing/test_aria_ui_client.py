@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
+import pytest
+
 # Add src to path for direct import
 src_path = Path(__file__).parent.parent.parent / "src"
 sys.path.insert(0, str(src_path))
@@ -154,18 +156,14 @@ class TestParseAriaResponse:
         assert result.y == 1080
 
     def test_out_of_range_above(self):
-        """Should return None when coordinates exceed 1000."""
-        context = _make_context(screenshot_shape=(1080, 1920))
-        result = self.client._parse_aria_response("[1001, 500]", context)
-
-        assert result is None
+        """Should raise when coordinates exceed 1000."""
+        with pytest.raises(ValueError, match="out of range"):
+            self.client._parse_aria_response("[1001, 500]", _make_context())
 
     def test_out_of_range_y_above(self):
-        """Should return None when y coordinate exceeds 1000."""
-        context = _make_context(screenshot_shape=(1080, 1920))
-        result = self.client._parse_aria_response("[500, 1500]", context)
-
-        assert result is None
+        """Should raise when y coordinate exceeds 1000."""
+        with pytest.raises(ValueError, match="out of range"):
+            self.client._parse_aria_response("[500, 1500]", _make_context())
 
     def test_fallback_to_1920x1080(self):
         """Should assume 1920x1080 when screenshot_shape is None."""
@@ -190,13 +188,11 @@ class TestParseAriaResponse:
         assert result.y == 600
 
     def test_unparseable_response(self):
-        """Should return None for unparseable response."""
-        context = _make_context()
-        result = self.client._parse_aria_response(
-            "I cannot determine the location", context
-        )
-
-        assert result is None
+        """A refusal does not say that the element is absent."""
+        with pytest.raises(ValueError, match="no coordinates: 'I cannot"):
+            self.client._parse_aria_response(
+                "I cannot determine the location", _make_context()
+            )
 
     def test_response_description_field(self):
         """Should include grounding info in description."""
@@ -235,19 +231,18 @@ class TestAriaUIClientFindElement:
         call_args = mock_http_client.post.call_args
         assert call_args[0][0] == "http://test-server:8100/v1/chat/completions"
 
-    def test_http_error_returns_none(self):
-        """Should return None when HTTP request fails."""
+    def test_http_error_raises(self):
+        """A failed request does not say that the element is absent."""
         mock_httpx, mock_http_client = _make_mock_httpx()
         mock_http_client.post.side_effect = _MockHTTPError("Connection refused")
 
         with patch.dict("sys.modules", {"httpx": mock_httpx}):
             context = _make_context()
-            result = self.client.find_element(FAKE_SCREENSHOT, context)
+            with pytest.raises(_MockHTTPError, match="refused"):
+                self.client.find_element(FAKE_SCREENSHOT, context)
 
-        assert result is None
-
-    def test_malformed_json_returns_none(self):
-        """Should return None when response JSON is malformed (missing choices key)."""
+    def test_malformed_json_raises(self):
+        """A response without choices does not say that the element is absent."""
         mock_httpx, mock_http_client = _make_mock_httpx()
         mock_response = Mock()
         mock_response.json.return_value = {"error": "bad request"}
@@ -256,9 +251,8 @@ class TestAriaUIClientFindElement:
 
         with patch.dict("sys.modules", {"httpx": mock_httpx}):
             context = _make_context()
-            result = self.client.find_element(FAKE_SCREENSHOT, context)
-
-        assert result is None
+            with pytest.raises(KeyError):
+                self.client.find_element(FAKE_SCREENSHOT, context)
 
     def test_payload_contains_base64_screenshot(self):
         """Should encode screenshot as base64 in the payload."""
@@ -642,8 +636,8 @@ class TestAriaUIContextClientFindElementWithHistory:
         assert len(messages) == 3
         assert payload["model"] == "Aria-UI/Aria-UI-context-aware"
 
-    def test_http_error_returns_none(self):
-        """Should return None on HTTP error."""
+    def test_http_error_raises(self):
+        """A failed request does not say that the element is absent."""
         mock_httpx, mock_http_client = _make_mock_httpx()
         mock_http_client.post.side_effect = _MockHTTPError("timeout")
 
@@ -651,14 +645,11 @@ class TestAriaUIContextClientFindElementWithHistory:
         context = _make_context()
 
         with patch.dict("sys.modules", {"httpx": mock_httpx}):
-            result = self.client.find_element_with_history(
-                FAKE_SCREENSHOT, context, history
-            )
+            with pytest.raises(_MockHTTPError, match="timeout"):
+                self.client.find_element_with_history(FAKE_SCREENSHOT, context, history)
 
-        assert result is None
-
-    def test_malformed_response_returns_none(self):
-        """Should return None when response JSON has missing keys."""
+    def test_malformed_response_raises(self):
+        """A response without choices does not say that the element is absent."""
         mock_httpx, mock_http_client = _make_mock_httpx()
         mock_response = Mock()
         mock_response.json.return_value = {"unexpected": "format"}
@@ -669,11 +660,8 @@ class TestAriaUIContextClientFindElementWithHistory:
         context = _make_context()
 
         with patch.dict("sys.modules", {"httpx": mock_httpx}):
-            result = self.client.find_element_with_history(
-                FAKE_SCREENSHOT, context, history
-            )
-
-        assert result is None
+            with pytest.raises(KeyError):
+                self.client.find_element_with_history(FAKE_SCREENSHOT, context, history)
 
     def test_calls_correct_endpoint(self):
         """Should POST to /v1/chat/completions on the configured endpoint."""

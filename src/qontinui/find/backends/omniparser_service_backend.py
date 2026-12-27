@@ -44,8 +44,10 @@ class OmniParserServiceBackend(DetectionBackend):
         self, needle: Any, haystack: Any, config: dict[str, Any]
     ) -> list[DetectionResult]:
         if not isinstance(haystack, np.ndarray):
-            logger.warning("OmniParserServiceBackend expects numpy array haystack")
-            return []
+            raise TypeError(
+                f"OmniParserServiceBackend expects a numpy array haystack, "
+                f"not {type(haystack).__name__}"
+            )
 
         # Encode screenshot as PNG bytes
         if len(haystack.shape) == 3 and haystack.shape[2] == 3:
@@ -59,27 +61,23 @@ class OmniParserServiceBackend(DetectionBackend):
 
         # Call remote service
         client = self._ensure_client()
-        try:
-            response = client.post(
-                "/parse",
-                files={"image": ("screenshot.png", img_bytes, "image/png")},
-                data={
-                    "iou_threshold": str(
-                        config.get("iou_threshold", self._settings.iou_threshold)
-                    ),
-                    "confidence_threshold": str(
-                        config.get(
-                            "confidence_threshold",
-                            self._settings.confidence_threshold,
-                        )
-                    ),
-                },
-            )
-            response.raise_for_status()
-            data = response.json()
-        except Exception:
-            logger.warning("OmniParser service request failed", exc_info=True)
-            return []
+        response = client.post(
+            "/parse",
+            files={"image": ("screenshot.png", img_bytes, "image/png")},
+            data={
+                "iou_threshold": str(
+                    config.get("iou_threshold", self._settings.iou_threshold)
+                ),
+                "confidence_threshold": str(
+                    config.get(
+                        "confidence_threshold",
+                        self._settings.confidence_threshold,
+                    )
+                ),
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
 
         # Parse response into DetectionResults
         elements = self._parse_response(data)
@@ -98,9 +96,12 @@ class OmniParserServiceBackend(DetectionBackend):
         results: list[DetectionResult] = []
 
         # Support both flat list and nested structure
-        items = data.get("elements", data.get("results", []))
         if isinstance(data, list):
             items = data
+        elif "elements" in data or "results" in data:
+            items = data["elements"] if "elements" in data else data["results"]
+        else:
+            raise ValueError(f"OmniParser gave no elements: {str(data)[:100]}")
 
         for item in items:
             try:
@@ -137,6 +138,7 @@ class OmniParserServiceBackend(DetectionBackend):
                         metadata={
                             "element_type": item.get("type", "interactive_element"),
                             "source": "omniparser_service",
+                            "label_error": item.get("label_error"),
                         },
                     )
                 )
@@ -154,6 +156,7 @@ class OmniParserServiceBackend(DetectionBackend):
         config: dict[str, Any],
     ) -> list[DetectionResult]:
         """Filter results by matching against a text description."""
+        from qontinui.find.backends.omniparser_backend import require_labels
         from qontinui.find.semantic_matcher import match_element_by_description
 
         labels = [e.label or "" for e in elements]
@@ -185,6 +188,7 @@ class OmniParserServiceBackend(DetectionBackend):
             )
 
         filtered.sort(key=lambda r: r.confidence, reverse=True)
+        require_labels(filtered, [(e.confidence, e.metadata) for e in elements], config)
         return filtered
 
     def supports(self, needle_type: str) -> bool:

@@ -97,8 +97,9 @@ class InvariantMatchBackend(DetectionBackend):
                 else:
                     haystack = Image.fromarray(haystack)
             else:
-                logger.debug("InvariantMatchBackend: unsupported haystack type")
-                return []
+                raise TypeError(
+                    f"InvariantMatchBackend cannot search a {type(haystack).__name__}"
+                )
 
         matcher = self._get_matcher()
         confidence = config.get("min_confidence", 0.8)

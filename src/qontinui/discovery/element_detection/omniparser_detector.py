@@ -271,17 +271,19 @@ class OmniParserDetector(BaseAnalyzer):
 
         # Stage 2: OCR on detected text regions
         ocr_map: dict[int, str] = {}
+        label_errors: dict[int, str] = {}
         if params.get("enable_ocr", True) and raw_boxes:
-            ocr_map = self._run_ocr(pil_img, raw_boxes)
+            ocr_map, label_errors = self._run_ocr(pil_img, raw_boxes)
 
         # Stage 3: Florence-2 captioning on icon/non-text regions
         caption_map: dict[int, str] = {}
         if params.get("enable_captioning", True) and raw_boxes:
             non_text_indices = [i for i in range(len(raw_boxes)) if i not in ocr_map]
             if non_text_indices:
-                caption_map = self._run_captioning(
+                caption_map, caption_errors = self._run_captioning(
                     pil_img, raw_boxes, non_text_indices, params
                 )
+                label_errors = caption_errors | label_errors
 
         elapsed_ms = (time.perf_counter() - t0) * 1000
         logger.debug(
@@ -306,6 +308,15 @@ class OmniParserDetector(BaseAnalyzer):
             label = ocr_map.get(i) or caption_map.get(i)
             element_type = self._classify_element(label, bw, bh, cls_id)
 
+            metadata: dict[str, Any] = {
+                "source": "omniparser",
+                "yolo_class": int(cls_id),
+                "has_ocr_text": i in ocr_map,
+                "has_caption": i in caption_map,
+            }
+            if i in label_errors:
+                metadata["label_error"] = label_errors[i]
+
             elements.append(
                 DetectedElement(
                     bounding_box=BoundingBox(x=bx, y=by, width=bw, height=bh),
@@ -313,12 +324,7 @@ class OmniParserDetector(BaseAnalyzer):
                     label=label,
                     element_type=element_type,
                     screenshot_index=screenshot_index,
-                    metadata={
-                        "source": "omniparser",
-                        "yolo_class": int(cls_id),
-                        "has_ocr_text": i in ocr_map,
-                        "has_caption": i in caption_map,
-                    },
+                    metadata=metadata,
                 )
             )
 
@@ -351,10 +357,15 @@ class OmniParserDetector(BaseAnalyzer):
         self,
         pil_img: Image.Image,
         boxes: list[tuple[float, float, float, float, float, float]],
-    ) -> dict[int, str]:
-        """Run OCR on regions that likely contain text. Returns {box_index: text}."""
+    ) -> tuple[dict[int, str], dict[int, str]]:
+        """Run OCR on regions that likely contain text.
+
+        Returns:
+            The text by box index, and the error by box index
+        """
         img_np = np.array(pil_img)
         ocr_map: dict[int, str] = {}
+        errors: dict[int, str] = {}
 
         for i, (x1, y1, x2, y2, _, _) in enumerate(boxes):
             crop = img_np[int(y1) : int(y2), int(x1) : int(x2)]
@@ -365,10 +376,11 @@ class OmniParserDetector(BaseAnalyzer):
                 text = " ".join(results).strip()
                 if text and len(text) >= 2:
                     ocr_map[i] = text
-            except Exception:
-                logger.debug("OCR failed for box %d", i, exc_info=True)
+            except Exception as e:
+                errors[i] = f"{type(e).__name__}: {e}"
+                logger.warning("OCR failed for box %d", i, exc_info=True)
 
-        return ocr_map
+        return ocr_map, errors
 
     def _run_captioning(
         self,
@@ -376,12 +388,17 @@ class OmniParserDetector(BaseAnalyzer):
         boxes: list[tuple[float, float, float, float, float, float]],
         indices: list[int],
         params: dict[str, Any],
-    ) -> dict[int, str]:
-        """Run Florence-2 captioning on icon/non-text regions."""
+    ) -> tuple[dict[int, str], dict[int, str]]:
+        """Run Florence-2 captioning on icon/non-text regions.
+
+        Returns:
+            The caption by box index, and the error by box index
+        """
         import torch
 
         batch_size = params.get("caption_batch_size", 64)
         caption_map: dict[int, str] = {}
+        errors: dict[int, str] = {}
 
         # Crop regions
         crops: list[Image.Image] = []
@@ -394,15 +411,15 @@ class OmniParserDetector(BaseAnalyzer):
                 valid_indices.append(idx)
 
         if not crops:
-            return caption_map
+            return caption_map, errors
 
         # Process in batches
         for batch_start in range(0, len(crops), batch_size):
             batch_crops = crops[batch_start : batch_start + batch_size]
             batch_indices = valid_indices[batch_start : batch_start + batch_size]
 
-            try:
-                for crop_img, box_idx in zip(batch_crops, batch_indices, strict=True):
+            for crop_img, box_idx in zip(batch_crops, batch_indices, strict=True):
+                try:
                     inputs = self._caption_processor(
                         text="<CAPTION>",
                         images=crop_img,
@@ -423,14 +440,13 @@ class OmniParserDetector(BaseAnalyzer):
 
                     if caption:
                         caption_map[box_idx] = caption
-            except Exception:
-                logger.warning(
-                    "Florence-2 captioning failed for batch starting at %d",
-                    batch_start,
-                    exc_info=True,
-                )
+                except Exception as e:
+                    errors[box_idx] = f"{type(e).__name__}: {e}"
+                    logger.warning(
+                        "Florence-2 captioning failed for box %d", box_idx, exc_info=True
+                    )
 
-        return caption_map
+        return caption_map, errors
 
     # ------------------------------------------------------------------
     # Model lifecycle

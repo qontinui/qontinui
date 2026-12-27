@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from typing import Any, cast
 
-from ...vga.client import VgaClient, VgaClientError
+from ...vga.client import VgaClient
 from .base import DetectionBackend, DetectionResult
 
 logger = logging.getLogger(__name__)
@@ -90,18 +90,17 @@ class GroundingVLMBackend(DetectionBackend):
             config: Standard detection config dict (``min_confidence``, etc.).
 
         Returns:
-            A single-element list on success, empty list on failure.
+            A single-element list, or an empty one if the needle has no description.
+
+        Raises:
+            VgaClientError: If the model could not be asked
         """
         description = self._extract_description(needle)
         if not description:
             logger.debug("GroundingVLMBackend: no description extractable from needle")
             return []
 
-        try:
-            result = self._client.ground(haystack, description)
-        except VgaClientError:
-            logger.debug("GroundingVLMBackend: client error", exc_info=True)
-            return []
+        result = self._client.ground(haystack, description)
 
         if result.confidence <= 0.0:
             # Response had no <point> or explicit <none/> — surface a zero-

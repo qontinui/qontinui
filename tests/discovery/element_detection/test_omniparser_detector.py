@@ -289,10 +289,10 @@ class TestOmniParserBackend:
             assert results[0].label == "Submit button"
             assert results[0].backend_name == "omniparser"
 
-    def test_non_numpy_haystack_returns_empty(self, omniparser_settings):
+    def test_non_numpy_haystack_raises(self, omniparser_settings):
         backend = OmniParserBackend(settings=omniparser_settings)
-        results = backend.find("test", "not_an_array", {"needle_type": "text"})
-        assert results == []
+        with pytest.raises(TypeError, match="not str"):
+            backend.find("test", "not_an_array", {"needle_type": "text"})
 
 
 # ---------------------------------------------------------------------------

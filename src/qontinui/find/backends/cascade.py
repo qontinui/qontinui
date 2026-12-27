@@ -2,8 +2,8 @@
 
 Wraps multiple DetectionBackends and implements graduated fallback:
 try the cheapest backend first, fall through to more expensive backends
-on failure. Short-circuits as soon as a backend returns results above
-the confidence threshold.
+on failure or if nothing matched. Short-circuits as soon as a backend returns
+results above the confidence threshold.
 """
 
 from __future__ import annotations
@@ -12,8 +12,9 @@ import logging
 import os
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
+from ...exceptions import VisualSearchError
 from .base import DetectionBackend, DetectionResult
 
 logger = logging.getLogger(__name__)
@@ -198,8 +199,14 @@ class CascadeDetector(DetectionBackend):
             match_settings (MatchSettings): Optional per-target overrides.
 
         Returns:
-            List of DetectionResult from the first successful backend,
-            filtered by confidence. Empty list if all backends fail.
+            List of DetectionResult from the first backend with a result above
+            the confidence threshold. Empty list if the search was made and
+            nothing matched.
+
+        Raises:
+            VisualSearchError: If no backend completed the search, or the
+                accessibility tier was empty and the terminal fallback failed.
+                Whether the needle is on screen is then unknown.
         """
         # Apply MatchSettings overrides if present
         match_settings: MatchSettings | None = config.get("match_settings")
@@ -241,6 +248,10 @@ class CascadeDetector(DetectionBackend):
         accessibility_all_empty = True
         already_ran: set[str] = set()
         backends_tried = 0
+        completed = False
+        errors: list[tuple[str, Exception]] = []
+        out_of_time = False
+        fallback_failed = False
         for backend in ordered:
             if backends_tried >= max_backends:
                 break
@@ -256,6 +267,7 @@ class CascadeDetector(DetectionBackend):
                     self._emit_time_budget_exhausted(
                         needle_label, elapsed, max_time_ms, backends_tried
                     )
+                    out_of_time = True
                     break
             if not backend.supports(needle_type):
                 continue
@@ -265,10 +277,13 @@ class CascadeDetector(DetectionBackend):
 
             backends_tried += 1
             already_ran.add(backend.name)
+            failed = False
             t0 = time.perf_counter()
             try:
                 results = backend.find(needle, haystack, config)
-            except Exception:
+            except Exception as e:
+                failed = True
+                errors.append((backend.name, e))
                 logger.warning(
                     "Backend %s raised an exception, skipping",
                     backend.name,
@@ -285,10 +300,10 @@ class CascadeDetector(DetectionBackend):
                 )
                 # Treat an exception from an a11y backend the same as empty:
                 # the accessibility tree is unusable for this target.
-                if backend.name in self._accessibility_backend_names:
-                    accessibility_tried = True
-                continue
-            elapsed_ms = (time.perf_counter() - t0) * 1000
+                results = []
+            else:
+                completed = True
+                elapsed_ms = (time.perf_counter() - t0) * 1000
 
             if backend.name in self._accessibility_backend_names:
                 accessibility_tried = True
@@ -323,19 +338,20 @@ class CascadeDetector(DetectionBackend):
                 results = self._normalize_results(results, haystack)
                 return results
 
-            self._emit_backend_tried(
-                backend.name,
-                needle_label,
-                elapsed_ms,
-                0,
-                False,
-                "below_threshold",
-            )
-            logger.debug(
-                "Backend %s returned no results above threshold (%.0fms)",
-                backend.name,
-                elapsed_ms,
-            )
+            if not failed:
+                self._emit_backend_tried(
+                    backend.name,
+                    needle_label,
+                    elapsed_ms,
+                    0,
+                    False,
+                    "below_threshold",
+                )
+                logger.debug(
+                    "Backend %s returned no results above threshold (%.0fms)",
+                    backend.name,
+                    elapsed_ms,
+                )
 
             # Accessibility-empty bypass: once every a11y-tier backend has
             # run and returned empty, skip the template/feature/OCR tiers
@@ -346,19 +362,71 @@ class CascadeDetector(DetectionBackend):
                 and accessibility_tried
                 and accessibility_all_empty
                 and self._terminal_fallback is not None
-                and self._terminal_fallback.name not in already_ran
                 and self._all_accessibility_done(ordered, backend)
+                and self._terminal_fallback.supports(needle_type)
+                and self._terminal_fallback.is_available()
             ):
-                fb_results = self._invoke_terminal_fallback(
-                    needle, haystack, config, needle_label, cascade_t0
-                )
+                if self._terminal_fallback.name in already_ran:
+                    # It was the preferred backend. The others may still find it.
+                    fallback_failed = any(
+                        name == self._terminal_fallback.name for name, _ in errors
+                    )
+                    continue
+                try:
+                    fb_results = self._invoke_terminal_fallback(
+                        self._terminal_fallback,
+                        needle,
+                        haystack,
+                        config,
+                        needle_label,
+                        cascade_t0,
+                    )
+                except Exception as e:
+                    errors.append((self._terminal_fallback.name, e))
+                    fallback_failed = True
+                    break
                 if fb_results:
                     return fb_results
+                completed = True
                 break
+
+        # An empty accessibility tree is taken to be unusable, so without the
+        # fallback it does not answer the question
+        if not completed or fallback_failed:
+            limits: list[str] = []
+            if out_of_time:
+                limits.append(f"the time budget of {max_time_ms:.0f}ms was used up")
+            if ordered and max_backends <= 0:
+                limits.append(f"max_backends is {max_backends}")
+            self._raise_search_failed(needle_label, needle_type, errors, limits)
 
         total_ms = (time.perf_counter() - cascade_t0) * 1000
         self._emit_cascade_miss(needle_label, backends_tried, total_ms)
         return []
+
+    @staticmethod
+    def _raise_search_failed(
+        needle_label: str,
+        needle_type: str,
+        errors: list[tuple[str, Exception]],
+        limits: list[str],
+    ) -> NoReturn:
+        """Raise because no backend could tell whether the needle is there.
+
+        Args:
+            needle_label: What was searched for
+            needle_type: Kind of needle
+            errors: Name and error of each backend that failed
+            limits: Limits that ended the search
+        """
+        reasons = [f"{name}: {type(e).__name__}: {e}" for name, e in errors]
+        reasons += limits
+        if not reasons:
+            reasons.append(f"no backend was available for needle type '{needle_type}'")
+        raise VisualSearchError(
+            f"Could not tell whether '{needle_label}' is on screen: "
+            f"{'; '.join(reasons)}"
+        ) from (errors[-1][1] if errors else None)
 
     def _all_accessibility_done(
         self, ordered: list[DetectionBackend], current: DetectionBackend
@@ -377,34 +445,20 @@ class CascadeDetector(DetectionBackend):
 
     def _invoke_terminal_fallback(
         self,
+        fb: DetectionBackend,
         needle: Any,
         haystack: Any,
         config: dict[str, Any],
         needle_label: str,
         cascade_t0: float,
     ) -> list[DetectionResult]:
-        """Run the registered terminal fallback backend directly.
+        """Run the terminal fallback backend directly. Its errors are raised.
 
         The fallback may already be present in ``self._backends`` — that's
         fine; running it here just short-circuits the mid-tier backends.
         Results go through the same confidence filter and normalisation
         as the main loop.
         """
-        fb = self._terminal_fallback
-        if fb is None:
-            return []
-        if not fb.is_available():
-            logger.debug("CascadeDetector: terminal fallback %s not available", fb.name)
-            return []
-        needle_type = config.get("needle_type", "template")
-        if not fb.supports(needle_type):
-            logger.debug(
-                "CascadeDetector: terminal fallback %s does not support needle_type=%s",
-                fb.name,
-                needle_type,
-            )
-            return []
-
         min_confidence = config.get("min_confidence", 0.8)
         logger.info(
             "CascadeDetector: accessibility tier empty, bypassing to terminal fallback %s",
@@ -415,11 +469,19 @@ class CascadeDetector(DetectionBackend):
             results = fb.find(needle, haystack, config)
         except Exception:
             logger.warning(
-                "CascadeDetector: terminal fallback %s raised, cascade miss",
+                "CascadeDetector: terminal fallback %s raised",
                 fb.name,
                 exc_info=True,
             )
-            return []
+            self._emit_backend_tried(
+                fb.name,
+                needle_label,
+                (time.perf_counter() - t0) * 1000,
+                0,
+                False,
+                "exception",
+            )
+            raise
         elapsed_ms = (time.perf_counter() - t0) * 1000
         results = [r for r in results if r.confidence >= min_confidence]
         self._emit_backend_tried(
@@ -447,6 +509,9 @@ class CascadeDetector(DetectionBackend):
 
         Returns:
             A ``Detections`` container (possibly empty).
+
+        Raises:
+            VisualSearchError: As ``find()`` does.
         """
         from ..detections import Detections
 

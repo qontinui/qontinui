@@ -279,10 +279,12 @@ class ScaleAdaptiveBackend(DetectionBackend):
 
         template = self._to_bgr(needle)
         screenshot = self._to_bgr(haystack)
-        if template is None or screenshot is None:
-            logger.debug(
-                "ScaleAdaptiveBackend: could not convert needle/haystack to BGR"
+        if screenshot is None:
+            raise TypeError(
+                f"ScaleAdaptiveBackend cannot search a {type(haystack).__name__}"
             )
+        if template is None:
+            logger.debug("ScaleAdaptiveBackend: could not convert the needle to BGR")
             return []
 
         # Apply search-region cropping if requested.
@@ -315,9 +317,6 @@ class ScaleAdaptiveBackend(DetectionBackend):
                 min_confidence=min_confidence,
                 find_all=find_all,
             )
-        except Exception:
-            logger.exception("ScaleAdaptiveBackend: matching failed")
-            return []
         finally:
             if extractor.should_unload():
                 extractor.unload()

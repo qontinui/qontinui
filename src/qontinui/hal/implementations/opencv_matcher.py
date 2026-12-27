@@ -239,41 +239,36 @@ class OpenCVMatcher(IPatternMatcher):
         Returns:
             List of detected features
         """
-        try:
-            # Get detector
-            detector = self._feature_detectors.get(method.lower())
-            if not detector:
-                logger.warning(f"Unknown feature detector: {method}, using ORB")
-                detector = self._feature_detectors["orb"]
+        # Get detector
+        detector = self._feature_detectors.get(method.lower())
+        if not detector:
+            logger.warning(f"Unknown feature detector: {method}, using ORB")
+            detector = self._feature_detectors["orb"]
 
-            # Convert image
-            cv_image = self._pil_to_cv2(image)
-            gray = cv2.cvtColor(cv_image, cv2.COLOR_BGR2GRAY)
+        # Convert image
+        cv_image = self._pil_to_cv2(image)
+        gray = cv2.cvtColor(cv_image, cv2.COLOR_BGR2GRAY)
 
-            # Detect keypoints and descriptors
-            keypoints, descriptors = detector.detectAndCompute(gray, None)
+        # Detect keypoints and descriptors
+        keypoints, descriptors = detector.detectAndCompute(gray, None)
 
-            # Convert to Feature objects
-            features = []
-            for i, kp in enumerate(keypoints):
-                feature = Feature(
-                    x=kp.pt[0],
-                    y=kp.pt[1],
-                    size=kp.size,
-                    angle=kp.angle,
-                    response=kp.response,
-                    octave=kp.octave,
-                    descriptor=descriptors[i] if descriptors is not None else None,
-                )
-                features.append(feature)
+        # Convert to Feature objects
+        features = []
+        for i, kp in enumerate(keypoints):
+            feature = Feature(
+                x=kp.pt[0],
+                y=kp.pt[1],
+                size=kp.size,
+                angle=kp.angle,
+                response=kp.response,
+                octave=kp.octave,
+                descriptor=descriptors[i] if descriptors is not None else None,
+            )
+            features.append(feature)
 
-            logger.debug("features_detected", count=len(features), method=method)
+        logger.debug("features_detected", count=len(features), method=method)
 
-            return features
-
-        except Exception as e:
-            logger.error(f"Feature detection failed: {e}")
-            return []
+        return features
 
     def match_features(
         self, features1: list[Feature], features2: list[Feature], threshold: float = 0.7
@@ -288,54 +283,49 @@ class OpenCVMatcher(IPatternMatcher):
         Returns:
             List of matched feature pairs
         """
-        try:
-            if not features1 or not features2:
-                return []
-
-            # Extract descriptors
-            desc1 = np.array(
-                [f.descriptor for f in features1 if f.descriptor is not None]
-            )
-            desc2 = np.array(
-                [f.descriptor for f in features2 if f.descriptor is not None]
-            )
-
-            if desc1.size == 0 or desc2.size == 0:
-                return []
-
-            # Select matcher based on descriptor type (float -> L2, uint8 -> Hamming)
-            if desc1.dtype in (np.float32, np.float64):
-                matcher = self._matcher_l2
-            else:
-                matcher = self._matcher_hamming
-
-            # Match descriptors
-            matches = matcher.match(desc1, desc2)
-
-            # Filter matches by distance
-            matches = sorted(matches, key=lambda x: x.distance)
-            if matches:
-                max_distance = matches[0].distance / threshold
-                good_matches = [m for m in matches if m.distance <= max_distance]
-            else:
-                good_matches = []
-
-            # Convert to feature pairs
-            matched_pairs = []
-            for match in good_matches:
-                f1 = features1[match.queryIdx]
-                f2 = features2[match.trainIdx]
-                matched_pairs.append((f1, f2))
-
-            logger.debug(
-                "features_matched", count=len(matched_pairs), threshold=threshold
-            )
-
-            return matched_pairs
-
-        except Exception as e:
-            logger.error(f"Feature matching failed: {e}")
+        if not features1 or not features2:
             return []
+
+        # Extract descriptors
+        desc1 = np.array(
+            [f.descriptor for f in features1 if f.descriptor is not None]
+        )
+        desc2 = np.array(
+            [f.descriptor for f in features2 if f.descriptor is not None]
+        )
+
+        if desc1.size == 0 or desc2.size == 0:
+            return []
+
+        # Select matcher based on descriptor type (float -> L2, uint8 -> Hamming)
+        if desc1.dtype in (np.float32, np.float64):
+            matcher = self._matcher_l2
+        else:
+            matcher = self._matcher_hamming
+
+        # Match descriptors
+        matches = matcher.match(desc1, desc2)
+
+        # Filter matches by distance
+        matches = sorted(matches, key=lambda x: x.distance)
+        if matches:
+            max_distance = matches[0].distance / threshold
+            good_matches = [m for m in matches if m.distance <= max_distance]
+        else:
+            good_matches = []
+
+        # Convert to feature pairs
+        matched_pairs = []
+        for match in good_matches:
+            f1 = features1[match.queryIdx]
+            f2 = features2[match.trainIdx]
+            matched_pairs.append((f1, f2))
+
+        logger.debug(
+            "features_matched", count=len(matched_pairs), threshold=threshold
+        )
+
+        return matched_pairs
 
     def find_template_multiscale(
         self,
@@ -503,96 +493,91 @@ class OpenCVMatcher(IPatternMatcher):
         if rotations is None:
             rotations = [0.0]
 
-        try:
-            haystack_cv = self._pil_to_cv2(haystack)
-            needle_cv = self._pil_to_cv2(needle)
+        haystack_cv = self._pil_to_cv2(haystack)
+        needle_cv = self._pil_to_cv2(needle)
 
-            if grayscale:
-                haystack_work = cv2.cvtColor(haystack_cv, cv2.COLOR_BGR2GRAY)
-                needle_work = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
-            else:
-                haystack_work = haystack_cv
-                needle_work = needle_cv
+        if grayscale:
+            haystack_work = cv2.cvtColor(haystack_cv, cv2.COLOR_BGR2GRAY)
+            needle_work = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
+        else:
+            haystack_work = haystack_cv
+            needle_work = needle_cv
 
-            h_h, h_w = haystack_work.shape[:2]
-            n_h, n_w = needle_work.shape[:2]
+        h_h, h_w = haystack_work.shape[:2]
+        n_h, n_w = needle_work.shape[:2]
 
-            best_match: Match | None = None
-            best_conf = 0.0
+        best_match: Match | None = None
+        best_conf = 0.0
 
-            # Sort scales so 1.0 (most likely) is tried first
-            ordered_scales = sorted(scales, key=lambda s: abs(s - 1.0))
+        # Sort scales so 1.0 (most likely) is tried first
+        ordered_scales = sorted(scales, key=lambda s: abs(s - 1.0))
 
-            for scale in ordered_scales:
-                new_w = int(n_w * scale)
-                new_h = int(n_h * scale)
+        for scale in ordered_scales:
+            new_w = int(n_w * scale)
+            new_h = int(n_h * scale)
 
-                # Skip if resized needle is too small or larger than haystack
-                if new_w < 10 or new_h < 10:
-                    continue
-                if new_w > h_w or new_h > h_h:
-                    continue
+            # Skip if resized needle is too small or larger than haystack
+            if new_w < 10 or new_h < 10:
+                continue
+            if new_w > h_w or new_h > h_h:
+                continue
 
-                # Choose interpolation method
-                interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-                scaled_needle = cv2.resize(
-                    needle_work, (new_w, new_h), interpolation=interp
+            # Choose interpolation method
+            interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+            scaled_needle = cv2.resize(
+                needle_work, (new_w, new_h), interpolation=interp
+            )
+            if not self._can_match(haystack_work, scaled_needle):
+                continue
+
+            for angle in rotations:
+                if angle != 0.0:
+                    rotated = self._rotate_template(scaled_needle, angle)
+                    r_h, r_w = rotated.shape[:2]
+                    # Skip if rotated template exceeds haystack
+                    if r_w > h_w or r_h > h_h:
+                        continue
+                    match_needle = rotated
+                    match_w, match_h = r_w, r_h
+                else:
+                    match_needle = scaled_needle
+                    match_w, match_h = new_w, new_h
+
+                result = cv2.matchTemplate(
+                    haystack_work, match_needle, cv2.TM_CCOEFF_NORMED
                 )
-                if not self._can_match(haystack_work, scaled_needle):
-                    continue
+                _, max_val, _, max_loc = cv2.minMaxLoc(result)
 
-                for angle in rotations:
-                    if angle != 0.0:
-                        rotated = self._rotate_template(scaled_needle, angle)
-                        r_h, r_w = rotated.shape[:2]
-                        # Skip if rotated template exceeds haystack
-                        if r_w > h_w or r_h > h_h:
-                            continue
-                        match_needle = rotated
-                        match_w, match_h = r_w, r_h
-                    else:
-                        match_needle = scaled_needle
-                        match_w, match_h = new_w, new_h
-
-                    result = cv2.matchTemplate(
-                        haystack_work, match_needle, cv2.TM_CCOEFF_NORMED
+                if max_val >= confidence and max_val > best_conf:
+                    x, y = max_loc
+                    best_match = Match(
+                        x=x,
+                        y=y,
+                        width=match_w,
+                        height=match_h,
+                        confidence=float(max_val),
+                        center=(x + match_w // 2, y + match_h // 2),
                     )
-                    _, max_val, _, max_loc = cv2.minMaxLoc(result)
+                    best_conf = max_val
 
-                    if max_val >= confidence and max_val > best_conf:
-                        x, y = max_loc
-                        best_match = Match(
-                            x=x,
-                            y=y,
-                            width=match_w,
-                            height=match_h,
-                            confidence=float(max_val),
-                            center=(x + match_w // 2, y + match_h // 2),
+                    # Early exit on near-perfect match
+                    if best_conf >= self._EARLY_EXIT_CONFIDENCE:
+                        logger.debug(
+                            "invariant_early_exit",
+                            scale=scale,
+                            angle=angle,
+                            confidence=best_conf,
                         )
-                        best_conf = max_val
+                        return best_match
 
-                        # Early exit on near-perfect match
-                        if best_conf >= self._EARLY_EXIT_CONFIDENCE:
-                            logger.debug(
-                                "invariant_early_exit",
-                                scale=scale,
-                                angle=angle,
-                                confidence=best_conf,
-                            )
-                            return best_match
+        if best_match:
+            logger.debug(
+                "invariant_match_found",
+                confidence=best_conf,
+                size=(best_match.width, best_match.height),
+            )
 
-            if best_match:
-                logger.debug(
-                    "invariant_match_found",
-                    confidence=best_conf,
-                    size=(best_match.width, best_match.height),
-                )
-
-            return best_match
-
-        except Exception as e:
-            logger.error(f"Invariant template matching failed: {e}")
-            return None
+        return best_match
 
     @staticmethod
     def _rotate_template(
@@ -657,86 +642,81 @@ class OpenCVMatcher(IPatternMatcher):
         if rotations is None:
             rotations = [0.0]
 
-        try:
-            haystack_cv = self._pil_to_cv2(haystack)
-            needle_cv = self._pil_to_cv2(needle)
+        haystack_cv = self._pil_to_cv2(haystack)
+        needle_cv = self._pil_to_cv2(needle)
 
-            if grayscale:
-                haystack_work = cv2.cvtColor(haystack_cv, cv2.COLOR_BGR2GRAY)
-                needle_work = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
-            else:
-                haystack_work = haystack_cv
-                needle_work = needle_cv
+        if grayscale:
+            haystack_work = cv2.cvtColor(haystack_cv, cv2.COLOR_BGR2GRAY)
+            needle_work = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
+        else:
+            haystack_work = haystack_cv
+            needle_work = needle_cv
 
-            h_h, h_w = haystack_work.shape[:2]
-            n_h, n_w = needle_work.shape[:2]
+        h_h, h_w = haystack_work.shape[:2]
+        n_h, n_w = needle_work.shape[:2]
 
-            all_matches: list[Match] = []
-            ordered_scales = sorted(scales, key=lambda s: abs(s - 1.0))
+        all_matches: list[Match] = []
+        ordered_scales = sorted(scales, key=lambda s: abs(s - 1.0))
 
-            for scale in ordered_scales:
-                new_w = int(n_w * scale)
-                new_h = int(n_h * scale)
+        for scale in ordered_scales:
+            new_w = int(n_w * scale)
+            new_h = int(n_h * scale)
 
-                if new_w < 10 or new_h < 10:
-                    continue
-                if new_w > h_w or new_h > h_h:
-                    continue
+            if new_w < 10 or new_h < 10:
+                continue
+            if new_w > h_w or new_h > h_h:
+                continue
 
-                interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-                scaled_needle = cv2.resize(
-                    needle_work, (new_w, new_h), interpolation=interp
+            interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+            scaled_needle = cv2.resize(
+                needle_work, (new_w, new_h), interpolation=interp
+            )
+            if not self._can_match(haystack_work, scaled_needle):
+                continue
+
+            for angle in rotations:
+                if angle != 0.0:
+                    rotated = self._rotate_template(scaled_needle, angle)
+                    r_h, r_w = rotated.shape[:2]
+                    if r_w > h_w or r_h > h_h:
+                        continue
+                    match_needle = rotated
+                    match_w, match_h = r_w, r_h
+                else:
+                    match_needle = scaled_needle
+                    match_w, match_h = new_w, new_h
+
+                result = cv2.matchTemplate(
+                    haystack_work, match_needle, cv2.TM_CCOEFF_NORMED
                 )
-                if not self._can_match(haystack_work, scaled_needle):
-                    continue
 
-                for angle in rotations:
-                    if angle != 0.0:
-                        rotated = self._rotate_template(scaled_needle, angle)
-                        r_h, r_w = rotated.shape[:2]
-                        if r_w > h_w or r_h > h_h:
-                            continue
-                        match_needle = rotated
-                        match_w, match_h = r_w, r_h
-                    else:
-                        match_needle = scaled_needle
-                        match_w, match_h = new_w, new_h
-
-                    result = cv2.matchTemplate(
-                        haystack_work, match_needle, cv2.TM_CCOEFF_NORMED
+                # Extract all locations above confidence
+                locations = np.where(result >= confidence)
+                for pt in zip(*locations[::-1], strict=False):
+                    x, y = int(pt[0]), int(pt[1])
+                    all_matches.append(
+                        Match(
+                            x=x,
+                            y=y,
+                            width=match_w,
+                            height=match_h,
+                            confidence=float(result[y, x]),
+                            center=(x + match_w // 2, y + match_h // 2),
+                        )
                     )
 
-                    # Extract all locations above confidence
-                    locations = np.where(result >= confidence)
-                    for pt in zip(*locations[::-1], strict=False):
-                        x, y = int(pt[0]), int(pt[1])
-                        all_matches.append(
-                            Match(
-                                x=x,
-                                y=y,
-                                width=match_w,
-                                height=match_h,
-                                confidence=float(result[y, x]),
-                                center=(x + match_w // 2, y + match_h // 2),
-                            )
-                        )
+        # Deduplicate via NMS
+        all_matches = self._nms_matches(all_matches, iou_threshold=0.5)
+        all_matches.sort(key=lambda m: m.confidence, reverse=True)
 
-            # Deduplicate via NMS
-            all_matches = self._nms_matches(all_matches, iou_threshold=0.5)
-            all_matches.sort(key=lambda m: m.confidence, reverse=True)
+        if limit is not None:
+            all_matches = all_matches[:limit]
 
-            if limit is not None:
-                all_matches = all_matches[:limit]
-
-            logger.debug(
-                "invariant_find_all_done",
-                total_matches=len(all_matches),
-            )
-            return all_matches
-
-        except Exception as e:
-            logger.error(f"Invariant find_all failed: {e}")
-            return []
+        logger.debug(
+            "invariant_find_all_done",
+            total_matches=len(all_matches),
+        )
+        return all_matches
 
     @staticmethod
     def _nms_matches(matches: list[Match], iou_threshold: float = 0.5) -> list[Match]:

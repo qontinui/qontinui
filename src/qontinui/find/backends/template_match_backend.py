@@ -61,17 +61,13 @@ class TemplateMatchBackend(DetectionBackend):
         find_all = config.get("find_all", False)
         search_region = config.get("search_region")
 
-        try:
-            matches = matcher.find_matches(
-                screenshot=haystack,
-                pattern=needle,
-                find_all=find_all,
-                similarity=similarity,
-                search_region=search_region,
-            )
-        except Exception:
-            logger.exception("TemplateMatchBackend: matching failed")
-            return []
+        matches = matcher.find_matches(
+            screenshot=haystack,
+            pattern=needle,
+            find_all=find_all,
+            similarity=similarity,
+            search_region=search_region,
+        )
 
         results: list[DetectionResult] = []
         for m in matches:

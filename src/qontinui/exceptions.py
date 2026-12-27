@@ -57,6 +57,7 @@ from .vision_exceptions import (
                                 PatternMatchError,
                                 PerceptionException,
                                 TextNotFoundException,
+                                VisualSearchError,
 )
 
 __all__ = [
@@ -81,6 +82,7 @@ __all__ = [
     "InvalidImageException",
     "PatternMatchError",
     "OCRError",
+    "VisualSearchError",
     "ImageProcessingError",
     "ConfigurationException",
     "InvalidConfigurationException",

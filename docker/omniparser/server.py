@@ -151,8 +151,9 @@ async def parse(
             text = " ".join(text_results).strip()
             if text and len(text) >= 2:
                 b["ocr_text"] = text
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("OCR failed", exc_info=True)
+            b["label_error"] = f"{type(e).__name__}: {e}"
 
     # Stage 3: Florence-2 captioning on non-text regions
     for b in boxes:
@@ -180,8 +181,9 @@ async def parse(
             ].strip()
             if caption:
                 b["caption"] = caption
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Captioning failed", exc_info=True)
+            b.setdefault("label_error", f"{type(e).__name__}: {e}")
 
     # Build response
     elements = []
@@ -200,6 +202,8 @@ async def parse(
                 "type": _classify(label, x2 - x1, y2 - y1),
                 "has_ocr": "ocr_text" in b,
                 "has_caption": "caption" in b,
+                # Set if OCR or captioning failed, so the label may be missing
+                "label_error": b.get("label_error"),
             }
         )
 

@@ -70,16 +70,12 @@ class BatchTemplateMatchBackend(DetectionBackend):
         similarity = config.get("min_confidence", 0.8)
         search_region = config.get("search_region")
 
-        try:
-            batch_results = matcher.find_all_patterns(
-                screenshot=haystack,
-                patterns=patterns,
-                similarity=similarity,
-                search_region=search_region,
-            )
-        except Exception:
-            logger.debug("BatchTemplateMatchBackend: matching failed", exc_info=True)
-            return []
+        batch_results = matcher.find_all_patterns(
+            screenshot=haystack,
+            patterns=patterns,
+            similarity=similarity,
+            search_region=search_region,
+        )
 
         # Flatten all pattern results into a single DetectionResult list
         results: list[DetectionResult] = []

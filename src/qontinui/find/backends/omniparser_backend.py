@@ -7,7 +7,6 @@ feature matching (~100ms) and Vision LLM (~3000ms).
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import numpy as np
@@ -19,7 +18,33 @@ from qontinui.util.common.template_checks import is_unscorable
 from .base import DetectionBackend, DetectionResult
 from .omniparser_config import OmniParserSettings
 
-logger = logging.getLogger(__name__)
+
+def require_labels(
+    results: list[DetectionResult],
+    elements: list[tuple[float, dict[str, Any]]],
+    config: dict[str, Any],
+) -> None:
+    """Raise if nothing matched, but an element that was not read could have.
+
+    Args:
+        results: The elements whose label matched
+        elements: The confidence and the metadata of every element, with
+            ``label_error`` if OCR or captioning failed on it
+        config: Keys used: ``min_confidence``, below which a match does not count.
+            No label can lift a match above the confidence of its element.
+    """
+    min_confidence = config.get("min_confidence", 0.8)
+    if any(r.confidence >= min_confidence for r in results):
+        return
+    errors = [
+        metadata["label_error"]
+        for confidence, metadata in elements
+        if metadata.get("label_error") and confidence >= min_confidence
+    ]
+    if errors:
+        raise RuntimeError(
+            f"{len(errors)} of {len(elements)} elements could not be read: {errors[0]}"
+        )
 
 
 class OmniParserBackend(DetectionBackend):
@@ -51,14 +76,20 @@ class OmniParserBackend(DetectionBackend):
 
         Returns:
             List of DetectionResult sorted by confidence.
+
+        Raises:
+            RuntimeError: If no label matched and the label of an element could
+                not be read
         """
         detector = self._ensure_detector()
         needle_type = config.get("needle_type", "template")
 
         # Run OmniParser detection on the haystack screenshot
         if not isinstance(haystack, np.ndarray):
-            logger.warning("OmniParserBackend expects numpy array haystack")
-            return []
+            raise TypeError(
+                f"OmniParserBackend expects a numpy array haystack, "
+                f"not {type(haystack).__name__}"
+            )
 
         elements = detector.detect_from_numpy(haystack)
         if not elements:
@@ -113,6 +144,7 @@ class OmniParserBackend(DetectionBackend):
             )
 
         results.sort(key=lambda r: r.confidence, reverse=True)
+        require_labels(results, [(e.confidence, e.metadata) for e in elements], config)
         return results
 
     def _match_by_template(

@@ -259,14 +259,14 @@ class TestQATMBackendFind:
         )
         assert results == []
 
-    def test_returns_empty_for_unconvertible_haystack(self):
+    def test_raises_for_unconvertible_haystack(self):
         b = QATMBackend(settings=QATMSettings(enabled=True))
-        results = b.find(
-            needle=np.zeros((10, 10, 3), dtype=np.uint8),
-            haystack="not_an_image",
-            config={"min_confidence": 0.5},
-        )
-        assert results == []
+        with pytest.raises(TypeError, match="cannot search a str"):
+            b.find(
+                needle=np.zeros((10, 10, 3), dtype=np.uint8),
+                haystack="not_an_image",
+                config={"min_confidence": 0.5},
+            )
 
     def test_search_region_crops_and_offsets(self):
         """Results should be offset by search_region origin."""
@@ -300,8 +300,8 @@ class TestQATMBackendFind:
         assert results[0].backend_name == "qatm"
         assert results[0].metadata == {"quality_aware": True}
 
-    def test_matcher_exception_returns_empty(self):
-        """Backend should catch matcher exceptions and return []."""
+    def test_matcher_exception_comes_out(self):
+        """A failed search is not a search that found nothing."""
         settings = QATMSettings(enabled=True)
         b = QATMBackend(settings=settings)
 
@@ -310,12 +310,12 @@ class TestQATMBackendFind:
         mock_matcher.find.side_effect = RuntimeError("GPU OOM")
         b._matcher = mock_matcher
 
-        results = b.find(
-            needle=np.zeros((10, 10, 3), dtype=np.uint8),
-            haystack=np.zeros((100, 100, 3), dtype=np.uint8),
-            config={"min_confidence": 0.5},
-        )
-        assert results == []
+        with pytest.raises(RuntimeError, match="GPU OOM"):
+            b.find(
+                needle=np.zeros((10, 10, 3), dtype=np.uint8),
+                haystack=np.zeros((100, 100, 3), dtype=np.uint8),
+                config={"min_confidence": 0.5},
+            )
 
     def test_unload_checked_after_use(self):
         """should_unload is checked AFTER find(), not before."""

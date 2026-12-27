@@ -5,12 +5,9 @@ Most expensive backend (~2000ms) — used as last resort when cheaper
 methods fail.
 """
 
-import logging
 from typing import Any
 
 from .base import DetectionBackend, DetectionResult
-
-logger = logging.getLogger(__name__)
 
 
 class VisionLLMBackend(DetectionBackend):
@@ -47,48 +44,43 @@ class VisionLLMBackend(DetectionBackend):
 
         screenshot_bytes = self._to_png_bytes(haystack)
         if screenshot_bytes is None:
+            raise TypeError(f"VisionLLMBackend cannot search a {type(haystack).__name__}")
+
+        from ...healing.healing_types import HealingContext
+
+        context = HealingContext(
+            original_description=description,
+            action_type=config.get("action_type"),
+        )
+
+        location = self._client.find_element(screenshot_bytes, context)
+        if location is None:
             return []
 
-        try:
-            from ...healing.healing_types import HealingContext
+        min_confidence = config.get("min_confidence", 0.8)
+        if location.confidence < min_confidence:
+            return []
 
-            context = HealingContext(
-                original_description=description,
-                action_type=config.get("action_type"),
+        # VLM returns center coords; estimate a small bounding box
+        region = location.region
+        if region:
+            x, y, w, h = region
+        else:
+            # Default to a small region around the point
+            x, y, w, h = location.x - 15, location.y - 15, 30, 30
+
+        return [
+            DetectionResult(
+                x=x,
+                y=y,
+                width=w,
+                height=h,
+                confidence=location.confidence,
+                backend_name=self.name,
+                label=location.description,
+                metadata={"vlm_description": description},
             )
-
-            location = self._client.find_element(screenshot_bytes, context)
-            if location is None:
-                return []
-
-            min_confidence = config.get("min_confidence", 0.8)
-            if location.confidence < min_confidence:
-                return []
-
-            # VLM returns center coords; estimate a small bounding box
-            region = location.region
-            if region:
-                x, y, w, h = region
-            else:
-                # Default to a small region around the point
-                x, y, w, h = location.x - 15, location.y - 15, 30, 30
-
-            return [
-                DetectionResult(
-                    x=x,
-                    y=y,
-                    width=w,
-                    height=h,
-                    confidence=location.confidence,
-                    backend_name=self.name,
-                    label=location.description,
-                    metadata={"vlm_description": description},
-                )
-            ]
-
-        except Exception:
-            logger.exception("VisionLLMBackend: LLM detection failed")
-            return []
+        ]
 
     def _extract_description(self, needle: Any) -> str | None:
         """Extract a text description from the needle."""
@@ -111,33 +103,28 @@ class VisionLLMBackend(DetectionBackend):
 
         from PIL import Image as PILImage
 
-        try:
-            pil_img: PILImage.Image | None = None
+        pil_img: PILImage.Image | None = None
 
-            if isinstance(image, PILImage.Image):
-                pil_img = image
-            else:
-                import numpy as np
+        if isinstance(image, PILImage.Image):
+            pil_img = image
+        else:
+            import numpy as np
 
-                if isinstance(image, np.ndarray):
-                    import cv2
+            if isinstance(image, np.ndarray):
+                import cv2
 
-                    if len(image.shape) == 3 and image.shape[2] >= 3:
-                        rgb = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2RGB)
-                        pil_img = PILImage.fromarray(rgb)
-                    else:
-                        pil_img = PILImage.fromarray(image)
+                if len(image.shape) == 3 and image.shape[2] >= 3:
+                    rgb = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2RGB)
+                    pil_img = PILImage.fromarray(rgb)
+                else:
+                    pil_img = PILImage.fromarray(image)
 
-            if pil_img is None:
-                return None
-
-            buf = io.BytesIO()
-            pil_img.save(buf, format="PNG")
-            return buf.getvalue()
-
-        except Exception:
-            logger.exception("VisionLLMBackend: image conversion failed")
+        if pil_img is None:
             return None
+
+        buf = io.BytesIO()
+        pil_img.save(buf, format="PNG")
+        return buf.getvalue()
 
     def supports(self, needle_type: str) -> bool:
         return needle_type in ("template", "text", "description")
@@ -150,4 +137,9 @@ class VisionLLMBackend(DetectionBackend):
         return "vision_llm"
 
     def is_available(self) -> bool:
+        from ...healing.llm_client import DisabledVisionClient
+
+        # That client answers without looking at the screen
+        if isinstance(self._client, DisabledVisionClient):
+            return False
         return hasattr(self._client, "is_available") and self._client.is_available

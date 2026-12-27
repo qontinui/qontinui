@@ -111,7 +111,11 @@ class EdgeTemplateMatchBackend(DetectionBackend):
         needle_img = self._extract_image(needle)
         haystack_img = self._extract_image(haystack)
 
-        if needle_img is None or haystack_img is None:
+        if haystack_img is None:
+            raise TypeError(
+                f"EdgeTemplateMatchBackend cannot search a {type(haystack).__name__}"
+            )
+        if needle_img is None:
             return []
 
         min_confidence = config.get("min_confidence", self._min_confidence)

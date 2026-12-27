@@ -70,11 +70,7 @@ class AriaUIClient(VisionLLMClient):
         Returns:
             ElementLocation with absolute pixel coordinates, or None.
         """
-        try:
-            import httpx
-        except ImportError:
-            logger.error("httpx not installed. Run: pip install httpx")
-            return None
+        import httpx
 
         image_b64 = base64.b64encode(screenshot).decode("utf-8")
         prompt = _ARIA_UI_PROMPT.format(description=context.original_description)
@@ -99,32 +95,24 @@ class AriaUIClient(VisionLLMClient):
             "temperature": 0.0,
         }
 
-        try:
-            with httpx.Client(timeout=self._timeout) as client:
-                response = client.post(
-                    f"{self._endpoint}/v1/chat/completions",
-                    json=payload,
-                )
-                response.raise_for_status()
-                data = response.json()
+        with httpx.Client(timeout=self._timeout) as client:
+            response = client.post(
+                f"{self._endpoint}/v1/chat/completions",
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
 
-            response_text = data["choices"][0]["message"]["content"]
-            logger.debug(f"Aria-UI response: {response_text}")
+        response_text = data["choices"][0]["message"]["content"]
+        logger.debug(f"Aria-UI response: {response_text}")
 
-            return self._parse_aria_response(response_text, context)
-
-        except httpx.HTTPError as e:
-            logger.error(f"Aria-UI API error: {e}")
-            return None
-        except (KeyError, IndexError) as e:
-            logger.error(f"Unexpected Aria-UI response format: {e}")
-            return None
+        return self._parse_aria_response(response_text, context)
 
     def _parse_aria_response(
         self,
         response: str,
         context: HealingContext,
-    ) -> ElementLocation | None:
+    ) -> ElementLocation:
         """Parse Aria-UI [x, y] response and convert to absolute coordinates.
 
         Aria-UI returns coordinates in 0-1000 normalized scale.
@@ -135,24 +123,24 @@ class AriaUIClient(VisionLLMClient):
             context: Healing context (needs screenshot_shape for conversion).
 
         Returns:
-            ElementLocation with absolute coordinates, or None.
+            ElementLocation with absolute coordinates.
+
+        Raises:
+            ValueError: If the response has no coordinates, or impossible ones.
+                The model has no way to say that it does not see the element.
         """
         response = response.strip()
 
         # Try to extract [x, y] pattern
         coord = self._extract_coordinates(response)
         if coord is None:
-            logger.warning(
-                f"Could not parse Aria-UI coordinates from: {response[:100]}"
-            )
-            return None
+            raise ValueError(f"Aria-UI gave no coordinates: {response[:100]!r}")
 
         norm_x, norm_y = coord
 
         # Validate range
         if not (0 <= norm_x <= 1000 and 0 <= norm_y <= 1000):
-            logger.warning(f"Aria-UI coordinates out of range: [{norm_x}, {norm_y}]")
-            return None
+            raise ValueError(f"Aria-UI coordinates out of range: [{norm_x}, {norm_y}]")
 
         # Convert from 0-1000 scale to absolute pixels
         if context.screenshot_shape:

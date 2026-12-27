@@ -5,12 +5,9 @@ DetectionBackend. More robust to scale and rotation than template
 matching but slower (~100ms).
 """
 
-import logging
 from typing import Any
 
 from .base import DetectionBackend, DetectionResult
-
-logger = logging.getLogger(__name__)
 
 
 class FeatureMatchBackend(DetectionBackend):
@@ -64,58 +61,57 @@ class FeatureMatchBackend(DetectionBackend):
         # Convert needle to PIL Image if it's a Pattern
         needle_image = self._to_pil(needle)
         haystack_image = self._to_pil(haystack)
-        if needle_image is None or haystack_image is None:
+        if haystack_image is None:
+            raise TypeError(
+                f"FeatureMatchBackend cannot search a {type(haystack).__name__}"
+            )
+        if needle_image is None:
             return []
 
         matcher = self._get_matcher()
         min_confidence = config.get("min_confidence", 0.8)
 
-        try:
-            needle_features = matcher.find_features(needle_image, method=self._method)
-            haystack_features = matcher.find_features(
-                haystack_image, method=self._method
-            )
+        needle_features = matcher.find_features(needle_image, method=self._method)
+        haystack_features = matcher.find_features(
+            haystack_image, method=self._method
+        )
 
-            if not needle_features or not haystack_features:
-                return []
-
-            matched_pairs = matcher.match_features(
-                needle_features, haystack_features, threshold=0.7
-            )
-
-            if len(matched_pairs) < self._min_good_matches:
-                return []
-
-            # Compute bounding box from matched haystack features
-            hx = [pair[1].x for pair in matched_pairs]
-            hy = [pair[1].y for pair in matched_pairs]
-            min_x, max_x = int(min(hx)), int(max(hx))
-            min_y, max_y = int(min(hy)), int(max(hy))
-
-            # Confidence based on ratio of good matches to total needle features
-            confidence = min(1.0, len(matched_pairs) / max(len(needle_features), 1))
-
-            if confidence < min_confidence:
-                return []
-
-            width = max(max_x - min_x, 1)
-            height = max(max_y - min_y, 1)
-
-            return [
-                DetectionResult(
-                    x=min_x,
-                    y=min_y,
-                    width=width,
-                    height=height,
-                    confidence=confidence,
-                    backend_name=self.name,
-                    metadata={"matched_features": len(matched_pairs)},
-                )
-            ]
-
-        except Exception:
-            logger.exception("FeatureMatchBackend: matching failed")
+        if not needle_features or not haystack_features:
             return []
+
+        matched_pairs = matcher.match_features(
+            needle_features, haystack_features, threshold=0.7
+        )
+
+        if len(matched_pairs) < self._min_good_matches:
+            return []
+
+        # Compute bounding box from matched haystack features
+        hx = [pair[1].x for pair in matched_pairs]
+        hy = [pair[1].y for pair in matched_pairs]
+        min_x, max_x = int(min(hx)), int(max(hx))
+        min_y, max_y = int(min(hy)), int(max(hy))
+
+        # Confidence based on ratio of good matches to total needle features
+        confidence = min(1.0, len(matched_pairs) / max(len(needle_features), 1))
+
+        if confidence < min_confidence:
+            return []
+
+        width = max(max_x - min_x, 1)
+        height = max(max_y - min_y, 1)
+
+        return [
+            DetectionResult(
+                x=min_x,
+                y=min_y,
+                width=width,
+                height=height,
+                confidence=confidence,
+                backend_name=self.name,
+                metadata={"matched_features": len(matched_pairs)},
+            )
+        ]
 
     def _to_pil(self, image: Any) -> Any:
         """Convert image to PIL Image if possible."""
