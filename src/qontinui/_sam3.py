@@ -1,9 +1,9 @@
 """SAM3 behind one small interface: the only place that calls the ``sam3`` package.
 
-The package needs torch and a CUDA GPU, so it is imported when a model is loaded, never
-when this module is. The API used here is that of the commit in INSTALL_PACKAGE. PyPI
-has a ``sam3`` that names the same homepage; whether its API is the same has not been
-checked.
+The package needs a CUDA GPU, torch and Linux: it imports ``triton``, which torch
+brings on Linux only. So it is imported when a model is loaded, never when this module
+is. The API used here is that of the commit in INSTALL_PACKAGE. PyPI has a ``sam3``
+that names the same homepage; whether its API is the same has not been checked.
 """
 
 import importlib.util
@@ -31,7 +31,7 @@ INSTALL_REQUIREMENTS = (
     'pip install "timm>=1.0.17" tqdm ftfy==6.1.1 regex "iopath>=0.1.10" '
     'typing_extensions huggingface_hub einops pycocotools psutil "setuptools<82"'
 )
-"""Its other requirements, and what it imports without asking for it."""
+"""Its other requirements, and what it imports without asking for it, but ``triton``."""
 
 Box = tuple[int, int, int, int]
 """x, y, width, height in pixels."""
@@ -124,7 +124,7 @@ class Sam3Model:
             raise ImportError(
                 f"SAM3 requires the sam3 package, which could not be imported ({e}). "
                 f"Install it with: {INSTALL_PACKAGE} and then: {INSTALL_REQUIREMENTS} "
-                "(this keeps numpy 2, with which the package has not been tried)"
+                "on Linux (this keeps numpy 2, with which the package has not been tried)"
             ) from e
         # The package puts tensors on the GPU while it builds, whatever the device is
         if not self._torch.cuda.is_available():

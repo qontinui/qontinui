@@ -1,5 +1,6 @@
 """A transition whose action returns False has failed and changes no state."""
 
+import numpy as np
 import pytest
 
 from qontinui.annotations.enhanced_state import state
@@ -55,8 +56,9 @@ def _by_action_with_context(outcome):
 
 @pytest.mark.parametrize("make", [_by_action, _by_action_with_context])
 class TestAction:
-    def test_false_is_a_failure(self, make):
-        transition = make(False)
+    @pytest.mark.parametrize("outcome", [False, np.False_])
+    def test_false_is_a_failure(self, make, outcome):
+        transition = make(outcome)
         context = TransitionContext({1}, {2}, {1})
 
         own = transition.execute(context)
@@ -70,7 +72,7 @@ class TestAction:
         assert result.errors == own.errors
         assert active == {1}
 
-    @pytest.mark.parametrize("outcome", [None, True, 0, ""])
+    @pytest.mark.parametrize("outcome", [None, True, np.True_, 0, ""])
     def test_anything_else_is_not(self, make, outcome):
         result, active = _run(make(outcome), from_state=1)
         assert result.successful is True
