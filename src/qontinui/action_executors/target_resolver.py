@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import registry
@@ -44,6 +45,14 @@ if TYPE_CHECKING:
     from ..json_executor.config_parser import State, StateImage
 
 logger = logging.getLogger(__name__)
+
+# A search succeeds with any match
+_WITHOUT_EFFECT_ON_IMAGES = {
+    "adjustment",
+    "max_matches_to_act_on",
+    "min_matches",
+    "use_defined_region",
+}
 
 DEFAULT_POLL_INTERVAL_MS = 500
 
@@ -239,7 +248,8 @@ class TargetResolver:
         """Look for a target once, without changing the last action result.
 
         None means the target is not on screen, which VANISH reads as success.
-        A target that cannot be looked for raises instead.
+        A target that cannot be looked for raises instead. The maxMatches of its search
+        options limits the matches of an image or text, of which the best come first.
 
         Args:
             target_config: Target configuration
@@ -256,6 +266,17 @@ class TargetResolver:
             VisualSearchError: If no image was found and one could not be searched for,
                 or the screen could not be read for a text
         """
+        result = await self._locate_all(target_config, find_all)
+        search_options = getattr(target_config, "search_options", None)
+        limit = search_options.max_matches if search_options else None
+        if result is None or not limit or len(result.matches) <= limit:
+            return result
+        return replace(result, matches=result.matches[:limit], limit_reached=True)
+
+    async def _locate_all(
+        self, target_config: Any, find_all: bool | None
+    ) -> ActionResult | None:
+        """Locate a target as locate() does, without the limit of maxMatches."""
         logger.debug(f"locate() called with target_config type: {type(target_config)}")
         logger.debug(f"  target_config value: {target_config}")
 
@@ -369,6 +390,16 @@ class TargetResolver:
                 else target.search_options.strategy
             )
         logger.debug(f"  Resolved strategy: {strategy}")
+
+        if target.search_options:
+            given = target.search_options.model_dump(exclude_none=True).keys()
+            unused = sorted(given & _WITHOUT_EFFECT_ON_IMAGES)
+            if strategy in ("ALL", "EACH"):
+                unused.append(f"the strategy {strategy}, which acts as FIRST")
+            if unused:
+                logger.warning(
+                    f"Search options without effect on an image: {', '.join(unused)}"
+                )
 
         patterns, errors = self._load_patterns(image_ids, owner_state_name)
         if not patterns:

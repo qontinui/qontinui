@@ -629,6 +629,7 @@ class CodeExecutor(ActionExecutorBase):
                     "x": m.x,
                     "y": m.y,
                     "score": m.score,
+                    "text": m.match_object.ocr_text,
                 }
                 for m in action_result.matches
             ],

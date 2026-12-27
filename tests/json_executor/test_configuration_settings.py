@@ -298,6 +298,16 @@ def test_a_setting_without_effect_says_so(
         assert "effect" not in caplog.text and "acts as" not in caplog.text
 
 
+def test_the_options_that_an_image_search_ignores_are_named(
+    run: Run, caplog: pytest.LogCaptureFixture
+):
+    options = {"similarity": 0.8, "timeout": 5, "minMatches": 2, "searchStrategy": "ALL"}
+    with caplog.at_level("WARNING", "qontinui.action_executors"):
+        run(action("FIND", target={**BUTTON_TARGET, "searchOptions": options}))
+    [warning] = [m for m in caplog.messages if "without effect" in m]
+    assert warning.endswith(": min_matches, timeout, the strategy ALL, which acts as FIRST")
+
+
 def test_a_failed_action_is_tried_again_as_often_as_the_file_says(
     run: Run, waits: list[float], searches: list[FindOptions]
 ):

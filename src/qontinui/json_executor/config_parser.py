@@ -927,7 +927,8 @@ class RecognitionSettings(ConfigurationSettings):
             "rgb".
         edge_detection: If True, use edge detection preprocessing for matching.
             Helps with matching when lighting conditions vary. Default: False.
-        ocr_enabled: Accepted, with a warning if True, and without effect.
+        ocr_enabled: Accepted, with a warning if True, and without effect: text is
+            read wherever an action or condition looks for one.
 
     The search options of an action win over multi_scale_search, color_space and
     edge_detection.
@@ -985,7 +986,10 @@ class RecognitionSettings(ConfigurationSettings):
     @classmethod
     def _warn_of_ocr(cls, v: bool) -> bool:
         if v:
-            logger.warning("The recognition setting ocrEnabled has no effect")
+            logger.warning(
+                "The recognition setting ocrEnabled has no effect: text is read "
+                "wherever an action or condition looks for one"
+            )
         return v
 
 

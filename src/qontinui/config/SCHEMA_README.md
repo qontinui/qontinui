@@ -54,8 +54,7 @@ action = Action(
             "type": "image",
             "imageIds": ["submit-button"],
             "searchOptions": {
-                "similarity": 0.95,
-                "timeout": 5000
+                "similarity": 0.95
             }
         },
         "numberOfClicks": 1,
@@ -164,8 +163,7 @@ Actions can target different types of screen elements:
     "type": "image",
     "imageIds": ["submit-button"],
     "searchOptions": {
-        "similarity": 0.95,
-        "timeout": 5000
+        "similarity": 0.95
     }
 }
 ```
@@ -177,7 +175,7 @@ Actions can target different types of screen elements:
     "type": "text",
     "text": "Submit",
     "searchOptions": {
-        "timeout": 3000
+        "searchRegions": [{"x": 0, "y": 0, "width": 800, "height": 200}]
     },
     "textOptions": {
         "matchType": "EXACT",
@@ -235,15 +233,17 @@ Control how targets are found:
 
 ```python
 {
-    "similarity": 0.9,           # Image similarity threshold (0.0-1.0)
+    "similarity": 0.9,           # Images only: least similarity (0.0-1.0)
     "timeout": 5000,             # How long to wait for the target (ms)
-    "strategy": "FIRST",         # FIRST, ALL, BEST, EACH
-    "maxMatches": 10,            # Max matches to return
-    "minMatches": 1,             # Min matches required
     "polling": {
         "interval": 500,         # Time between searches (ms, default 500)
         "maxAttempts": 10        # Max number of searches
-    }
+    },
+    "searchStrategy": "FIRST",   # Images only: FIRST that is found, or BEST of all
+    "maxMatches": 10,            # Return the best 10 matches at most
+    "searchRegions": [           # Search only here
+        {"x": 0, "y": 0, "width": 800, "height": 200}
+    ]
 }
 ```
 
@@ -259,6 +259,22 @@ and HIGHLIGHT) and the `clickTarget` of TYPE wait this way. FIND also takes
 set them. That is how a FIND waits for a `stateImage` or `stateString` target,
 which has no search options. VANISH ignores the timeout of its target and waits
 for `maxWaitTime`. FIND_STATE and conditions look once.
+
+Images, texts and the strings of a state are searched for in the same way by actions,
+conditions and loops. `similarity` and `recognition.defaultThreshold` compare images only: how
+well a text has to be read and matched is said by `confidenceThreshold` and, for the match
+type `FUZZY`, `fuzzyThreshold` in its `textOptions`.
+
+### Options without effect
+
+- `textOptions` say which text is meant. One that cannot be honoured, such as
+  `fuzzyThreshold` without the match type `FUZZY`, fails the action before it searches,
+  because another text could be found instead.
+- Any other option or setting without effect is accepted, and the action goes on. The log
+  has a warning that names it if it is a recognition setting or one of `searchOptions`.
+  For an image these search options are `adjustment`, `useDefinedRegion`, `minMatches`,
+  `maxMatchesToActOn` and the strategies `ALL` and `EACH`; for a text all but
+  `searchRegions`, `maxMatches`, `timeout` and `polling`.
 
 ## Verification
 
@@ -289,8 +305,7 @@ Verify that an action had the expected result:
             "imageIds": ["submit-button"],
             "searchOptions": {
                 "similarity": 0.95,
-                "timeout": 5000,
-                "strategy": "FIRST"
+                "searchStrategy": "FIRST"
             }
         },
         "numberOfClicks": 1,
@@ -435,7 +450,8 @@ nothing more specific is given:
 
 An action's `searchOptions.pattern` (`useGrayscale`, `useEdges`, `scaleInvariant`) wins over
 the last three. `execution.defaultTimeout`, `recognition.searchAlgorithm`,
-`recognition.ocrEnabled` and the color space `"hsv"` are accepted and have no effect.
+`recognition.ocrEnabled` and the color space `"hsv"` are accepted and have no effect. Text
+is read wherever an action or a condition looks for one.
 
 ## Example: IF Action
 

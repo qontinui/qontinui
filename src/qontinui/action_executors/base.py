@@ -73,7 +73,8 @@ class TargetNotFoundError(RuntimeError):
         names: list[str] = []
         for name in ("region_id", "location_id", "image_id", "text"):
             names += filter(None, [getattr(target, name, None)])
-        names += getattr(target, "image_ids", None) or []
+        for ids in ("image_ids", "string_ids"):
+            names += getattr(target, ids, None) or []
         super().__init__(
             f"the {getattr(target, 'type', 'given')} target was not found"
             + (f": {', '.join(names)}" if names else "")
