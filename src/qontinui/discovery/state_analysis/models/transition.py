@@ -38,12 +38,10 @@ class Transition:
         action_data: Dictionary containing action-specific data (key pressed, drag path, etc.)
 
         recognition_images: List of StateImage IDs used to identify the target state
-        recognition_confidence: Confidence score for target state recognition (0.0 to 1.0)
 
         timestamp: Unix timestamp when transition occurred
         frame_before: Frame number immediately before the transition
         frame_after: Frame number immediately after the transition
-        duration_ms: Duration of the transition animation/change in milliseconds
 
         metadata: Additional arbitrary data for extensibility
     """
@@ -62,13 +60,11 @@ class Transition:
 
     # Incoming (Recognition)
     recognition_images: list[str] = field(default_factory=list)
-    recognition_confidence: float = 0.0
 
     # Timing
     timestamp: float = 0.0
     frame_before: int = 0
     frame_after: int = 0
-    duration_ms: int = 0
 
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -153,11 +149,9 @@ class Transition:
             ),
             "action_data": self.action_data,
             "recognition_images": self.recognition_images,
-            "recognition_confidence": self.recognition_confidence,
             "timestamp": self.timestamp,
             "frame_before": self.frame_before,
             "frame_after": self.frame_after,
-            "duration_ms": self.duration_ms,
             "is_state_change": self.is_state_change,
             "is_simple_transition": self.is_simple_transition,
             "frame_count": self.frame_count,
@@ -204,11 +198,9 @@ class Transition:
             action_location=action_location,
             action_data=data_copy.get("action_data", {}),
             recognition_images=data_copy.get("recognition_images", []),
-            recognition_confidence=data_copy.get("recognition_confidence", 0.0),
             timestamp=data_copy.get("timestamp", 0.0),
             frame_before=data_copy.get("frame_before", 0),
             frame_after=data_copy.get("frame_after", 0),
-            duration_ms=data_copy.get("duration_ms", 0),
             metadata=data_copy.get("metadata", {}),
         )
 

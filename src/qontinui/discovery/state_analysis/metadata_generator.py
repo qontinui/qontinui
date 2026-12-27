@@ -58,12 +58,6 @@ class MetadataGenerator:
 
             scores["transition_coverage"] = len(states_with_transitions) / len(states)
 
-        # Average transition confidence
-        if transitions:
-            scores["avg_transition_confidence"] = sum(
-                t.recognition_confidence for t in transitions
-            ) / len(transitions)
-
         return scores
 
     def generate_recommendation(

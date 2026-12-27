@@ -97,7 +97,10 @@ def transition_set(
         )
         class ReturnToMenuTransition:
             '''Returns to main menu from any editor state.'''
-            pass
+
+            def execute(self) -> bool:
+                # Close the editor
+                return True
 
         @transition_set(
             from_states=LoginState,
@@ -108,9 +111,9 @@ def transition_set(
         class PostLoginTransition:
             '''Incoming transition that runs after reaching Dashboard.'''
 
-            def on_enter(self):
+            def execute(self) -> bool:
                 # Initialize dashboard data
-                pass
+                return True
     """
 
     def decorator(cls: type) -> type:
@@ -192,9 +195,9 @@ def incoming_transition(
     Example:
         @incoming_transition(DashboardState)
         class InitializeDashboardTransition:
-            def on_enter(self):
+            def execute(self) -> bool:
                 # Load dashboard data
-                pass
+                return True
     """
     return transition_set(
         from_states=from_states,

@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
 
 class StaysVisible(Enum):
@@ -194,66 +194,35 @@ class StateTransition(ABC):
 
 @dataclass
 class TaskSequenceStateTransition(StateTransition):
-    """Data-driven transition using a sequence of tasks.
+    """Data-driven transition that names the workflows that perform it.
 
-    This transition type executes a predefined sequence of actions
-    to move between states. It's declarative and can be defined
-    in configuration files or built programmatically.
+    The transition only carries the workflow IDs. EnhancedTransitionExecutor runs
+    them, because running a workflow needs a workflow executor.
     """
 
-    task_sequence: Optional["TaskSequence"] = None
     workflow_ids: list[str] = field(
         default_factory=list
     )  # Workflows to execute for this transition
 
     def execute(self, context: TransitionContext) -> TransitionResult:
-        """Execute the task sequence.
+        """Fail: this transition has nothing that can run its workflows.
 
         Args:
             context: Transition execution context
 
         Returns:
-            TransitionResult with execution details
+            A failed TransitionResult that names the workflows
         """
-        import time
-
-        start_time = time.time()
-
-        result = TransitionResult(successful=True)
-
-        try:
-            # Check if we can execute
-            if not self.can_execute(context):
-                result.add_error("Cannot execute transition: preconditions not met")
-                self.record_failure()
-                return result
-
-            # Execute the task sequence if present
-            if self.task_sequence:
-                # This will be implemented when we port TaskSequence
-                # For now, we'll simulate execution
-                pass
-
-            # Update states
-            result.activated_states = self.activate.copy()
-            result.deactivated_states = self.exit.copy()
-
-            # Handle visibility
-            if self.stays_visible == StaysVisible.FALSE:
-                result.hidden_states = context.current_states - self.exit
-
-            # Record success
-            self.record_success()
-            result.execution_time = time.time() - start_time
-
-        except (RuntimeError, ValueError, TypeError) as e:
-            result.add_error(f"Task sequence execution failed: {str(e)}")
-            self.record_failure()
-
+        self.record_failure()
+        result = TransitionResult(successful=False)
+        result.add_error(
+            f"Transition '{self.name}' was not performed: its workflows "
+            f"{self.workflow_ids} run through EnhancedTransitionExecutor"
+        )
         return result
 
     def can_execute(self, context: TransitionContext) -> bool:
-        """Check if the task sequence can be executed.
+        """Check if there is an active state to leave from.
 
         Args:
             context: Transition execution context
@@ -261,12 +230,7 @@ class TaskSequenceStateTransition(StateTransition):
         Returns:
             True if transition can be executed
         """
-        # Check if we're in a valid starting state
-        if not context.current_states:
-            return False
-
-        # Task sequence specific checks would go here
-        return True
+        return bool(context.current_states)
 
 
 @dataclass
@@ -357,10 +321,3 @@ class CodeStateTransition(StateTransition):
         except (RuntimeError, ValueError, TypeError):
             # Condition check failed, transition cannot be executed
             return False
-
-
-# Placeholder for TaskSequence - will be implemented later
-class TaskSequence:
-    """Placeholder for TaskSequence class."""
-
-    pass

@@ -35,7 +35,6 @@ class ObjectCollection:
 
     Key features:
     - Supports multiple objects of each type for batch operations
-    - Tracks interaction counts for each object (times_acted_on)
     - Enables offline automation using stored screenshots (Scenes)
     - Provides builder pattern for convenient construction
 
@@ -76,25 +75,6 @@ class ObjectCollection:
             and len(self.matches) == 0
             and len(self.scenes) == 0
         )
-
-    def reset_times_acted_on(self) -> None:
-        """Reset times_acted_on for all objects.
-
-        Knowing how many times an object Match was acted on is valuable
-        for understanding the actual automation as well as for performing mocks.
-
-        Note: ActionResult instances in matches are immutable and cannot be modified.
-        Their times_acted_on value is set during construction via ActionResultBuilder.
-        """
-        for sio in self.state_images:
-            sio.set_times_acted_on(0)
-        for sl in self.state_locations:
-            sl.set_times_acted_on(0)
-        for sr in self.state_regions:
-            sr.set_times_acted_on(0)
-        for ss in self.state_strings:
-            ss.set_times_acted_on(0)
-        # Skip matches as ActionResult is immutable
 
     def get_first_object_name(self) -> str:
         """Get name of first object in collection.

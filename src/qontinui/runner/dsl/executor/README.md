@@ -54,8 +54,8 @@ The `StatementExecutor` is the main execution engine:
 - `LiteralExpression`: Constant values (numbers, strings, booleans)
 - `VariableExpression`: Variable references
 - `BinaryOperationExpression`: Arithmetic and logical operations
-- `MethodCallExpression`: Method calls that return values
-- `BuilderExpression`: Fluent API pattern for object construction
+- `MethodCallExpression`: Method calls that return values (parsed, but raises when evaluated)
+- `BuilderExpression`: Fluent API pattern for object construction (parsed, but raises when evaluated)
 
 ## Usage Examples
 

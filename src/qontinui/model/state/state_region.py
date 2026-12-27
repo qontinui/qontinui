@@ -201,16 +201,6 @@ class StateRegion:
         """
         return self.search_region
 
-    def set_times_acted_on(self, times: int) -> None:
-        """Set times this region has been acted upon.
-
-        Args:
-            times: Number of times acted upon
-        """
-        # This would typically update action history
-        # For now, just a placeholder
-        pass
-
     def __str__(self) -> str:
         """String representation."""
         state_name = self.owner_state.name if self.owner_state else "None"

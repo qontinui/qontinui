@@ -77,7 +77,6 @@ class PipelineConfig:
         # Transition Analysis Configuration
         event_correlation_window_ms: Time window to correlate events with state changes
         click_proximity_threshold: Max distance to match click with StateImage
-        min_visual_change_score: Minimum visual change score for state transitions
     """
 
     # State detection
@@ -104,7 +103,6 @@ class PipelineConfig:
     # Transition analysis
     event_correlation_window_ms: int = 1000
     click_proximity_threshold: int = 50
-    min_visual_change_score: float = 0.1
 
     def to_dict(self) -> dict[str, Any]:
         """Convert configuration to dictionary.
@@ -130,7 +128,6 @@ class PipelineConfig:
             "element_confidence_threshold": self.element_confidence_threshold,
             "event_correlation_window_ms": self.event_correlation_window_ms,
             "click_proximity_threshold": self.click_proximity_threshold,
-            "min_visual_change_score": self.min_visual_change_score,
         }
 
 
@@ -252,7 +249,6 @@ class AnalysisPipeline:
         self.transition_analyzer = TransitionAnalyzerStage(
             event_correlation_window_ms=self.config.event_correlation_window_ms,
             click_proximity_threshold=self.config.click_proximity_threshold,
-            min_visual_change_score=self.config.min_visual_change_score,
         )
         self.metadata_generator = MetadataGenerator()
 
@@ -515,7 +511,6 @@ class AnalysisPipeline:
         self.transition_analyzer = TransitionAnalyzerStage(
             event_correlation_window_ms=self.config.event_correlation_window_ms,
             click_proximity_threshold=self.config.click_proximity_threshold,
-            min_visual_change_score=self.config.min_visual_change_score,
         )
         self.metadata_generator = MetadataGenerator()
 

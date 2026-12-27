@@ -4,18 +4,21 @@ This module tests all expression types including:
 - LiteralExpression: all literal types
 - VariableExpression: lookup, errors for undefined variables
 - BinaryOperationExpression: all operators (arithmetic, comparison, logical)
-- MethodCallExpression: method invocation
-- BuilderExpression: fluent API pattern
+- MethodCallExpression: method invocation, which raises when evaluated
+- BuilderExpression: fluent API pattern, which raises when evaluated
 """
 
 import pytest
 
+from qontinui.runner.dsl.executor import StatementExecutor
+from qontinui.runner.dsl.executor.flow_control import ExecutionError
 from qontinui.runner.dsl.expressions.binary_operation_expression import BinaryOperationExpression
 from qontinui.runner.dsl.expressions.builder_expression import BuilderExpression, BuilderMethodCall
 from qontinui.runner.dsl.expressions.expression import Expression
 from qontinui.runner.dsl.expressions.literal_expression import LiteralExpression
 from qontinui.runner.dsl.expressions.method_call_expression import MethodCallExpression
 from qontinui.runner.dsl.expressions.variable_expression import VariableExpression
+from qontinui.runner.dsl.statements import VariableDeclarationStatement
 
 
 class TestLiteralExpression:
@@ -530,34 +533,25 @@ class TestMethodCallExpression:
 
         assert len(expr.arguments) == 0
 
-    def test_evaluate_returns_placeholder(self, sample_context):
-        """Test that evaluate returns placeholder string."""
-        expr = MethodCallExpression(
-            object="math",
-            method="multiply",
-            arguments=[
-                LiteralExpression(value_type="integer", value=3),
-                LiteralExpression(value_type="integer", value=7),
-            ],
+    @pytest.mark.parametrize("name", ["math", None])
+    def test_evaluate_raises(self, sample_context, name):
+        """The method is not called, so there is no value to return."""
+        expr = MethodCallExpression(object=name, method="multiply")
+
+        with pytest.raises(NotImplementedError, match=r"multiply\(\) was not called"):
+            expr.evaluate(sample_context)
+
+    def test_the_executor_fails_a_statement_that_uses_one(self):
+        """The failure reaches whoever runs the statement."""
+        executor = StatementExecutor()
+        statement = VariableDeclarationStatement(
+            variable_name="total",
+            variable_type="integer",
+            initial_value=MethodCallExpression(object="math", method="multiply"),
         )
 
-        result = expr.evaluate(sample_context)
-
-        assert "MethodCall" in result
-        assert "math.multiply" in result
-
-    def test_evaluate_with_variable_arguments(self, sample_context):
-        """Test evaluating with variable arguments."""
-        expr = MethodCallExpression(
-            object="processor",
-            method="process",
-            arguments=[VariableExpression(name="x"), VariableExpression(name="y")],
-        )
-
-        result = expr.evaluate(sample_context)
-
-        assert "processor.process" in result
-        assert "[10, 5]" in result
+        with pytest.raises(ExecutionError, match="was not called"):
+            executor.execute(statement)
 
     def test_to_dict(self):
         """Test converting to dictionary."""
@@ -652,17 +646,15 @@ class TestBuilderExpression:
         assert method_call.method == "withTimeout"
         assert len(method_call.arguments) == 1
 
-    def test_evaluate_returns_placeholder(self, sample_context):
-        """Test that evaluate returns placeholder string."""
+    def test_evaluate_raises(self, sample_context):
+        """Nothing is built, so there is no object to return."""
         expr = BuilderExpression(
             builder_type="Config.Builder",
             method_calls=[BuilderMethodCall(method="build", arguments=[])],
         )
 
-        result = expr.evaluate(sample_context)
-
-        assert "Builder" in result
-        assert "Config.Builder" in result
+        with pytest.raises(NotImplementedError, match="Config.Builder built nothing"):
+            expr.evaluate(sample_context)
 
     def test_to_dict(self):
         """Test converting to dictionary."""

@@ -157,16 +157,6 @@ class StateString:
             return ""
         return self.owner_state.name if hasattr(self.owner_state, "name") else ""
 
-    def set_times_acted_on(self, times: int) -> None:
-        """Set times acted on count.
-
-        Args:
-            times: Number of times acted on
-        """
-        # StateString doesn't track action history like other state objects
-        # This is a placeholder for API compatibility
-        pass
-
     def __str__(self) -> str:
         """String representation."""
         state_name = self.owner_state.name if self.owner_state else "None"

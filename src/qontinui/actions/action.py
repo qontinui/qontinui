@@ -105,10 +105,6 @@ class Action:
         Returns:
             An ActionResult containing all results from the action execution
         """
-        # Reset times acted on for all objects
-        for obj_coll in object_collections:
-            obj_coll.reset_times_acted_on()
-
         action = self.action_service.get_action(action_config)
         if action is None:
             logger.warning(

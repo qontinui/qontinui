@@ -163,31 +163,31 @@ class InitializeToolbarTransition:
     This demonstrates incoming transitions for state initialization.
     """
 
-    def on_enter(self):
+    def execute(self) -> bool:
         print("Initializing toolbar...")
         # Load toolbar configuration
         # Set up tool buttons
-        pass
+        return True
 
 
 @incoming_transition(SidebarState, path_cost=0)
 class InitializeSidebarTransition:
     """Incoming transition for Sidebar initialization."""
 
-    def on_enter(self):
+    def execute(self) -> bool:
         print("Initializing sidebar panels...")
         # Load panel configuration
-        pass
+        return True
 
 
 @incoming_transition(ContentState, path_cost=0)
 class InitializeContentTransition:
     """Incoming transition for Content area initialization."""
 
-    def on_enter(self):
+    def execute(self) -> bool:
         print("Initializing content area...")
         # Set up document handlers
-        pass
+        return True
 
 
 @transition_set(

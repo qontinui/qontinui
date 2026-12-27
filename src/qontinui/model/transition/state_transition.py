@@ -5,7 +5,6 @@ Core interface for state transitions in the model-based GUI automation framework
 
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Optional
 
 
 class StaysVisible(Enum):
@@ -31,10 +30,10 @@ class StateTransition(ABC):
     StateTransition defines the contract for all transition types in the state graph,
     enabling polymorphic handling of different transition implementations. It represents
     the edges in the state structure (Ω) that enable navigation between GUI configurations,
-    supporting both programmatic (Python code) and declarative (TaskSequence) transitions.
+    supporting both programmatic (Python code) and declarative (workflow) transitions.
 
     Transition implementations:
-    - TaskSequenceStateTransition: Data-driven transitions using action sequences
+    - TaskSequenceStateTransition: Data-driven transitions that name their workflows
     - CodeStateTransition: Code-based transitions using callable functions
 
     Key properties:
@@ -59,15 +58,6 @@ class StateTransition(ABC):
     polymorphic design allows mixing declarative and programmatic transitions within
     the same state graph, providing maximum flexibility for different automation scenarios.
     """
-
-    @abstractmethod
-    def get_task_sequence_optional(self) -> Optional["TaskSequence"]:
-        """Get the task sequence if this is a TaskSequence-based transition.
-
-        Returns:
-            Optional TaskSequence or None
-        """
-        pass
 
     @abstractmethod
     def get_stays_visible_after_transition(self) -> StaysVisible:
@@ -252,10 +242,3 @@ class StateTransition(ABC):
             True if conditions are met, False otherwise
         """
         pass
-
-
-# Forward reference
-class TaskSequence:
-    """Placeholder for TaskSequence class."""
-
-    pass

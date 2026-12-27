@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ...model.transition.state_transition import StateTransition, StaysVisible, TaskSequence
+from ...model.transition.state_transition import StateTransition, StaysVisible
 
 
 @dataclass
@@ -139,14 +139,6 @@ class CodeStateTransition(StateTransition):
                 self.exit.add(name_to_id[name])
 
     # Abstract method implementations from StateTransition
-
-    def get_task_sequence_optional(self) -> TaskSequence | None:
-        """Get task sequence (None for code-based transitions).
-
-        Returns:
-            None - code transitions don't use task sequences
-        """
-        return None
 
     def get_stays_visible_after_transition(self) -> StaysVisible:
         """Get visibility behavior after transition.

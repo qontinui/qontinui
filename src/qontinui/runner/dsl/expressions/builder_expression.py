@@ -93,19 +93,17 @@ class BuilderExpression(Expression):
         return result
 
     def evaluate(self, context: dict[str, Any]) -> Any:
-        """Evaluate the builder expression.
+        """Refuse: there is no builder to create the object with.
 
         Args:
             context: Variable context for evaluation
 
-        Returns:
-            The built object
+        Raises:
+            NotImplementedError: Always
         """
-        # In a real implementation, this would:
-        # 1. Create an instance of the builder
-        # 2. Call each method in sequence
-        # 3. Return the final built object
-        return f"Builder({self.builder_type})"
+        raise NotImplementedError(
+            f"Builder expressions are not supported: {self.builder_type} built nothing"
+        )
 
 
 @dataclass

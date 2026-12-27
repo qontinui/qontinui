@@ -387,16 +387,6 @@ class StateImage:
         """
         return self.owner_state_name
 
-    def set_times_acted_on(self, times: int) -> None:
-        """Set times this image has been acted upon.
-
-        Args:
-            times: Number of times acted upon
-        """
-        # This would typically update action history
-        # For now, just a placeholder
-        pass
-
     def get_all_match_snapshots(self) -> list[Any]:
         """Get all match snapshots for this state image.
 
