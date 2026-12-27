@@ -306,6 +306,32 @@ async def test_go_to_state_action_works_on_the_config_model(screen: _Screen):
     assert screen.monitors == {1}
 
 
+def test_an_image_is_searched_on_its_own_monitor(screen: _Screen):
+    state_b = _state("B", ["b"])
+    state_b["stateImages"][0]["monitors"] = [1]
+    screen.visible = {"b"}
+    workflows = _load([_state("A", initial=True), state_b], [_transition("a-b", "A", "B")])
+
+    assert navigation_api.open_states(["B"], monitor_index=0)
+
+    assert screen.monitors == {1}
+    assert workflows.ran == []
+
+
+def test_a_legacy_image_is_searched_on_the_monitor_it_is_registered_with(
+    screen: _Screen,
+):
+    pixels = np.zeros((4, 4, 3), dtype=np.uint8)
+    registry.register_image("b", Image.from_numpy(pixels, name="b"), monitors=[1])
+    state_b = {"id": "id-B", "name": "B", "identifyingImages": ["b"]}
+    screen.visible = {"b"}
+    _load([_state("A", initial=True), state_b], [_transition("a-b", "A", "B")])
+
+    assert navigation_api.open_states(["B"], monitor_index=0)
+
+    assert screen.monitors == {1}
+
+
 async def test_go_to_state_action_reports_the_search_error(screen: _Screen):
     screen.errors = {"b": "raise"}
     workflows = _a_to_b()
