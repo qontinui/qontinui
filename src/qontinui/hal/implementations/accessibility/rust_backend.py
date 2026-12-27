@@ -207,34 +207,6 @@ class RustBackendCapture(IAccessibilityCapture):
         self._connection_id = None
         self._connected = False
 
-    async def _get(
-        self, path: str, params: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        """Make a GET request to the runner API.
-
-        Args:
-            path: API path
-            params: Optional query parameters
-
-        Returns:
-            Response JSON dict
-
-        Raises:
-            RuntimeError: If the request fails
-        """
-        session = await self._get_session()
-        url = f"{self._runner_url}{path}"
-        try:
-            async with session.get(url, params=params) as resp:
-                if resp.status >= 400:
-                    body = await resp.text()
-                    raise RuntimeError(
-                        f"Runner API error {resp.status} on GET {path}: {body}"
-                    )
-                return cast(dict[str, Any], await resp.json())
-        except (aiohttp.ClientError, TimeoutError) as e:
-            raise RuntimeError(f"Failed to reach runner at {url}: {e!r}") from e
-
     # ========================================================================
     # IAccessibilityCapture implementation
     # ========================================================================
