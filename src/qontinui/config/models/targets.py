@@ -286,7 +286,14 @@ class AccessibilityTarget(SchemaAccessibilityTarget):
 
     Naming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the
     HAL configuration decides which accessibility backend is read.
+
+    Attributes:
+        search_options: How long to wait for the element, by timeout and
+            polling, and how many matches to keep, by maxMatches. The other
+            options have no effect.
     """
+
+    search_options: SearchOptions | None = Field(None, alias="searchOptions")
 
     @model_validator(mode="after")
     def _require_selector(self) -> "AccessibilityTarget":

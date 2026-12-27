@@ -425,6 +425,12 @@ class KeyboardActionExecutor(ActionExecutorBase):
         typed with typeDelay milliseconds between characters while modifiers
         are held, and pressEnter presses Enter once they are released.
 
+        Without a clickTarget the text goes to the browser page element that was
+        clicked, or else to the one that was last found. With neither, it goes to
+        the keyboard, but TYPE is refused if the last typing was in a page or a
+        FIND looked for a page element and found none. Typing into a page takes
+        no modifiers.
+
         Args:
             action: Action model
             typed_config: Validated TypeActionConfig

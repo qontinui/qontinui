@@ -334,6 +334,44 @@ def test_the_default_retry_looks_again_for_an_element(
     assert rig.run(action, **config)
 
 
+@pytest.mark.parametrize("action", ["CLICK", "TYPE"])
+def test_the_search_options_of_the_target_make_it_wait(
+    rig: Rig, action: str, caplog: pytest.LogCaptureFixture
+):
+    options = {"timeout": 60_000, "polling": {"interval": 200}}
+    target = on_desktop(name="OK", searchOptions=options)
+    rig.desktop.elements[:] = [CANCEL]
+    waits: list[float] = []
+
+    def wait(seconds: float, _stop: Any) -> bool:
+        waits.append(seconds)
+        rig.desktop.elements[:] = [OK]
+        return True
+
+    rig.executor.context.time.wait = wait
+    config = (
+        {"target": target}
+        if action == "CLICK"
+        else {"text": "x", "clickTarget": target}
+    )
+    assert rig.run(action, **config)
+    assert waits[0] == 0.2
+    assert ("click", "OK") in rig.desktop.log
+    assert "without effect" not in caplog.text
+
+
+def test_max_matches_of_the_target_limits_the_elements(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+):
+    rig.desktop.elements[:] = [OK, CANCEL]
+    target = on_desktop(role="button", searchOptions={"maxMatches": 1})
+    assert rig.run("FIND", target=target)
+    assert "without effect" not in caplog.text
+    assert rig.run("CLICK", target={"type": "resultIndex", "index": 0})
+    assert not rig.run("CLICK", target={"type": "resultIndex", "index": 1})
+    assert rig.desktop.log == [("click", "OK")]
+
+
 def test_an_element_that_is_not_there_is_named(rig: Rig):
     missing = rig.outcome("CLICK", target=on_desktop(role="button", name="Nowhere"))
     assert missing.did_nothing

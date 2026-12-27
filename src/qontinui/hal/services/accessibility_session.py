@@ -95,7 +95,6 @@ class FoundElement:
     """An element that matched a target, with its position."""
 
     element: ElementRef
-    role: str
     bounds: AccessibilityBounds
 
 
@@ -342,7 +341,6 @@ class AccessibilitySession:
                         node.role.value,
                         node.name,
                     ),
-                    node.role.value,
                     bounds,
                 )
                 for node, bounds in zip(matching, places, strict=True)

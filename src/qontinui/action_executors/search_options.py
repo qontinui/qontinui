@@ -21,6 +21,7 @@ _WITH_EFFECT = {
     "image": _ON_IMAGES,
     "state": _ON_STATES,
     "text": _ON_TEXTS,
+    "element": {"max_matches"},
     "place": set[str](),
 }
 
@@ -32,8 +33,9 @@ def options_without_effect(
 
     Args:
         options: Options of a target or action
-        kind: What is searched for: "image", "state" (its images), "text"
-            or "place", which is not searched for itself
+        kind: What is searched for: "image", "state" (its images), "text",
+            "element" (of an accessibility tree) or "place", which is not
+            searched for itself
         waits: Whether what is searched for is waited for
 
     Returns:

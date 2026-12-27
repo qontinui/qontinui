@@ -333,6 +333,8 @@ class TargetResolver:
             kind = "text"
         elif isinstance(target, ImageTarget | StateImageTarget):
             kind = "image"
+        elif isinstance(target, AccessibilityTarget) and target.search_options:
+            kind = "element"
         else:
             kind = "place"
             # The image that it is linked to is waited for, and so is an element
@@ -445,7 +447,7 @@ class TargetResolver:
                 metadata=MatchMetadata(
                     backend_metadata={
                         "ref": item.element.ref,
-                        "role": item.role,
+                        "role": item.element.role,
                         "snapshot": item.element.snapshot,
                         "identity": item.element.identity,
                         "name": item.element.name,
