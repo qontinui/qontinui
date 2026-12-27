@@ -19,6 +19,8 @@ from qontinui.scheduling import ScheduleConfig, SchedulerExecutor
 
 EVERY_SECOND = "* * * * * *"
 LONG = 60
+# How long a stopped run takes to end, so a stop that does not wait is seen
+WIND_DOWN = 0.2
 
 
 class FakeRunner:
@@ -47,6 +49,8 @@ class FakeRunner:
         self.ran.append(workflow_id)
         self.on_run(workflow_id)
         stopped = stop.wait(self.lasts)
+        if stopped:
+            time.sleep(WIND_DOWN)
         self.running -= 1
         return not stopped and (self.results.pop(0) if self.results else True)
 
@@ -217,6 +221,7 @@ class Runner:
     def run(self, workflow_id, timeout, stop):
         print("began", flush=True)
         stopped = stop.wait(20)
+        time.sleep(0.5)  # winding down, which the end of the program has to wait for
         print("released" if stopped else "timed-out", flush=True)
 
 every_hour = ScheduleConfig(
