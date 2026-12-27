@@ -380,9 +380,6 @@ class MouseActionExecutor(ActionExecutorBase):
 
                 if self.context.last_action_result:
                     logger.debug(
-                        f"self.context.last_action_result.matches: {self.context.last_action_result.matches}"
-                    )
-                    logger.debug(
                         f"matches count: {len(self.context.last_action_result.matches) if self.context.last_action_result.matches else 0}"
                     )
             else:

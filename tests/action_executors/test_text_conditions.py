@@ -147,3 +147,15 @@ def test_an_invalid_pattern_is_named_as_configured(
     assert not rig.run("FIND", target=target)
     assert f"Cannot search for the text '{pattern}': with its values" in caplog.text
     assert "s3cret" not in caplog.text
+
+
+def test_a_found_text_is_not_logged(
+    rig: Rig, screen: Screen, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.DEBUG)
+    rig.context.variable_context = VariableContext({"pw": "s3cret"})
+    screen.write("my s3cret", 300, 400)
+    assert rig.run("FIND", target={"type": "text", "text": "${pw}"}) is True
+    assert rig.run("CLICK", target={"type": "lastFindResult"}) is True
+    assert "Match 0: " in caplog.text
+    assert "s3cret" not in caplog.text

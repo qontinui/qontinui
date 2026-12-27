@@ -112,14 +112,14 @@ class VisionActionExecutor(ActionExecutorBase):
             if result:
                 logger.debug(f"  Result type: {type(result)}")
                 logger.debug(f"  Result.success: {result.success}")
-                logger.debug(f"  Result.matches: {result.matches}")
                 logger.debug(
                     f"  Result.matches count: {len(result.matches) if result.matches else 0}"
                 )
 
                 if result.matches:
                     for i, match in enumerate(result.matches):
-                        logger.debug(f"  Match {i}: {match}")
+                        # Not the match: its text can hold the values of variables
+                        logger.debug(f"  Match {i}: {match.region}")
                         if hasattr(match, "score"):
                             logger.debug(f"    Score: {match.score}")
                         if hasattr(match, "location"):
