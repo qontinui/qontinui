@@ -1008,6 +1008,27 @@ class RecognitionSettings(ConfigurationSettings):
         return v
 
 
+def _inline_action_ids(data: Any) -> set[str]:
+    """The IDs of the actions in the inline workflows of a configuration file.
+
+    What is not as it should be is skipped: loading the transitions reports it.
+    """
+
+    def dicts(parent: Any, key: str) -> list[dict[str, Any]]:
+        items = parent.get(key) if isinstance(parent, dict) else None
+        return (
+            [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+        )
+
+    return {
+        action["id"]
+        for transition in dicts(data, "transitions")
+        for workflow in dicts(transition, "inlineWorkflows")
+        for action in dicts(workflow, "actions")
+        if isinstance(action.get("id"), str)
+    }
+
+
 class QontinuiConfig(BaseModel):
     """Complete Qontinui configuration.
 
@@ -1106,16 +1127,11 @@ class QontinuiConfig(BaseModel):
     ) -> Self:
         """A control-flow action finds its children in other workflows too.
 
-        Those that transitions define inline are only known once navigation has loaded
-        them, and decide which action an ID means. With them, that is the time to check.
+        Those that transitions define inline are only added once navigation has loaded
+        them. Until then only the cycles that they cannot undo are refused.
         """
         config = handler(data)
-        transitions = data.get("transitions") if isinstance(data, dict) else None
-        if not any(
-            isinstance(transition, dict) and transition.get("inlineWorkflows")
-            for transition in transitions or ()
-        ):
-            config.action_index.refuse_child_cycles()
+        config.action_index.refuse_child_cycles(_inline_action_ids(data))
         return config
 
     def model_post_init(self, __context: Any) -> None:

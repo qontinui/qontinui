@@ -62,7 +62,9 @@ class Run:
         }
         self.executor = DelegatingActionExecutor(
             SimpleNamespace(
-                action_index=ActionIndex([SimpleNamespace(actions=list(self.actions.values()))]),
+                action_index=ActionIndex(
+                [SimpleNamespace(id="main", actions=list(self.actions.values()))]
+            ),
             )
         )
         self.variables = self.executor.variable_context

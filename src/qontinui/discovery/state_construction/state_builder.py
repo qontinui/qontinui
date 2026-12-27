@@ -60,7 +60,7 @@ class TransitionInfo:
     Attributes:
         before_screenshot: Screenshot before the transition
         after_screenshot: Screenshot after the transition
-        click_point: (x, y) coordinates where user clicked (if applicable)
+        click_point: (x, y) pixel of the screenshots where user clicked (if applicable)
         input_events: List of input events (clicks, keys, etc.)
         target_state_name: Name of the target state (if known)
         timestamp: When the transition occurred
@@ -216,8 +216,9 @@ class StateBuilder:
             transitions_from_state: Transitions leading FROM this state (for click points)
             state_name: Optional explicit name (otherwise generated from OCR)
             monitor_index: 0-based index of the monitor that the screenshots show, or
-                None if they show the virtual desktop. The regions are found in their
-                pixels, so this decides where on the screen those are
+                None if they show the virtual desktop. The regions, locations and usable
+                area are found in their pixels, and moved to absolute screen coordinates.
+                For the first monitor, the default, they stay pixels of it
 
         Returns:
             Fully constructed State object with StateImages, StateRegions, StateLocations
@@ -258,7 +259,7 @@ class StateBuilder:
         state_regions = self._identify_state_regions(screenshot_sequence, monitor_index)
 
         # 4. Identify StateLocations (click points from transitions)
-        state_locations = self._identify_state_locations(transitions_from_state)
+        state_locations = self._identify_state_locations(transitions_from_state, monitor_index)
 
         # 5. Determine state boundary (for modal dialogs, popup windows)
         boundary_bbox = None
@@ -288,9 +289,25 @@ class StateBuilder:
             from qontinui.model.element.region import Region
 
             x, y, w, h = boundary_bbox
+            x, y = self._on_screen(x, y, monitor_index)
             state.usable_area = Region(x, y, w, h)
 
         return state
+
+    @staticmethod
+    def _on_screen(x: int, y: int, monitor_index: int | None) -> tuple[int, int]:
+        """Where a pixel of the screenshots is, given in the way of _monitors()."""
+        if monitor_index == 0:
+            return x, y
+        from qontinui.coordinates import CoordinateService
+
+        point = CoordinateService.get_instance().to_screen(x, y, monitor_index)
+        return point.x, point.y
+
+    @staticmethod
+    def _monitors(monitor_index: int | None) -> list[int]:
+        """The monitor that _on_screen() is relative to; none if it is absolute."""
+        return [0] if monitor_index == 0 else []
 
     def _generate_state_name(
         self,
@@ -550,7 +567,6 @@ class StateBuilder:
         Returns:
             List of StateRegion objects
         """
-        from qontinui.coordinates import CoordinateService
         from qontinui.model.element.region import Region
         from qontinui.model.state.state_region import StateRegion
 
@@ -568,15 +584,12 @@ class StateBuilder:
 
             # Create Region object
             x, y, w, h = bounds
-            monitors = [monitor_index] if monitor_index is not None else []
-            if monitor_index is None:
-                # A region without a monitor is absolute
-                corner = CoordinateService.get_instance().to_screen(x, y)
-                x, y = corner.x, corner.y
-            region_obj = Region(x, y, w, h)
+            region_obj = Region(*self._on_screen(x, y, monitor_index), w, h)
 
             # Create StateRegion
-            state_region = StateRegion(region=region_obj, name=name, monitors=monitors)
+            state_region = StateRegion(
+                region=region_obj, name=name, monitors=self._monitors(monitor_index)
+            )
             state_region._interaction_region = True
             state_region.metadata["type"] = region_type_name
             state_region.metadata["bbox"] = bounds
@@ -613,7 +626,7 @@ class StateBuilder:
         return f"{region_type_name}_{x}_{y}"
 
     def _identify_state_locations(
-        self, transitions: list[TransitionInfo] | None
+        self, transitions: list[TransitionInfo] | None, monitor_index: int | None = 0
     ) -> list[StateLocation]:
         """Identify StateLocations - clickable points that trigger transitions.
 
@@ -622,6 +635,8 @@ class StateBuilder:
 
         Args:
             transitions: Transitions FROM this state
+            monitor_index: The monitor that their screenshots show, or None for the
+                virtual desktop
 
         Returns:
             List of StateLocation objects
@@ -661,8 +676,12 @@ class StateBuilder:
             consistency = float(np.exp(-np.mean(std) / 10.0))  # 0-1 score
 
             # Create Location and StateLocation
-            loc = Location(x=int(centroid[0]), y=int(centroid[1]))
-            state_location = StateLocation(location=loc, name=f"click_to_{target_state}")
+            x, y = self._on_screen(int(centroid[0]), int(centroid[1]), monitor_index)
+            state_location = StateLocation(
+                location=Location(x=x, y=y),
+                name=f"click_to_{target_state}",
+                monitors=self._monitors(monitor_index),
+            )
             state_location.metadata["target_state"] = target_state
             state_location.metadata["confidence"] = float(consistency)
             state_location.metadata["sample_size"] = len(click_points)

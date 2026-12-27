@@ -35,6 +35,20 @@ from tests.fixtures.screenshot_fixtures import (
 )
 
 
+def two_monitors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The virtual desktop begins at (-1920, 0), where neither monitor does."""
+    size = {"width": 1920, "height": 1080}
+    first, second = {"left": -1920, "top": 700, **size}, {"left": 50, "top": 0, **size}
+    desktop = {"left": -1920, "top": 0, "width": 3890, "height": 1780}
+    service = CoordinateService.__new__(CoordinateService)
+    service._virtual_desktop = VirtualDesktopInfo.from_mss_monitors([desktop, first, second])
+    monkeypatch.setattr(CoordinateService, "_instance", service)
+    origins = [(-1920, 700), (50, 0)]
+    manager = Mock()
+    manager.to_global_coordinates = lambda x, y, i: (origins[i][0] + x, origins[i][1] + y)
+    monkeypatch.setattr(monitor_manager, "MonitorManager", lambda: manager)
+
+
 class TestStateBuilderBasic:
     """Basic functionality tests for StateBuilder."""
 
@@ -385,21 +399,16 @@ class TestStateRegionsIdentification:
 
     @pytest.mark.parametrize(
         "shown, origin",
-        [({}, (-1920, 700)), ({"monitor_index": 1}, (0, 0)), ({"monitor_index": None}, (-1920, 0))],
+        [
+            ({}, (-1920, 700)),
+            ({"monitor_index": 1}, (50, 0)),
+            ({"monitor_index": None}, (-1920, 0)),
+        ],
         ids=["the first monitor", "the second monitor", "the virtual desktop"],
     )
     def test_a_region_is_where_the_screenshots_show_it(self, builder, monkeypatch, shown, origin):
         """Its bounds are pixels of the screenshots, whatever part of the screen they show."""
-        size = {"width": 1920, "height": 1080}
-        first, second = {"left": -1920, "top": 700, **size}, {"left": 0, "top": 0, **size}
-        desktop = {"left": -1920, "top": 0, "width": 3840, "height": 1780}
-        service = CoordinateService.__new__(CoordinateService)
-        service._virtual_desktop = VirtualDesktopInfo.from_mss_monitors([desktop, first, second])
-        monkeypatch.setattr(CoordinateService, "_instance", service)
-        origins = [(-1920, 700), (0, 0)]
-        manager = Mock()
-        manager.to_global_coordinates = lambda x, y, i: (origins[i][0] + x, origins[i][1] + y)
-        monkeypatch.setattr(monitor_manager, "MonitorManager", lambda: manager)
+        two_monitors(monkeypatch)
         screenshot, _ = create_dialog_screenshot()
 
         state = builder.build_state_from_screenshots([screenshot] * 2, state_name="s", **shown)
@@ -410,6 +419,38 @@ class TestStateRegionsIdentification:
             on_screen = region.get_search_region()
             assert (on_screen.x, on_screen.y) == (origin[0] + x, origin[1] + y)
             assert (on_screen.width, on_screen.height) == (w, h)
+
+    @pytest.mark.parametrize(
+        "shown, origin",
+        [({}, (0, 0)), ({"monitor_index": 1}, (50, 0)), ({"monitor_index": None}, (-1920, 0))],
+        ids=["the default", "the second monitor", "the virtual desktop"],
+    )
+    def test_all_parts_of_a_state_are_in_the_same_coordinates(
+        self, builder, monkeypatch, shown, origin
+    ):
+        """By default pixels of the first monitor, and otherwise absolute ones."""
+        two_monitors(monkeypatch)
+        screenshot, _ = create_dialog_screenshot()
+        monkeypatch.setattr(builder, "_determine_state_boundary", lambda _t: (30, 40, 500, 300))
+        to_state = [TransitionInfo(screenshot, screenshot)] * 10
+        from_state = [TransitionInfo(screenshot, screenshot, click_point=(100, 200))]
+
+        state = builder.build_state_from_screenshots(
+            [screenshot] * 2, to_state, from_state, state_name="s", **shown
+        )
+
+        x, y = origin
+        monitors = [] if shown else [0]
+        area = state.usable_area
+        assert (area.x, area.y, area.width, area.height) == (x + 30, y + 40, 500, 300)
+        [place] = state.state_locations
+        assert (place.location.x, place.location.y) == (x + 100, y + 200)
+        assert place.monitors == monitors
+        assert state.state_regions
+        for region in state.state_regions:
+            left, top, _, _ = region.metadata["bbox"]
+            assert (region.region.x, region.region.y) == (x + left, y + top)
+            assert region.monitors == monitors
 
     def test_generate_region_name(self, builder):
         """Test region name generation.
