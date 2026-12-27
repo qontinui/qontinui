@@ -650,6 +650,7 @@ def test_cleanup_removes_inline_workflows(tmp_path: Path):
 UNKNOWN_WORKFLOW = {**menu_config(), "workflows": [workflow(click("a", 1))]}
 NEGATIVE = {"searchOptions": {"maxMatches": -1}}
 STATE_STRINGS = {"type": "stateString", "stateId": "s", "stringIds": ["x"]}
+ELEMENT = {"type": "accessibility", "name": "OK"}
 NEGATIVE_LIMITS = [
     (
         {"id": "find", "type": "FIND", "config": {"target": {"type": "text", "text": "x"} | NEGATIVE}},
@@ -657,6 +658,10 @@ NEGATIVE_LIMITS = [
     ),
     (
         {"id": "find", "type": "CLICK", "config": {"target": STATE_STRINGS | NEGATIVE}},
+        "target.searchOptions",
+    ),
+    (
+        {"id": "find", "type": "CLICK", "config": {"target": ELEMENT | NEGATIVE}},
         "target.searchOptions",
     ),
     (

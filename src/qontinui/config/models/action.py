@@ -110,7 +110,11 @@ class Action(BaseModel):
             # Each kind of target that was tried is part of the place. Only options
             # that contradict each other are no fault of one place
             problems = {
-                ".".join(str(p) for p in problem["loc"] if not str(p)[:1].isupper())
+                ".".join(
+                    str(p)
+                    for p in problem["loc"]
+                    if not str(p)[:1].isupper() and not str(p).startswith("function-")
+                )
                 + (": " if problem["loc"] else "")
                 + problem["msg"]
                 for problem in e.errors()
