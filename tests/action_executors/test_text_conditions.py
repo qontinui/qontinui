@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import pytest
@@ -105,3 +106,44 @@ def test_a_condition_sees_a_changed_variable(rig: Rig, screen: Screen):
     assert evaluate(rig.context, text="Page ${page}") is True
     with pytest.raises(ValueError, match="without a value: 'other'"):
         evaluate(rig.context, text="${other}")
+
+
+@pytest.mark.parametrize(
+    "action_type, config",
+    [
+        ("IF", {"thenActions": []}),
+        ("LOOP", {"loopType": "WHILE", "maxIterations": 1, "actions": []}),
+    ],
+)
+def test_a_failed_search_names_the_text_as_configured(
+    rig: Rig,
+    screen: Screen,
+    caplog: pytest.LogCaptureFixture,
+    action_type: str,
+    config: dict[str, Any],
+):
+    caplog.set_level(logging.DEBUG)
+    screen.capture_error = "no display"
+    rig.context.variable_context = VariableContext({"pw": "s3cret"})
+    config["condition"] = {"type": "text_exists", "text": "${pw}"}
+    success, event = run(rig, Action(id="c", type=action_type, config=config))
+    assert not success
+    assert "Could not tell whether the text '${pw}' is on screen" in str(event)
+    assert "s3cret" not in str(event)
+    assert "s3cret" not in caplog.text
+
+
+@pytest.mark.parametrize("pattern", ["(${pw}", "(?P=${pw})"])
+def test_an_invalid_pattern_is_named_as_configured(
+    rig: Rig, screen: Screen, caplog: pytest.LogCaptureFixture, pattern: str
+):
+    caplog.set_level(logging.DEBUG)
+    rig.context.variable_context = VariableContext({"pw": "s3cret"})
+    target = {
+        "type": "text",
+        "text": pattern,
+        "textOptions": {"matchType": "REGEX"},
+    }
+    assert not rig.run("FIND", target=target)
+    assert f"Cannot search for the text '{pattern}': with its values" in caplog.text
+    assert "s3cret" not in caplog.text

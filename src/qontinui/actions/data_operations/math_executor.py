@@ -128,34 +128,42 @@ class MathExecutor:
         resolved = []
 
         for i, operand in enumerate(operands):
-            try:
-                if isinstance(operand, int | float):
-                    # Direct numeric value
-                    resolved.append(float(operand))
-                elif isinstance(operand, dict):
-                    # Variable reference
-                    var_name = operand.get("variableName")
-                    if not var_name:
-                        raise ValueError(
-                            f"Operand {i}: Variable reference missing 'variableName'"
-                        )
+            value = operand
+            if isinstance(operand, dict):
+                # Variable reference
+                var_name = operand.get("variableName")
+                if not var_name:
+                    raise ValueError(
+                        f"Operand {i}: Variable reference missing 'variableName'"
+                    )
 
-                    value = self.variable_context.get(var_name)
-                    if value is None:
-                        raise ValueError(
-                            f"Operand {i}: Variable '{var_name}' not found"
-                        )
+                value = self.variable_context.get(var_name)
+                if value is None:
+                    raise ValueError(f"Operand {i}: Variable '{var_name}' not found")
 
-                    resolved.append(float(value))
-                else:
-                    # Try to convert to float
-                    resolved.append(float(operand))
-            except (ValueError, TypeError) as e:
-                raise ValueError(
-                    f"Operand {i}: Cannot convert to number: {operand}"
-                ) from e
+            resolved.append(self._to_number(value, f"Operand {i}"))
 
         return resolved
+
+    @staticmethod
+    def _to_number(value: Any, what: str) -> float:
+        """Convert a value to a float.
+
+        Args:
+            value: Value to convert
+            what: What the value is, for the error
+
+        Raises:
+            ValueError: If the value is no number, or too large for a float
+        """
+        try:
+            return float(value)
+        except (ValueError, TypeError, OverflowError):
+            # Without the cause: the message of float() holds the value
+            raise ValueError(
+                f"{what}: Cannot convert a value of type {type(value).__name__} "
+                "to a number"
+            ) from None
 
     def _perform_operation(
         self,
@@ -410,6 +418,6 @@ class MathExecutor:
 
         try:
             result = self.evaluator.safe_eval(custom_expression, eval_context)
-            return float(result)
-        except (ValueError, TypeError) as e:
+        except ValueError as e:
             raise ValueError(f"Custom expression evaluation failed: {e}") from e
+        return self._to_number(result, "Custom expression evaluation failed")

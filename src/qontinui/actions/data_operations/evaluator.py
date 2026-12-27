@@ -229,7 +229,7 @@ class SafeEvaluator:
             safe_namespace.update(context)
 
             # Evaluate
-            result = eval(compile(tree, "<string>", "eval"), safe_namespace)
+            result = cls._run(tree, safe_namespace)
 
             logger.debug("Expression evaluated")
             return result
@@ -238,11 +238,41 @@ class SafeEvaluator:
             logger.error(f"Syntax error in expression: {e}")
             raise
         except ValueError:
-            # Re-raise our own ValueError without wrapping
+            # The messages of _validate_ast_safe and _run say enough
             raise
         except Exception as e:
             logger.error(f"Error evaluating expression: {e}")
             raise ValueError(f"Failed to evaluate expression: {e}") from e
+
+    @staticmethod
+    def _run(tree: ast.Expression, namespace: dict[str, Any]) -> Any:
+        """Evaluate a validated expression.
+
+        An error names the expression and the type of the original error, but not
+        its message, which can hold the value of a variable: that of int() and
+        KeyError does. String literals are masked, as they can be secret too.
+        The DEBUG log and the traceback of a syntax error still hold the expression as
+        it is configured.
+
+        Raises:
+            ValueError: If the evaluation fails
+        """
+        try:
+            return eval(compile(tree, "<string>", "eval"), namespace)
+        except Exception as e:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(
+                    node.value, str | bytes
+                ):
+                    node.value = "..."
+            message = (
+                f"Failed to evaluate expression {ast.unparse(tree)!r}: "
+                f"{type(e).__name__}"
+            )
+            if isinstance(e, NameError) and e.name:
+                message += f" ({e.name})"
+            logger.error(message)
+            raise ValueError(message) from None
 
     @classmethod
     def is_safe_expression(cls, expression: str) -> bool:

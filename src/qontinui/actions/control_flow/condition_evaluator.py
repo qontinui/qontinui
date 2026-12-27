@@ -213,16 +213,14 @@ class ConditionEvaluator:
         variables = self.variables.get_all_variables()
         eval_context = {"variables": variables, **variables}
 
-        # SafeEvaluator surfaces a mix of error types (ValueError for unsafe ops /
-        # empty input / unknown names / arithmetic failures, SyntaxError for
-        # malformed Python). Normalise them into a single ValueError with a
-        # consistent "Invalid expression" prefix so callers get a uniform error
-        # surface regardless of which underlying failure was hit.
+        # SafeEvaluator raises ValueError for unsafe operations, empty input and
+        # failed evaluations, and SyntaxError for malformed Python. Normalise them
+        # into a single ValueError with a consistent "Invalid expression" prefix so
+        # callers get a uniform error surface regardless of which underlying failure
+        # was hit.
         try:
             result = SafeEvaluator.safe_eval(expression, eval_context)
-        except (ValueError, SyntaxError) as e:
-            raise ValueError(f"Invalid expression: {e}") from e
-        except Exception as e:  # NameError, ZeroDivisionError, TypeError, etc.
+        except Exception as e:
             raise ValueError(f"Invalid expression: {e}") from e
 
         logger.debug("Expression result: %s", bool(result))

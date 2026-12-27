@@ -214,7 +214,7 @@ class StringExecutor:
         replacement = str(parameters.get("replacement", ""))
 
         result = input_str.replace(search, replacement)
-        logger.debug(f"REPLACE: Replaced '{search}' with '{replacement}'")
+        logger.debug("REPLACE: Replaced the search text")
         return result
 
     def split(
@@ -240,9 +240,7 @@ class StringExecutor:
             delimiter = str(parameters["delimiter"])
 
         result = input_str.split(delimiter)
-        logger.debug(
-            f"SPLIT: Split into {len(result)} parts using delimiter '{delimiter}'"
-        )
+        logger.debug(f"SPLIT: Split into {len(result)} parts")
         return result
 
     def trim(self, input_str: str) -> str:
@@ -376,7 +374,7 @@ class StringExecutor:
             logger.debug("PARSE_JSON: Successfully parsed and normalized JSON")
             return result
         except json.JSONDecodeError as e:
-            raise ValueError(f"Invalid JSON: {e}") from e
+            raise ValueError(f"Invalid JSON: {e}") from None  # Its doc is the text
 
     def _resolve_input(self, input_value: str | dict[str, Any]) -> str:
         """Resolve input value to a string.
@@ -414,4 +412,7 @@ class StringExecutor:
         try:
             return str(input_value)
         except Exception as e:
-            raise TypeError(f"Cannot convert input to string: {e}") from e
+            raise TypeError(
+                f"Cannot convert an input of type {type(input_value).__name__} "
+                f"to a string: {type(e).__name__}"
+            ) from None
