@@ -71,7 +71,7 @@ _CONTAINER_ROLES = {
     AccessibilityRole.WINDOW,
 }
 
-# How long an application needs to react to a click, in seconds
+# How long to pause after a click, by role, in seconds
 _CLICK_WAIT_S = {
     AccessibilityRole.BUTTON: 0.09,
     AccessibilityRole.MENUITEM: 0.1,
