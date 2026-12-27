@@ -34,6 +34,7 @@ from qontinui_schemas.accessibility import (
 from qontinui.action_executors import (
     ActionOutcome,
     DelegatingActionExecutor,
+    accessibility_action,
     function_registry,
 )
 from qontinui.action_executors.accessibility_action import first_element
@@ -728,7 +729,97 @@ class TestVanish:
         assert rig.desktop.captures == 2
 
 
+@pytest.fixture
+def settle_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The pauses that follow an element click, in seconds."""
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(accessibility_action, "asyncio", SimpleNamespace(sleep=sleep))
+    return waits
+
+
 class TestClick:
+    @pytest.mark.parametrize(
+        ("role", "seconds"),
+        [
+            ("button", 0.09),
+            ("menuitem", 0.1),
+            ("menuitemcheckbox", 0.05),
+            ("treeitem", 0.1),
+            ("tab", 0.05),
+            ("combobox", 0.15),
+            ("checkbox", 0.05),
+            ("slider", 0.1),
+            ("textbox", 0.03),
+            ("hyperlink", 0.05),
+        ],
+    )
+    def test_the_pause_after_an_element_click_depends_on_the_role(
+        self,
+        rig: Rig,
+        monkeypatch: pytest.MonkeyPatch,
+        settle_waits: list[float],
+        role: str,
+        seconds: float,
+    ):
+        monkeypatch.delenv("QONTINUI_ACTION_SPEED_PROFILE")
+        rig.desktop.elements[:] = [node(role, "Target", 100, 50)]
+        assert rig.run("CLICK", target=on_desktop(name="Target"))
+        assert rig.desktop.log == [("click", "Target")]
+        assert settle_waits == [pytest.approx(seconds)]
+
+    @pytest.mark.parametrize(
+        ("profile", "factor"),
+        [("fast", 0.5), ("default", 1.0), ("slow", 3.0), ("unheard of", 1.0)],
+    )
+    def test_the_speed_profile_scales_the_pause_after_an_element_click(
+        self,
+        rig: Rig,
+        monkeypatch: pytest.MonkeyPatch,
+        settle_waits: list[float],
+        profile: str,
+        factor: float,
+    ):
+        monkeypatch.setenv("QONTINUI_ACTION_SPEED_PROFILE", profile)
+        assert rig.run("CLICK", target=on_desktop(name="OK"))
+        assert settle_waits == [pytest.approx(0.09 * factor)]
+
+    @pytest.mark.parametrize(
+        ("answer", "reason"),
+        [
+            (False, "click_by_ref returned False for @e2"),
+            (RuntimeError("the page went away"), "the page went away"),
+        ],
+        ids=["refused", "raised"],
+    )
+    def test_an_element_click_that_fails_is_logged_as_a_failed_action(
+        self,
+        rig: Rig,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        settle_waits: list[float],
+        answer: bool | Exception,
+        reason: str,
+    ):
+        clicks: list[str] = []
+
+        async def click(ref: str) -> bool:
+            clicks.append(ref)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(rig.desktop, "click_by_ref", click)
+        outcome = rig.outcome("CLICK", target=on_desktop(name="OK"))
+        assert not outcome.success
+        assert "accessibility_click" in str(outcome.error)
+        assert f"Accessibility click failed: {reason}" in caplog.text
+        assert clicks == ["@e2"]
+        assert rig.input.log == [] and settle_waits == []
+
     def test_the_pause_after_release_follows_an_element_click(self, rig: Rig):
         waits: list[float] = []
         rig.executor.context.time.wait = lambda seconds, *_: waits.append(seconds)

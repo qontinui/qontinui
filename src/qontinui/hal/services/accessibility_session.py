@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import os
 import sys
 import threading
 import uuid
@@ -32,7 +33,6 @@ from ..interfaces.accessibility_capture import ConnectionLostError
 if TYPE_CHECKING:
     from ...config.models.targets import AccessibilityTarget
     from ..config import HALConfig
-    from ..implementations.accessibility.action_dispatch import ActionResult
     from ..interfaces.accessibility_capture import IAccessibilityCapture
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,21 @@ _CONTAINER_ROLES = {
     AccessibilityRole.WINDOW,
 }
 
+# How long an application needs to react to a click, in seconds
+_CLICK_WAIT_S = {
+    AccessibilityRole.BUTTON: 0.09,
+    AccessibilityRole.MENUITEM: 0.1,
+    AccessibilityRole.TREEITEM: 0.1,
+    AccessibilityRole.TAB: 0.05,
+    AccessibilityRole.COMBOBOX: 0.15,
+    AccessibilityRole.CHECKBOX: 0.05,
+    AccessibilityRole.SLIDER: 0.1,
+    AccessibilityRole.TEXTBOX: 0.03,
+}
+_DEFAULT_CLICK_WAIT_S = 0.05
+# By QONTINUI_ACTION_SPEED_PROFILE
+_WAIT_FACTORS = {"fast": 0.5, "default": 1.0, "slow": 3.0}
+
 
 class TreeUnsettledError(RuntimeError):
     """The tree cannot tell whether an element is shown; a later one may."""
@@ -90,6 +105,21 @@ class ElementRef:
     identity: str | None = None
     role: str = ""
     name: str | None = None
+
+
+@dataclass(frozen=True)
+class ActionResult:
+    """Outcome of a click that was sent to an element.
+
+    Attributes:
+        success: Whether the click was made
+        wait_after_s: How long to pause after it, in seconds
+        message: Why it was not made
+    """
+
+    success: bool
+    wait_after_s: float = 0.0
+    message: str = ""
 
 
 @dataclass(frozen=True)
@@ -511,16 +541,21 @@ class AccessibilitySession:
                     "was found; find it again if that has changed"
                 )
 
-            from ..implementations.accessibility.action_dispatch import (
-                ActionDispatchRegistry,
-            )
-
             try:
-                return await ActionDispatchRegistry().dispatch(
-                    node, "click", source.capture
-                )
+                clicked = await source.capture.click_by_ref(node.ref)
             except ConnectionLostError:
+                # Nothing was clicked, so the caller may click in another way
                 return None
+            except Exception as e:
+                logger.warning("The click on %s failed: %s", node.ref, e)
+                return ActionResult(False, message=str(e))
+            if not clicked:
+                return ActionResult(
+                    False, message=f"click_by_ref returned False for {node.ref}"
+                )
+            profile = os.environ.get("QONTINUI_ACTION_SPEED_PROFILE", "default")
+            wait = _CLICK_WAIT_S.get(node.role, _DEFAULT_CLICK_WAIT_S)
+            return ActionResult(True, wait * _WAIT_FACTORS.get(profile, 1.0))
 
     async def _type_text(
         self,
