@@ -633,9 +633,9 @@ DEAD: dict[str, tuple[list[str], dict[str, str]]] = {
 async def test_a_frame_that_died_does_not_hold_up_the_page(
     tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, how: str
 ):
-    from qontinui.hal.implementations.accessibility import cdp_frames
+    from qontinui.hal.implementations.accessibility import cdp_connection
 
-    monkeypatch.setattr(cdp_frames, "_FRAMES_ANSWER_S", 6.0, raising=False)
+    monkeypatch.setattr(cdp_connection, "_READ_S", 6.0, raising=False)
     dying, pages = DEAD[how]
     await tab.show(**{"dead": "x", **pages, "page": GO + pages["page"]})
     assert await run("CLICK", "Go")
@@ -781,15 +781,15 @@ async def test_a_frame_whose_element_is_not_learned_makes_the_page_incomplete(
     assert tab.capture.is_partial
 
 
-# More than a frame can tell of in the limits below, on any computer
+# More than a frame can tell of in the limit below, on any computer
 MANY = "".join(f"<p>{i}</p>" for i in range(8000))
 
 
 @pytest.fixture
 def short_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    from qontinui.hal.implementations.accessibility import cdp_frames
+    from qontinui.hal.implementations.accessibility import cdp_connection
 
-    monkeypatch.setattr(cdp_frames, "_FRAMES_ANSWER_S", 0.05)
+    monkeypatch.setattr(cdp_connection, "_READ_S", 0.05, raising=False)
 
 
 @pytest.mark.usefixtures("short_limit")
@@ -808,104 +808,57 @@ async def test_a_frame_slower_than_the_limit_is_found_in_the_end(tab: Tab, run: 
 
 
 @pytest.mark.usefixtures("short_limit")
-@pytest.mark.parametrize(
-    "change",
-    [
-        "document.querySelector('#slow').setAttribute('aria-label', 'New')",
-        "document.querySelector('#host').shadowRoot.append(new Text('New'))",
-        "document.querySelector('p').attachShadow({mode: 'open'}).innerHTML = 'New'",
-        "document.querySelector('iframe').contentDocument.body.append('New')",
-        "document.querySelector('iframe').src += '#x'; location.hash = 'New';"
-        "document.body.append('New')",
-    ],
-    ids=["attribute", "in a component", "new component", "in a frame", "address"],
-)
-async def test_what_was_read_of_a_slow_frame_is_used_until_it_changes(tab: Tab, change: str):
-    html = (
-        "<button id=slow>Slow</button><div id=host></div><script>"
-        "document.querySelector('#host').attachShadow({mode: 'open'}).innerHTML = '<p>x</p>'"
-        f"</script>{frame('shop.inner')}{MANY}"
-    )
-    await tab.show(page=frame("shop"), shop=html, shop__inner="<p>y</p>")
-    reads = 0
-    connection = tab.capture._cdp
-    send = connection.send
+async def test_what_a_slow_frame_begins_to_show_has_not_vanished(tab: Tab, run: Callable[..., Any]):
+    """Opening a popover changes nothing in the document that a script could be told of."""
+    popover = "<div id=menu popover><button>New</button></div>"
+    await tab.show(page=frame("shop"), shop=popover + GO + MANY)
+    assert await run("VANISH", "New", maxWaitTime=60_000)
+    await tab.ask("shop", "document.querySelector('#menu').showPopover()")
+    assert await run("VANISH", "New", maxWaitTime=300) is False
+    assert await run("FIND", "New", searchOptions={"timeout": 60_000})
+    assert await run("VANISH", "New", maxWaitTime=300) is False
 
-    async def counted(method: str, params: Any = None, **options: Any) -> dict[str, Any]:
-        nonlocal reads
-        is_of_frame = options.get("session") not in (None, connection.page)
-        reads += method == "Accessibility.getFullAXTree" and is_of_frame
+
+@pytest.mark.usefixtures("short_limit")
+async def test_a_button_of_a_slow_frame_is_not_clicked_by_an_old_name(
+    tab: Tab, run: Callable[..., Any]
+):
+    await tab.show(page=frame("shop"), shop=f"<button id=go>Open Alice</button>{MANY}")
+    assert await run("CLICK", "Open Alice") is False  # not read in time
+    await tab.ask("shop", "document.querySelector('#go').textContent = 'Open Bob'")
+    await asyncio.sleep(1)
+    for _ in range(5):
+        assert await run("CLICK", "Open Alice") is False
+        await asyncio.sleep(0.2)
+    assert await tab.clicked("shop") == []
+    assert await run("FIND", "Open Bob", searchOptions={"timeout": 60_000})
+
+
+@pytest.mark.usefixtures("short_limit")
+async def test_a_slow_frame_is_read_again_by_each_capture(tab: Tab):
+    await tab.show(page=frame("shop"), shop=GO + MANY)
+    for name in ("Go", "Second", "Third"):
+        await tab.ask("shop", f"document.querySelector('#go').textContent = '{name}'")
+        await tab.wait_for(name)
+        assert not tab.capture.is_partial
+
+
+async def test_a_frame_that_was_only_just_read_in_time_gets_more_time(
+    tab: Tab, monkeypatch: pytest.MonkeyPatch
+):
+    await tab.show(page=frame("shop"), shop=GO)
+    connection = tab.capture._cdp
+    [shop] = connection.frame_sessions
+    send, limit = connection.send, shop.read_limit
+
+    async def slowly(method: str, params: Any = None, **options: Any) -> dict[str, Any]:
+        if method == "Accessibility.getFullAXTree" and options.get("session") is shop:
+            await asyncio.sleep(0.55 * limit)
         return await send(method, params, **options)
 
-    connection.send = counted  # type: ignore[method-assign]
-
-    async def complete() -> list[AccessibilityNode]:
-        async with asyncio.timeout(60):
-            while True:
-                nodes = await tab.nodes()
-                if not tab.capture.is_partial:
-                    return nodes
-                await asyncio.sleep(0.05)
-
-    await complete()
-    before = reads
-    names = [node.name for node in await tab.nodes()]
-    assert "Slow" in names and "New" not in names
-    assert (reads, tab.capture.is_partial) == (before, False)
-    await tab.ask("shop", change)
-    names = [node.name for node in await complete()]
-    assert "New" in names
-
-
-@pytest.mark.parametrize("was_quick", [False, True], ids=["first read", "quick before"])
-async def test_a_late_read_of_a_frame_that_changed_is_not_the_whole(
-    tab: Tab, monkeypatch: pytest.MonkeyPatch, was_quick: bool
-):
-    from qontinui.hal.implementations.accessibility import cdp_frames
-
-    await tab.show(page=f"<p>Text</p>{frame('shop')}", shop=GO)
-    if was_quick:
-        await tab.wait_for()
-    monkeypatch.setattr(cdp_frames, "_FRAMES_ANSWER_S", 4.0)
-    connection = tab.capture._cdp
-    send = connection.send
-    may_arrive = asyncio.Event()
-    arrived = asyncio.Event()
-
-    async def held(method: str, params: Any = None, **options: Any) -> dict[str, Any]:
-        answer = await send(method, params, **options)
-        if method == "Accessibility.getFullAXTree" and options["session"] is not connection.page:
-            await may_arrive.wait()
-            arrived.set()
-        return answer
-
-    async def look() -> tuple[list[str | None], bool, float]:
-        start = time.monotonic()
-        async with asyncio.timeout(20):
-            names = [node.name for node in await tab.nodes()]
-        return names, tab.capture.is_partial, time.monotonic() - start
-
-    monkeypatch.setattr(connection, "send", held)
-    names, is_partial, seconds = await look()
-    assert "Go" not in names and is_partial and seconds >= 4
-    await tab.ask("shop", "document.body.append('New')")
-    may_arrive.set()
-    async with asyncio.timeout(20):
-        await arrived.wait()
-    await asyncio.sleep(0.5)
-    may_arrive.clear()
-    names, is_partial, _ = await look()
-    assert "Go" in names and "New" not in names and is_partial
-
-    # It is read again, but no capture waits for it as long as the first one did
-    names, is_partial, seconds = await look()
-    assert "Go" not in names and is_partial and seconds < 4
-    may_arrive.set()
-    async with asyncio.timeout(20):
-        while is_partial:
-            names, is_partial, _ = await look()
-            await asyncio.sleep(0.05)
-    assert "New" in names
+    monkeypatch.setattr(connection, "send", slowly)
+    await tab.wait_for()
+    assert shop.read_limit > limit
 
 
 async def test_a_wide_edge_of_a_frame_is_scrolled_past(
@@ -1028,6 +981,7 @@ for (const name of ["pointermove", "mousemove"]) {
   addEventListener(name, event => event.stopImmediatePropagation(), true);
 }
 </script>"""
+KEEPS_ALL_MOVES = KEEPS_MOVES.replace("[", "['pointerrawupdate', ")
 COVERS = """<script>
 addEventListener("mousemove", () => {
   document.body.insertAdjacentHTML("beforeend", "<div style='position:fixed; inset:0'></div>");
@@ -1058,6 +1012,31 @@ async def test_a_page_may_react_to_the_mouse(
     async with asyncio.timeout(20):
         while await listeners_of_the_library(tab, process):
             await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize("beside", ["", frame("shop")], ids=["alone", "beside a frame"])
+async def test_a_page_that_keeps_all_moves_is_clicked(tab: Tab, beside: str):
+    await tab.show(page=GO + beside + KEEPS_ALL_MOVES, shop="x")
+    assert await tab.capture.click_by_ref(await tab.wait_for())
+    assert await tab.clicked("page") == ["go"]
+
+
+async def test_a_frame_that_keeps_all_moves_is_not_clicked(tab: Tab):
+    """Nothing tells then that the press would reach it."""
+    await tab.show(page=frame("shop"), shop=GO + KEEPS_ALL_MOVES)
+    assert await tab.capture.click_by_ref(await tab.wait_for()) is False
+    assert await tab.clicked("shop") == []
+
+
+@pytest.mark.parametrize("name", ["page", "shop"])
+async def test_a_page_that_is_busy_when_the_mouse_comes_is_clicked(tab: Tab, name: str):
+    busy = """<script>addEventListener("pointermove", () => {
+      for (const end = Date.now() + 6000; Date.now() < end;);
+    }, {once: true, capture: true})</script>"""
+    pages = {"page": frame("shop"), "shop": "x"}
+    await tab.show(**{**pages, name: GO + busy + pages[name]})
+    assert await tab.capture.click_by_ref(await tab.wait_for())
+    assert await tab.clicked(name) == ["go"]
 
 
 async def test_a_frame_itself_can_be_clicked(tab: Tab):

@@ -6,7 +6,6 @@ is converted to one of the page.
 """
 
 import asyncio
-import math
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -21,57 +20,15 @@ from qontinui.hal.implementations.accessibility.cdp_connection import (
 
 Point = tuple[float, float]
 
-# How long all frames of other sites together may take to be read, once the page is. A
-# frame with 6000 nodes took 0.3 s on a busy computer, one with 30000 took 2 s.
-_FRAMES_ANSWER_S = 3.0
-# A read that took longer than this is used again as long as the frame has not changed
-_QUICK_S = 0.5
-# How long one answer may take to a read that no capture waits for any more
-_LATE_ANSWER_S = 60.0
-# How old such a read may be when it is used although the frame has changed since
-_STILL_FRESH_S = 10.0
 # How long it may take, after the frames were read, to look whether the unread ones are shown
 _FRAMES_SHOWN_S = 1.0
 # How often, and how far apart, to look whether scrolling has ended
 _SCROLL_CHECKS = 20
 _SCROLL_CHECK_S = 0.05
 
-
-# When frames of other sites must have answered; None for no common limit, and infinity
-# for a read that no capture waits for. A task has its own.
+# When frames of other sites must have answered; None for no common limit. Each task
+# that reads one has its own.
 _until: ContextVar[float | None] = ContextVar("until", default=None)
-
-# Notes whether a document changes. A frame has no other sign of it.
-_WATCH_CHANGES_JS = """(() => {
-  const roots = () => {
-    const found = [document];
-    for (const root of found) {
-      for (const element of root.querySelectorAll("*")) {
-        if (element.shadowRoot) found.push(element.shadowRoot);
-      }
-    }
-    return found;
-  };
-  const watched = roots(), events = ["input", "change"];
-  let changed = false;
-  const stop = () => {
-    changed = true;
-    observer.disconnect();
-    for (const name of events) removeEventListener(name, stop, true);
-  };
-  const observer = new MutationObserver(stop);
-  for (const root of watched) {
-    observer.observe(
-      root, {subtree: true, childList: true, attributes: true, characterData: true}
-    );
-  }
-  for (const name of events) addEventListener(name, stop, {capture: true, passive: true});
-  return {
-    stop,
-    isSame: () =>
-      !changed && !observer.takeRecords().length && roots().length === watched.length,
-  };
-})()"""
 
 
 class DomNode(NamedTuple):
@@ -122,21 +79,6 @@ class FrameTree:
 
     frame: Frame
     ax_nodes: list[dict[str, Any]]
-
-
-@dataclass(frozen=True)
-class _ProcessRead:
-    """What was read from the frames of one process."""
-
-    trees: list[FrameTree]
-    # What each of its frames showed when the read began
-    documents: dict[str, Document]
-    # Elements whose frame changed meanwhile, or gave no answer
-    unread: set[DomNode]
-    # Handles that tell whether a document has changed since; None if none were made
-    watches: list[str] | None
-    seconds: float
-    finished: float
 
 
 class _OwnerBox:
@@ -190,28 +132,6 @@ class PageFrames:
         self.unread: set[DomNode] = set()
         # Whether frames may be missing whose element is not known
         self.is_incomplete = False
-        self._depth: int | None = None
-        # Reads that go on, also after the capture that began them
-        self._reading: dict[CdpSession, asyncio.Task[_ProcessRead]] = {}
-        # Frames whose last read took longer than a capture waits: none waits for the next
-        self._slow: set[CdpSession] = set()
-        # Those whose last read was quick: the next one need not be kept
-        self._quick: set[CdpSession] = set()
-        # Reads that are used again until the frame changes
-        self._kept: dict[CdpSession, _ProcessRead] = {}
-
-    def close(self) -> None:
-        """Give up the reads that go on."""
-        for session in {*self._reading, *self._slow, *self._quick, *self._kept}:
-            self._forget(session)
-
-    def _forget(self, session: CdpSession) -> None:
-        self._slow.discard(session)
-        self._quick.discard(session)
-        if task := self._reading.pop(session, None):
-            task.cancel()
-        if kept := self._kept.pop(session, None):
-            self._stop_watching(kept, session)
 
     async def read(self, depth: int | None = None) -> list[FrameTree]:
         """Read the page and its frames, each after the one it is inside.
@@ -223,143 +143,61 @@ class PageFrames:
             RuntimeError: If the page itself does not answer
         """
         self.document_of.clear()
-        if depth != self._depth:
-            self.close()
-            self._depth = depth
-        page = self._connection.page
-        reads = {page: await self._read_process(page)}
+        self.unread = set()
         self.is_incomplete = False
-        with self._answers_within(_FRAMES_ANSWER_S):
-            reads |= await self._read_other_processes()
-        self.unread = {element for read in reads.values() for element in read.unread}
-        trees = {session: read.trees for session, read in reads.items()}
+        page = self._connection.page
+        trees = {page: await self._read_process(page, depth)}
+        trees |= await self._read_other_processes(depth)
         with self._answers_within(_FRAMES_SHOWN_S):
             await self._note_unread(trees)
         return self._in_order(trees)
 
-    async def _read_other_processes(self) -> dict[CdpSession, _ProcessRead]:
+    async def _read_other_processes(
+        self, depth: int | None
+    ) -> dict[CdpSession, list[FrameTree]]:
         """Read all frames of other sites that answer, at the same time."""
-        for session in {*self._reading, *self._slow, *self._quick, *self._kept}:
-            if session not in self._connection.frame_sessions:
-                self._forget(session)
-        reads: dict[CdpSession, _ProcessRead] = {}
-        looked_at: set[CdpSession] = set()
-        waiting: dict[asyncio.Task[_ProcessRead], CdpSession] = {}
-        while True:
-            # Setting one up can bring the frames inside it
-            for session in self._connection.frame_sessions:
-                if session in looked_at or not (
-                    session.is_answering or session in self._reading
-                ):
-                    continue
-                looked_at.add(session)
-                if earlier := await self._earlier_read(session):
-                    reads[session] = earlier
-                elif session not in self._reading:
-                    task = asyncio.create_task(self._read_patiently(session))
-                    # Its error is of no interest when no one asks for it
-                    task.add_done_callback(lambda t: t.cancelled() or t.exception())
-                    self._reading[session] = task
-                    if session not in self._slow:
-                        waiting[task] = session
-            if not waiting:
-                return reads
-            left = self._time_left()
-            assert left is not None
-            done, _ = await asyncio.wait(
-                waiting, timeout=max(left, 0), return_when=asyncio.FIRST_COMPLETED
-            )
-            if not done:
-                break
-            for task in done:
-                session = waiting.pop(task)
-                self._reading.pop(session, None)
-                if read := _result(task):
-                    reads[session] = read
-                    self._keep(read, session)
-        for session in waiting.values():
-            self._slow.add(session)
-            self._quick.discard(session)
-            self._connection.silence(session)
-        return reads
-
-    async def _earlier_read(self, session: CdpSession) -> _ProcessRead | None:
-        """Get what a read brought that outlasted its capture, if it can be used."""
-        read = self._kept.pop(session, None)
-        is_new = False
-        if (task := self._reading.get(session)) and task.done():
-            del self._reading[session]
-            read, is_new = _result(task), True
-        if read is None:
-            return None
-        if is_new and read.seconds < _FRAMES_ANSWER_S:
-            self._slow.discard(session)
+        start = asyncio.get_running_loop().time()
+        reading: dict[CdpSession, asyncio.Task[list[FrameTree]]] = {}
         try:
-            if await self._documents_in(session) != read.documents:
-                raise RuntimeError("The frame shows another page")
-            if await self._is_same(read, session):
-                self._keep(read, session)
-                return read
-        except RuntimeError:
-            self._stop_watching(read, session)
-            return None
-        self._stop_watching(read, session)
-        age = asyncio.get_running_loop().time() - read.finished
-        if not is_new or age > _STILL_FRESH_S:
-            return None
-        # What it has can be looked up, but something may have come since
-        self.is_incomplete = True
-        return read
+            while True:
+                # Setting one up can bring the frames inside it
+                for session in self._connection.frame_sessions:
+                    if session not in reading and session.is_answering:
+                        reading[session] = asyncio.create_task(
+                            self._read_frame(session, depth, start)
+                        )
+                if not (waiting := [t for t in reading.values() if not t.done()]):
+                    break
+                await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in reading.values():
+                task.cancel()
+        answers = await asyncio.gather(*reading.values(), return_exceptions=True)
+        trees: dict[CdpSession, list[FrameTree]] = {}
+        for session, answer in zip(reading, answers, strict=True):
+            if isinstance(answer, list):
+                trees[session] = answer
+            elif not isinstance(answer, RuntimeError):
+                raise answer
+        return trees
 
-    def _keep(self, read: _ProcessRead, session: CdpSession) -> None:
-        """Keep what was read for later captures, if it saves time and is whole."""
-        if read.seconds < min(_QUICK_S, _FRAMES_ANSWER_S):
-            self._quick.add(session)
-        elif read.watches is not None and not read.unread:
-            self._kept[session] = read
-            return
-        else:
-            self._quick.discard(session)
-        self._stop_watching(read, session)
-
-    async def _is_same(self, read: _ProcessRead, session: CdpSession) -> bool:
-        """Check that a process still shows what was read from it."""
-        for watch in read.watches or []:
-            answer = await self._send(
-                "Runtime.callFunctionOn",
-                {
-                    "objectId": watch,
-                    "functionDeclaration": "function() { return this.isSame(); }",
-                    "returnByValue": True,
-                },
-                session,
-            )
-            if answer["result"].get("value") is not True:
-                return False
-        return read.watches is not None
-
-    def _stop_watching(self, read: _ProcessRead, session: CdpSession) -> None:
-        for watch in read.watches or []:
-            stop = {"objectId": watch, "functionDeclaration": "function() { this.stop(); }"}
-            self._connection.tell("Runtime.callFunctionOn", stop, session)
-            self._connection.tell("Runtime.releaseObject", {"objectId": watch}, session)
-
-    async def _read_patiently(self, session: CdpSession) -> _ProcessRead:
-        _until.set(math.inf)
-        began = asyncio.get_running_loop().time()
-        await self._connection.wait_until_ready(session)
-        return await self._read_process(session, began, is_watched=session not in self._quick)
+    async def _read_frame(
+        self, session: CdpSession, depth: int | None, start: float
+    ) -> list[FrameTree]:
+        _until.set(start + session.read_limit)
+        await self._connection.wait_until_ready(session, self._time_left())
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        trees = await self._read_process(session, depth)
+        session.allow_for(loop.time() - began)
+        return trees
 
     async def _read_process(
-        self, session: CdpSession, began: float = 0, is_watched: bool = False
-    ) -> _ProcessRead:
+        self, session: CdpSession, depth: int | None
+    ) -> list[FrameTree]:
         """Read the frames of one process, and note those that change meanwhile."""
         before = await self._documents_in(session)
-        watches = None
-        if is_watched:
-            watches = [await self._watch(document, session) for document in before.values()]
         trees: list[FrameTree] = []
-        unread: set[DomNode] = set()
         for document in before.values():
             is_page = session is self._connection.page and not trees
             try:
@@ -369,8 +207,8 @@ class PageFrames:
             except CdpError:
                 continue  # removed meanwhile
             params: dict[str, Any] = {"frameId": document.frame_id}
-            if self._depth:
-                params["depth"] = self._depth
+            if depth:
+                params["depth"] = depth
             try:
                 answer = await self._send("Accessibility.getFullAXTree", params, session)
                 if not answer.get("nodes"):
@@ -378,7 +216,7 @@ class PageFrames:
             except CdpError:
                 if owner is None:
                     raise
-                unread.add(owner)
+                self.unread.add(owner)
                 continue
             frame = Frame(document, session.frame_id, owner)
             trees.append(FrameTree(frame, answer["nodes"]))
@@ -388,24 +226,12 @@ class PageFrames:
         for frame_id, document in after.items():
             if before.get(frame_id) != document:
                 try:
-                    unread.add(await self._owner_of(frame_id, session))
+                    self.unread.add(await self._owner_of(frame_id, session))
                 except CdpError:
                     continue  # removed meanwhile
         if not trees:
             raise CdpError("The frame was replaced while it was read")
-        now = asyncio.get_running_loop().time()
-        return _ProcessRead(trees, before, unread, watches, now - began, now)
-
-    async def _watch(self, document: Document, session: CdpSession) -> str:
-        answer = await self._send(
-            "Runtime.evaluate",
-            {
-                "expression": _WATCH_CHANGES_JS,
-                "contextId": await self.world_of(document, session),
-            },
-            session,
-        )
-        return str(answer["result"]["objectId"])
+        return trees
 
     async def world_of(self, document: Document, session: CdpSession) -> int:
         """Get where scripts run on a document unseen by the page and out of its reach.
@@ -498,10 +324,6 @@ class PageFrames:
         left = None if session is self._connection.page else self._time_left()
         if left is not None and left <= 0:
             raise RuntimeError("No time is left to ask the frame")
-        if left == math.inf:
-            return await self._connection.send(
-                method, params, session=session, timeout=_LATE_ANSWER_S, patient=True
-            )
         return await self._connection.send(method, params, session=session, timeout=left)
 
     async def owners_to(self, node: DomNode) -> list[DomNode] | None:
@@ -636,14 +458,6 @@ class PageFrames:
     async def _owner_in(self, session: CdpSession, frame_id: str) -> DomNode:
         answer = await self._send("DOM.getFrameOwner", {"frameId": frame_id}, session)
         return DomNode(answer["backendNodeId"], session.frame_id)
-
-
-def _result(task: "asyncio.Task[_ProcessRead]") -> _ProcessRead | None:
-    """Get what a finished read brought, or None if the frame could not be read."""
-    try:
-        return task.result()
-    except (RuntimeError, asyncio.CancelledError):
-        return None
 
 
 def _document(entry: dict[str, Any]) -> Document:

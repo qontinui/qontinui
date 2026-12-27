@@ -16,7 +16,7 @@ from qontinui_schemas.accessibility import (
     AccessibilitySelector,
 )
 
-from qontinui.hal.implementations.accessibility import cdp_capture
+from qontinui.hal.implementations.accessibility import cdp_capture, cdp_connection
 from qontinui.hal.implementations.accessibility.atspi_capture import (
     ATSPIAccessibilityCapture,
 )
@@ -144,11 +144,13 @@ class FrameSocket:
         self.events: asyncio.Queue[Any] = asyncio.Queue()
         self.unanswered: set[str] = set()
         self._late: list[dict[str, Any]] = []
+        self.sent: list[str] = []
 
     async def close(self) -> None:
         self.closed = True
 
     async def send_json(self, message: Any) -> None:
+        self.sent.append(message["method"])
         answer = {"id": message["id"], "result": {}}
         if message["method"] in self.unanswered:
             self._late.append(answer)
@@ -752,7 +754,7 @@ class TestConnection:
         await asyncio.sleep(0.01)
         [outer, inner] = connection.frame_sessions
         assert (outer.parent, inner.parent) == (connection.page, outer)
-        await connection.wait_until_ready(inner)
+        await connection.wait_until_ready(inner, 1)
         assert connection.session_of("frame inner") is inner
 
         asked = [
@@ -814,6 +816,46 @@ class TestConnection:
         assert slow.is_answering
         assert await connection.send("DOM.getDocument", session=slow) == {}
         await connection.close()
+
+    async def test_only_a_frame_that_is_slow_gets_more_time(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(cdp_connection, "_LONGEST_READ_S", 8.0)
+        socket = FrameSocket()
+        connection = CdpConnection(socket)
+        await connection.start()
+        socket.attach("slow")
+        await asyncio.sleep(0.01)
+        [slow] = connection.frame_sessions
+        assert slow.read_limit == 3
+        socket.unanswered |= {"DOM.getDocument", "Page.getFrameTree"}
+        for limit in (6, 8):  # twice as long, up to the longest
+            with pytest.raises(RuntimeError, match="timeout"):
+                await connection.send("DOM.getDocument", session=slow, timeout=0.01)
+            await asyncio.sleep(0.01)
+            socket.answer_late()
+            await asyncio.sleep(0.01)
+            assert slow.is_answering
+            assert slow.read_limit == pytest.approx(limit, abs=1)
+
+        monkeypatch.setattr(cdp_connection, "_LONGEST_READ_S", 0.05)
+        with pytest.raises(RuntimeError, match="timeout"):
+            await connection.send("DOM.getDocument", session=slow, timeout=0.01)
+        await asyncio.sleep(0.2)
+        assert not slow.is_answering
+        assert slow.read_limit == 3
+        monkeypatch.setattr(cdp_connection, "_LONGEST_READ_S", 8.0)
+        socket.unanswered.clear()
+        await asyncio.sleep(0.5)
+        assert slow.is_answering
+        assert slow.read_limit == 3
+        await connection.close()
+
+    async def test_what_was_told_is_sent_before_the_connection_closes(self):
+        socket = FrameSocket()
+        connection = CdpConnection(socket)
+        await connection.start()
+        connection.tell("Runtime.releaseObject", {"objectId": "a"}, connection.page)
+        await connection.close()
+        assert "Runtime.releaseObject" in socket.sent
 
     async def test_a_command_fails_at_once_when_the_connection_is_lost(self):
         class Socket:

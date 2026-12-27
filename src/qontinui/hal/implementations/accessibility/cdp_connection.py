@@ -26,6 +26,10 @@ _ATTACH_FRAMES = {
 # taken for dead, so that it does not hold up the page.
 _PAGE_ANSWERS_S = 30.0
 _FRAME_ANSWERS_S = 10.0
+# How long a frame may take to be read, at first and at most. A frame with 6000 nodes
+# took 0.3 s on a busy computer, one with 30000 took 2 s.
+_READ_S = 3.0
+_LONGEST_READ_S = 30.0
 # How long to wait before asking a frame again that refused
 _ASK_AGAIN_S = 0.2
 
@@ -49,8 +53,14 @@ class CdpSession:
     is_ready: bool = False
     # Whether the last command was not answered in time, and none was since
     is_silent: bool = False
+    # How long reading it may take. Grows for a frame that is slow and not dead.
+    read_limit: float = field(default_factory=lambda: _READ_S)
     # Sets the session up, or waits until it answers again
     reviving: "asyncio.Task[None] | None" = field(default=None, repr=False)
+
+    def allow_for(self, seconds: float) -> None:
+        """Let the next read take twice as long as one that took this long."""
+        self.read_limit = min(max(self.read_limit, 2 * seconds), _LONGEST_READ_S)
 
     @property
     def is_answering(self) -> bool:
@@ -97,6 +107,8 @@ class CdpConnection:
 
     async def close(self) -> None:
         """Close the socket and give up all that is still going on."""
+        if self._telling and self.is_open:
+            await asyncio.wait(self._telling, timeout=1)
         tasks = [s.reviving for s in self._frames.values() if s.reviving]
         if self._receiving:
             tasks.append(self._receiving)
@@ -132,16 +144,19 @@ class CdpConnection:
                 return session
         raise RuntimeError(_GONE)
 
-    async def wait_until_ready(self, session: CdpSession) -> None:
-        """Wait until a session can be asked, for as long as that takes.
+    async def wait_until_ready(
+        self, session: CdpSession, timeout: float | None
+    ) -> None:
+        """Wait until a session can be asked.
 
         Raises:
-            RuntimeError: If it ends before
+            RuntimeError: If it is not ready in time; it is then silent
         """
         if not session.is_ready and session.reviving:
-            await asyncio.wait([session.reviving])
+            await asyncio.wait([session.reviving], timeout=timeout)
         if not session.is_ready:
-            raise RuntimeError(_GONE)
+            self._silence(session)
+            raise RuntimeError(_SILENT)
 
     def tell(self, method: str, params: dict[str, Any], session: CdpSession) -> None:
         """Send a command without waiting for its answer."""
@@ -164,7 +179,6 @@ class CdpConnection:
         *,
         session: CdpSession | None = None,
         timeout: float | None = None,
-        patient: bool = False,
     ) -> dict[str, Any]:
         """Send a command and wait for its answer.
 
@@ -175,20 +189,19 @@ class CdpConnection:
             params: Method parameters
             session: Which process to ask; None for the page's own
             timeout: How long to wait for the answer; None for the usual time
-            patient: Also ask a frame that is silent, and do not take it for that
 
         Raises:
             CdpError: If the browser answers with an error
             RuntimeError: If there is no answer to be had
         """
         session = session or self.page
-        if session.is_silent and not patient:
+        if session.is_silent:
             raise RuntimeError(_SILENT)
         try:
             return await self._ask(method, params, session, timeout)
         except TimeoutError as e:
-            if session is not self.page and not patient:
-                self.silence(session)
+            if session is not self.page:
+                self._silence(session)
             raise RuntimeError(f"CDP command timeout: {method}") from e
 
     async def _ask(
@@ -227,7 +240,7 @@ class CdpConnection:
     def _has(self, session: CdpSession) -> bool:
         return session is self.page or session.id in self._frames
 
-    def silence(self, session: CdpSession) -> None:
+    def _silence(self, session: CdpSession) -> None:
         """Ask a frame no more until it answers again."""
         session.is_silent = True
         if session.reviving is None and self._has(session):
@@ -235,16 +248,22 @@ class CdpConnection:
 
     async def _revive(self, session: CdpSession) -> None:
         """Set a frame up, or wait until it answers again, for as long as that takes."""
+        loop = asyncio.get_running_loop()
+        start, is_slow = loop.time(), True
         try:
             while self.is_open and self._has(session):
                 try:
                     if session.is_ready:
-                        await self._ask("Page.getFrameTree", None, session)
+                        # Answered after what it still does for a read that was given up
+                        await self._ask("Page.getFrameTree", None, session, _LONGEST_READ_S)
                     else:
                         await self._set_up(session)
+                    if session.is_silent and is_slow:
+                        session.allow_for(session.read_limit + loop.time() - start)
                     session.is_silent = False
                     return
                 except (RuntimeError, TimeoutError) as e:
+                    is_slow, session.read_limit = False, _READ_S  # it is dead
                     logger.debug(f"Frame {session.frame_id} does not answer: {e}")
                 await asyncio.sleep(_ASK_AGAIN_S)
         finally:
@@ -313,7 +332,7 @@ class CdpConnection:
                 self._forget(frame_gone)
         elif method == "Inspector.targetCrashed" and session is not self.page:
             session.is_ready = False
-            self.silence(session)
+            self._silence(session)
             self._give_up([p for p in self._pending.values() if p.session is session], _SILENT)
         elif method == "Page.frameAttached":
             self.home_of[params["frameId"]] = session

@@ -127,14 +127,16 @@ _IS_HIT_JS = """function(x, y) {
   return control ? contains(control, hit) : contains(hit, element);
 }"""
 
-# How long the mouse may take to arrive in the document of an element, and how long to
-# wait before it is moved there again
+# How long the mouse may take to arrive in the document of an element: in a process of
+# its own, and in that of the page, where the mouse was never seen to go astray
 _MOUSE_ARRIVES_S = 5.0
+_MOUSE_ARRIVES_IN_PAGE_S = 0.5
+# How long to wait before it is moved there again
 _MOVE_AGAIN_S = 0.02
 
-# Notes the moves of the mouse that reach a document. Runs in a world of
-# its own, so the page does not see it. A page can keep some events from it, not all.
-# Ends by itself should no one be left to end it.
+# Notes the moves of the mouse that reach a document. Runs in a world of its own, so the
+# page does not see it, but a page can keep all of these events from it. Ends by itself
+# should no one be left to end it.
 _WATCH_MOUSE_JS = """(() => {
   const names = ["pointerrawupdate", "pointermove", "mousemove"];
   let last = null;
@@ -403,8 +405,6 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
                 except Exception as e:
                     logger.debug("Failed to persist CDP refs: %s", e)
 
-        if self._frames:
-            self._frames.close()
         if self._connection:
             await self._connection.close()
             self._connection = None
@@ -1104,10 +1104,17 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
     ) -> bool:
         """Move the mouse to a point of an element, and see that it arrives there.
 
-        For a moment after something scrolled, the browser sends the mouse to the frame
+        For a moment after something scrolled, the browser sends the mouse to the process
         that was at the point before. A press would then reach that one.
+
+        Returns:
+            False if the element must not be pressed
         """
+        move = {"type": "mouseMoved", "x": x, "y": y}
         session = element.session
+        if not self._cdp.frame_sessions:
+            await self._cdp.send("Input.dispatchMouseEvent", move)
+            return True
         document = self._page_frames.document_of[dom_node]
         answer = await self._cdp.send(
             "Runtime.evaluate",
@@ -1120,21 +1127,22 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         )
         watch = _Handle(str(answer["result"]["objectId"]), session)
         try:
-            async with asyncio.timeout(_MOUSE_ARRIVES_S):
-                while True:
-                    await self._cdp.send(
-                        "Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y}
-                    )
-                    inside = await self._inside_frame(owners, x, y)
-                    if inside is None:
-                        return False
-                    if await self._call(
-                        watch, _HAS_ARRIVED_JS, *inside
-                    ) or await self._call(element, _IS_ON_FRAME_JS, *inside):
-                        return True
-                    await asyncio.sleep(_MOVE_AGAIN_S)
-        except TimeoutError:
-            return False
+            is_in_page = session is self._cdp.page
+            left = _MOUSE_ARRIVES_IN_PAGE_S if is_in_page else _MOUSE_ARRIVES_S
+            while left > 0:
+                # A busy page answers late, which says nothing about where the mouse is
+                await self._cdp.send("Input.dispatchMouseEvent", move)
+                start = time.monotonic()
+                inside = await self._inside_frame(owners, x, y)
+                if inside is None:
+                    return False
+                if await self._call(
+                    watch, _HAS_ARRIVED_JS, *inside
+                ) or await self._call(element, _IS_ON_FRAME_JS, *inside):
+                    return True
+                await asyncio.sleep(_MOVE_AGAIN_S)
+                left -= time.monotonic() - start
+            return is_in_page
         finally:
             stop = {"objectId": watch.id, "functionDeclaration": "function() { this.stop(); }"}
             self._cdp.tell("Runtime.callFunctionOn", stop, session)
