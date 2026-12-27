@@ -123,6 +123,12 @@ class NavigationSetup:
             for location in state.state_locations:
                 if not location.id:
                     continue
+                image_id = location.reference_image_id
+                if image_id and not location.fixed and location.position is None:
+                    logger.warning(
+                        f"Location '{location.id}' is linked to image '{image_id}', but "
+                        "the file gives no position in it. Its centre is used"
+                    )
                 registry.register_location(
                     location.id,
                     location.x,

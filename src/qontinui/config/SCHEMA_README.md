@@ -216,6 +216,11 @@ default the centre, moved by its `offsetX` and `offsetY`, wherever the image is 
 the image is found several times, its best match counts, for a FOREACH loop every one. The
 action fails if the image is not on screen.
 
+`position` is `{"percentW": 0.0, "percentH": 1.0}`, for example, which is the bottom left
+corner. A location may have `percentW` and `percentH` beside its other fields instead, both
+or none; `position` wins over them. The log warns when the file is loaded if a location with
+a `referenceImageId` has neither.
+
 ### State String Target
 
 ```python
