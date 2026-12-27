@@ -9,9 +9,10 @@ import logging
 from typing import Any
 
 from ..actions.data_operations import DataOperationsExecutor
-from ..config import SetVariableActionConfig, TextTarget
+from ..config import SetVariableActionConfig
+from ..config.framework_settings import FrameworkSettings
 from ..config.schema import Action
-from ..exceptions import ActionExecutionError
+from ..exceptions import ActionExecutionError, VisualSearchError
 from .base import (
     ActionExecutorBase,
     ActionOutcome,
@@ -83,14 +84,20 @@ class DataOperationsExecutorAdapter(ActionExecutorBase):
             target: Target of the action, or None for the whole screen
 
         Returns:
-            The text in the best match of the target, empty if there is none
+            The text in the best match of the target, empty if there is none. Of a
+            text that was searched for, it is what the search read there: its region
+            is partly estimated, and reading that again could cut the text
 
         Raises:
             TargetNotFoundError: If the target is not on screen
             ValueError: If the target cannot be looked for or has no area
-            VisualSearchError: If the screen could not be searched or read
+            VisualSearchError: If the screen could not be searched or read, as in a
+                mock run, which has none
         """
         from .text_search import read_text
+
+        if FrameworkSettings.get_instance().core.mock:
+            raise VisualSearchError("Could not read the text: a mock run has no screen")
 
         monitor = getattr(self.context, "monitor_index", None)
         if target is None:
@@ -99,16 +106,15 @@ class DataOperationsExecutorAdapter(ActionExecutorBase):
         if located is None or not located.matches:
             raise TargetNotFoundError(target)
         match = located.matches[0]
+        if found_text := match.match_object.ocr_text:
+            return found_text
         # A location is a region of one pixel
         if match.region is None or min(match.region.width, match.region.height) <= 1:
             raise ValueError(f"the {target.type} target has no area to read text in")
         point = located.to_screen(match)
         region = match.region.offset(point.x - match.x, point.y - match.y)
         on_screen = located.in_screen_coordinates or match.in_screen_coordinates
-        options = target.text_options if isinstance(target, TextTarget) else None
-        return await read_text(
-            None if on_screen else located.monitor_index, region, options
-        )
+        return await read_text(None if on_screen else located.monitor_index, region)
 
     async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute data operation action with validated configuration.
