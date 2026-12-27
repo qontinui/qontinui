@@ -117,7 +117,7 @@ class UtilityActionExecutor(ActionExecutorBase):
             duration_seconds = duration_ms / 1000.0
 
             logger.info(f"Waiting {duration_ms}ms ({duration_seconds}s)")
-            self.context.time.wait(duration_seconds)
+            self.context.wait(duration_seconds)
 
             self._emit_action_success(
                 action,

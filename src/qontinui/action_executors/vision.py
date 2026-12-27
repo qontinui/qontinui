@@ -192,7 +192,7 @@ class VisionActionExecutor(ActionExecutorBase):
                     return True
 
                 # Wait before next poll
-                self.context.time.wait(poll_seconds)
+                self.context.wait(poll_seconds)
                 elapsed = (self.context.time.now() - start_time).total_seconds()
 
             error_msg = f"the target is still there after {timeout_seconds}s"

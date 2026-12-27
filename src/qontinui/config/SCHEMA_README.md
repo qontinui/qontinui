@@ -408,7 +408,7 @@ workflow does not end within 30 seconds has failed.
 | `skipIfStatesMissing` | `true` leaves a run out whose states are not right, instead of waiting |
 | `maxIterations` | Number of runs, without retries, until the schedule is over |
 | `timeoutSeconds` | Time limit of a run. No action starts after it, and the run has failed |
-| `maxRetries`, `retryDelaySeconds` | How often a failed run is repeated (default 0), and how long after (default 5) |
+| `maxRetries`, `retryDelaySeconds` | How often a failed run is repeated (default 0), and how long after (default 5). A stopped run is not repeated, and `request_stop()` also cancels a repetition that is still to come |
 | `failureThreshold`, `stateRebuildDelaySeconds` | After so many failures in a row (default 3) the schedule pauses for so long (default 30) |
 | `priority` | Of several schedules that wait to run, the lowest number is next (default 10) |
 

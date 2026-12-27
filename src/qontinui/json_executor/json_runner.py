@@ -334,10 +334,11 @@ class JSONRunner:
         The action that is running finishes. The next one, however deeply nested, does
         not start, and the run has failed.
 
-        A run that waits for a stopped one does not begin any more.
+        A run that waits for a stopped one does not begin any more, and a schedule does
+        not repeat a run that failed. Its later runs go on; stop_scheduler() ends those.
 
         Returns:
-            False if no run has begun, or it is over. A later one is not stopped.
+            False if none of these is under way. A later run is not stopped.
         """
         stopping = self._gate.stop()
         if stopping:

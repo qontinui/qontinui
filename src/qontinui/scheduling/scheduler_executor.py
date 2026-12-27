@@ -52,10 +52,14 @@ class _Activity:
 
     entry: _Entry
     stopped: bool = False
-    turn_stop: threading.Event | None = None
-    """Ends its turn, or its wait for one: a workflow of it ends too."""
+    stop: threading.Event = field(default_factory=threading.Event)
+    """Ends what it does now: a run with its retries, or a look at the states."""
 
     thread: threading.Thread = field(init=False)
+
+    @property
+    def is_halted(self) -> bool:
+        return self.stopped or self.stop.is_set()
 
 
 class SchedulerExecutor:
@@ -206,7 +210,7 @@ class SchedulerExecutor:
                 activity.thread
                 for activity in self._activities
                 if activity.thread is not threading.current_thread()
-                and not (activity.turn_stop and is_part_of(activity.turn_stop))
+                and not is_part_of(activity.stop)
             ]
         self.stop()
         end = time.monotonic() + self._gate.patience
@@ -285,8 +289,7 @@ class SchedulerExecutor:
         for activity in self._activities:
             if schedule_id in (None, activity.entry.schedule.id):
                 activity.stopped = True
-                if activity.turn_stop:
-                    activity.turn_stop.set()
+                activity.stop.set()
         self._changed.notify_all()
 
     def _wait(
@@ -297,7 +300,7 @@ class SchedulerExecutor:
     ) -> bool:
         """Wait for a time or a condition; False if the activity was stopped."""
         with self._changed:
-            while not activity.stopped:
+            while not activity.is_halted:
                 left = seconds_left()
                 if left <= 0 or until():
                     return True
@@ -324,20 +327,15 @@ class SchedulerExecutor:
             StuckRunError: If the run before was stopped and does not end
         """
         ticket = (activity.entry.schedule.priority, next(self._arrivals))
-        stop = threading.Event()
         with self._changed:
-            activity.turn_stop = stop
-            if activity.stopped:
-                stop.set()
             self._waiting.append(ticket)
         try:
-            with self._gate.turn(stop, lambda: min(self._waiting) == ticket) as has_turn:
+            with self._gate.turn(activity.stop, lambda: min(self._waiting) == ticket) as has_turn:
                 with self._changed:
                     self._waiting.remove(ticket)
                 yield has_turn
         finally:
             with self._changed:
-                activity.turn_stop = None
                 if ticket in self._waiting:
                     self._waiting.remove(ticket)
                 self._changed.notify_all()
@@ -370,9 +368,10 @@ class SchedulerExecutor:
             after = max(after, schedule.start_time - timedelta(milliseconds=1))
         while not self._why_over(entry):
             due = next_cron_time(schedule.cron_expression, after)
-            schedule.next_execution = due
             if schedule.end_time and due >= schedule.end_time:
+                schedule.next_execution = None
                 return
+            schedule.next_execution = due
             if not self._sleep_until(activity, due):
                 return
             self._run_occurrence(activity)
@@ -437,11 +436,18 @@ class SchedulerExecutor:
     def _run_occurrence(self, activity: _Activity) -> None:
         """Run the workflow, and again after a failure as often as the schedule says."""
         schedule = activity.entry.schedule
-        for attempt in range(1 + schedule.max_retries):
-            if attempt and not self._sleep(activity, schedule.retry_delay_seconds):
-                return
-            if self._run_when_allowed(activity, attempt) not in ("failed", "timeout"):
-                return
+        try:
+            for attempt in range(1 + schedule.max_retries):
+                if attempt and not self._sleep(activity, schedule.retry_delay_seconds):
+                    return
+                if self._run_when_allowed(activity, attempt) not in ("failed", "timeout"):
+                    return
+        finally:
+            with self._changed:
+                self._gate.forget_retry(activity.stop)
+                # A stop of the runner ended only this run
+                if not activity.stopped:
+                    activity.stop = threading.Event()
 
     def _run_when_allowed(self, activity: _Activity, attempt: int) -> str | None:
         """Wait for the turn and the states, then run.
@@ -455,9 +461,17 @@ class SchedulerExecutor:
             entry = activity.entry
             with self._changed:
                 entry.iterations += attempt == 0
+                self._note_retry(activity, attempt)
             record = self._record(entry.schedule, "running", entry.iterations)
             self._finish(entry, record, "failed", str(e))
             return "failed"
+
+    def _note_retry(self, activity: _Activity, attempt: int) -> None:
+        """Let a stop of the runner reach the retry too, if a failure has one."""
+        if attempt < activity.entry.schedule.max_retries:
+            self._gate.expect_retry(activity.stop)
+        else:
+            self._gate.forget_retry(activity.stop)
 
     def _run_in_turn(self, activity: _Activity, attempt: int) -> str | None:
         entry = activity.entry
@@ -512,13 +526,12 @@ class SchedulerExecutor:
         """Run the workflow once. Only the owner of the turn calls it."""
         entry = activity.entry
         schedule = entry.schedule
-        stop = activity.turn_stop
-        assert stop is not None
         with self._changed:
-            if activity.stopped:
+            if activity.is_halted:
                 return None
             if attempt == 0:
                 entry.iterations += 1
+            self._note_retry(activity, attempt)
         logger.info(f"Schedule {schedule.id} runs workflow {schedule.workflow_id}")
         record = self._record(schedule, "running", entry.iterations)
         began = time.monotonic()
@@ -526,19 +539,22 @@ class SchedulerExecutor:
         error = f"workflow {schedule.workflow_id} failed"
         try:
             succeeded = bool(
-                self.runner.run(schedule.workflow_id, timeout=schedule.timeout_seconds, stop=stop)
+                self.runner.run(
+                    schedule.workflow_id, timeout=schedule.timeout_seconds, stop=activity.stop
+                )
             )
         except Exception as e:
             logger.exception(f"Schedule {schedule.id}: {error}")
             error = str(e) or type(e).__name__
 
         limit = schedule.timeout_seconds
-        if limit is not None and time.monotonic() - began >= limit:
-            status, error = "timeout", f"it took longer than {limit} seconds"
-        elif succeeded:
+        in_time = limit is None or time.monotonic() - began < limit
+        if succeeded and in_time:
             status = "success"
-        elif stop.is_set():
+        elif activity.stop.is_set():
             status, error = "cancelled", "a stop was requested"
+        elif not in_time:
+            status, error = "timeout", f"it took longer than {limit} seconds"
         else:
             status = "failed"
 

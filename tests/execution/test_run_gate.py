@@ -130,7 +130,43 @@ def test_the_caller_s_own_event_ends_its_wait(gate: RunGate):
     holder.finish()
 
 
+def test_a_run_that_was_stopped_before_does_not_begin(gate: RunGate):
+    stop = threading.Event()
+    stop.set()
+
+    assert "stopped before it began" in begin(gate, stop)
+
+
+def test_a_stop_reaches_a_retry_until_it_is_forgotten(gate: RunGate):
+    retry = threading.Event()
+    gate.expect_retry(retry)
+    assert gate.stop()
+    assert retry.is_set()
+
+    retry = threading.Event()
+    gate.expect_retry(retry)
+    gate.forget_retry(retry)
+    gate.forget_retry(retry)
+    assert not retry.is_set()
+
+
 # Turns
+
+
+def test_a_turn_waits_until_it_is_next(gate: RunGate):
+    is_next: list[bool] = []
+
+    def wait() -> bool:
+        with gate.turn(threading.Event(), lambda: bool(is_next)) as has_turn:
+            return has_turn
+
+    turn = InBackground(wait)
+    time.sleep(0.1)
+    assert not turn.is_done
+
+    is_next.append(True)
+
+    assert turn.result() is True
 
 
 def test_a_turn_waits_for_a_run_and_a_run_only_for_a_turn_without_a_run(gate: RunGate):
@@ -252,6 +288,18 @@ def test_the_function_is_called_at_the_end_of_a_run_that_cannot_be_waited_for(
     assert called[0] == "the configuration is being unloaded"
     assert len(called) == 2
     assert begin(gate) == ""
+
+
+def test_a_second_cleanup_leaves_it_to_the_first(gate: RunGate):
+    holder = Holder(gate)
+    called: list[int] = []
+    gate.when_stopped(lambda: called.append(1))
+    assert called == []
+
+    gate.when_stopped(lambda: called.append(2))
+    holder.finish()
+
+    assert called == [1]
 
 
 def test_closing_inside_a_run_is_refused(gate: RunGate):

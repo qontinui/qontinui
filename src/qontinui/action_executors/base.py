@@ -193,6 +193,15 @@ class ExecutionContext:
             if calls:
                 variables.local_vars = callers
 
+    def wait(self, seconds: float) -> None:
+        """Wait as an action that takes this long, but no longer than until a stop.
+
+        Raises:
+            ExecutionStoppedException: If a stop was requested before the end
+        """
+        if not self.time.wait(seconds, self.stop_event):
+            raise ExecutionStoppedException("a stop was requested")
+
     def halt_reason(self) -> Exception | None:
         """Why no action may start any more, or None if one may."""
         if self.nesting_error is not None:
