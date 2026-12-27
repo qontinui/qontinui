@@ -24,6 +24,7 @@ from qontinui.action_executors.delegating_executor import DelegatingActionExecut
 from qontinui.action_executors.find_state import FindStateExecutor
 from qontinui.action_executors.keyboard import KeyboardActionExecutor
 from qontinui.action_executors.mouse import MouseActionExecutor
+from qontinui.action_executors.target_resolver import TargetResolver
 from qontinui.action_executors.vision import VisionActionExecutor
 from qontinui.actions.action_result import ActionResult, ActionResultBuilder
 from qontinui.actions.find import FindAction, FindResult
@@ -35,8 +36,11 @@ from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find.match import Match as FindMatch
 from qontinui.json_executor.config_parser import ConfigParser, State
+from qontinui.mock import mock_state_management
+from qontinui.mock.mock_state_management import MockStateManagement
 from qontinui.mock.snapshot import ActionRecord
-from qontinui.model.element import Image, Location, Region
+from qontinui.model.element import Image, Location, Position, Region
+from qontinui.model.element.position import PositionName
 from qontinui.model.match import Match as ModelMatch
 from qontinui.model.match import MatchMetadata
 
@@ -77,6 +81,10 @@ STATE_TARGETS = [
     pytest.param(region("anywhere"), (120, 210), id="region-on-all-monitors"),
     pytest.param(location("on-left"), (-1890, 740), id="location-on-left-monitor"),
     pytest.param(location("absolute"), (30, 40), id="location-without-monitor"),
+    pytest.param(region("linked"), (-1853, 769), id="linked-region"),
+    pytest.param(region("linked-fixed"), (120, 210), id="linked-region-kept-fixed"),
+    pytest.param(location("linked"), (-1848, 764), id="linked-location"),
+    pytest.param(location("linked-fixed"), (30, 40), id="linked-location-kept-fixed"),
     pytest.param(image("on-left"), (-1855, 772), id="image-on-left-monitor"),
     pytest.param(image("desktop"), (-1855, 72), id="image-on-whole-desktop"),
     pytest.param(image("anywhere"), (-1855, 72), id="image-on-all-monitors"),
@@ -89,6 +97,12 @@ UNRESOLVED = [
     pytest.param(region("no-such-monitor"), id="invalid-monitor"),
     pytest.param(image(), id="no-images"),
     pytest.param(image("off-screen"), id="image-not-on-screen"),
+    pytest.param(region("linked-off-screen"), id="region-linked-to-an-image-not-on-screen"),
+    pytest.param(
+        location("linked-off-screen"), id="location-linked-to-an-image-not-on-screen"
+    ),
+    pytest.param(region("linked-unknown"), id="region-linked-to-an-unknown-image"),
+    pytest.param(location("linked-unknown"), id="location-linked-to-an-unknown-image"),
     pytest.param(
         {"type": "stateString", "stateId": "s", "stringIds": ["x"]}, id="unknown-state-string"
     ),
@@ -211,6 +225,21 @@ def state_model(tmp_path: Path) -> Iterator[None]:
     registry.register_region("no-such-monitor", 100, 200, 40, 20, monitors=[9])
     registry.register_location("on-left", 30, 40, monitors=[0])
     registry.register_location("absolute", 30, 40)
+    # Linked items name another monitor and point than those of their image.
+    link: dict[str, Any] = {"reference_image_id": "on-left", "monitors": [1]}
+    link |= {"offset_x": 2, "offset_y": -3}
+    registry.register_region("linked", 100, 200, 0, 0, **link)
+    registry.register_location(
+        "linked", 30, 40, position=Position(1.0, 0.0), **link
+    )
+    link |= {"fixed": True}
+    registry.register_region("linked-fixed", 100, 200, 40, 20, **link)
+    registry.register_location("linked-fixed", 30, 40, **link)
+    for name in ("off-screen", "unknown"):
+        registry.register_region(
+            f"linked-{name}", 100, 200, 40, 20, reference_image_id=name
+        )
+        registry.register_location(f"linked-{name}", 30, 40, reference_image_id=name)
     for name, monitors in (
         ("on-left", [0]),
         ("desktop", None),
@@ -357,6 +386,146 @@ def test_an_image_target_is_searched_where_it_is_configured(
     assert rig.run("CLICK", target=plain_image(image_id)) is True
     assert rig.searched_monitors == [monitor]
     assert rig.mouse.moves == [(-1855, 772 if monitor == 0 else 72)]
+
+
+def register_linked(kind: str, image_id: str, **settings: Any) -> dict[str, Any]:
+    """Register a region or location linked to an image, and target it."""
+    if kind == "region":
+        registry.register_region("r", 1, 2, 3, 4, reference_image_id=image_id, **settings)
+        return region("r")
+    registry.register_location("l", 1, 2, reference_image_id=image_id, **settings)
+    return location("l")
+
+
+REGION_OR_LOCATION = pytest.mark.parametrize("kind", ["region", "location"])
+LINKED = pytest.mark.parametrize("linked", [region, location])
+
+
+def test_click_on_a_linked_location_follows_its_image(rig: Rig):
+    for found in ((300, 400), (640, 90)):
+        rig.on_screen = {"on-left": match_at(*found)}
+        assert rig.run("CLICK", target=location("linked")) is True
+    assert rig.mouse.moves == [(-1613, 1092), (-1273, 782)]
+
+
+def test_click_on_a_linked_region_follows_its_image(rig: Rig):
+    for found in ((300, 400), (640, 90)):
+        rig.on_screen = {"on-left": match_at(*found)}
+        assert rig.run("CLICK", target=region("linked")) is True
+    assert rig.mouse.moves == [(-1618, 1097), (-1278, 787)]
+
+
+@REGION_OR_LOCATION
+@pytest.mark.parametrize("offset", [(0, 0), (7, -20)])
+@pytest.mark.parametrize(
+    "position, point",
+    [
+        (None, (320, 410)),
+        (PositionName.TOPLEFT, (300, 400)),
+        (PositionName.TOPMIDDLE, (320, 400)),
+        (PositionName.TOPRIGHT, (340, 400)),
+        (PositionName.MIDDLELEFT, (300, 410)),
+        (PositionName.MIDDLEMIDDLE, (320, 410)),
+        (PositionName.MIDDLERIGHT, (340, 410)),
+        (PositionName.BOTTOMLEFT, (300, 420)),
+        (PositionName.BOTTOMMIDDLE, (320, 420)),
+        (PositionName.BOTTOMRIGHT, (340, 420)),
+    ],
+)
+def test_a_linked_item_is_at_its_position_on_the_image(
+    rig: Rig,
+    kind: str,
+    offset: tuple[int, int],
+    position: PositionName | None,
+    point: tuple[int, int],
+):
+    # The point the image itself is acted on at is not its centre.
+    found = Location(x=301, y=402, region=Region(300, 400, 40, 20))
+    rig.on_screen = {"desktop": ModelMatch(score=0.9, target=found)}
+    target = register_linked(
+        kind,
+        "desktop",
+        position=Position.from_name(position) if position else None,
+        offset_x=offset[0],
+        offset_y=offset[1],
+    )
+    assert rig.run("CLICK", target=target) is True
+    assert rig.mouse.moves == [clicked((point[0] + offset[0], point[1] + offset[1]))]
+
+
+def test_a_linked_region_is_the_rectangle_of_its_image(rig: Rig):
+    found = Location(x=320, y=410, region=Region(300, 400, 40, 20))
+    rig.on_screen = {"desktop": ModelMatch(score=0.9, target=found)}
+    target = register_linked("region", "desktop", offset_x=7, offset_y=-20)
+    assert rig.run("FIND", target=target) is True
+    [match] = rig.context.last_action_result.matches
+    assert match.region == Region(307, 380, 40, 20)
+    assert match.score == 0.9
+
+
+def test_offsets_of_an_unlinked_item_are_not_used(rig: Rig):
+    registry.register_region("r", 100, 200, 40, 20, offset_x=5, offset_y=6)
+    registry.register_location("l", 30, 40, offset_x=5, offset_y=6)
+    for target in (region("r"), location("l")):
+        assert rig.run("CLICK", target=target) is True
+    assert rig.mouse.moves == [(120, 210), (30, 40)]
+
+
+@LINKED
+def test_the_image_decides_the_monitor_of_a_linked_item(rig: Rig, linked: Any):
+    rig.context.monitor_index = 1
+    assert rig.run("FIND", target=linked("linked")) is True
+    assert rig.searched_monitors == [0]
+    assert rig.context.last_action_result.monitor_index == 0
+
+
+@LINKED
+def test_a_find_on_a_linked_item_says_that_its_search_was_cut_short(
+    rig: Rig, linked: Any
+):
+    rig.cut_short = {"on-left"}
+    assert rig.run("FIND", target=linked("linked")) is True
+    assert rig.context.last_action_result.limit_reached is True
+
+
+@LINKED
+def test_vanish_on_a_linked_item_reads_its_image(rig: Rig, linked: Any):
+    target = linked("linked")
+    assert rig.run("VANISH", target=target, maxWaitTime=1) is False
+    rig.on_screen = {}
+    assert rig.run("VANISH", target=target, maxWaitTime=1) is True
+    rig.errors = {"on-left": "capture broke"}
+    assert rig.run("VANISH", target=target, maxWaitTime=1) is False
+
+
+@LINKED
+def test_an_unknown_image_is_named_with_the_item_linked_to_it(rig: Rig, linked: Any):
+    target = Action(id="a", type="CLICK", config={"target": linked("linked-unknown")})
+    resolver = TargetResolver(rig.context)
+    with pytest.raises(ValueError, match="'linked-unknown'.*'unknown'"):
+        asyncio.run(resolver.locate(get_typed_config(target).target))
+
+
+@REGION_OR_LOCATION
+def test_a_linked_item_is_simulated_only_while_its_state_is_shown(
+    rig: Rig, configure: Any, monkeypatch: pytest.MonkeyPatch, kind: str
+):
+    active = {"other"}
+    states = MockStateManagement()
+    states.set_active_state_source(lambda: active)
+    monkeypatch.setattr(mock_state_management, "get_mock_state_management", lambda: states)
+
+    async def find(_self: Any, pattern: Any, options: Any) -> Any:
+        [result] = await MockFindImplementation().execute([pattern], options)
+        return result
+
+    monkeypatch.setattr(FindAction, "find", find)
+    configure(state_image("button", "light"))
+    target = register_linked(kind, "button")
+    assert rig.fails("CLICK", target=target)
+    assert rig.mouse.log == []
+    active.add("S")
+    assert rig.run("CLICK", target=target) is True
 
 
 @pytest.fixture
@@ -811,6 +980,8 @@ class TestLastFindResult:
         region("empty"),
         region("unknown"),
         location("unknown"),
+        region("linked-unknown"),
+        location("linked-unknown"),
         image(),
         image("unknown"),
         LAST,

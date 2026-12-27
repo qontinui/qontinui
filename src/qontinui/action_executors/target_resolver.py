@@ -29,12 +29,12 @@ from ..config import (
 from ..configured_search import configured_search_regions, first_monitor
 from ..exceptions import VisualSearchError
 from ..find.match import Match as FindMatch
-from ..model.element import Location, Pattern, Region
+from ..model.element import Location, Pattern, Position, Region
 from ..model.match import Match as ModelMatch
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import Pattern as ConfigPattern
-    from ..json_executor.config_parser import StateImage
+    from ..json_executor.config_parser import State, StateImage
 
 logger = logging.getLogger(__name__)
 
@@ -133,10 +133,10 @@ class TargetResolver:
             return self._resolve_last_find_result()
         elif isinstance(target_config, StateRegionTarget):
             logger.debug("  Routing to _resolve_state_region_target()")
-            return self._resolve_state_region_target(target_config)
+            return await self._resolve_state_region_target(target_config)
         elif isinstance(target_config, StateLocationTarget):
             logger.debug("  Routing to _resolve_state_location_target()")
-            return self._resolve_state_location_target(target_config)
+            return await self._resolve_state_location_target(target_config)
         elif isinstance(target_config, StateImageTarget):
             logger.debug("  Routing to _resolve_state_image_target()")
             return await self._resolve_state_image_target(target_config)
@@ -448,11 +448,17 @@ class TargetResolver:
 
     def _configured_state_image(self, state_image_id: str) -> StateImage | None:
         """Get a StateImage from the configured states, if it is one."""
+        return self._state_and_image(state_image_id)[1]
+
+    def _state_and_image(
+        self, state_image_id: str
+    ) -> tuple[State | None, StateImage | None]:
+        """Get a configured StateImage and the state it identifies, if it is one."""
         for state in self._config_map("state_map").values():
             for state_image in state.identifying_images:
                 if state_image.id == state_image_id:
-                    return state_image  # type: ignore[no-any-return]
-        return None
+                    return state, state_image
+        return None, None
 
     def _resolve_coordinates_target(self, target: CoordinatesTarget) -> ActionResult:
         """Resolve CoordinatesTarget to ActionResult with single match.
@@ -557,20 +563,86 @@ class TargetResolver:
             builder.with_monitor_index(monitor)
         return builder.build()
 
-    def _resolve_state_region_target(self, target: StateRegionTarget) -> ActionResult:
+    async def _find_reference_image(
+        self, item: str, data: dict[str, Any]
+    ) -> tuple[ActionResult, Region] | None:
+        """Find the image a region or location is linked to.
+
+        Args:
+            item: What is linked to the image, for the error
+            data: Registered region or location
+
+        Returns:
+            Result of the search and the region of its first match, or None if the
+            image is not on screen
+
+        Raises:
+            ValueError: If there is no image file to search for, or the image was
+                found without a region
+            VisualSearchError: If the image could not be searched for
+        """
+        image_id = data["reference_image_id"]
+        state, _ = self._state_and_image(image_id)
+        try:
+            result = await self._resolve_image_target(
+                ImageTarget(image_ids=[image_id]),
+                owner_state_name=state.name if state else None,
+            )
+        except ValueError as e:
+            raise ValueError(f"{item} is linked to image '{image_id}': {e}") from e
+        if result is None:
+            return None
+        found = result.matches[0].region
+        if found is None:
+            raise ValueError(f"{item} is linked to image '{image_id}': found no region")
+        return result, found
+
+    def _linked_result(
+        self, image_result: ActionResult, region: Region, point: Location
+    ) -> ActionResult:
+        """Build the result for a position taken from a found image.
+
+        Args:
+            image_result: Result of the search for the image
+            region: Resolved region, in the coordinates of that result
+            point: Resolved point to act on, in the same coordinates
+
+        Returns:
+            ActionResult carrying the coordinate space of the image
+        """
+        model_match = ModelMatch(
+            score=image_result.matches[0].score,
+            target=Location(x=point.x, y=point.y, region=region),
+        )
+        return (
+            ActionResultBuilder()
+            .with_success(True)
+            .with_monitor_index(image_result.monitor_index)
+            .with_limit_reached(image_result.limit_reached)
+            .add_match(FindMatch(match_object=model_match))
+            .build()
+        )
+
+    async def _resolve_state_region_target(
+        self, target: StateRegionTarget
+    ) -> ActionResult | None:
         """Resolve StateRegionTarget by looking up region from registry.
 
-        The region keeps its configured coordinates: relative to its first
-        configured monitor, or absolute when it has none.
+        A region linked to an image is the rectangle the image is found at, moved
+        by the region's offsets. Any other region keeps its configured coordinates:
+        relative to its first configured monitor, or absolute when it has none.
 
         Args:
             target: StateRegionTarget with region_id
 
         Returns:
-            ActionResult with single match at region center
+            ActionResult with single match at region center, or at the position
+            configured in a linked region. None if the linked image is not on screen
 
         Raises:
-            ValueError: If the region is not registered or has no area
+            ValueError: If the region is not registered, its linked image has no
+                file to search for, or an unlinked region has no area
+            VisualSearchError: If the linked image could not be searched for
         """
         from qontinui import registry
 
@@ -581,6 +653,24 @@ class TargetResolver:
         region_data = registry.get_region(region_id)
         if region_data is None:
             raise ValueError(f"StateRegion '{region_id}' not found in registry")
+
+        if region_data["reference_image_id"] and not region_data["fixed"]:
+            reference = await self._find_reference_image(
+                f"StateRegion '{region_id}'", region_data
+            )
+            if reference is None:
+                return None
+            image_result, found = reference
+            linked = Region(
+                x=found.x + region_data["offset_x"],
+                y=found.y + region_data["offset_y"],
+                width=found.width,
+                height=found.height,
+            )
+            point = Location(
+                region=linked, position=region_data["position"] or Position()
+            ).get_final_location()
+            return self._linked_result(image_result, linked, point)
 
         x = region_data["x"]
         y = region_data["y"]
@@ -614,22 +704,26 @@ class TargetResolver:
 
         return self._configured_position_result(find_match, monitors)
 
-    def _resolve_state_location_target(
+    async def _resolve_state_location_target(
         self, target: StateLocationTarget
-    ) -> ActionResult:
+    ) -> ActionResult | None:
         """Resolve StateLocationTarget by looking up location from registry.
 
-        The location keeps its configured coordinates: relative to its first
-        configured monitor, or absolute when it has none.
+        A location linked to an image is its position on the found image, plus its
+        offsets. Any other location keeps its configured coordinates: relative to
+        its first configured monitor, or absolute when it has none.
 
         Args:
             target: StateLocationTarget with location_id
 
         Returns:
-            ActionResult with single match at location
+            ActionResult with single match at location, or None if the linked image
+            is not on screen
 
         Raises:
-            ValueError: If the location is not registered
+            ValueError: If the location is not registered or its linked image has
+                no file to search for
+            VisualSearchError: If the linked image could not be searched for
         """
         from qontinui import registry
 
@@ -640,6 +734,23 @@ class TargetResolver:
         location_data = registry.get_location(location_id)
         if location_data is None:
             raise ValueError(f"StateLocation '{location_id}' not found in registry")
+
+        if location_data["reference_image_id"] and not location_data["fixed"]:
+            reference = await self._find_reference_image(
+                f"StateLocation '{location_id}'", location_data
+            )
+            if reference is None:
+                return None
+            image_result, found = reference
+            point = Location(
+                region=found,
+                position=location_data["position"] or Position(),
+                offset_x=location_data["offset_x"],
+                offset_y=location_data["offset_y"],
+            ).get_final_location()
+            return self._linked_result(
+                image_result, Region(x=point.x, y=point.y, width=1, height=1), point
+            )
 
         x = location_data["x"]
         y = location_data["y"]

@@ -68,7 +68,7 @@ import math
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .model.element import Image
+    from .model.element import Image, Position
 
 logger = logging.getLogger(__name__)
 
@@ -85,10 +85,10 @@ _workflow_definitions: dict[str, dict[str, Any]] = (
 # StateRegion and StateLocation registries
 _region_registry: dict[str, dict[str, Any]] = (
     {}
-)  # Stores {region_id: {x, y, width, height, monitors, name}}
+)  # Stores {region_id: the values given to register_region}
 _location_registry: dict[str, dict[str, Any]] = (
     {}
-)  # Stores {location_id: {x, y, monitors, name}}
+)  # Stores {location_id: the values given to register_location}
 # StateImage to pattern image IDs mapping (supports multi-pattern StateImages)
 _state_image_patterns_registry: dict[str, list[str]] = (
     {}
@@ -441,6 +441,12 @@ def register_region(
     height: int,
     monitors: list[int] | None = None,
     name: str | None = None,
+    *,
+    reference_image_id: str | None = None,
+    position: Position | None = None,
+    offset_x: int = 0,
+    offset_y: int = 0,
+    fixed: bool = False,
 ) -> None:
     """Register a StateRegion for use by the library.
 
@@ -454,8 +460,15 @@ def register_region(
         y: Y coordinate of the region
         width: Width of the region
         height: Height of the region
-        monitors: Optional list of monitor indices where this region is valid
+        monitors: Optional list of monitor indices where this region is valid.
+            Not used for a linked region that is not fixed: it is on its image's monitor
         name: Optional name for the region
+        reference_image_id: Optional StateImage the region is linked to. A linked
+            region is resolved where that image is found, not at x and y
+        position: Optional place within the image, the centre by default
+        offset_x: X offset in pixels from the image, for a linked region
+        offset_y: Y offset in pixels from the image, for a linked region
+        fixed: Use x and y, without the offsets, even when the region is linked
 
     Example:
         >>> from qontinui import registry
@@ -470,6 +483,11 @@ def register_region(
         "height": height,
         "monitors": monitors,
         "name": name or region_id,
+        "reference_image_id": reference_image_id,
+        "position": position,
+        "offset_x": offset_x,
+        "offset_y": offset_y,
+        "fixed": fixed,
     }
     logger.debug(f"Registered region: {region_id} (monitors={monitors})")
 
@@ -481,7 +499,8 @@ def get_region(region_id: str) -> dict[str, Any] | None:
         region_id: Unique identifier of the region
 
     Returns:
-        Dictionary with x, y, width, height, monitors, name if found, None otherwise
+        Dictionary with x, y, width, height, monitors, name, reference_image_id, position,
+        offset_x, offset_y and fixed if found, None otherwise
 
     Example:
         >>> from qontinui import registry
@@ -504,6 +523,12 @@ def register_location(
     y: int,
     monitors: list[int] | None = None,
     name: str | None = None,
+    *,
+    reference_image_id: str | None = None,
+    position: Position | None = None,
+    offset_x: int = 0,
+    offset_y: int = 0,
+    fixed: bool = False,
 ) -> None:
     """Register a StateLocation for use by the library.
 
@@ -515,8 +540,15 @@ def register_location(
         location_id: Unique identifier for the location (from config)
         x: X coordinate of the location
         y: Y coordinate of the location
-        monitors: Optional list of monitor indices where this location is valid
+        monitors: Optional list of monitor indices where this location is valid.
+            Not used for a linked location that is not fixed: it is on its image's monitor
         name: Optional name for the location
+        reference_image_id: Optional StateImage the location is linked to. A linked
+            location is resolved where that image is found, not at x and y
+        position: Optional place within the image, the centre by default
+        offset_x: X offset in pixels from the image, for a linked location
+        offset_y: Y offset in pixels from the image, for a linked location
+        fixed: Use x and y, without the offsets, even when the location is linked
 
     Example:
         >>> from qontinui import registry
@@ -529,6 +561,11 @@ def register_location(
         "y": y,
         "monitors": monitors,
         "name": name or location_id,
+        "reference_image_id": reference_image_id,
+        "position": position,
+        "offset_x": offset_x,
+        "offset_y": offset_y,
+        "fixed": fixed,
     }
     logger.debug(f"Registered location: {location_id} (monitors={monitors})")
 
@@ -540,7 +577,8 @@ def get_location(location_id: str) -> dict[str, Any] | None:
         location_id: Unique identifier of the location
 
     Returns:
-        Dictionary with x, y, monitors, name if found, None otherwise
+        Dictionary with x, y, monitors, name, reference_image_id, position,
+        offset_x, offset_y and fixed if found, None otherwise
 
     Example:
         >>> from qontinui import registry
