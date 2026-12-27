@@ -36,6 +36,7 @@ from qontinui.action_executors import (
     DelegatingActionExecutor,
     function_registry,
 )
+from qontinui.action_executors.accessibility_action import first_element
 from qontinui.config import Action
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.config.models.nesting import ActionIndex
@@ -46,11 +47,13 @@ from qontinui.hal import config as hal_config
 from qontinui.hal import initialization
 from qontinui.hal.config import HALConfig
 from qontinui.hal.implementations.accessibility import uia_capture
+from qontinui.hal.implementations.accessibility.rust_backend import RustBackendCapture
 from qontinui.hal.interfaces.accessibility_capture import IAccessibilityCapture
 from qontinui.json_executor.json_runner import JSONRunner
 from qontinui.json_executor.state_executor import StateExecutor
 from qontinui.mock.mock_mode_manager import MockModeManager
 from qontinui.wrappers.keyboard import Keyboard
+from tests.fake_runner import MAX_OWN_CONNECTIONS, Element, FakeRunner
 
 LAST = {"type": "lastFindResult"}
 
@@ -109,6 +112,8 @@ class FakeCapture(IAccessibilityCapture):
         return True
 
     async def disconnect(self) -> None:
+        if self._home is None:
+            return
         self._check_home()
         self._home = None
         self.log.append(("disconnect",))
@@ -779,8 +784,8 @@ class TestClick:
         assert rig.desktop.log == [("click", "OK")]
         assert rig.input.log == []
 
-    def test_runner_capture_leaves_the_click_to_the_mouse(self, rig: Rig):
-        rig.desktop.backend = "rust"
+    def test_a_shared_connection_leaves_the_click_to_the_mouse(self, rig: Rig):
+        rig.desktop.is_shared = True
         assert rig.run("CLICK", target=on_desktop(name="OK"))
         assert rig.desktop.log == []
         assert rig.input.moves == [(100, 50)]
@@ -936,7 +941,7 @@ class TestBrowserPage:
     def test_a_click_by_the_mouse_takes_the_typing_out_of_the_page(
         self, rig: Rig, page: FakeCapture
     ):
-        rig.desktop.backend = "rust"  # leaves the click to the mouse
+        rig.desktop.is_shared = True  # leaves the click to the mouse
         rig.desktop.elements.append(FIELD)
         assert rig.run("CLICK", target=on_page(name="Email"))
         assert rig.run("TYPE", text="hi", clickTarget=on_desktop(name="Email"))
@@ -1613,8 +1618,8 @@ class TestWindowsCapture:
         assert uia.log == [("uninitialize", True)]
 
 
-def test_the_runner_is_pointed_at_the_desktop_before_every_capture(rig: Rig):
-    rig.desktop.backend = "rust"
+def test_a_shared_connection_is_made_anew_before_every_capture(rig: Rig):
+    rig.desktop.is_shared = True
     rig.run("FIND", target=on_desktop(name="OK"))
     rig.run("FIND", target=on_desktop(name="OK"))
     assert len(rig.desktop.connections) == 2
@@ -1640,3 +1645,149 @@ def test_a_variable_store_does_not_log_values(
     caplog.set_level(logging.DEBUG)
     EnhancedVariableContext(auto_save=False).set("pw", "s3cret", scope)
     assert "'pw'" in caplog.text and "s3cret" not in caplog.text
+
+
+@pytest.fixture
+def runner(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeRunner]:
+    """The runner that the rig's executors read the desktop through."""
+    runner = FakeRunner(
+        {
+            "desktop": [Element("button", "OK", 100, 50), Element("edit", "Name", 300, 50)],
+            "Notepad": [Element("button", "Close", 700, 50)],
+        }
+    )
+    monkeypatch.setattr(
+        initialization,
+        "_create_accessibility_capture",
+        lambda _config: RustBackendCapture(runner.url),
+    )
+    yield runner
+    rig.executor.close()
+    runner.stop()
+
+
+def test_another_client_of_the_runner_does_not_change_what_is_read(
+    rig: Rig, runner: FakeRunner
+):
+    def another_client() -> None:
+        runner.post("/a11y/connect", target="Notepad")
+        runner.post("/a11y/capture")
+
+    runner.before["/a11y/capture"] = another_client
+    assert rig.run("FIND", target=on_desktop(name="OK"))
+    runner.before["/a11y/capture"] = another_client
+    assert not rig.run("VANISH", target=on_desktop(name="OK"), maxWaitTime=0)
+    assert rig.run("FIND", target=on_desktop(name="OK"))
+    runner.before["/a11y/click"] = another_client
+    assert rig.run("CLICK", target=LAST)
+    assert runner.acted == [("click", "OK")]
+    assert rig.input.log == []
+
+    [own] = runner.own
+    rig.executor.close()
+    assert runner.paths() == ["connect", *["capture"] * 3, "click", "disconnect"]
+    assert "connection_id" not in runner.requests[0][1]
+    assert {body["connection_id"] for _, body in runner.requests[1:]} == {own}
+    assert runner.shared.target == "Notepad"
+
+
+class TestOwnRunnerConnection:
+    def test_after_it_expired_the_mouse_clicks_the_found_point(
+        self, rig: Rig, runner: FakeRunner
+    ):
+        assert rig.run("FIND", target=on_desktop(name="OK"))
+        runner.expire()
+        assert rig.run("CLICK", target=LAST)
+        assert runner.acted == []
+        assert rig.input.moves == [(100, 50)]
+
+    def test_after_it_expired_a_capture_connects_anew(self, rig: Rig, runner: FakeRunner):
+        assert rig.run("FIND", target=on_desktop(name="OK"))
+        runner.expire()
+        assert rig.run("CLICK", target=on_desktop(name="OK"))
+        assert runner.acted == [("click", "OK")]
+        assert len(runner.own) == 1 and runner.shared.target is None
+
+    def test_closing_leaves_that_of_another_executor(self, rig: Rig, runner: FakeRunner):
+        assert rig.run("FIND", target=on_desktop(name="OK"))
+        first, rig.executor = rig.executor, rig.new_executor()
+        assert rig.run("FIND", target=on_desktop(name="OK"))
+        assert len(runner.own) == 2
+        first.close()
+        assert rig.run("CLICK", target=LAST)
+        assert runner.acted == [("click", "OK")] and len(runner.own) == 1
+
+    def test_the_limit_is_named_and_nothing_is_read(self, rig: Rig, runner: FakeRunner):
+        for _ in range(MAX_OWN_CONNECTIONS):
+            runner.post("/a11y/connect", target="Notepad", own_connection=True)
+        outcome = rig.outcome("VANISH", target=on_desktop(name="OK"), maxWaitTime=0)
+        assert not outcome.success and "a11y_connection_limit" in str(outcome.error)
+        assert runner.paths() == ["connect"]
+
+    def test_one_that_cannot_be_used_again_is_released(self, rig: Rig, runner: FakeRunner):
+        assert rig.run("FIND", target=on_desktop(name="OK"))
+        runner.broken = {"/a11y/capture", "/a11y/connect"}
+        for _ in range(2):  # reconnects, then gives the capture up
+            assert not rig.run("FIND", target=on_desktop(name="OK"))
+        assert runner.own == {}
+        runner.broken.clear()
+        assert rig.run("FIND", target=on_desktop(name="OK"))
+
+    def test_text_is_typed_by_ref_until_it_expires(self, rig: Rig, runner: FakeRunner):
+        assert rig.run("FIND", target=on_desktop(name="Name"))
+        session, field = found_element(rig)
+        asyncio.run(session.type_text(field, "a"))
+        runner.expire()
+        with pytest.raises(RuntimeError, match="has ended"):
+            asyncio.run(session.type_text(field, "b"))
+        assert runner.acted == [("type_text", "Name", "a")]
+
+
+class TestRunnerReplacedByAnOlderOne:
+    @pytest.fixture(autouse=True)
+    def replaced(self, rig: Rig, runner: FakeRunner) -> None:
+        assert rig.run("FIND", target=on_desktop(name="OK"))
+        runner.become_older()
+        runner.post("/a11y/connect", target="Notepad")
+        runner.post("/a11y/capture")
+
+    def test_a_tree_without_the_id_does_not_show_that_an_element_is_gone(
+        self, rig: Rig
+    ):
+        assert not rig.run("VANISH", target=on_desktop(name="OK"), maxWaitTime=0)
+        assert rig.run("CLICK", target=on_desktop(name="OK"))
+        assert rig.input.moves == [(100, 50)]
+
+    def test_a_click_that_may_have_been_made_is_not_repeated(self, rig: Rig):
+        assert not rig.run("CLICK", target=LAST)
+        assert rig.input.log == []
+
+
+class TestOlderRunner:
+    @pytest.fixture(autouse=True)
+    def older(self, runner: FakeRunner) -> None:
+        runner.gives_own_connections = False
+
+    def test_each_capture_connects_first_and_clicks_use_the_mouse(
+        self, rig: Rig, runner: FakeRunner
+    ):
+        assert rig.run("FIND", target=on_desktop(name="OK"))
+        runner.post("/a11y/connect", target="Notepad")
+        assert rig.run("CLICK", target=on_desktop(name="OK"))
+        rig.executor.close()
+        assert runner.paths() == ["connect", "capture"] * 2
+        assert rig.input.moves == [(100, 50)]
+
+    def test_nothing_is_typed_by_ref(self, rig: Rig, runner: FakeRunner):
+        assert rig.run("FIND", target=on_desktop(name="Name"))
+        session, field = found_element(rig)
+        with pytest.raises(RuntimeError, match="other clients share"):
+            asyncio.run(session.type_text(field, "a"))
+        assert runner.paths() == ["connect", "capture"]
+
+
+def found_element(rig: Rig) -> tuple[Any, Any]:
+    """The session, and the element that was found last."""
+    element = first_element(rig.executor.context.last_action_result)
+    assert element is not None
+    return rig.executor.context.accessibility, element

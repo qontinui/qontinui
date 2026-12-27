@@ -27,6 +27,8 @@ from typing import TYPE_CHECKING
 
 from qontinui_schemas.accessibility import AccessibilityNode, AccessibilityRole
 
+from qontinui.hal.interfaces.accessibility_capture import ConnectionLostError
+
 if TYPE_CHECKING:
     from qontinui.hal.interfaces.accessibility_capture import IAccessibilityCapture
 
@@ -123,7 +125,12 @@ async def _click_center(
     node: AccessibilityNode,
     capture: IAccessibilityCapture,
 ) -> ActionResult:
-    """Perform a generic click via :meth:`IAccessibilityCapture.click_by_ref`."""
+    """Perform a generic click via :meth:`IAccessibilityCapture.click_by_ref`.
+
+    Raises:
+        ConnectionLostError: If nothing was clicked, so that the caller may click
+            in another way
+    """
     try:
         ok = await capture.click_by_ref(node.ref)
         return ActionResult(
@@ -132,6 +139,8 @@ async def _click_center(
             wait_after_s=_POST_ACTION_WAIT_S.get(node.role, _DEFAULT_WAIT_S),
             message="" if ok else f"click_by_ref returned False for {node.ref}",
         )
+    except ConnectionLostError:
+        raise
     except Exception as exc:
         logger.warning("click_center failed for %s: %s", node.ref, exc)
         return ActionResult(
