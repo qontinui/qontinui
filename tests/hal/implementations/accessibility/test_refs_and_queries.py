@@ -133,6 +133,47 @@ class FakeConnection(CdpConnection):
         return await self._answers.answer(method, params or {})
 
 
+class FrameSocket:
+    """A browser with frames of other sites, that answers all but some commands."""
+
+    def __init__(self) -> None:
+        self.closed = False
+        self.events: asyncio.Queue[Any] = asyncio.Queue()
+        self.unanswered: set[str] = set()
+        self._late: list[dict[str, Any]] = []
+
+    async def close(self) -> None:
+        self.closed = True
+
+    async def send_json(self, message: Any) -> None:
+        answer = {"id": message["id"], "result": {}}
+        if message["method"] in self.unanswered:
+            self._late.append(answer)
+        else:
+            self.tell(answer)
+
+    def answer_late(self) -> None:
+        for answer in self._late:
+            self.tell(answer)
+
+    def tell(self, data: Any) -> None:
+        text = aiohttp.WSMsgType.TEXT
+        self.events.put_nowait(SimpleNamespace(type=text, data=json.dumps(data)))
+
+    def attach(
+        self, name: str, kind: str = "iframe", frame: str | None = None, **parent: str
+    ) -> None:
+        info = {"targetId": frame or f"frame {name}", "type": kind}
+        params = {"sessionId": name, "targetInfo": info}
+        self.tell({"method": "Target.attachedToTarget", "params": params, **parent})
+
+    def __aiter__(self) -> Any:
+        return self
+
+    async def __anext__(self) -> Any:
+        return await self.events.get()
+
+
 class FakePage(CDPAccessibilityCapture):
     """Answers CDP commands for a page with the buttons 'A' (11) and 'B' (12)."""
 
@@ -692,45 +733,17 @@ class TestConnection:
         await page.close()
 
     async def test_the_end_of_a_frame_ends_what_was_asked_of_it(self):
-        class Socket:
-            closed = False
-
-            def __init__(self) -> None:
-                self.events: asyncio.Queue[Any] = asyncio.Queue()
-
-            async def close(self) -> None:
-                self.closed = True
-
-            async def send_json(self, message: Any) -> None:
-                if message["method"] != "DOM.getDocument":
-                    session = {"sessionId": message["sessionId"]} if "sessionId" in message else {}
-                    self.tell({"id": message["id"], "result": {}, **session})
-
-            def tell(self, data: Any) -> None:
-                text = aiohttp.WSMsgType.TEXT
-                self.events.put_nowait(SimpleNamespace(type=text, data=json.dumps(data)))
-
-            def attach(self, name: str, kind: str = "iframe", **parent: str) -> None:
-                info = {"targetId": f"frame {name}", "type": kind}
-                params = {"sessionId": name, "targetInfo": info}
-                self.tell({"method": "Target.attachedToTarget", "params": params, **parent})
-
-            def __aiter__(self) -> Any:
-                return self
-
-            async def __anext__(self) -> Any:
-                return await self.events.get()
-
-        socket = Socket()
+        socket = FrameSocket()
         connection = CdpConnection(socket)
+        socket.unanswered.add("DOM.getDocument")
         await connection.start()
         socket.attach("worker", kind="worker")
         socket.attach("outer")
         socket.attach("inner", sessionId="outer")
         await asyncio.sleep(0.01)
-        await connection.wait_for_frames(1)
-        [outer] = connection.children_of(connection.page)
-        [inner] = connection.children_of(outer)
+        [outer, inner] = connection.frame_sessions
+        assert (outer.parent, inner.parent) == (connection.page, outer)
+        await connection.wait_until_ready(inner, 1)
         assert connection.session_of("frame inner") is inner
 
         asked = [
@@ -746,6 +759,51 @@ class TestConnection:
             await connection.send("DOM.getDocument", session=inner)
         with pytest.raises(RuntimeError, match="frame is gone"):
             connection.session_of("frame inner")
+        await connection.close()
+
+    async def test_a_frame_that_came_back_is_asked_in_its_newest_process(self):
+        socket = FrameSocket()
+        connection = CdpConnection(socket)
+        await connection.start()
+        socket.attach("old", frame="F")
+        socket.attach("new", frame="F")
+        await asyncio.sleep(0.01)
+        assert connection.session_of("F").id == "new"
+        await connection.close()
+
+    async def test_closing_ends_the_wait_for_a_silent_frame(self):
+        socket = FrameSocket()
+        connection = CdpConnection(socket)
+        await connection.start()
+        socket.unanswered.add("Accessibility.enable")
+        socket.attach("dead")
+        await asyncio.sleep(0.01)
+        [dead] = connection.frame_sessions
+        waiting = dead.reviving
+        assert waiting and not waiting.done()
+        await connection.close()
+        assert waiting.done()
+
+    async def test_a_silent_frame_is_asked_again_once_it_answers(self):
+        socket = FrameSocket()
+        connection = CdpConnection(socket)
+        await connection.start()
+        socket.attach("slow")
+        await asyncio.sleep(0.01)
+        [slow] = connection.frame_sessions
+        socket.unanswered |= {"DOM.getDocument", "Page.getFrameTree"}
+        with pytest.raises(RuntimeError, match="timeout"):
+            await connection.send("DOM.getDocument", session=slow, timeout=0.01)
+        await asyncio.sleep(0.01)
+        socket.unanswered.clear()
+        with pytest.raises(RuntimeError, match="does not answer"):
+            await connection.send("DOM.getDocument", session=slow)
+        await asyncio.sleep(0.01)
+        assert not slow.is_answering
+        socket.answer_late()
+        await asyncio.sleep(0.01)
+        assert slow.is_answering
+        assert await connection.send("DOM.getDocument", session=slow) == {}
         await connection.close()
 
     async def test_a_command_fails_at_once_when_the_connection_is_lost(self):

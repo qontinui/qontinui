@@ -6,7 +6,8 @@ is converted to one of the page.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -18,8 +19,11 @@ from qontinui.hal.implementations.accessibility.cdp_connection import (
 
 Point = tuple[float, float]
 
-# How long to wait for frames of other sites that were just added
-_FRAMES_READY_S = 10.0
+# How long all frames of other sites together may take to be read, once the page is. A
+# frame with 6000 nodes took 0.3 s on a busy computer, one with 30000 took 2 s.
+_FRAMES_ANSWER_S = 3.0
+# How long it may take, after that, to look whether the unread ones are shown
+_FRAMES_SHOWN_S = 1.0
 # How often, and how far apart, to look whether scrolling has ended
 _SCROLL_CHECKS = 20
 _SCROLL_CHECK_S = 0.05
@@ -67,6 +71,14 @@ class Frame:
     owner: DomNode | None
 
 
+@dataclass(frozen=True)
+class FrameTree:
+    """What a frame shows, as Chromium lists it."""
+
+    frame: Frame
+    ax_nodes: list[dict[str, Any]]
+
+
 class _OwnerBox:
     """The box of an <iframe> element, which converts positions inside its frame.
 
@@ -96,7 +108,7 @@ class _OwnerBox:
             self._corner[1] + x * self._right[1] + y * self._down[1],
         )
 
-    def around(self, point: Point) -> dict[str, float]:
+    def area_at(self, point: Point) -> dict[str, float]:
         """Get a small area at a point of the frame, relative to the element."""
         return {
             "x": self._offset[0] + point[0],
@@ -114,56 +126,174 @@ class PageFrames:
         # The document each node was read from. A later document may use the same
         # number for another element.
         self.document_of: dict[DomNode, Document] = {}
-        # Elements whose frame did not answer at the last read()
+        # Elements whose frame was not read, or changed while it was, at the last read()
         self.unread: set[DomNode] = set()
+        # When frames of other sites must have answered; None for no common limit
+        self._until: float | None = None
 
-    async def read(self) -> list[Frame]:
-        """Get the frames that can be asked now, each after the one it is inside.
+    async def read(self, depth: int | None = None) -> list[FrameTree]:
+        """Read the page and its frames, each after the one it is inside.
+
+        Args:
+            depth: How deep to read each frame; None for all of it
 
         Raises:
             RuntimeError: If the page itself does not answer
         """
-        await self._connection.wait_for_frames(_FRAMES_READY_S)
-        frames: list[Frame] = []
-        sessions = [self._connection.page]
-        did_not_answer: list[CdpSession] = []
-        for session in sessions:
-            try:
-                frames.extend(await self._read_process(session))
-            except RuntimeError:
-                if session.frame_id is None:
-                    raise
-                did_not_answer.append(session)
-                continue
-            sessions.extend(self._connection.children_of(session))
-        did_not_answer += [
-            s for s in self._connection.frame_sessions if s not in sessions
-        ]
+        self.document_of.clear()
         self.unread = set()
-        for session in did_not_answer:
-            assert session.frame_id is not None
-            try:
-                self.unread.add(await self._owner_of(session.frame_id, session))
-            except RuntimeError:
-                continue  # removed meanwhile, or inside one that did not answer
-        return frames
+        page = self._connection.page
+        trees = {page: await self._read_process(page, depth)}
+        with self._answers_within(_FRAMES_ANSWER_S):
+            trees |= await self._read_other_processes(depth)
+        with self._answers_within(_FRAMES_SHOWN_S):
+            await self._note_unread(trees)
+        return self._in_order(trees)
 
-    async def _read_process(self, session: CdpSession) -> list[Frame]:
-        frames: list[Frame] = []
-        tree = await self._tree_of(session)
-        waiting = [tree]
-        while waiting:
-            entry = waiting.pop(0)
-            document = _document(entry)
-            owner = None
-            if entry is not tree or session.frame_id is not None:
+    async def _read_other_processes(
+        self, depth: int | None
+    ) -> dict[CdpSession, list[FrameTree]]:
+        """Read all frames of other sites that answer, at the same time."""
+        reading: dict[CdpSession, asyncio.Task[list[FrameTree]]] = {}
+        try:
+            while True:
+                # Setting one up can bring the frames inside it
+                for session in self._connection.frame_sessions:
+                    if session not in reading and session.is_answering:
+                        reading[session] = asyncio.create_task(
+                            self._read_process(session, depth)
+                        )
+                if not (waiting := [t for t in reading.values() if not t.done()]):
+                    break
+                await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in reading.values():
+                task.cancel()
+        answers = await asyncio.gather(*reading.values(), return_exceptions=True)
+        trees: dict[CdpSession, list[FrameTree]] = {}
+        for session, answer in zip(reading, answers, strict=True):
+            if isinstance(answer, list):
+                trees[session] = answer
+            elif not isinstance(answer, RuntimeError):
+                raise answer
+        return trees
+
+    async def _read_process(
+        self, session: CdpSession, depth: int | None
+    ) -> list[FrameTree]:
+        """Read the frames of one process, and note those that change meanwhile."""
+        if session is not self._connection.page:
+            await self._connection.wait_until_ready(session, self._time_left())
+        before = await self._documents_in(session)
+        trees: list[FrameTree] = []
+        for document in before.values():
+            is_page = session is self._connection.page and not trees
+            try:
+                owner = (
+                    None if is_page else await self._owner_of(document.frame_id, session)
+                )
+            except CdpError:
+                continue  # removed meanwhile
+            params: dict[str, Any] = {"frameId": document.frame_id}
+            if depth:
+                params["depth"] = depth
+            try:
+                answer = await self._send("Accessibility.getFullAXTree", params, session)
+                if not answer.get("nodes"):
+                    raise CdpError("No accessibility nodes returned")
+            except CdpError:
+                if owner is None:
+                    raise
+                self.unread.add(owner)
+                continue
+            frame = Frame(document, session.frame_id, owner)
+            trees.append(FrameTree(frame, answer["nodes"]))
+        after = await self._documents_in(session)
+        if session is self._connection.page:
+            del after[next(iter(after))]
+        for frame_id, document in after.items():
+            if before.get(frame_id) != document:
                 try:
-                    owner = await self._owner_of(document.frame_id, session)
+                    self.unread.add(await self._owner_of(frame_id, session))
                 except CdpError:
                     continue  # removed meanwhile
-            frames.append(Frame(document, session.frame_id, owner))
-            waiting.extend(entry.get("childFrames", []))
-        return frames
+        if not trees:
+            raise CdpError("The frame was replaced while it was read")
+        return trees
+
+    async def _note_unread(self, trees: dict[CdpSession, list[FrameTree]]) -> None:
+        """Note the elements of known frames that were not read."""
+        read = {tree.frame.document.frame_id for of_one in trees.values() for tree in of_one}
+        for session in self._connection.frame_sessions:
+            assert session.frame_id is not None
+            if self._is_moving(session, trees):
+                await self._note(session.frame_id, session.parent)
+        for frame_id, home in list(self._connection.home_of.items()):
+            if frame_id not in read:
+                await self._note(frame_id, home)
+
+    async def _note(self, frame_id: str, home: CdpSession | None) -> None:
+        """Note the element of a frame, if a process still has it."""
+        assert home is not None
+        try:
+            self.unread.add(await self._owner_in(home, frame_id))
+        except CdpError:
+            self._connection.home_of.pop(frame_id, None)  # removed
+        except RuntimeError:
+            return  # inside a frame that does not answer, and counts with it
+
+    @staticmethod
+    def _is_moving(
+        session: CdpSession, trees: dict[CdpSession, list[FrameTree]]
+    ) -> bool:
+        """Whether a frame gets a process of its own, while its old one still shows it."""
+        assert session.parent is not None
+        return any(
+            tree.frame.document.frame_id == session.frame_id
+            for tree in trees.get(session.parent, [])
+        )
+
+    def _in_order(
+        self, trees: dict[CdpSession, list[FrameTree]]
+    ) -> list[FrameTree]:
+        """Put the frames after those around them, without what no one shows yet."""
+        ordered: list[FrameTree] = []
+        sessions = [self._connection.page]
+        for session in sessions:
+            ordered.extend(trees[session])
+            sessions.extend(
+                inner
+                for inner in trees
+                if inner.parent is session and not self._is_moving(inner, trees)
+            )
+        return ordered
+
+    async def are_shown(self, owners: set[DomNode]) -> bool:
+        """Check whether any of these <iframe> elements is shown."""
+        with self._answers_within(_FRAMES_SHOWN_S):
+            return any(await asyncio.gather(*(self.is_shown(owner) for owner in owners)))
+
+    @contextmanager
+    def _answers_within(self, seconds: float) -> Iterator[None]:
+        """Let frames of other sites answer for this long, all together."""
+        self._until = asyncio.get_running_loop().time() + seconds
+        try:
+            yield
+        finally:
+            self._until = None
+
+    def _time_left(self) -> float | None:
+        if self._until is None:
+            return None
+        return self._until - asyncio.get_running_loop().time()
+
+    async def _send(
+        self, method: str, params: dict[str, Any] | None, session: CdpSession
+    ) -> dict[str, Any]:
+        left = None if session is self._connection.page else self._time_left()
+        if left is not None and left <= 0:
+            raise RuntimeError("No time is left to ask the frame")
+        return await self._connection.send(method, params, session=session, timeout=left)
 
     async def owners_to(self, node: DomNode) -> list[DomNode] | None:
         """Get the <iframe> elements from the page down to the frame of a node.
@@ -194,10 +324,9 @@ class PageFrames:
         An element that could not be asked about counts as shown.
         """
         try:
-            owners = await self.owners_to(owner)
-            if owners is None:
-                return True
-            for node in [*owners, owner]:
+            if await self._box_of(owner) is None:
+                return False
+            for node in await self.owners_to(owner) or []:
                 if await self._box_of(node) is None:
                     return False
         except CdpError:
@@ -226,10 +355,10 @@ class PageFrames:
             return point
         inside = point
         async for owner, box in self._boxes_from(root):
-            await self._connection.send(
+            await self._send(
                 "DOM.scrollIntoViewIfNeeded",
-                {"backendNodeId": owner.number, "rect": box.around(inside)},
-                session=self._connection.session_of(owner.root),
+                {"backendNodeId": owner.number, "rect": box.area_at(inside)},
+                self._connection.session_of(owner.root),
             )
             inside = (await self._shown_box_of(owner)).out(inside)
         # Scrolling inside a frame also scrolls the frames around it, a moment later
@@ -257,19 +386,33 @@ class PageFrames:
         return box
 
     async def _box_of(self, owner: DomNode) -> _OwnerBox | None:
-        answer = await self._connection.send(
+        answer = await self._send(
             "DOM.getBoxModel",
             {"backendNodeId": owner.number},
-            session=self._connection.session_of(owner.root),
+            self._connection.session_of(owner.root),
         )
         model = answer["model"]
-        return _OwnerBox(model) if _area(model["content"]) else None
+        # The size is in whole pixels, so it can be 0 where the area is not
+        has_size = model["width"] and model["height"] and _area(model["content"])
+        return _OwnerBox(model) if has_size else None
 
     async def _tree_of(self, session: CdpSession) -> dict[str, Any]:
         """Get the frames of one process; those of other processes are not in it."""
-        answer = await self._connection.send("Page.getFrameTree", session=session)
+        answer = await self._send("Page.getFrameTree", None, session)
         tree: dict[str, Any] = answer["frameTree"]
         return tree
+
+    async def _documents_in(self, session: CdpSession) -> dict[str, Document]:
+        """Get what each frame of one process shows, each after the one it is inside."""
+        documents: dict[str, Document] = {}
+        waiting = [await self._tree_of(session)]
+        for entry in waiting:
+            document = _document(entry)
+            documents[document.frame_id] = document
+            for inner in entry.get("childFrames", []):
+                self._connection.home_of[inner["frame"]["id"]] = session
+                waiting.append(inner)
+        return documents
 
     async def _owner_of(self, frame_id: str, session: CdpSession) -> DomNode:
         """Get the element that shows a frame.
@@ -279,9 +422,10 @@ class PageFrames:
         if frame_id == session.frame_id:
             assert session.parent is not None
             session = session.parent
-        answer = await self._connection.send(
-            "DOM.getFrameOwner", {"frameId": frame_id}, session=session
-        )
+        return await self._owner_in(session, frame_id)
+
+    async def _owner_in(self, session: CdpSession, frame_id: str) -> DomNode:
+        answer = await self._send("DOM.getFrameOwner", {"frameId": frame_id}, session)
         return DomNode(answer["backendNodeId"], session.frame_id)
 
 

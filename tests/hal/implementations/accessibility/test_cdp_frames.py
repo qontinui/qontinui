@@ -1,15 +1,17 @@
 """Frames of other sites, which Chromium runs in processes of their own.
 
 The pages come from a local server under several host names, each a site to the browser.
-Playwright only names the browser: it halts new frames of other sites for a moment, and
-with a second client attached they sometimes never go on.
+Playwright only names the browser, as it halts new frames of other sites for a moment.
+The tab is driven without the library's own code, which could hide its faults.
 """
 
 import asyncio
 import base64
 import io
+import itertools
 import json
 import socket
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,9 +30,7 @@ from qontinui.config import Action
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.hal import config as hal_config
 from qontinui.hal.config import HALConfig
-from qontinui.hal.implementations.accessibility import cdp_frames
 from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
-from qontinui.hal.implementations.accessibility.cdp_connection import CdpConnection
 from qontinui.mock.mock_mode_manager import MockModeManager
 
 # One browser serves all tests, as starting and closing it is slow
@@ -43,6 +43,13 @@ window.clicked = [];
 addEventListener("click", e => clicked.push(e.target.id || e.target.nodeName), true);
 </script>"""
 
+
+ATTACH = {
+    "autoAttach": True,
+    "waitForDebuggerOnStart": False,
+    "flatten": True,
+    "filter": [{"type": "iframe"}],
+}
 
 # Runs a script in the window that shows an address, if this process can reach it
 IN_WINDOW = """((address, script) => {
@@ -63,18 +70,32 @@ def frame(site: str, style: str = "", **attributes: str) -> str:
     return f"<iframe src='{site}://' style='{style}' {more}></iframe>"
 
 
+def in_element(kind: str, site: str) -> str:
+    return {
+        "iframe": frame(site),
+        "iframe role=img": frame(site, role="img"),
+        "object": f"<object type=text/html data='{site}://' style='width:400px'></object>",
+        "embed": f"<embed type=text/html src='{site}://' style='width:400px'>",
+    }[kind]
+
+
 class Web:
     """Serves one page per name. The part of a name before the dot is its site."""
 
     def __init__(self, port: int) -> None:
         self.pages: dict[str, str] = {}
         self._port = port
+        # Pages that ask for "held" in their main thread stand still until this is set
+        self.go_on = asyncio.Event()
 
     def url(self, name: str) -> str:
         site, _, path = name.partition(".")
         return f"http://{site}.localhost:{self._port}/{path}"
 
     async def answer(self, request: web.Request) -> web.Response:
+        if request.path == "/held":
+            await self.go_on.wait()
+            return web.Response()
         site = request.host.partition(".")[0]
         name = f"{site}.{request.path[1:]}".rstrip(".")
         if name not in self.pages:
@@ -88,11 +109,58 @@ class Web:
         return web.Response(text=RECORD + html, content_type="text/html", headers=headers)
 
 
+class DevTools:
+    """The least that drives a page and the processes of its frames."""
+
+    def __init__(self, wire: aiohttp.ClientWebSocketResponse) -> None:
+        self._wire = wire
+        self._numbers = itertools.count(1)
+        self._due: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        # The page itself, then the frames of other sites
+        self.processes: list[str | None] = [None]
+        self._listening = asyncio.create_task(self._listen())
+
+    async def begin(self) -> None:
+        await self.command("Target.setAutoAttach", ATTACH)
+
+    async def end(self) -> None:
+        self._listening.cancel()
+        await asyncio.gather(self._listening, return_exceptions=True)
+        await self._wire.close()
+
+    async def command(
+        self, method: str, params: dict[str, Any] | None = None, process: str | None = None
+    ) -> dict[str, Any]:
+        number = next(self._numbers)
+        self._due[number] = asyncio.get_running_loop().create_future()
+        await self._post(number, method, params, process)
+        answer = await self._due[number]
+        if "error" in answer:
+            raise LookupError(answer["error"])
+        return dict(answer["result"])
+
+    async def _post(self, number: int, method: str, params: Any, process: str | None) -> None:
+        to = {} if process is None else {"sessionId": process}
+        await self._wire.send_json({"id": number, "method": method, "params": params or {}, **to})
+
+    async def _listen(self) -> None:
+        async for message in self._wire:
+            data = json.loads(message.data)
+            if (due := self._due.get(data.get("id"))) and not due.done():
+                due.set_result(data)
+            elif data.get("method") == "Target.attachedToTarget":
+                process = data["params"]["sessionId"]
+                self.processes.append(process)
+                await self._post(next(self._numbers), "Target.setAutoAttach", ATTACH, process)
+            elif data.get("method") == "Target.detachedFromTarget":
+                self.processes.remove(data["params"]["sessionId"])
+
+
 class Tab:
     """A tab, driven over a connection of its own beside that of the capture."""
 
-    def __init__(self, page: CdpConnection, port: int, served: Web, refs: Path) -> None:
-        self.page = page
+    def __init__(self, devtools: DevTools, port: int, served: Web, refs: Path) -> None:
+        self.devtools = devtools
         self.port = port
         self.web = served
         self.capture = CDPAccessibilityCapture()
@@ -101,15 +169,28 @@ class Tab:
     async def show(self, **pages: str) -> None:
         """Go to the page of that name, with the others for its frames."""
         self.web.pages = {name.replace("__", "."): html for name, html in pages.items()}
-        await self.page.send("Page.navigate", {"url": self.web.url("page")})
+        await self.devtools.command("Page.navigate", {"url": self.web.url("page")})
         await self.ask("page", "1")
         assert await self.capture.connect(port=self.port)
 
     async def go_to(self, name: str) -> None:
         """Let the frame of the page show another page."""
         address = json.dumps(self.web.url(name))
-        await self.ask("page", f"document.querySelector('iframe').src = {address}")
+        await self.ask(
+            "page",
+            "{ const shown = document.querySelector('iframe, object, embed');"
+            f"shown[shown.nodeName === 'OBJECT' ? 'data' : 'src'] = {address} }}",
+        )
         await self.ask(name, "1")
+
+    async def halt(self, name: str) -> None:
+        """Let the process that shows a page stand still, until the web goes on."""
+        await self.ask(
+            name,
+            "setTimeout(() => { const held = new XMLHttpRequest();"
+            "held.open('GET', '/held', false); held.send(); })",
+        )
+        await asyncio.sleep(0.2)
 
     async def nodes(self) -> list[AccessibilityNode]:
         nodes = [(await self.capture.capture_tree()).root]
@@ -137,20 +218,30 @@ class Tab:
         expression = IN_WINDOW % (json.dumps(self.web.url(name)), json.dumps(script))
         async with asyncio.timeout(20):
             while True:
-                await self.page.wait_for_frames(20)
-                for session in [self.page.page, *self.page.frame_sessions]:
-                    try:
-                        answer = await self.page.send(
-                            "Runtime.evaluate",
-                            {"expression": expression, "returnByValue": True},
-                            session=session,
-                        )
-                    except RuntimeError:
-                        continue  # the frame is being replaced
-                    assert "exceptionDetails" not in answer, answer
-                    if value := answer["result"].get("value"):
-                        return value[0]
+                asked = [
+                    asyncio.create_task(self._ask_one(expression, process))
+                    for process in self.devtools.processes
+                ]
+                try:
+                    # One that stands still does not answer
+                    for answer in asyncio.as_completed(asked, timeout=2):
+                        if value := await answer:
+                            return value[0]
+                except TimeoutError:
+                    pass
+                finally:
+                    for task in asked:
+                        task.cancel()
                 await asyncio.sleep(0.05)
+
+    async def _ask_one(self, expression: str, process: str | None) -> Any:
+        params = {"expression": expression, "returnByValue": True}
+        try:
+            answer = await self.devtools.command("Runtime.evaluate", params, process)
+        except LookupError:
+            return None  # the frame is being replaced
+        assert "exceptionDetails" not in answer, answer
+        return answer["result"].get("value")
 
     async def clicked(self, name: str) -> list[str]:
         return list(await self.ask(name, "clicked"))
@@ -206,16 +297,18 @@ async def tab(chromium: int, served: Web, tmp_path: Path) -> AsyncIterator[Tab]:
     async with aiohttp.ClientSession() as session:
         async with session.put(f"{tabs}/new") as answer:
             opened = await answer.json()
-        page = CdpConnection(
+        devtools = DevTools(
             await session.ws_connect(opened["webSocketDebuggerUrl"], max_msg_size=0)
         )
-        await page.start()
-        tab = Tab(page, chromium, served, tmp_path)
+        await devtools.begin()
+        served.go_on.clear()
+        tab = Tab(devtools, chromium, served, tmp_path)
         try:
             yield tab
         finally:
+            served.go_on.set()
             await tab.capture.disconnect()
-            await page.close()
+            await devtools.end()
             async with session.get(f"{tabs}/close/{opened['id']}"):
                 pass
 
@@ -265,43 +358,43 @@ PLACES: dict[str, tuple[str, dict[str, str]]] = {
     ),
     "in an object element": (
         "shop",
-        {"page": "<object type=text/html data='shop://' style='width:400px'></object>"},
+        {"page": in_element("object", "shop")},
     ),
     "in an embed element": (
         "shop",
-        {"page": "<embed type=text/html src='shop://' style='width:400px'>"},
+        {"page": in_element("embed", "shop")},
     ),
     "in a frame without a role": ("shop", {"page": frame("shop", role="presentation")}),
 }
-AT = pytest.mark.parametrize("name, around", PLACES.values(), ids=PLACES)
+AT = pytest.mark.parametrize("name, others", PLACES.values(), ids=PLACES)
 
 
-def show(tab: Tab, name: str, around: dict[str, str], html: str) -> Any:
-    pages = {**around, name: html}
+def show(tab: Tab, name: str, others: dict[str, str], html: str) -> Any:
+    pages = {**others, name: html}
     return tab.show(**{key.replace(".", "__"): value for key, value in pages.items()})
 
 
 @AT
-async def test_an_element_is_clicked(tab: Tab, name: str, around: dict[str, str]):
-    await show(tab, name, around, f"{FAR}{GO}<button id=other>Other</button>{FAR}")
+async def test_an_element_is_clicked(tab: Tab, name: str, others: dict[str, str]):
+    await show(tab, name, others, f"{FAR}{GO}<button id=other>Other</button>{FAR}")
     [ref] = await tab.refs()
     assert not tab.capture.is_partial
     # Pressing in a turned frame is refused, as in one of the page's own site
-    is_turned = "rotate" in around["page"]
+    is_turned = "rotate" in others["page"]
     assert await tab.capture.click_by_ref(ref) is not is_turned
     assert await tab.clicked(name) == ([] if is_turned else ["go"])
     assert await tab.clicked("page") == []
 
 
 @AT
-async def test_bounds_are_those_in_the_page(tab: Tab, name: str, around: dict[str, str]):
+async def test_bounds_are_those_in_the_page(tab: Tab, name: str, others: dict[str, str]):
     style = "background:rgb(255,0,255); color:transparent; border:0; padding:0; width:60px"
-    await show(tab, name, around, f"<button id=go style='{style}; height:30px'>Go</button>")
+    await show(tab, name, others, f"<button id=go style='{style}; height:30px'>Go</button>")
     [ref] = await tab.refs()
     await tab.capture.click_by_ref(ref)  # scrolls to it
     bounds = await tab.capture.get_bounds_by_ref(ref)
     assert bounds
-    data = (await tab.page.send("Page.captureScreenshot"))["data"]
+    data = (await tab.devtools.command("Page.captureScreenshot"))["data"]
     picture = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
     red, green, blue = picture.split()
     seen = ImageChops.multiply(ImageChops.multiply(red, blue), ImageChops.invert(green))
@@ -312,9 +405,9 @@ async def test_bounds_are_those_in_the_page(tab: Tab, name: str, around: dict[st
 
 
 @AT
-async def test_a_field_gets_the_text_and_enter(tab: Tab, name: str, around: dict[str, str]):
+async def test_a_field_gets_the_text_and_enter(tab: Tab, name: str, others: dict[str, str]):
     field = "<input aria-label=Go value=old onkeydown='window.key = event.key'>"
-    await show(tab, name, around, field)
+    await show(tab, name, others, field)
     [ref] = await tab.refs()
     assert await tab.capture.type_by_ref(ref, "new", clear_first=True)
     assert await tab.capture.insert_text("er")
@@ -324,6 +417,8 @@ async def test_a_field_gets_the_text_and_enter(tab: Tab, name: str, around: dict
 
 
 async def test_equal_node_numbers_are_told_apart(tab: Tab):
+    from qontinui.hal.implementations.accessibility.cdp_frames import DomNode
+
     def buttons(name: str) -> str:
         return "".join(f"<button id={name}{i} aria-label={name}{i}></button>" for i in range(300))
 
@@ -333,7 +428,7 @@ async def test_equal_node_numbers_are_told_apart(tab: Tab):
     numbers: dict[str, dict[int, str]] = {"p": {}, "f": {}}
     for name, node in by_name.items():
         assert name and node.automation_id
-        dom_node = cdp_frames.DomNode.parse(node.automation_id)
+        dom_node = DomNode.parse(node.automation_id)
         assert (dom_node.root is None) == (name[0] == "p")
         numbers[name[0]][dom_node.number] = name
     both = numbers["p"].keys() & numbers["f"].keys()
@@ -397,15 +492,20 @@ async def test_a_frame_added_later_is_read(tab: Tab):
 
 
 def while_reading(
-    tab: Tab, monkeypatch: pytest.MonkeyPatch, change: Callable[[], Any]
+    tab: Tab,
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[], Any],
+    after: str = "Accessibility.getFullAXTree",
+    times: int = 1,
 ) -> None:
-    """Make a change to the page after its own tree was read, before that of its frames."""
+    """Make a change after so many answers to a command; the page is asked first."""
     connection = tab.capture._cdp
     send = connection.send
+    answers = itertools.count(1)
 
     async def changed(method: str, params: Any = None, **options: Any) -> dict[str, Any]:
         answer = await send(method, params, **options)
-        if method == "Accessibility.getFullAXTree":
+        if method == after and next(answers) == times:
             monkeypatch.setattr(connection, "send", send)
             await change()
         return answer
@@ -485,11 +585,9 @@ def run(tab: Tab, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Any
     executor.close()
 
 
-@pytest.mark.parametrize("name, around", [PLACES["in a frame"], PLACES["two sites deep"]])
-async def test_vanish_sees_an_element_in_a_cross_site_frame(
-    tab: Tab, run: Callable[..., Any], name: str, around: dict[str, str]
-):
-    await show(tab, name, around, GO)
+async def vanishes_only_when_it_is_gone(tab: Tab, run: Callable[..., Any], place: str) -> None:
+    name, others = PLACES[place]
+    await show(tab, name, others, GO)
     assert await run("VANISH", "Go", maxWaitTime=300) is False
     assert await run("CLICK", "Go")
     assert await tab.clicked(name) == ["go"]
@@ -497,17 +595,201 @@ async def test_vanish_sees_an_element_in_a_cross_site_frame(
     assert await run("VANISH", "Go", maxWaitTime=20_000)
 
 
+async def test_vanish_sees_an_element_in_a_cross_site_frame(tab: Tab, run: Callable[..., Any]):
+    await vanishes_only_when_it_is_gone(tab, run, "two sites deep")
+
+
+async def test_vanish_sees_an_element_in_a_frame_of_the_page(tab: Tab, run: Callable[..., Any]):
+    await vanishes_only_when_it_is_gone(tab, run, "in a frame")
+
+
 @pytest.mark.parametrize("place", ["in a frame", "in an object element"])
 async def test_vanish_waits_for_a_frame_that_does_not_answer(
-    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, place: str
+    tab: Tab, run: Callable[..., Any], place: str
 ):
-    monkeypatch.setattr(cdp_frames, "_FRAMES_READY_S", 0.5)
+    """The frame stands still before the first look at it."""
     await show(tab, *PLACES[place], "<p>Text</p>")
-    await tab.ask(
-        "shop", "setTimeout(() => { const end = Date.now() + 6000; while (Date.now() < end); })"
-    )
+    await tab.capture.disconnect()
+    await tab.halt("shop")
     assert await run("VANISH", "Go", maxWaitTime=300) is False
+    tab.web.go_on.set()
     assert await run("VANISH", "Go", maxWaitTime=30_000)
+
+
+# How a frame dies, and the pages that do
+DEAD: dict[str, tuple[list[str], dict[str, str]]] = {
+    "one": (["dead"], {"page": frame("dead")}),
+    "two": (["dead", "gone"], {"page": frame("dead") + frame("gone"), "gone": "x"}),
+    "with frames inside": (
+        ["dead"],
+        {"page": frame("dead"), "dead": frame("bank") + frame("shop"), "bank": "x", "shop": "x"},
+    ),
+    "in an object": (["dead"], {"page": in_element("object", "dead")}),
+    "crashed": (["dead"], {"page": frame("dead")}),
+}
+
+
+@pytest.mark.parametrize("how", DEAD)
+async def test_a_frame_that_died_does_not_hold_up_the_page(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, how: str
+):
+    from qontinui.hal.implementations.accessibility import cdp_frames
+
+    monkeypatch.setattr(cdp_frames, "_FRAMES_ANSWER_S", 6.0, raising=False)
+    dying, pages = DEAD[how]
+    await tab.show(**{"dead": "x", **pages, "page": GO + pages["page"]})
+    assert await run("CLICK", "Go")
+
+    if how == "crashed":
+        for process in tab.devtools.processes[1:]:
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(1):
+                    await tab.devtools.command("Page.crash", process=process)
+    else:
+        for name in dying:
+            await tab.halt(name)
+
+    async def seconds(action: str, name: str, succeeds: bool, **config: Any) -> float:
+        start = time.monotonic()
+        assert await run(action, name, **config) is succeeds
+        return time.monotonic() - start
+
+    # The first one waits for the frame, but for a crashed one; the others know
+    assert await seconds("CLICK", "Go", True) < (6 if how == "crashed" else 15)
+    assert await seconds("CLICK", "Go", True) < 6
+    assert await seconds("FIND", "Go", True) < 6
+    assert await seconds("VANISH", "Nowhere", False, maxWaitTime=300) < 6
+    assert await tab.clicked("page") == ["go"] * 3
+
+    tab.web.go_on.set()
+    if how == "crashed":
+        await tab.go_to("dead")
+    assert await run("VANISH", "Nowhere", maxWaitTime=30_000)
+
+
+async def test_a_frame_thinner_than_a_pixel_is_not_shown(tab: Tab):
+    await tab.show(
+        page=f"<p>Text</p>{frame('thin', 'width:0.4px; height:50px; border:0')}", thin=GO
+    )
+    [ref] = await tab.refs()
+    assert await tab.capture.get_bounds_by_ref(ref) is None
+    assert await tab.capture.click_by_ref(ref) is False
+    await tab.halt("thin")
+    assert await tab.refs() == []
+    assert not tab.capture.is_partial
+
+
+@pytest.mark.parametrize("kind", ["iframe", "iframe role=img", "object", "embed"])
+@pytest.mark.parametrize(
+    "start, to", [("", "shop"), ("shop", "page.inner"), ("page.inner", "shop"), ("shop", "bank")]
+)
+async def test_a_frame_that_moves_while_the_page_is_read_is_missed_by_no_one(
+    tab: Tab, monkeypatch: pytest.MonkeyPatch, kind: str, start: str, to: str
+):
+    pages = {"shop": GO, "bank": GO, "page__inner": GO}
+    await tab.show(page=f"<p>Text</p>{in_element(kind, start) if start else ''}", **pages)
+
+    async def move() -> None:
+        if not start:
+            html = in_element(kind, to).replace(f"{to}://", tab.web.url(to))
+            await tab.ask("page", f"document.body.insertAdjacentHTML('beforeend', {json.dumps(html)})")
+            await tab.ask(to, "1")
+        else:
+            await tab.go_to(to)
+
+    while_reading(tab, monkeypatch, move, after="Page.getFrameTree")
+    found = await tab.refs()
+    assert found or tab.capture.is_partial
+    await tab.wait_for()
+    assert not tab.capture.is_partial
+
+
+@pytest.mark.parametrize(
+    "to, after, times",
+    [
+        # Its content is read, but as that of the document before
+        ("page.other", "Accessibility.getFullAXTree", 1),
+        # The page still lists it with its old content, beside its new process
+        ("shop", "Page.getFrameTree", 2),
+    ],
+)
+async def test_a_frame_that_shows_another_page_meanwhile_is_read_again(
+    tab: Tab, monkeypatch: pytest.MonkeyPatch, to: str, after: str, times: int
+):
+    pages = {"page__inner": GO, "page__other": GO, "shop": GO}
+    await tab.show(page=in_element("object", "page.inner"), **pages)
+    await tab.ask("page.inner", "1")
+    while_reading(tab, monkeypatch, lambda: tab.go_to(to), after, times)
+    await tab.nodes()
+    assert tab.capture.is_partial
+    assert await tab.capture.click_by_ref(await tab.wait_for())
+    assert not tab.capture.is_partial
+    assert await tab.clicked(to) == ["go"]
+
+
+async def test_a_frame_between_two_processes_was_not_read(
+    tab: Tab, monkeypatch: pytest.MonkeyPatch
+):
+    """For a moment no process lists it, and only its element is left."""
+    await tab.show(page=f"<p>Text</p>{in_element('object', 'page.inner')}", page__inner=GO)
+    await tab.wait_for()
+    connection = tab.capture._cdp
+    send = connection.send
+
+    async def without_frames(method: str, *args: Any, **options: Any) -> dict[str, Any]:
+        answer = await send(method, *args, **options)
+        if method == "Page.getFrameTree":
+            answer["frameTree"].pop("childFrames", None)
+        return answer
+
+    monkeypatch.setattr(connection, "send", without_frames)
+    assert await tab.refs() == []
+    assert tab.capture.is_partial
+    await tab.ask("page", "document.querySelector('object').remove()")
+    assert await tab.refs() == []
+    assert not tab.capture.is_partial
+
+
+async def test_a_wide_edge_of_a_frame_is_scrolled_past(
+    tab: Tab, monkeypatch: pytest.MonkeyPatch
+):
+    edge = "padding:2000px 0 0 50px; border:solid; border-width:1000px 0 0 30px; height:100px"
+    await tab.show(page=frame("shop", edge), shop=f"<style>body {{margin:0}}</style>{GO}")
+    [ref] = await tab.refs()
+    connection = tab.capture._cdp
+    send = connection.send
+    areas: list[dict[str, float]] = []
+
+    async def noted(method: str, params: Any = None, **options: Any) -> dict[str, Any]:
+        if "rect" in (params or {}):
+            areas.append(params["rect"])
+        return await send(method, params, **options)
+
+    monkeypatch.setattr(connection, "send", noted)
+    assert await tab.capture.click_by_ref(ref)
+    assert await tab.clicked("shop") == ["go"]
+    assert 80 < areas[0]["x"] < 180 and 3000 < areas[0]["y"] < 3100
+
+
+async def test_a_frame_can_forget_elements_that_were_found(tab: Tab):
+    # A site that no other test uses, as the browser counts the nodes of a process
+    await tab.show(page=frame("memory"), memory="<input aria-label=Go><p></p>")
+    [process] = tab.devtools.processes[1:]
+    counts = []
+    for _ in range(3):
+        await tab.ask(
+            "memory",
+            "document.querySelector('p').replaceChildren("
+            "...Array.from({length: 100}, () => document.createElement('button')))",
+        )
+        for node in await tab.nodes():
+            await tab.capture.focus_by_ref(node.ref)
+        [ref] = await tab.refs()
+        assert await tab.capture.type_by_ref(ref, "x")
+        await tab.devtools.command("HeapProfiler.collectGarbage", process=process)
+        counters = await tab.devtools.command("Memory.getDOMCounters", process=process)
+        counts.append(counters["nodes"])
+    assert counts[2] - counts[1] < 50, counts
 
 
 async def test_vanish_ends_beside_a_frame_that_refuses_to_be_framed(

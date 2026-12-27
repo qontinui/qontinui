@@ -37,7 +37,7 @@ from qontinui.hal.implementations.accessibility.cdp_connection import (
 )
 from qontinui.hal.implementations.accessibility.cdp_frames import (
     DomNode,
-    Frame,
+    FrameTree,
     PageFrames,
     Point,
 )
@@ -428,7 +428,6 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
 
         # Clear ref to backend node ID mapping for new capture
         self._ref_to_backend_node_id.clear()
-        self._page_frames.document_of.clear()
         self.is_partial = False
         await self._release(_OF_SNAPSHOT)
 
@@ -475,52 +474,36 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
 
     async def _capture_frames(self, config: AccessibilityConfig) -> AccessibilityNode:
         """Read the tree of the page, with those of its frames inside it."""
-        # Before the trees: an element of a document that comes later is not used
-        page, *frames = await self._page_frames.read()
-        root, frame_elements = await self._capture_frame(page, config)
-        frame_elements |= self._page_frames.unread
+        page, *frames = await self._page_frames.read(config.max_depth)
+        root, frame_elements = self._convert_frame(page, config)
         by_name = {n.automation_id: n for n in _walk(root) if n.automation_id}
         read: set[DomNode] = set()
-        for frame in frames:
-            assert frame.owner is not None
-            parent = by_name.get(str(frame.owner))
+        for tree in frames:
+            owner = tree.frame.owner
+            assert owner is not None
+            parent = by_name.get(str(owner))
             if parent is None:
                 continue  # the page keeps the frame from its accessibility tree
-            try:
-                frame_root, inside = await self._capture_frame(frame, config)
-            except RuntimeError as e:
-                if not self.is_connected():
-                    raise
-                logger.debug(f"Frame {frame.document.frame_id} was not read: {e}")
-                frame_elements.add(frame.owner)
-                continue
+            frame_root, inside = self._convert_frame(tree, config)
             parent.children.append(frame_root)
             by_name.update(
                 {n.automation_id: n for n in _walk(frame_root) if n.automation_id}
             )
-            read.add(frame.owner)
+            read.add(owner)
             frame_elements |= inside
-        for element in frame_elements - read:
-            if str(element) in by_name and await self._page_frames.is_shown(element):
-                logger.debug(f"The frame in {element} could not be read")
-                self.is_partial = True
+        # An element that is not in the tree was added later, or is kept from it
+        missing = (frame_elements - read) | self._page_frames.unread
+        missing = {element for element in missing if str(element) in by_name}
+        if missing and await self._page_frames.are_shown(missing):
+            logger.debug("A frame of the page could not be read")
+            self.is_partial = True
         return root
 
-    async def _capture_frame(
-        self, frame: Frame, config: AccessibilityConfig
+    def _convert_frame(
+        self, tree: FrameTree, config: AccessibilityConfig
     ) -> tuple[AccessibilityNode, set[DomNode]]:
-        """Read one frame's tree; also returns the elements in it that show frames."""
-        params: dict[str, Any] = {"frameId": frame.document.frame_id}
-        if config.max_depth:
-            params["depth"] = config.max_depth
-        result = await self._cdp.send(
-            "Accessibility.getFullAXTree",
-            params,
-            session=self._cdp.session_of(frame.root),
-        )
-        ax_nodes = result.get("nodes", [])
-        if not ax_nodes:
-            raise RuntimeError("No accessibility nodes returned")
+        """Convert one frame's tree; also returns the elements in it that show frames."""
+        frame, ax_nodes = tree.frame, tree.ax_nodes
         node_index = {n["nodeId"]: n for n in ax_nodes if n.get("nodeId")}
         frame_elements = set()
         for ax_node in ax_nodes:
@@ -1084,12 +1067,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         """Let the page and its frames forget what a group of handles stands for."""
         params = {"objectGroup": group}
         for session in self._holding.pop(group, set()) - {self._cdp.page}:
-            try:
-                await self._cdp.send(
-                    "Runtime.releaseObjectGroup", params, session=session, timeout=5.0
-                )
-            except RuntimeError as e:
-                logger.debug(f"The handles of a frame were not released: {e}")
+            self._cdp.tell("Runtime.releaseObjectGroup", params, session)
         await self._cdp.send("Runtime.releaseObjectGroup", params)
 
     async def _label_of(self, element: _Handle) -> _Handle | None:
