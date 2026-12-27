@@ -358,9 +358,7 @@ class DataOperationsExecutor:
                 "item_count": len(collection),
             }
 
-            logger.info(
-                f"Successfully reduced {len(collection)} items to {reduced_value}"
-            )
+            logger.info(f"Successfully reduced {len(collection)} items")
             return result
 
         except (ValueError, TypeError, AttributeError) as e:
@@ -459,26 +457,9 @@ class DataOperationsExecutor:
             config: MathOperationActionConfig = get_typed_config(action)  # type: ignore[assignment]
             logger.info(f"Executing math operation: {config.operation}")
 
-            # Resolve operands (may be values or variable references)
-            resolved_operands = []
-            for operand in config.operands:
-                if isinstance(operand, int | float):
-                    resolved_operands.append(operand)
-                elif isinstance(operand, dict):
-                    # Variable reference
-                    var_name = operand.get("variableName")
-                    if not var_name:
-                        raise ValueError("Variable operand requires 'variableName'")
-                    value = self.variable_context.get(var_name)
-                    if value is None:
-                        raise ValueError(f"Variable '{var_name}' not found")
-                    resolved_operands.append(float(value))
-                else:
-                    resolved_operands.append(float(operand))
-
             # Perform operation using MathExecutor
             result_value = self._math_executor.execute(
-                config.operation, resolved_operands, config.custom_expression
+                config.operation, config.operands, config.custom_expression
             )
 
             # Store result
@@ -492,11 +473,9 @@ class DataOperationsExecutor:
                 "operation": config.operation,
             }
 
-            logger.info(
-                f"Math operation completed: {config.operation} = {result_value}"
-            )
+            logger.info(f"Math operation completed: {config.operation}")
             return result
 
-        except (ValueError, TypeError, AttributeError, ZeroDivisionError) as e:
+        except (ValueError, TypeError, AttributeError, ArithmeticError) as e:
             logger.error(f"MATH_OPERATION failed: {e}", exc_info=True)
             return {"success": False, "error": str(e), "result": None}

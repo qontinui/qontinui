@@ -125,7 +125,7 @@ class BaseMatcher(ABC):
         """
         search = "".join(char for char, _, _ in self._change(search_text))
         if not search:
-            raise ValueError(f"The text to search for is empty: {search_text!r}")
+            raise ValueError("The text to search for is empty")
         return search
 
     @abstractmethod

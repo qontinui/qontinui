@@ -170,7 +170,7 @@ class VariableContext:
             logger.debug(f"Retrieved global variable '{name}'")
             return value
 
-        logger.debug(f"Variable '{name}' not found, returning default: {default}")
+        logger.debug(f"Variable '{name}' not found, returning default")
         return default
 
     def exists(self, name: str) -> bool:

@@ -312,12 +312,20 @@ class TextSearch:
     the screen is read, and in a mock run too.
     """
 
-    def __init__(self, target: TextTarget, owner_state_name: str | None = None) -> None:
+    def __init__(
+        self,
+        target: TextTarget,
+        owner_state_name: str | None = None,
+        *,
+        text_as_configured: str,
+    ) -> None:
         """Check the target and prepare the search.
 
         Args:
             target: Text with its options
             owner_state_name: Name of the state that owns the text, if any
+            text_as_configured: Text to name in errors, where the ${name} references
+                are not replaced by values, which can be secret
 
         Raises:
             ValueError: If the text is empty, or an option is invalid or cannot
@@ -325,11 +333,22 @@ class TextSearch:
         """
         settings = _Settings.of(target.text_options)
         self._text = target.text
+        self._text_as_configured = text_as_configured
         self._owner_state_name = owner_state_name
         self._regions = self._search_regions(target)
         self._reader = _ScreenReader(settings)
         self._matcher = settings.matcher()
-        self._matcher.prepare(self._text)
+        try:
+            self._matcher.prepare(self._text)
+        except ValueError as e:
+            message = f"Cannot search for the text '{text_as_configured}'"
+            if self._text == text_as_configured:
+                raise ValueError(f"{message}: {e}") from e
+            # The error of a regular expression can hold a value: a group's name
+            raise ValueError(
+                f"{message}: with its values it is empty, an invalid regular "
+                "expression or one that matches the empty text"
+            ) from None
 
     @staticmethod
     def _search_regions(target: TextTarget) -> list[Region]:
@@ -373,7 +392,8 @@ class TextSearch:
                 )
         except Exception as e:
             raise VisualSearchError(
-                f"Could not tell whether the text '{self._text}' is on screen: {e}"
+                f"Could not tell whether the text '{self._text_as_configured}' is on "
+                f"screen: {e}"
             ) from e
 
         found = merge_areas(
@@ -484,7 +504,9 @@ async def locate_text(
     options = target.text_options
     regex = options is not None and options.match_type == "REGEX"
     text = _with_values(target.text, variables, regex)
-    search = TextSearch(target.model_copy(update={"text": text}))
+    search = TextSearch(
+        target.model_copy(update={"text": text}), text_as_configured=target.text
+    )
     matches = await search.find(monitor)
     if not enough_matches(matches, target.search_options):
         return None
@@ -595,6 +617,7 @@ def _state_string_search(
             text_options=options,
         ),
         owner_state_name=state.name,
+        text_as_configured=string.value,
     )
     return (
         string_id,

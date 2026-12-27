@@ -69,11 +69,9 @@ class RegexMatcher(BaseMatcher):
         try:
             matches_nothing = re.fullmatch(pattern, "", self._flags)
         except re.error as e:
-            raise ValueError(f"Invalid regular expression {search_text!r}: {e}") from e
+            raise ValueError(f"Invalid regular expression: {e}") from e
         if matches_nothing:
-            raise ValueError(
-                f"The regular expression {search_text!r} matches the empty text"
-            )
+            raise ValueError("The regular expression matches the empty text")
         return pattern
 
     def _search(self, search: str, found: str) -> Iterable[tuple[int, int, float]]:

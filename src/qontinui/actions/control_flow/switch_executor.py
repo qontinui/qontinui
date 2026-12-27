@@ -117,9 +117,8 @@ class SwitchExecutor:
                     actions_to_execute = case.actions
                     matched = True
                     logger.debug(
-                        "Matched case %d with value: %s (%d actions)",
+                        "Matched case %d (%d actions)",
                         case_index,
-                        case.value,
                         len(actions_to_execute),
                     )
                     break
