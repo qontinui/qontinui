@@ -12,7 +12,7 @@ from PIL import Image
 from qontinui.actions.find import FindAction, FindOptions
 from qontinui.wrappers.time_wrapper import TimeWrapper
 
-from ..cli.test_cli_execution import BUTTON_CENTRE, FakeInput, FakeScreen, click, mouse
+from ..cli.test_cli_execution import BUTTON_CENTRE, FakeInput, FakeScreen, click, mouse, to
 from .test_configuration_settings import (
     BUTTON_TARGET,
     PLACE,
@@ -125,6 +125,19 @@ def test_only_an_action_s_own_retry_count_waits_again(
     assert len(searches) == 6
 
 
+def test_a_wait_in_vain_leaves_the_retries_of_the_next_action_alone(
+    run: Run, clock: Clock, searches: list[FindOptions]
+):
+    run(
+        action("CLICK", target=waiting(ABSENT, timeout=1000)),
+        {**action("CLICK", target=ABSENT), "id": "b"},
+        connections={"a": {"main": to("b")}},
+        settings={"execution": {"defaultRetryCount": 2, "failureStrategy": "continue"}},
+    )
+    assert clock.waits == [0.5, 0.5, 1, 1]
+    assert len(searches) == 6
+
+
 def test_the_reason_of_the_last_look_is_in_the_result(
     run: Run, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ):
@@ -162,20 +175,31 @@ def test_a_stop_and_the_time_limit_end_a_wait(
 ):
     stop = threading.Event()
     looks: list[bool] = []
+    unlimited: list[float] = []
     find = FindAction.find
+    pause = TimeWrapper.wait
 
     async def recorded(self: FindAction, pattern: Any, options: Any) -> Any:
         looks.append(stop.is_set())
-        if ending == "stop" and pattern.name.startswith("other") and not stop.is_set():
-            threading.Timer(0.3, stop.set).start()
         return await find(self, pattern, options)
 
+    def paused(self: TimeWrapper, seconds: float, given: Any = None) -> bool:
+        """Stop the run in the pause between two looks. Skip a pause that ignores its end."""
+        if seconds > 2 and ending == "stop":
+            stop.set()
+        if seconds > 2 and not (stop.is_set() and given is stop):
+            unlimited.append(seconds)
+            return True
+        return pause(self, seconds, given)
+
     monkeypatch.setattr(FindAction, "find", recorded)
+    monkeypatch.setattr(TimeWrapper, "wait", paused)
     target = waiting(ABSENT, polling={"interval": 60_000})
     runner = run(
         wait(target),
         click("b", 7),
         workflow_runs=False,
+        connections={"a": {"main": to("b")}},
         settings={"execution": {"defaultRetryCount": 2, "failureStrategy": "continue"}},
     )
     assert runner.config is not None
@@ -193,6 +217,7 @@ def test_a_stop_and_the_time_limit_end_a_wait(
     assert reason[ending] in summary["errors"][0]["error"]
     assert (7, 7) not in mouse.clicks
     assert True not in looks
+    assert not unlimited
 
 
 @pytest.mark.parametrize(
