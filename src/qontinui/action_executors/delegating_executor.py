@@ -207,6 +207,14 @@ class DelegatingActionExecutor:
             ... )
             >>> outcome = await executor.run_action(action)
         """
+        outcome = await self._with_retries(action)
+        if outcome.success or not self.context.halt_reason():
+            return outcome
+        # Whatever it says itself, a stop may have made it fail
+        return replace(outcome, halted=True, goes_on=False)
+
+    async def _with_retries(self, action: Action) -> ActionOutcome:
+        """Run the action as run_action() does, without a look at why the run is over."""
         import time
 
         if halted := self.context.halt_reason():
@@ -302,9 +310,7 @@ class DelegatingActionExecutor:
                 if not self.context.halt_reason():
                     self._pause(1)
                 if halted := self.context.halt_reason():
-                    return replace(
-                        outcome, error=outcome.error or halted, started=False
-                    )
+                    return replace(outcome, error=outcome.error or halted)
             self._reported_errors.pop(action.id, None)
             logger.debug(f"Retry attempt {attempt + 1}/{total_attempts}")
             try:

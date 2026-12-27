@@ -59,7 +59,11 @@ class ActionOutcome:
     """Whether it failed without any effect, so that trying again repeats nothing."""
 
     started: bool = True
-    """False if the run was over before the action, or an attempt of it, began."""
+    """False if the run was over before the action began."""
+
+    halted: bool = False
+    """Whether the run was over when it had failed, by a stop or the time limit: no
+    loop, error connection or setting makes up for such a failure."""
 
     def __bool__(self) -> bool:
         """True if it succeeded, as the plain answer of an executor is."""

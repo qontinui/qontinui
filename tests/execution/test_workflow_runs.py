@@ -488,11 +488,9 @@ def test_a_stop_is_no_failure_that_a_loop_tolerates(
 
     assert ran[-1] == "stop"
     assert not summary["success"]
-    # The strategy "continue" goes on from the loop, and does not get far
-    unstarted = [("z", "not started: a stop was requested")]
-    assert [
-        (e["action_id"], e["error"].split(" action: ")[-1]) for e in summary["errors"]
-    ] == [("l", reason)] + (unstarted if strategy == "continue" else [])
+    [error] = summary["errors"]
+    assert error["action_id"] == "l"
+    assert error["error"].endswith(reason)
 
 
 def test_a_stopped_runner_can_run_again(load: Load, ran: list[str]):
