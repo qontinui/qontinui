@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from qontinui.action_executors.shell import ShellActionExecutor
+from qontinui.ai_providers import AnalysisRequest, CustomCommandProvider
+from qontinui.util.shell_command import shell_command_line
 
 from ..cli.test_cli_execution import mouse
 from .test_configuration_settings import Run, action, run
@@ -26,6 +27,20 @@ def test_quotes_keep_words_together(run: Run, tmp_path: Path):
     )
 
     assert written.read_text() == "two words"
+
+
+@pytest.mark.filterwarnings("ignore:Using shell=True")
+async def test_a_custom_ai_command_keeps_its_quotes(tmp_path: Path):
+    script = tmp_path / "an ai.py"
+    script.write_text("import sys\nprint(sys.argv[1])\n")
+    provider = CustomCommandProvider(f'"{sys.executable}" "{script}" "two words"', shell=True)
+    request = AnalysisRequest(prompt="")
+
+    result = provider.analyze(request)
+    streamed = [line.strip() async for line in provider.stream_analyze(request)]
+
+    assert (result.output, result.error) == ("two words\n", "")
+    assert streamed == ["two words"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs cmd.exe")
@@ -60,4 +75,4 @@ def test_only_cmd_gets_one_line(
     expected: str | list[str],
 ):
     monkeypatch.setattr(platform, "system", lambda: system)
-    assert ShellActionExecutor._command_line(executable, flag, 'say "a b"') == expected
+    assert shell_command_line(executable, flag, 'say "a b"') == expected
