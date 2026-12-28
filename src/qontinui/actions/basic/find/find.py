@@ -133,6 +133,7 @@ class Find(ActionInterface):
             if 0 < limit < len(found):
                 found = sorted(found, key=lambda match: match.score, reverse=True)
                 found = found[:limit]
+                matches.with_limit_reached()
             adjustment = find_options_config.match_adjustment_options
             for match in found:
                 target = match.target

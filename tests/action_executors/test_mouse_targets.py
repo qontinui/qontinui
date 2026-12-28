@@ -1341,16 +1341,27 @@ def test_as_many_matches_are_acted_on_as_the_options_say(
     assert "without effect" not in caplog.text
 
 
-def test_every_match_is_not_acted_on_when_the_search_was_cut_short(rig: Rig):
+@pytest.mark.parametrize("wanted", [0, 4])
+def test_fewer_matches_than_wanted_are_not_acted_on_when_the_search_was_cut_short(
+    rig: Rig, wanted: int
+):
     rig.on_screen = {"desktop": list(THREE)}
     rig.cut_short = {"desktop"}
     with pytest.raises(ActionExecutionError, match="more than the 3 matches"):
-        rig.run("CLICK", target=plain_image("desktop", maxMatchesToActOn=0))
+        rig.run("CLICK", target=plain_image("desktop", maxMatchesToActOn=wanted))
     assert rig.mouse.log == []
 
-    target = plain_image("desktop", maxMatchesToActOn=0, maxMatches=2)
+    # maxMatches says that no more are wanted
+    target = plain_image("desktop", maxMatchesToActOn=wanted, maxMatches=2)
     assert rig.run("CLICK", target=target) is True
     assert len(rig.mouse.moves) == 2
+
+
+def test_as_many_matches_as_wanted_are_acted_on_when_the_search_was_cut_short(rig: Rig):
+    rig.on_screen = {"desktop": list(THREE)}
+    rig.cut_short = {"desktop"}
+    assert rig.run("CLICK", target=plain_image("desktop", maxMatchesToActOn=3)) is True
+    assert len(rig.mouse.moves) == 3
 
 
 def test_an_absent_image_of_which_several_are_wanted_fails(rig: Rig):

@@ -411,7 +411,8 @@ linked image is not on screen and is itself one of the images that identify the 
   coordinates, and so is `polling` without a `timeout`. `useDefinedRegion` is where it is only
   asked whether there is a match, as in EXISTS, VANISH and FIND_STATE, and so is `minMatches`,
   but not for EXISTS.
-  `maxMatchesToActOn` above 1 has an effect only on a click and a HIGHLIGHT.
+  `maxMatchesToActOn` above 1 has an effect only on a click and a HIGHLIGHT. A click on more
+  matches than a search returns fails if there are more, unless `maxMatches` allows no more.
 - Regions that the web extraction wrote do not limit a search. The log says so.
 
 ## Verification

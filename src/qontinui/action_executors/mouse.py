@@ -276,8 +276,8 @@ class MouseActionExecutor(ActionExecutorBase):
 
         Raises:
             TargetNotFoundError: If the target was not found
-            ValueError: If every match is to be acted on, and there are more than a
-                search returns
+            ValueError: If more matches are to be acted on than a search returns, and
+                there are more
         """
         options = getattr(target, "search_options", None)
         limit = matches_to_act_on(options)
@@ -288,15 +288,16 @@ class MouseActionExecutor(ActionExecutorBase):
         )
         if found is None:
             raise TargetNotFoundError(target)
+        count = len(found.matches)
         most = options.max_matches
         if (
-            limit is None
+            (limit is None or limit > count)
             and found.limit_reached
-            and (not most or most > len(found.matches))
+            and (not most or most > count)
         ):
             raise ValueError(
-                f"the target has more than the {len(found.matches)} matches that a "
-                "search returns; raise its similarity or limit maxMatchesToActOn"
+                f"the target has more than the {count} matches that a search returns; "
+                f"raise its similarity or limit maxMatchesToActOn to {count}"
             )
         return [replace(found, matches=(match,)) for match in found.matches[:limit]]
 

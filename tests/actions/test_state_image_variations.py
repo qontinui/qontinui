@@ -436,6 +436,15 @@ async def test_the_best_matches_are_kept_up_to_the_limit(limit: int, xs: list[in
     assert found == [(x - 1920, 5) for x in xs]
 
 
+@pytest.mark.parametrize("limit, limit_reached", [(0, False), (2, True), (3, False)])
+async def test_the_result_says_that_matches_were_left_out(limit: int, limit_reached: bool):
+    find_action = _FindAction({"a": [_match(0, 0.8), _match(40, 0.85), _match(60, 0.9)]})
+    options = PatternFindOptionsBuilder().set_max_matches_to_act_on(limit).build()
+    result = ActionResultBuilder(options)
+    await Find(find_action=find_action).perform(result, _collection(_state_image("a")))
+    assert result.build().limit_reached is limit_reached
+
+
 async def test_the_basic_find_adjusts_its_matches():
     find_action = _FindAction({"a": [_match(0, 0.8)]})
     adjustment = MatchAdjustmentOptions(add_x=100, absolute_h=40)
