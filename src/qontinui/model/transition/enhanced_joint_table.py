@@ -229,26 +229,6 @@ class StateTransitionsJointTable:
         """
         return self.initial_states.get(profile, set()).copy()
 
-    def find_transition_between(
-        self, from_state: int, to_states: set[int]
-    ) -> StateTransition | None:
-        """Find a transition from a state that activates target states.
-
-        Args:
-            from_state: Source state ID
-            to_states: Target state IDs to activate
-
-        Returns:
-            First matching transition or None
-        """
-        transitions = self.from_transitions.get(from_state, [])
-
-        for transition in transitions:
-            if transition.activates_all(to_states):
-                return transition
-
-        return None
-
     def get_states_with_transitions_to(self, target_state: int) -> set[int]:
         """Get all states that have transitions to a target state.
 
