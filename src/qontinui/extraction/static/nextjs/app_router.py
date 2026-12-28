@@ -1,7 +1,7 @@
 """
 App Router (app/) extraction for Next.js 13+.
 
-Handles the new App Router file-system based routing including:
+Handles the App Router file-system based routing including:
 - page.tsx, layout.tsx, loading.tsx, error.tsx, not-found.tsx
 - Dynamic routes: [id], [...slug], [[...slug]]
 - Route groups: (group)
@@ -13,36 +13,36 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from qontinui.extraction.models.static import (
-        APICallDefinition,
-        ComponentDefinition,
-        RouteDefinition,
-    )
+from qontinui.extraction.models.static import (
+    APICallDefinition,
+    APICallType,
+    ComponentDefinition,
+    ComponentType,
+    RouteDefinition,
+    RouteType,
+)
+from qontinui.extraction.static.typescript import FileParseResult, FunctionInfo
 
+from .source_files import default_component_id, function_metadata, route_params, source_files
 
 # Next.js App Router special file names
 SPECIAL_FILES = {
-    "page": "page",
-    "layout": "layout",
-    "loading": "loading",
-    "error": "error",
-    "not-found": "not-found",
-    "template": "template",
-    "default": "default",
+    "page",
+    "layout",
+    "loading",
+    "error",
+    "not-found",
+    "template",
+    "default",
 }
 
-# Dynamic route patterns
-DYNAMIC_SEGMENT_PATTERN = re.compile(r"\[([^\]]+)\]")
-CATCH_ALL_PATTERN = re.compile(r"\[\.\.\.([^\]]+)\]")
-OPTIONAL_CATCH_ALL_PATTERN = re.compile(r"\[\[\.\.\.([^\]]+)\]\]")
-ROUTE_GROUP_PATTERN = re.compile(r"\(([^)]+)\)")
-PARALLEL_ROUTE_PATTERN = re.compile(r"@([^/]+)")
+ROUTE_GROUP_PATTERN = re.compile(r"\([^)]+\)")
 
 
-def extract_app_routes(app_dir: Path) -> list[RouteDefinition]:
+def extract_app_routes(
+    app_dir: Path, parse_results: dict[Path, FileParseResult]
+) -> list[RouteDefinition]:
     """
     Extract routes from app/ directory structure.
 
@@ -58,131 +58,143 @@ def extract_app_routes(app_dir: Path) -> list[RouteDefinition]:
 
     Args:
         app_dir: Path to the app/ directory
+        parse_results: What the parser found, by file
 
     Returns:
-        List of route definitions
+        List of route definitions. `metadata["is_server_component"]` is None for a
+        file that was not parsed.
     """
-    from qontinui.extraction.models.static import RouteDefinition, RouteType
-
     routes: list[RouteDefinition] = []
 
-    if not app_dir.exists():
-        return routes
+    for file_path in source_files(app_dir):
+        special_file = file_path.stem
+        relative_path = file_path.relative_to(app_dir)
+        if special_file not in SPECIAL_FILES or _is_private(relative_path):
+            continue
 
-    # Find all special files in app directory
-    for extension in ["tsx", "ts", "jsx", "js"]:
-        for special_file in SPECIAL_FILES.keys():
-            pattern = f"**/{special_file}.{extension}"
-            for file_path in app_dir.glob(pattern):
-                route_path = parse_route_path(file_path, app_dir)
-                dynamic_segments, is_catch_all, is_optional_catch_all = (
-                    parse_dynamic_segments(file_path, app_dir)
-                )
-
-                # Map special file names to RouteType
-                if special_file == "layout":
-                    route_type = RouteType.LAYOUT
-                else:
-                    route_type = RouteType.PAGE
-
-                route = RouteDefinition(
-                    id=f"app_{special_file}_{route_path.replace('/', '_')}",
-                    path=route_path,
-                    file_path=file_path,
-                    route_type=route_type,
-                    metadata={
-                        "router": "app",
-                        "relative_path": str(file_path.relative_to(app_dir)),
-                        "special_file": special_file,
-                        "method": "GET",
-                        "dynamic_segments": dynamic_segments,
-                        "is_catch_all": is_catch_all,
-                        "is_optional_catch_all": is_optional_catch_all,
-                        "is_server_component": True,  # Default in App Router
-                    },
-                )
-                routes.append(route)
+        route_path = parse_route_path(file_path, app_dir)
+        result = parse_results.get(file_path)
+        routes.append(
+            RouteDefinition(
+                id=f"app_{special_file}_{route_path.replace('/', '_')}",
+                path=route_path,
+                file_path=file_path,
+                route_type=(RouteType.LAYOUT if special_file == "layout" else RouteType.PAGE),
+                params=route_params(relative_path.parts[:-1]),
+                component=default_component_id(file_path, parse_results),
+                metadata={
+                    "router": "app",
+                    "relative_path": relative_path.as_posix(),
+                    "special_file": special_file,
+                    "is_server_component": (None if result is None else _is_server_module(result)),
+                },
+            )
+        )
 
     return routes
 
 
 def extract_server_components(
-    app_dir: Path, parse_results: dict
+    app_dir: Path, parse_results: dict[Path, FileParseResult]
 ) -> list[ComponentDefinition]:
     """
-    Identify server components (default in app/).
+    Extract the components in app/ that render on the server.
 
-    In Next.js App Router, all components are Server Components by default
-    unless they use 'use client' directive.
+    Components there are Server Components unless their file has the 'use client'
+    directive. A file without it that only client files import is rendered on the
+    client too; this function does not follow imports, so it gives those as well.
 
     Args:
         app_dir: Path to the app/ directory
-        parse_results: Parsed AST results
+        parse_results: What the parser found, by file
 
     Returns:
         List of server component definitions
     """
-    from qontinui.extraction.models.static import ComponentDefinition, ComponentType
-
     components: list[ComponentDefinition] = []
 
-    if not app_dir.exists():
-        return components
+    for file_path, result in parse_results.items():
+        # A route handler exports functions named GET or POST, which are no components
+        if not file_path.is_relative_to(app_dir) or file_path.stem == "route":
+            continue
+        if not _is_server_module(result):
+            continue
 
-    # Find all component files in app directory
-    for extension in ["tsx", "ts", "jsx", "js"]:
-        for file_path in app_dir.glob(f"**/*.{extension}"):
-            # Check if file has 'use client' directive
-            has_use_client = _has_use_client_directive(file_path)
-
-            if not has_use_client:
-                # This is a server component
-                component_name = file_path.stem
-                if component_name in SPECIAL_FILES:
-                    # Use parent directory name for special files
-                    parent = file_path.parent
-                    if parent != app_dir:
-                        component_name = f"{parent.name}_{component_name}"
-
-                component = ComponentDefinition(
-                    id=f"server_{component_name}_{file_path.parent.name}",
-                    name=component_name,
+        default_id = default_component_id(file_path, parse_results)
+        for component in result.components:
+            component_id = f"{file_path}:{component.name}"
+            components.append(
+                ComponentDefinition(
+                    id=component_id,
+                    name=component.name,
                     file_path=file_path,
-                    line_number=1,  # Server components start at line 1
+                    line_number=component.line,
                     component_type=ComponentType.SERVER,
                     framework="nextjs",
+                    child_components=component.children,
+                    props={prop.name: "any" for prop in component.props},
                     metadata={
                         "router": "app",
                         "type": "server_component",
-                        "is_default_export": True,
-                        "is_server_component": True,
+                        "is_default_export": component_id == default_id,
                     },
                 )
-                components.append(component)
+            )
 
     return components
 
 
-def extract_server_actions(parse_results: dict) -> list[APICallDefinition]:
+def extract_server_actions(
+    parse_results: dict[Path, FileParseResult],
+) -> list[APICallDefinition]:
     """
     Extract 'use server' functions (Server Actions).
 
-    Server Actions are async functions marked with 'use server' directive
-    that can be called from client components.
+    Server Actions are async functions that client components can call. The directive
+    is either at the top of a file, where it covers everything the file exports, or
+    in the body of one function.
 
     Args:
-        parse_results: Parsed AST results
+        parse_results: What the parser found, by file
 
     Returns:
-        List of server action definitions
-    """
+        List of server action definitions. `metadata["name"]` is None for an
+        anonymous function.
 
+    Raises:
+        NotImplementedError: If a 'use server' file has an `export * from`, whose
+            names the parser cannot give. Next.js does not build such a file.
+    """
     actions: list[APICallDefinition] = []
 
-    # Placeholder - real implementation would:
-    # 1. Look for 'use server' directive at top of file
-    # 2. Look for 'use server' inside async functions
-    # 3. Extract function signatures and parameters
+    for file_path, result in parse_results.items():
+        seen: set[tuple[int, int]] = set()
+
+        if "use server" in result.directives:
+            for export in result.exports:
+                if export.is_type:
+                    continue
+                if export.type == "all":
+                    raise NotImplementedError(
+                        f"{file_path}:{export.line}: `export * from '{export.source}'` "
+                        "in a 'use server' file is not supported"
+                    )
+                if export.function is not None:
+                    seen.add((export.function.line, export.function.column))
+                actions.append(
+                    _server_action(
+                        file_path,
+                        name=export.name,
+                        line=export.function.line if export.function else export.line,
+                        function=export.function,
+                        source=export.source,
+                    )
+                )
+
+        for inline in result.directive_functions:
+            function = inline.function
+            if "use server" in inline.directives and (function.line, function.column) not in seen:
+                actions.append(_server_action(file_path, inline.name, function.line, function))
 
     return actions
 
@@ -206,100 +218,38 @@ def parse_route_path(file_path: Path, app_dir: Path) -> str:
     Returns:
         Route path string
     """
-    # Get relative path from app directory
-    relative_path = file_path.relative_to(app_dir)
-
-    # Remove the file name (page.tsx, layout.tsx, etc.)
-    path_parts = list(relative_path.parts[:-1])
-
-    # Process each part
-    processed_parts = []
-    for part in path_parts:
-        # Remove route groups (marketing) -> ""
-        if ROUTE_GROUP_PATTERN.match(part):
-            continue
-
-        # Keep parallel routes @modal
-        # Keep dynamic segments [id], [...slug], [[...slug]]
-        processed_parts.append(part)
-
-    # Build route path
-    if not processed_parts:
-        return "/"
-
-    route_path = "/" + "/".join(processed_parts)
-    return route_path
+    segments = file_path.relative_to(app_dir).parts[:-1]
+    return "/" + "/".join(s for s in segments if not ROUTE_GROUP_PATTERN.fullmatch(s))
 
 
-def parse_dynamic_segments(
-    file_path: Path, app_dir: Path
-) -> tuple[list[str], bool, bool]:
-    """
-    Parse dynamic segments from file path.
-
-    Args:
-        file_path: Path to the file
-        app_dir: Path to the app/ directory
-
-    Returns:
-        Tuple of (dynamic_segments, is_catch_all, is_optional_catch_all)
-    """
-    relative_path = file_path.relative_to(app_dir)
-    path_parts = list(relative_path.parts[:-1])
-
-    dynamic_segments = []
-    is_catch_all = False
-    is_optional_catch_all = False
-
-    for part in path_parts:
-        # Check for optional catch-all [[...slug]]
-        optional_match = OPTIONAL_CATCH_ALL_PATTERN.match(part)
-        if optional_match:
-            segment_name = optional_match.group(1)
-            dynamic_segments.append(segment_name)
-            is_optional_catch_all = True
-            continue
-
-        # Check for catch-all [...slug]
-        catch_all_match = CATCH_ALL_PATTERN.match(part)
-        if catch_all_match:
-            segment_name = catch_all_match.group(1)
-            dynamic_segments.append(segment_name)
-            is_catch_all = True
-            continue
-
-        # Check for regular dynamic segment [id]
-        dynamic_match = DYNAMIC_SEGMENT_PATTERN.match(part)
-        if dynamic_match:
-            segment_name = dynamic_match.group(1)
-            dynamic_segments.append(segment_name)
-
-    return dynamic_segments, is_catch_all, is_optional_catch_all
+def _server_action(
+    file_path: Path,
+    name: str | None,
+    line: int,
+    function: FunctionInfo | None,
+    source: str | None = None,
+) -> APICallDefinition:
+    column = function.column if function else 0
+    return APICallDefinition(
+        id=f"{file_path}:{line}:{name or f'anonymous_{column}'}",
+        file_path=file_path,
+        line_number=line,
+        method="POST",
+        endpoint="",  # The browser posts to the page it is on; an action has no address
+        call_type=APICallType.SERVER_ACTION,
+        metadata={
+            "framework": "nextjs",
+            "name": name,
+            "source": source,
+            **function_metadata(function),
+        },
+    )
 
 
-def _has_use_client_directive(file_path: Path) -> bool:
-    """
-    Check if file has 'use client' directive.
+def _is_server_module(result: FileParseResult) -> bool:
+    return "use client" not in result.directives
 
-    Args:
-        file_path: Path to the file
 
-    Returns:
-        True if file has 'use client' directive
-    """
-    try:
-        with open(file_path, encoding="utf-8") as f:
-            # Read first few lines
-            for _ in range(10):
-                line = f.readline().strip()
-                if not line or line.startswith("//") or line.startswith("/*"):
-                    continue
-                if "'use client'" in line or '"use client"' in line:
-                    return True
-                # If we hit actual code, stop looking
-                if line and not line.startswith("import"):
-                    break
-    except Exception:
-        pass
-
-    return False
+def _is_private(relative_path: Path) -> bool:
+    """Whether a folder on the way starts with "_", which keeps it out of routing."""
+    return any(part.startswith("_") for part in relative_path.parts[:-1])

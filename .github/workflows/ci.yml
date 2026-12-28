@@ -220,6 +220,10 @@ jobs:
         run: |
           poetry run playwright install --with-deps chromium
 
+      # The parser of TypeScript sources is a Node.js program with packages of its own.
+      - name: Install the TypeScript parser
+        run: npm install --prefix src/qontinui/extraction/static/typescript --no-audit --no-fund
+
       - name: Run tests with coverage
         run: |
           # Use xvfb-run to provide DISPLAY *and* a per-run ~/.Xauthority.
@@ -330,6 +334,10 @@ jobs:
       - name: Install Playwright browsers
         run: |
           poetry run playwright install --with-deps chromium
+
+      # The parser of TypeScript sources is a Node.js program with packages of its own.
+      - name: Install the TypeScript parser
+        run: npm install --prefix src/qontinui/extraction/static/typescript --no-audit --no-fund
 
       - name: Run tests
         run: |

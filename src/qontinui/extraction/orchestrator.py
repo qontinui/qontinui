@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import FrameworkType as ConfigFrameworkType
+from .config import StaticConfig
 from .models.base import (
     ConfigError,
     CorrelatedState,
@@ -150,8 +151,8 @@ class ExtractionOrchestrator:
                     logger.warning(
                         f"Static analysis completed with {len(result.static_analysis.errors)} errors"
                     )
-                    result.warnings.extend(result.static_analysis.warnings)
                     result.errors.extend(result.static_analysis.errors)
+                result.warnings.extend(result.static_analysis.warnings)
 
             # Phase 2: Runtime Extraction (BLACK_BOX or WHITE_BOX)
             if config.mode in (ExtractionMode.BLACK_BOX, ExtractionMode.WHITE_BOX):
@@ -523,14 +524,16 @@ class ExtractionOrchestrator:
 
         start_time = time.time()
         try:
-            # Pass the project path directly to analyzer.analyze()
-            # StaticAnalyzer.analyze() expects a Path, not a StaticConfig
-            analyzer_result = await analyzer.analyze(config.target.project_path)
+            analyzer_result = await analyzer.analyze(
+                StaticConfig(source_root=config.target.project_path)
+            )
 
             # Convert analyzer result to orchestrator's StaticAnalysisResult format
             # The analyzers return models.static.StaticAnalysisResult
             # The orchestrator expects models.base.StaticAnalysisResult
-            result = StaticAnalysisResult(framework=framework)
+            result = StaticAnalysisResult(
+                framework=framework, warnings=analyzer_result.warnings
+            )
 
             # Convert components
             components = getattr(analyzer_result, "components", [])
@@ -549,10 +552,16 @@ class ExtractionOrchestrator:
             ]
 
             # Convert routes
-            routes = getattr(analyzer_result, "routes", [])
+            # Only a page is a place to go to; a layout or an API route is not
+            routes = [r for r in analyzer_result.routes if r.is_page]
             result.routes = [
                 (
-                    {"id": r.id, "path": r.path, "component": r.component}
+                    {
+                        "id": r.id,
+                        "path": r.path,
+                        "component": r.component,
+                        "file": str(r.file_path),
+                    }
                     if hasattr(r, "id")
                     else r
                 )
@@ -563,7 +572,7 @@ class ExtractionOrchestrator:
             state_vars = getattr(analyzer_result, "state_variables", [])
             result.state_definitions = [
                 (
-                    {"id": s.id, "name": s.name, "type": s.var_type}
+                    {"id": s.id, "name": s.name, "type": s.value_type}
                     if hasattr(s, "id")
                     else s
                 )
@@ -795,8 +804,7 @@ class ExtractionOrchestrator:
         """
         states: list[CorrelatedState] = []
 
-        # Build a map of components by name for lookup
-        component_map = {c.get("name"): c for c in static.components if c.get("name")}
+        component_map = {c["id"]: c for c in static.components}
 
         # Create states from routes - routes ARE states (navigable screens)
         for i, route in enumerate(static.routes):
@@ -813,7 +821,7 @@ class ExtractionOrchestrator:
                 name=route_path,  # Use route path as state name
                 confidence=0.8,
                 route_path=route_path,
-                component_name=route_component,
+                component_name=component_info.get("name"),
                 source_file=component_info.get("file_path") or route.get("file"),
                 line_number=component_info.get("line"),
                 state_variables=component_info.get("state_vars", []),

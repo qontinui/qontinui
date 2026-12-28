@@ -2,28 +2,33 @@
 Next.js static code analyzer.
 
 Extends ReactStaticAnalyzer with Next.js specific features including:
-- App Router (app/) and Pages Router (pages/) detection
+- App Router (app/) and Pages Router (pages/), alone or side by side
 - Server Components and Server Actions
 - File-system based routing
-- Special Next.js files (layout, loading, error, etc.)
+- Data fetching functions and routing hooks
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+from qontinui.extraction.config import FrameworkType
+from qontinui.extraction.models.static import RouteType
+from qontinui.extraction.static.models import StaticConfig
 from qontinui.extraction.static.react.analyzer import ReactStaticAnalyzer
 
-if TYPE_CHECKING:
-    from qontinui.extraction.config import FrameworkType, StaticConfig
-    from qontinui.extraction.models.static import (
-        APICallDefinition,
-        ComponentDefinition,
-        RouteDefinition,
-        StateVariable,
-        StaticAnalysisResult,
-    )
+from .app_router import extract_app_routes, extract_server_actions, extract_server_components
+from .hooks import (
+    extract_use_params,
+    extract_use_pathname,
+    extract_use_router,
+    extract_use_search_params,
+)
+from .pages_router import (
+    extract_get_server_side_props,
+    extract_get_static_props,
+    extract_pages_routes,
+)
 
 
 class NextJSStaticAnalyzer(ReactStaticAnalyzer):
@@ -33,178 +38,60 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
     Handles both App Router (app/) and Pages Router (pages/).
     """
 
-    def __init__(self) -> None:
-        """Initialize the Next.js analyzer."""
-        super().__init__()
-        self._router_type: str | None = None
-        self._server_components: list[ComponentDefinition] = []
-        self._server_actions: list[APICallDefinition] = []
-        # Local storage for additional Next.js-specific data
-        self._additional_routes: list[RouteDefinition] = []
-        self._additional_components: list[ComponentDefinition] = []
-        self._additional_state_variables: list[StateVariable] = []
-        self._additional_api_calls: list[APICallDefinition] = []
-
-    async def analyze(self, config: StaticConfig) -> StaticAnalysisResult:
+    def _add_framework_results(self, config: StaticConfig) -> None:
         """
-        Analyze Next.js source code.
+        Add what the conventions of Next.js say about the parsed files.
 
-        Workflow:
-        1. Call parent analyze for React features
-        2. Detect router type (app/ vs pages/)
-        3. Extract routes from file system
-        4. Extract server components
-        5. Extract server actions
-
-        Args:
-            config: Analysis configuration
-
-        Returns:
-            Analysis results with Next.js specific features
+        The routes come from the file system, so they replace those that the React
+        analyzer reads from the path of each file.
         """
-        # Step 1: Get base React analysis
-        result = await super().analyze(config)
+        router_root = _find_router_root(config.source_root)
+        app_dir = router_root / "app"
+        pages_dir = router_root / "pages"
+        parsed = self._parse_results
 
-        # Step 2: Detect router type
-        self._router_type = self._detect_router_type(config.source_root)
+        routes = extract_app_routes(app_dir, parsed) + extract_pages_routes(pages_dir, parsed)
+        if not config.analyze_api_routes:
+            routes = [route for route in routes if route.route_type != RouteType.API]
+        self.route_analyzer.routes = routes
 
-        # Step 3: Extract routes based on router type
-        if self._router_type == "app":
-            from qontinui.extraction.static.nextjs.app_router import extract_app_routes
+        components = self.component_analyzer.components
+        if config.analyze_server_components:
+            server_components = {
+                component.id: component for component in extract_server_components(app_dir, parsed)
+            }
+            components[:] = [server_components.get(c.id, c) for c in components]
 
-            app_dir = config.source_root / "app"
-            if app_dir.exists():
-                app_routes = extract_app_routes(app_dir)
-                self._additional_routes.extend(app_routes)
+        page_paths = {route.component: route.path for route in routes if route.is_page}
+        for component in components:
+            component.route_path = page_paths.get(component.id)
 
-        elif self._router_type == "pages":
-            from qontinui.extraction.static.nextjs.pages_router import extract_pages_routes
-
-            pages_dir = config.source_root / "pages"
-            if pages_dir.exists():
-                pages_routes = extract_pages_routes(pages_dir)
-                self._additional_routes.extend(pages_routes)
-
-        # Step 4: Extract server components (App Router only)
-        if self._router_type == "app":
-            from qontinui.extraction.static.nextjs.app_router import extract_server_components
-
-            app_dir = config.source_root / "app"
-            if app_dir.exists():
-                # Parse results would come from actual AST parsing
-                parse_results: dict[str, str] = {}  # Placeholder
-                server_components = extract_server_components(app_dir, parse_results)
-                self._server_components.extend(server_components)
-                self._additional_components.extend(server_components)
-
-        # Step 5: Extract server actions
-        from qontinui.extraction.static.nextjs.app_router import extract_server_actions
-
-        parse_results = {}  # Placeholder
-        server_actions = extract_server_actions(parse_results)
-        self._server_actions.extend(server_actions)
-        self._additional_api_calls.extend(server_actions)
-
-        # Extract Pages Router data fetching methods
-        if self._router_type == "pages":
-            from qontinui.extraction.static.nextjs.pages_router import (
-                extract_get_server_side_props,
-                extract_get_static_props,
-            )
-
-            parse_results = {}  # Placeholder
-            gssp = extract_get_server_side_props(parse_results)
-            gsp = extract_get_static_props(parse_results)
-            self._additional_api_calls.extend(gssp)
-            self._additional_api_calls.extend(gsp)
-
-        # Extract Next.js specific hooks
-        from qontinui.extraction.static.nextjs.hooks import (
-            extract_use_params,
-            extract_use_pathname,
-            extract_use_router,
-            extract_use_search_params,
-        )
-
-        parse_results = {}  # Placeholder
-        router_state = extract_use_router(parse_results)
-        search_params_state = extract_use_search_params(parse_results)
-        pathname_state = extract_use_pathname(parse_results)
-        params_state = extract_use_params(parse_results)
-
-        self._additional_state_variables.extend(router_state)
-        self._additional_state_variables.extend(search_params_state)
-        self._additional_state_variables.extend(pathname_state)
-        self._additional_state_variables.extend(params_state)
-
-        # Update result with new data (combine parent result with additional Next.js data)
-        result.routes = list(result.routes) + self._additional_routes
-        result.components = list(result.components) + self._additional_components
-        result.state_variables = (
-            list(result.state_variables) + self._additional_state_variables
-        )
-        result.api_calls = list(result.api_calls) + self._additional_api_calls
-
-        # Note: metadata fields would be added here if StaticAnalysisResult supported them
-        # For now, the router type and counts are implicit from the result data
-
-        return result
-
-    def get_routes(self) -> list[RouteDefinition]:
-        """
-        Extract routes from pages/ or app/ directories.
-
-        Returns:
-            List of route definitions based on file system structure
-        """
-        return self.route_analyzer.get_routes() + self._additional_routes
-
-    def _detect_router_type(self, source_root: Path) -> str:
-        """
-        Detect if using App Router or Pages Router.
-
-        Args:
-            source_root: Root directory of the Next.js project
-
-        Returns:
-            "app" for App Router, "pages" for Pages Router, or "unknown"
-        """
-        app_dir = source_root / "app"
-        pages_dir = source_root / "pages"
-
-        has_app_dir = app_dir.exists() and app_dir.is_dir()
-        has_pages_dir = pages_dir.exists() and pages_dir.is_dir()
-
-        # Check for page files in app directory
-        if has_app_dir:
-            app_pages = list(app_dir.glob("**/page.{tsx,ts,jsx,js}"))
-            if app_pages:
-                return "app"
-
-        # Check for pages directory
-        if has_pages_dir:
-            # Exclude pages/api directory from check
-            page_files = [
-                f
-                for f in pages_dir.glob("**/*.{tsx,ts,jsx,js}")
-                if not f.is_relative_to(pages_dir / "api")
-            ]
-            if page_files:
-                return "pages"
-
-        # Default to app if app directory exists, otherwise pages
-        if has_app_dir:
-            return "app"
-        if has_pages_dir:
-            return "pages"
-
-        return "unknown"
+        self.route_analyzer.api_calls += [
+            *extract_server_actions(parsed),
+            *extract_get_server_side_props(pages_dir, parsed),
+            *extract_get_static_props(pages_dir, parsed),
+        ]
+        self.state_analyzer.state_variables += [
+            *extract_use_router(parsed),
+            *extract_use_search_params(parsed),
+            *extract_use_pathname(parsed),
+            *extract_use_params(parsed),
+        ]
 
     @classmethod
     def supports_framework(cls, framework: FrameworkType) -> bool:
         """Check if this analyzer supports Next.js."""
         # Support both enum naming conventions (NEXT_JS from config, NEXT from base)
-        framework_value = (
-            framework.value if hasattr(framework, "value") else str(framework)
-        )
+        framework_value = framework.value if hasattr(framework, "value") else str(framework)
         return framework_value in ("next_js", "next")
+
+
+def _find_router_root(source_root: Path) -> Path:
+    """
+    Find the directory that holds app/ and pages/.
+
+    As in Next.js, src/ counts only when neither directory is in the project root.
+    """
+    if (source_root / "app").is_dir() or (source_root / "pages").is_dir():
+        return source_root
+    return source_root / "src"

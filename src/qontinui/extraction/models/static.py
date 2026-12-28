@@ -79,6 +79,7 @@ class APICallType(Enum):
     REACT_QUERY = "react_query"  # React Query/TanStack Query
     SERVER_ACTION = "server_action"  # Next.js Server Actions
     TAURI_INVOKE = "tauri_invoke"  # Tauri invoke
+    PAGE_DATA = "page_data"  # Next.js getServerSideProps, getStaticProps
 
 
 @dataclass
@@ -206,6 +207,14 @@ class RouteDefinition:
 
     # Metadata
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_page(self) -> bool:
+        """Whether this is a page, not a layout, a loading view or an API route."""
+        return (
+            self.route_type == RouteType.PAGE
+            and self.metadata.get("special_file", "page") == "page"
+        )
 
 
 @dataclass
@@ -456,6 +465,9 @@ class StaticAnalysisResult:
     state_hints: list[StateHint] = field(default_factory=list)
     state_image_hints: list[StateImageHint] = field(default_factory=list)
     transition_hints: list[TransitionHint] = field(default_factory=list)
+
+    # Files that could not be parsed, and why
+    warnings: list[str] = field(default_factory=list)
 
     # Lookups
     def get_component(self, component_id: str) -> ComponentDefinition | None:

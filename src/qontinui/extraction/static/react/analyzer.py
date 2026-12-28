@@ -65,7 +65,8 @@ class ReactStaticAnalyzer(StaticAnalyzer):
         self.route_analyzer = RouteAnalyzer()
         self.hint_generator = HintGenerator()
 
-        self._errors: list[str] = []
+        # What the parser found, by file; without the files it could not read
+        self._parse_results: dict[Path, FileParseResult] = {}
         self._warnings: list[str] = []
 
     async def analyze(self, config: StaticConfig) -> StaticAnalysisResult:
@@ -83,7 +84,11 @@ class ReactStaticAnalyzer(StaticAnalyzer):
             config: Configuration specifying source paths and analysis options
 
         Returns:
-            StaticAnalysisResult containing all extracted information
+            StaticAnalysisResult containing all extracted information. A file with a
+            syntax error is left out and named in its warnings.
+
+        Raises:
+            RuntimeError: If the parser itself cannot run
         """
         logger.info("Starting React static analysis")
 
@@ -92,7 +97,7 @@ class ReactStaticAnalyzer(StaticAnalyzer):
         self.state_analyzer.reset()
         self.event_analyzer.reset()
         self.route_analyzer.reset()
-        self._errors = []
+        self._parse_results = {}
         self._warnings = []
 
         # Initialize parser if not provided
@@ -124,33 +129,19 @@ class ReactStaticAnalyzer(StaticAnalyzer):
                 f"Parsing batch {batch_start // batch_size + 1}/{(total_files + batch_size - 1) // batch_size} ({len(batch_files)} files)"
             )
 
-            try:
-                batch_result = await self.parser.parse_files(batch_files)
+            batch_result = await self.parser.parse_files(batch_files)
 
-                # Process parse results for each file in the batch
-                for file_path in batch_files:
-                    try:
-                        file_key = str(file_path.resolve())
-                        if file_key in batch_result.files:
-                            parse_result = batch_result.files[file_key]
-                            self._process_parse_result(parse_result, file_path)
-                        else:
-                            # Try with just the file path string
-                            for key in batch_result.files:
-                                if key.endswith(file_path.name):
-                                    parse_result = batch_result.files[key]
-                                    self._process_parse_result(parse_result, file_path)
-                                    break
-                    except Exception as e:
-                        error_msg = f"Error processing {file_path}: {str(e)}"
-                        logger.error(error_msg)
-                        self._errors.append(error_msg)
-            except Exception as e:
-                error_msg = (
-                    f"Error parsing batch {batch_start // batch_size + 1}: {str(e)}"
-                )
-                logger.error(error_msg)
-                self._errors.append(error_msg)
+            for file_path in batch_files:
+                parse_result = batch_result.files[str(file_path.resolve())]
+                if parse_result.error:
+                    warning = f"{file_path} was not parsed: {parse_result.error}"
+                    logger.warning(warning)
+                    self._warnings.append(warning)
+                    continue
+                self._parse_results[file_path] = parse_result
+                self._process_parse_result(parse_result, file_path)
+
+        self._add_framework_results(config)
 
         # Build component relationships
         self.component_analyzer.build_relationships()
@@ -182,7 +173,7 @@ class ReactStaticAnalyzer(StaticAnalyzer):
                 state_variables=state_variables,
                 conditional_renders=conditional_renders,
                 event_handlers=event_handlers,
-                routes=self.route_analyzer.get_routes(),
+                routes=[r for r in self.route_analyzer.get_routes() if r.is_page],
                 visibility_states=visibility_states,
                 navigation_links=self.route_analyzer.get_navigation_links(),
             )
@@ -206,7 +197,11 @@ class ReactStaticAnalyzer(StaticAnalyzer):
             state_hints=state_hints,
             state_image_hints=state_image_hints,
             transition_hints=transition_hints,
+            warnings=self._warnings,
         )
+
+    def _add_framework_results(self, config: StaticConfig) -> None:  # noqa: B027
+        """Add what a framework on top of React says about the parsed files."""
 
     def _process_parse_result(
         self,
