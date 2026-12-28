@@ -14,11 +14,7 @@ Use the pytest marker to skip when CDP is unavailable:
     pytest -m "not cdp_required"
 """
 
-import importlib.util
 import os
-import sys
-from pathlib import Path
-from types import ModuleType
 
 import pytest
 from qontinui_schemas.accessibility import (
@@ -29,40 +25,7 @@ from qontinui_schemas.accessibility import (
     AccessibilitySelector,
 )
 
-
-def _load_module_directly(module_name: str, file_path: Path) -> ModuleType:
-    """Load a module directly from file without triggering parent __init__.py.
-
-    This is used to avoid the cv2 import issues in the main qontinui package.
-    """
-    spec = importlib.util.spec_from_file_location(module_name, file_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load module from {file_path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-# First load RefManager (dependency of CDPAccessibilityCapture)
-_base_path = Path(__file__).parent.parent.parent / "src" / "qontinui" / "hal"
-_ref_manager_path = _base_path / "implementations" / "accessibility" / "ref_manager.py"
-_ref_manager_module = _load_module_directly(
-    "qontinui.hal.implementations.accessibility.ref_manager", _ref_manager_path
-)
-
-# Load IAccessibilityCapture interface
-_interface_path = _base_path / "interfaces" / "accessibility_capture.py"
-_interface_module = _load_module_directly(
-    "qontinui.hal.interfaces.accessibility_capture", _interface_path
-)
-
-# Load CDPAccessibilityCapture
-_cdp_capture_path = _base_path / "implementations" / "accessibility" / "cdp_capture.py"
-_cdp_capture_module = _load_module_directly(
-    "qontinui.hal.implementations.accessibility.cdp_capture", _cdp_capture_path
-)
-CDPAccessibilityCapture = _cdp_capture_module.CDPAccessibilityCapture
+from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
 
 # Mark all tests in this module as requiring CDP
 pytestmark = pytest.mark.cdp_required
