@@ -222,7 +222,7 @@ jobs:
 
       # The parser of TypeScript sources is a Node.js program with packages of its own.
       - name: Install the TypeScript parser
-        run: npm install --prefix src/qontinui/extraction/static/typescript --no-audit --no-fund
+        run: npm ci --prefix src/qontinui/extraction/static/typescript --no-audit --no-fund
 
       - name: Run tests with coverage
         run: |
@@ -337,7 +337,7 @@ jobs:
 
       # The parser of TypeScript sources is a Node.js program with packages of its own.
       - name: Install the TypeScript parser
-        run: npm install --prefix src/qontinui/extraction/static/typescript --no-audit --no-fund
+        run: npm ci --prefix src/qontinui/extraction/static/typescript --no-audit --no-fund
 
       - name: Run tests
         run: |
