@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -212,6 +213,9 @@ def test_a_batch_file_gets_no_quote_from_the_template(build, template):
         ("ls [[:digit:]]*; tool {prompt}", 'ls [[:digit:]]*; tool "${V}"'),
         ("tool \\${prompt} $${prompt}", 'tool \\$"${V}" $$"${V}"'),
         ("# don't\ntool {prompt}", '# don\'t\ntool "${V}"'),
+        ('tool \\ #"\n{prompt}"', 'tool \\ #"\n${V}"'),
+        ('tool a\\\n#"\n{prompt}"', 'tool a\\\n#"\n${V}"'),
+        ("tool 'x[' # a[1\ntool {prompt}", "tool 'x[' # a[1\ntool \"${V}\""),
         ("tool [{prompt}] x[1] {prompt}", 'tool ["${V}"] x[1] "${V}"'),
         ('[ -f {prompt} ] && tool "a[{prompt}]"', '[ -f "${V}" ] && tool "a[${V}]"'),
         ("tool \\$\\( {prompt}", 'tool \\$\\( "${V}"'),
@@ -250,6 +254,15 @@ POSIX_REFUSED = [
     "a[1 + {prompt}]=1",
     "a=([{prompt}]=1)",
     "a=([0]=x [{prompt}]=1)",
+    "a[b[0]+{prompt}]=1",
+    "a\\\n[{prompt}]=1",
+    # The # does not start a comment, so the text after it counts
+    "echo \\ #$((\n{prompt} ))",
+    "echo a\\\n#$((\n{prompt} ))",
+    'echo ""#$((\n{prompt} ))',
+    # The shell removes the line continuation
+    'echo "$\\\n(( {prompt} ))"',
+    "$\\\n{prompt}",
 ]
 
 
@@ -455,6 +468,17 @@ def test_the_placeholder_names_are_the_documented_ones():
     template = " ".join(f"{{{name}}}" for name in documented)
     command = CustomCommandProvider(template)._build_command(make_request("p", "r", "w"))
     assert command == (["p", "w", "r", "60"], None)
+
+
+def test_a_value_that_cannot_be_encoded_is_refused(build):
+    assert_refused(build("linux", "tool {prompt}", "\ud800"), "cannot be encoded")
+
+
+def test_a_value_of_the_wrong_type_gives_an_error_result():
+    request = make_request("p", Path("r"))
+    result = CustomCommandProvider("tool {results_directory}").analyze(request)
+    assert not result.success
+    assert "Failed to execute" in str(result.error)
 
 
 def test_output_that_is_not_text_is_not_a_refusal(run_provider, tmp_path):
