@@ -29,6 +29,8 @@ from qontinui.action_executors import DelegatingActionExecutor
 from qontinui.cli.main import main
 from qontinui.config import framework_settings
 from qontinui.config.execution_mode import reset_execution_mode
+from qontinui.coordinates import CoordinateService
+from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.hal.factory import HALFactory
 from qontinui.json_executor import JSONRunner
 from qontinui.mock import MockModeManager
@@ -83,6 +85,11 @@ def mouse(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[FakeInput
     screen = FakeScreen()
     monkeypatch.setattr(Mouse, "_controller", fake)
     monkeypatch.setattr(HALFactory, "get_screen_capture", lambda *_a, **_k: screen)
+    # Matches are placed on the monitor of FakeScreen, not on those of this computer
+    monitor = {"left": 0, "top": 0, "width": 800, "height": 600}
+    coordinates = CoordinateService.__new__(CoordinateService)
+    coordinates._virtual_desktop = VirtualDesktopInfo.from_mss_monitors([monitor, monitor])
+    monkeypatch.setattr(CoordinateService, "_instance", coordinates)
 
     # The mock switches are global: start in real mode, and restore them after
     monkeypatch.setattr(MockModeManager, "_mock_mode", False)

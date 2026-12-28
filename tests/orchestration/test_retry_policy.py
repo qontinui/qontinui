@@ -164,12 +164,15 @@ class TestRetryPolicy:
         """Test actual delay timing (integration test)."""
         policy = RetryPolicy.with_fixed_delay(max_retries=1, delay=0.1)
 
-        start = time.time()
-        policy.wait_for_retry(0)
-        duration = time.time() - start
+        with patch("time.sleep", wraps=time.sleep) as sleep:
+            start = time.perf_counter()
+            policy.wait_for_retry(0)
+            duration = time.perf_counter() - start
 
-        # Should be approximately 0.1 seconds (with some tolerance)
-        assert 0.08 < duration < 0.15
+        # It asks for one wait of 0.1 seconds, and that wait takes place. How much
+        # later a busy computer lets it go on is not up to the policy.
+        sleep.assert_called_once_with(0.1)
+        assert duration > 0.08
 
     def test_retry_condition_called_correctly(self):
         """Test that retry condition is called with correct error."""
