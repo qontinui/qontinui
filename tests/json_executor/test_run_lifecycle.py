@@ -22,6 +22,7 @@ from qontinui.config.mock_switches import (
 from qontinui.execution.run_gate import RunGate
 from qontinui.json_executor import JSONRunner
 from qontinui.mock import MockModeManager
+from qontinui.wrappers.time_wrapper import TimeWrapper
 
 from ..cli.test_cli_execution import FakeInput, click, mouse, write_config
 from .test_action_environment import GO, opening, steps
@@ -710,19 +711,33 @@ LONG = 1000 * SOON  # Milliseconds
     ],
 )
 def test_a_stop_ends_a_wait(
-    load: Load, mouse: FakeInput, action_type: str, config: Spec
+    load: Load,
+    mouse: FakeInput,
+    monkeypatch: pytest.MonkeyPatch,
+    action_type: str,
+    config: Spec,
 ):
+    waits = threading.Event()
+    real_wait = TimeWrapper.wait
+
+    def wait_and_tell(self: TimeWrapper, seconds: float, *stop: Any) -> bool:
+        if seconds == LONG / 1000:
+            waits.set()
+        return real_wait(self, seconds, *stop)
+
+    monkeypatch.setattr(TimeWrapper, "wait", wait_and_tell)
     wait = {"id": "wait", "type": action_type, "config": config}
-    began = threading.Event()
     runner = load(
-        steps(function("began", began.set), wait),
+        steps(wait),
         steps(function("other", lambda: None), workflow_id="second"),
     )
     assert runner.config is not None
     workflow = runner.config.workflow_map["wf"]
     run = InBackground(lambda: runner.execute_workflow(workflow))
-    assert began.wait(SOON)
-    time.sleep(1)
+    # VANISH looks once before it waits, and a stop does not end a look
+    assert waits.wait(SOON)
+    time.sleep(0.1)
+    assert not run.is_done
     stopped = time.monotonic()
 
     assert runner.request_stop()
