@@ -5,8 +5,6 @@ Tests cover:
 - Config settings and env var propagation
 - Image conversion (_to_bgr) for numpy, PIL, Pattern, grayscale
 - Search region cropping and coordinate offset
-- NMS deduplication
-- IoU computation
 - Unload lifecycle (should_unload timing)
 - Cascade integration (ordering, availability gating)
 - QATMMatcher.find with template larger than screenshot
@@ -22,11 +20,7 @@ import pytest
 
 from ..qatm_backend import QATMBackend, _ensure_bgr_array, _torch_available
 from ..qatm_config import QATMSettings
-from ..qatm_matcher import (  # noqa: F401 (_compute_iou used in tests)
-    QATMMatch,
-    QATMMatcher,
-    _compute_iou,
-)
+from ..qatm_matcher import QATMMatch, QATMMatcher
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -338,79 +332,6 @@ class TestQATMBackendFind:
         mock_matcher.find.assert_called_once()
         # Then unload should be called after
         mock_matcher.unload.assert_called_once()
-
-
-# ===========================================================================
-# IoU computation
-# ===========================================================================
-
-
-class TestComputeIoU:
-    def test_identical_boxes(self):
-        a = QATMMatch(x=0, y=0, width=100, height=100, confidence=0.9)
-        b = QATMMatch(x=0, y=0, width=100, height=100, confidence=0.8)
-        assert _compute_iou(a, b) == 1.0
-
-    def test_no_overlap(self):
-        a = QATMMatch(x=0, y=0, width=50, height=50, confidence=0.9)
-        b = QATMMatch(x=100, y=100, width=50, height=50, confidence=0.8)
-        assert _compute_iou(a, b) == 0.0
-
-    def test_partial_overlap(self):
-        a = QATMMatch(x=0, y=0, width=100, height=100, confidence=0.9)
-        b = QATMMatch(x=50, y=50, width=100, height=100, confidence=0.8)
-        # intersection = 50*50 = 2500
-        # union = 10000 + 10000 - 2500 = 17500
-        expected = 2500 / 17500
-        assert abs(_compute_iou(a, b) - expected) < 1e-6
-
-    def test_touching_edges_no_overlap(self):
-        a = QATMMatch(x=0, y=0, width=50, height=50, confidence=0.9)
-        b = QATMMatch(x=50, y=0, width=50, height=50, confidence=0.8)
-        assert _compute_iou(a, b) == 0.0
-
-    def test_one_inside_other(self):
-        a = QATMMatch(x=0, y=0, width=100, height=100, confidence=0.9)
-        b = QATMMatch(x=25, y=25, width=50, height=50, confidence=0.8)
-        # intersection = 50*50 = 2500
-        # union = 10000 + 2500 - 2500 = 10000
-        assert abs(_compute_iou(a, b) - 0.25) < 1e-6
-
-
-# ===========================================================================
-# NMS
-# ===========================================================================
-
-
-class TestNMS:
-    def test_empty_input(self):
-        assert QATMMatcher._nms([]) == []
-
-    def test_single_match(self):
-        m = QATMMatch(x=0, y=0, width=50, height=50, confidence=0.9)
-        result = QATMMatcher._nms([m])
-        assert len(result) == 1
-
-    def test_non_overlapping_kept(self):
-        m1 = QATMMatch(x=0, y=0, width=50, height=50, confidence=0.9)
-        m2 = QATMMatch(x=200, y=200, width=50, height=50, confidence=0.8)
-        result = QATMMatcher._nms([m1, m2])
-        assert len(result) == 2
-
-    def test_overlapping_suppressed(self):
-        m1 = QATMMatch(x=0, y=0, width=100, height=100, confidence=0.9)
-        m2 = QATMMatch(x=10, y=10, width=100, height=100, confidence=0.8)
-        result = QATMMatcher._nms([m1, m2], iou_threshold=0.5)
-        assert len(result) == 1
-        assert result[0].confidence == 0.9  # Higher confidence kept
-
-    def test_keeps_highest_confidence(self):
-        """Lower confidence match should be suppressed, not the higher one."""
-        low = QATMMatch(x=0, y=0, width=100, height=100, confidence=0.5)
-        high = QATMMatch(x=5, y=5, width=100, height=100, confidence=0.95)
-        result = QATMMatcher._nms([low, high], iou_threshold=0.5)
-        assert len(result) == 1
-        assert result[0].confidence == 0.95
 
 
 # ===========================================================================

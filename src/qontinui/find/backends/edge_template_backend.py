@@ -10,11 +10,12 @@ feature matching (~100ms) at ~40ms estimated cost.
 """
 
 import logging
-from typing import Any, cast
+from typing import Any
 
 import cv2
 import numpy as np
 
+from ...util.common.best_positions import ScoreMap, centres_within_half, find_best_positions
 from .base import DetectionBackend, DetectionResult
 
 logger = logging.getLogger(__name__)
@@ -150,64 +151,25 @@ class EdgeTemplateMatchBackend(DetectionBackend):
         # Run template matching on edge maps
         result = cv2.matchTemplate(haystack_edges, needle_edges, cv2.TM_CCOEFF_NORMED)
 
-        # Find locations above threshold
-        locations = np.where(result >= min_confidence)
-        if len(locations[0]) == 0:
-            return []
+        positions, limit_reached = find_best_positions(
+            [ScoreMap(result, tw, th)], min_confidence, centres_within_half
+        )
+        metadata: dict[str, Any] = {"matching_mode": "edge"}
+        if limit_reached:
+            metadata["limit_reached"] = True
 
-        # Apply non-maximum suppression
-        locs = cast(tuple[np.ndarray, np.ndarray], locations)
-        return self._nms(result, locs, tw, th, min_confidence, offset_x, offset_y)
-
-    def _nms(
-        self,
-        result: np.ndarray,
-        locations: tuple[np.ndarray, np.ndarray],
-        width: int,
-        height: int,
-        threshold: float,
-        offset_x: int,
-        offset_y: int,
-    ) -> list[DetectionResult]:
-        """Apply non-maximum suppression and return DetectionResults."""
-        candidates = [
-            (
-                locations[0][i],
-                locations[1][i],
-                float(result[locations[0][i], locations[1][i]]),
+        return [
+            DetectionResult(
+                x=p.left + offset_x,
+                y=p.top + offset_y,
+                width=tw,
+                height=th,
+                confidence=p.score,
+                backend_name=self.name,
+                metadata=dict(metadata),
             )
-            for i in range(len(locations[0]))
+            for p in positions
         ]
-        candidates.sort(key=lambda c: c[2], reverse=True)
-
-        results: list[DetectionResult] = []
-        used: list[tuple[int, int]] = []  # center points
-
-        for y, x, confidence in candidates:
-            cx, cy = x + width // 2, y + height // 2
-
-            # Check overlap with existing matches
-            is_dup = False
-            for ux, uy in used:
-                if abs(cx - ux) < width // 2 and abs(cy - uy) < height // 2:
-                    is_dup = True
-                    break
-
-            if not is_dup:
-                results.append(
-                    DetectionResult(
-                        x=int(x) + offset_x,
-                        y=int(y) + offset_y,
-                        width=width,
-                        height=height,
-                        confidence=confidence,
-                        backend_name=self.name,
-                        metadata={"matching_mode": "edge"},
-                    )
-                )
-                used.append((cx, cy))
-
-        return results
 
     def supports(self, needle_type: str) -> bool:
         return needle_type == "template"

@@ -11,6 +11,7 @@ from PIL import Image
 
 from ..config import get_settings
 from ..exceptions import ScreenCaptureException
+from ..find.match_list import is_cut_short
 from ..hal import HALFactory
 from ..hal.interfaces.screen_capture import Monitor
 from ..logging import get_logger
@@ -247,6 +248,8 @@ class ScreenCapture:
                     (match.x + offset_x, match.y + offset_y, match.width, match.height)
                 )
 
+            if is_cut_short(matches):
+                logger.warning("more_images_than_returned", count=len(locations))
             logger.debug("images_found", count=len(locations), confidence=confidence)
 
             return locations

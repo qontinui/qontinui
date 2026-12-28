@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 
+from ...util.common.best_positions import ScoreMap, find_best_positions, iou_above
+from ..match_list import MatchList
 from .qatm_config import QATMSettings
 
 if TYPE_CHECKING:
@@ -221,7 +223,8 @@ class QATMMatcher:
                       If False, return only the best match.
 
         Returns:
-            List of QATMMatch sorted by confidence (highest first).
+            List of QATMMatch sorted by confidence (highest first). With find_all
+            a MatchList, with limit_reached set if there are more matches.
         """
         t_h, t_w = template.shape[:2]
         s_h, s_w = screenshot.shape[:2]
@@ -266,21 +269,24 @@ class QATMMatcher:
         results: list[QATMMatch] = []
 
         if find_all:
-            locations = np.where(score_map >= min_confidence)
-            for fy, fx in zip(locations[0], locations[1], strict=True):
-                confidence = float(score_map[fy, fx])
-                px = int(fx * scale_x)
-                py = int(fy * scale_y)
-                results.append(
-                    QATMMatch(
-                        x=max(0, px),
-                        y=max(0, py),
-                        width=t_w,
-                        height=t_h,
-                        confidence=confidence,
+            positions, limit_reached = find_best_positions(
+                [
+                    ScoreMap(
+                        score_map,
+                        t_w,
+                        t_h,
+                        lefts=(np.arange(wo) * scale_x).astype(int),
+                        tops=(np.arange(ho) * scale_y).astype(int),
                     )
-                )
-            results = self._nms(results, iou_threshold=0.5)
+                ],
+                min_confidence,
+                iou_above(0.5),
+            )
+            return MatchList(
+                (QATMMatch(x=p.left, y=p.top, width=t_w, height=t_h, confidence=p.score)
+                 for p in positions),
+                limit_reached,
+            )
         else:
             max_val = float(score_map.max())
             if max_val >= min_confidence:
@@ -300,28 +306,6 @@ class QATMMatcher:
 
         results.sort(key=lambda m: m.confidence, reverse=True)
         return results
-
-    @staticmethod
-    def _nms(matches: list[QATMMatch], iou_threshold: float = 0.5) -> list[QATMMatch]:
-        """Non-Maximum Suppression to remove overlapping detections."""
-        if not matches:
-            return []
-
-        # Sort by confidence descending
-        matches = sorted(matches, key=lambda m: m.confidence, reverse=True)
-        kept: list[QATMMatch] = []
-
-        for candidate in matches:
-            overlaps = False
-            for existing in kept:
-                iou = _compute_iou(candidate, existing)
-                if iou > iou_threshold:
-                    overlaps = True
-                    break
-            if not overlaps:
-                kept.append(candidate)
-
-        return kept
 
     def unload(self) -> None:
         """Release the VGG-19 model from memory."""
@@ -348,21 +332,3 @@ class QATMMatcher:
         if timeout <= 0 or self._model is None:
             return False
         return (time.monotonic() - self._last_used) > timeout
-
-
-def _compute_iou(a: QATMMatch, b: QATMMatch) -> float:
-    """Compute Intersection over Union between two matches."""
-    x1 = max(a.x, b.x)
-    y1 = max(a.y, b.y)
-    x2 = min(a.x + a.width, b.x + b.width)
-    y2 = min(a.y + a.height, b.y + b.height)
-
-    if x2 <= x1 or y2 <= y1:
-        return 0.0
-
-    intersection = (x2 - x1) * (y2 - y1)
-    area_a = a.width * a.height
-    area_b = b.width * b.height
-    union = area_a + area_b - intersection
-
-    return intersection / union if union > 0 else 0.0

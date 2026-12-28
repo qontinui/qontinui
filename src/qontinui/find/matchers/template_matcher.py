@@ -15,19 +15,18 @@ import numpy as np
 from ...exceptions import ImageProcessingError
 from ...model.element import Location, Pattern, Region
 from ...model.match import Match as MatchObject
+from ...util.common.best_positions import (
+    MAX_MATCHES,
+    ScoreMap,
+    find_best_positions,
+    iou_above,
+)
 from ...util.common.template_checks import is_unscorable
 from ..match import Match
 from ..match_list import MatchList
 from .image_matcher import ImageMatcher
 
 logger = logging.getLogger(__name__)
-
-# Most matches one search for all of them returns, best first. A search that
-# leaves any out returns a MatchList with limit_reached set.
-MAX_MATCHES = 1000
-
-# How many positions are compared with the matches found so far in one step
-POSITIONS_PER_STEP = 4096
 
 
 class TemplateMatcher(ImageMatcher):
@@ -555,12 +554,8 @@ class TemplateMatcher(ImageMatcher):
     ) -> tuple[list[tuple[int, int]], bool]:
         """Find the matching positions that do not overlap a better one.
 
-        Takes the best position, rules out every position that overlaps it by
-        more than nms_overlap_threshold, takes the best of the rest, and so on.
-        All matches of a search have the size of the template, so whether two
-        overlap depends only on the distance between them. That is worked out
-        once and marked on a map of the positions, which keeps this fast where
-        millions of positions match.
+        Two matches overlap if their intersection over union is above
+        nms_overlap_threshold.
 
         Args:
             result: Score map (0-1 range, higher is better)
@@ -574,67 +569,13 @@ class TemplateMatcher(ImageMatcher):
               their order from top left to bottom right.
             - limit_reached: True if there are more than the MAX_MATCHES returned
         """
-        # NaN and infinite scores are no matches
-        rows, columns = np.nonzero(np.isfinite(result) & (result >= similarity))
-        if len(rows) == 0:
-            return [], False
-        order = np.argsort(-result[rows, columns], kind="stable")
-        rows, columns = rows[order], columns[order]
-
-        # No two positions are further apart than the score map is large
-        reach_y = min(template_height, result.shape[0])
-        reach_x = min(template_width, result.shape[1])
-        overlapping = self._overlapping_distances(
-            template_width, template_height, reach_x, reach_y
+        positions, limit_reached = find_best_positions(
+            [ScoreMap(result, template_width, template_height)],
+            similarity,
+            iou_above(self.nms_overlap_threshold),
+            MAX_MATCHES,
         )
-        # The map has a margin, so that marking needs no clipping at the edges
-        height, width = overlapping.shape
-        ruled_out = np.zeros(
-            (result.shape[0] + height - 1, result.shape[1] + width - 1), dtype=bool
-        )
-
-        positions: list[tuple[int, int]] = []
-        for start in range(0, len(rows), POSITIONS_PER_STEP):
-            step_rows = rows[start : start + POSITIONS_PER_STEP]
-            step_columns = columns[start : start + POSITIONS_PER_STEP]
-            while True:
-                free = ~ruled_out[
-                    step_rows + reach_y - 1, step_columns + reach_x - 1
-                ]
-                step_rows, step_columns = step_rows[free], step_columns[free]
-                if len(step_rows) == 0:
-                    break
-                if len(positions) == MAX_MATCHES:
-                    return positions, True
-                row, column = int(step_rows[0]), int(step_columns[0])
-                positions.append((row, column))
-                ruled_out[row : row + height, column : column + width] |= overlapping
-                step_rows, step_columns = step_rows[1:], step_columns[1:]
-        return positions, False
-
-    def _overlapping_distances(
-        self, width: int, height: int, reach_x: int, reach_y: int
-    ) -> np.ndarray:
-        """Work out at which distances two matches overlap too much.
-
-        Args:
-            width: Width of both matches
-            height: Height of both matches
-            reach_x: Distances below this are worked out, at most the width
-            reach_y: Distances below this are worked out, at most the height
-
-        Returns:
-            Boolean array of shape (2 * reach_y - 1, 2 * reach_x - 1). Its centre
-            stands for the same position, and a neighbouring element for one
-            pixel further. True where the intersection over union (IoU) of the
-            two matches is above nms_overlap_threshold.
-        """
-        shared_width = width - np.abs(np.arange(1 - reach_x, reach_x))
-        shared_height = height - np.abs(np.arange(1 - reach_y, reach_y))
-        intersection = np.outer(shared_height, shared_width)
-        union = 2 * width * height - intersection
-        overlapping: np.ndarray = intersection / union > self.nms_overlap_threshold
-        return overlapping
+        return [(p.top, p.left) for p in positions], limit_reached
 
     def _collect_debug_data(
         self,

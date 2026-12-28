@@ -7,8 +7,8 @@ extract a deep feature map (VGG-13 features up to ``relu4_1``) for both
 template and screenshot, evaluate the template against the screenshot
 at several template scales, and pick the best match across scales.
 
-This tier sits in the cascade between Invariant Match (~120ms) and
-QATM (~200ms) at ~140ms, targeting UI targets that survived pixel-level
+This tier sits in the cascade between Invariant Match and QATM,
+targeting UI targets that survived pixel-level
 template matching but are rendered at a different size than the
 captured template — typical symptoms are DPI changes and responsive
 layout reflow.
@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ...util.common.best_positions import ScoreMap, find_best_positions, iou_above
+from ..match_list import MatchList, is_cut_short
 from ._feature_cache import get_feature_cache, hash_screenshot
 from .base import DetectionBackend, DetectionResult
 
@@ -331,7 +333,11 @@ class ScaleAdaptiveBackend(DetectionBackend):
                     height=m.height,
                     confidence=m.confidence,
                     backend_name=self.name,
-                    metadata={"scale": m.scale, "layer": self._layer},
+                    metadata=(
+                        {"scale": m.scale, "layer": self._layer, "limit_reached": True}
+                        if is_cut_short(matches)
+                        else {"scale": m.scale, "layer": self._layer}
+                    ),
                 )
             )
         return results
@@ -366,8 +372,8 @@ class ScaleAdaptiveBackend(DetectionBackend):
              channel dimension, and run a valid-mode grouped conv2d
              to get the sliding cosine-similarity score map.
           3. Track the best score across scales.  In ``find_all`` mode
-             gather every local max above threshold; otherwise just
-             the single best match.
+             gather every match above threshold that does not overlap a
+             better one at any scale; otherwise just the single best match.
         """
         import cv2
         import torch
@@ -396,7 +402,8 @@ class ScaleAdaptiveBackend(DetectionBackend):
                 feature_cache.put(screenshot_hash, cache_key, s_features)
 
             best: _ScaleMatch | None = None
-            all_matches: list[_ScaleMatch] = []
+            score_maps: list[ScoreMap] = []
+            map_scales: list[float] = []
 
             for scale in scales:
                 # Skip scales that would produce a template larger than
@@ -458,21 +465,16 @@ class ScaleAdaptiveBackend(DetectionBackend):
                 conf_np = conf_map.detach().cpu().numpy()
 
                 if find_all:
-                    hits = np.argwhere(conf_np >= min_confidence)
-                    for fy, fx in hits:
-                        confidence = float(conf_np[fy, fx])
-                        px = int(fx * scale_x)
-                        py = int(fy * scale_y)
-                        all_matches.append(
-                            _ScaleMatch(
-                                x=max(0, px),
-                                y=max(0, py),
-                                width=scaled_w,
-                                height=scaled_h,
-                                confidence=confidence,
-                                scale=scale,
-                            )
+                    score_maps.append(
+                        ScoreMap(
+                            conf_np,
+                            scaled_w,
+                            scaled_h,
+                            lefts=(np.arange(wo) * scale_x).astype(int),
+                            tops=(np.arange(ho) * scale_y).astype(int),
                         )
+                    )
+                    map_scales.append(scale)
                 else:
                     max_val = float(conf_np.max())
                     if best is None or max_val > best.confidence:
@@ -487,9 +489,23 @@ class ScaleAdaptiveBackend(DetectionBackend):
                         )
 
         if find_all:
-            all_matches = _nms(all_matches, iou_threshold=0.5)
-            all_matches.sort(key=lambda m: m.confidence, reverse=True)
-            return all_matches
+            positions, limit_reached = find_best_positions(
+                score_maps, min_confidence, iou_above(0.5)
+            )
+            return MatchList(
+                (
+                    _ScaleMatch(
+                        x=p.left,
+                        y=p.top,
+                        width=score_maps[p.map_index].width,
+                        height=score_maps[p.map_index].height,
+                        confidence=p.score,
+                        scale=map_scales[p.map_index],
+                    )
+                    for p in positions
+                ),
+                limit_reached,
+            )
 
         if best is None or best.confidence < min_confidence:
             return []
@@ -519,34 +535,3 @@ class ScaleAdaptiveBackend(DetectionBackend):
             pass
 
         return None
-
-
-def _nms(matches: list[_ScaleMatch], iou_threshold: float = 0.5) -> list[_ScaleMatch]:
-    """Non-Maximum Suppression keyed on confidence."""
-    if not matches:
-        return []
-    ordered = sorted(matches, key=lambda m: m.confidence, reverse=True)
-    kept: list[_ScaleMatch] = []
-    for cand in ordered:
-        overlaps = False
-        for existing in kept:
-            if _iou(cand, existing) > iou_threshold:
-                overlaps = True
-                break
-        if not overlaps:
-            kept.append(cand)
-    return kept
-
-
-def _iou(a: _ScaleMatch, b: _ScaleMatch) -> float:
-    x1 = max(a.x, b.x)
-    y1 = max(a.y, b.y)
-    x2 = min(a.x + a.width, b.x + b.width)
-    y2 = min(a.y + a.height, b.y + b.height)
-    if x2 <= x1 or y2 <= y1:
-        return 0.0
-    inter = (x2 - x1) * (y2 - y1)
-    area_a = a.width * a.height
-    area_b = b.width * b.height
-    union = area_a + area_b - inter
-    return inter / union if union > 0 else 0.0

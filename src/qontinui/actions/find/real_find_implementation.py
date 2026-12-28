@@ -661,7 +661,9 @@ class RealFindImplementation:
                     per_crop: list[list[ModelMatch]] = []
                     for image, area in searched_crops:
                         per_crop.append(
-                            self._try_cascade_fallback(pattern, image, options, area)
+                            self._try_cascade_fallback(
+                                searched_pattern, image, options, area
+                            )
                         )
                         if per_crop[-1] and not options.find_all:
                             break
@@ -1406,7 +1408,8 @@ class RealFindImplementation:
         threshold, so the real value is in the subsequent backends.
 
         Args:
-            pattern: Pattern that failed template matching.
+            pattern: Pattern that failed template matching, preprocessed like
+                the screenshot.
             screenshot: Image to search (any format accepted by backends),
                 already cropped to the search region.
             options: Find options.
