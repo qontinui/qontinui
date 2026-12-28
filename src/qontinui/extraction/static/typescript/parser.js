@@ -402,31 +402,37 @@ class TypeScriptParser {
 
   /**
    * The name of the component of this file that an expression or declaration stands for,
-   * or null. The result of a call stands for a component among its arguments, as in
-   * `withUser(Page)`.
+   * or null. The result of a call stands for the component among its arguments, as in
+   * `withUser(Page)`. With several, as in `withLayout(Shell, Page)`, none is named.
    */
-  findComponent(path, components, seen = new Set()) {
+  findComponent(path, components) {
+    const names = this.componentsIn(path, components);
+    return names.size === 1 ? [...names][0] : null;
+  }
+
+  /**
+   * The names of the components of this file in an expression or declaration
+   */
+  componentsIn(path, components, seen = new Set()) {
     path = this.unwrapType(path);
 
     if (path.isIdentifier()) {
       const { name } = path.node;
       const binding = path.scope.getBinding(name);
-      if (!binding || binding.kind === 'module' || seen.has(binding)) return null;
+      if (!binding || binding.kind === 'module' || seen.has(binding)) return new Set();
       seen.add(binding);
-      if (components.has(name)) return name;
+      if (components.has(name)) return new Set([name]);
       return binding.path.isVariableDeclarator() && binding.path.node.init ?
-             this.findComponent(binding.path.get('init'), components, seen) : null;
+             this.componentsIn(binding.path.get('init'), components, seen) : new Set();
     }
     if (path.isCallExpression()) {
-      for (const argument of path.get('arguments')) {
-        const name = this.findComponent(argument, components, seen);
-        if (name) return name;
-      }
-      return null;
+      return new Set(path.get('arguments').flatMap(
+        argument => [...this.componentsIn(argument, components, seen)]
+      ));
     }
-    if (!path.isFunction() && !path.isClass()) return null;
+    if (!path.isFunction() && !path.isClass()) return new Set();
     const name = path.isClass() ? this.className(path) : this.functionName(path);
-    return components.has(name) ? name : null;
+    return new Set(components.has(name) ? [name] : []);
   }
 
   /**

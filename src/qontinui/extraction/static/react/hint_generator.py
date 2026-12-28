@@ -81,12 +81,13 @@ class HintGenerator:
             state_hints.append(state_hint)
 
         # 2. Generate StateHints from visibility states (sub-states within pages)
+        route_hint_ids = {hint.route_path: hint.id for hint in state_hints}
         for vis_state in visibility_states:
             parent_hint_id = None
             # Find parent route state hint
             parent_comp = component_by_id.get(vis_state.parent_component)
             if parent_comp and parent_comp.route_path:
-                parent_hint_id = f"state_hint_route_{parent_comp.route_path}"
+                parent_hint_id = route_hint_ids.get(parent_comp.route_path)
 
             state_hint = StateHint(
                 id=f"state_hint_{vis_state.id}",

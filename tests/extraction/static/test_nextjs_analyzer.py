@@ -21,12 +21,16 @@ from qontinui.extraction.hybrid.tauri_typescript import TauriTypeScriptExtractor
 from qontinui.extraction.models.static import (
     APICallDefinition,
     APICallType,
+    ComponentDefinition,
     ComponentType,
+    RouteDefinition,
     StateScope,
     StateVariable,
     StaticAnalysisResult,
+    VisibilityState,
 )
 from qontinui.extraction.static.nextjs import NextJSStaticAnalyzer
+from qontinui.extraction.static.react.hint_generator import HintGenerator
 from qontinui.extraction.static.react.route_analyzer import RouteAnalyzer
 
 PARSER_DIR = Path(typescript.__file__).parent
@@ -325,10 +329,11 @@ def test_route_handlers_are_api_routes(tmp_path: Path) -> None:
     assert _analyze(tmp_path, files, analyze_api_routes=False).routes == []
 
 
-def test_slots_and_intercepting_routes_are_no_pages(tmp_path: Path) -> None:
+def test_slot_pages_beside_a_page_and_intercepting_routes_are_no_pages(tmp_path: Path) -> None:
     page = "export default function View() { return <p />; }\n"
     folders = {
         "@modal/login": ("/login", ["modal"], None),
+        "(auth)/login": ("/login", [], None),
         "feed/(.)photo/[id]": ("/feed/photo/[id]", [], "/feed/photo/[id]"),
         "feed/@modal/(.)photo": ("/feed/photo", ["modal"], "/feed/photo"),
         "feed/(group)/(..)photo": ("/photo", [], "/photo"),
@@ -348,10 +353,57 @@ def test_slots_and_intercepting_routes_are_no_pages(tmp_path: Path) -> None:
         for r in result.routes
     }
     assert found == folders
-    assert [r.file_path.parent.name for r in result.routes if r.is_page] == ["photo"]
-    assert [h.route_path for h in result.state_hints] == ["/photo"]
+    pages = [r.metadata["relative_path"] for r in result.routes if r.is_page]
+    assert pages == ["(auth)/login/page.tsx", "photo/page.tsx"]
+    assert [h.route_path for h in result.state_hints] == ["/login", "/photo"]
     [user] = [r for r in result.routes if r.path == "/a/[user]"]
     assert [p.name for p in user.params] == ["user"]
+
+
+def test_a_page_that_is_only_in_a_slot_is_a_page(tmp_path: Path) -> None:
+    page = "export default function View() { return <p />; }\n"
+    result = _analyze(
+        tmp_path,
+        {
+            "app/page.tsx": (
+                "import Link from 'next/link';\n"
+                "export default () => <Link href='/page-views'>Views</Link>;\n"
+            ),
+            "app/@analytics/page.tsx": page,
+            "app/@analytics/page-views/page.tsx": page,
+            "app/@team/page-views/page.tsx": page,
+            "app/@analytics/page-views/loading.tsx": page,
+        },
+    )
+
+    # One page stands for the path that two slots have
+    pages = [r.metadata["relative_path"] for r in result.routes if r.is_page]
+    assert pages == ["@analytics/page-views/page.tsx", "page.tsx"]
+    views = "state_hint_app:@analytics/page-views/page.tsx"
+    assert {h.route_path: h.id for h in result.state_hints}["/page-views"] == views
+    [link] = [h for h in result.transition_hints if h.navigation_path == "/page-views"]
+    assert link.to_state_hint == views
+
+
+@pytest.mark.parametrize(
+    "path, parent", [("/about", "state_hint_app:about/page.tsx"), ("/gone", None), (None, None)]
+)
+def test_the_parent_of_a_visibility_hint_is_a_hint(path: str | None, parent: str | None) -> None:
+    file = Path("app/about/page.tsx")
+    about = ComponentDefinition(
+        "about", "About", file, 1, ComponentType.FUNCTION, "react", route_path=path
+    )
+    hints, _, _ = HintGenerator().generate_hints(
+        components=[about],
+        state_variables=[],
+        conditional_renders=[],
+        event_handlers=[],
+        routes=[RouteDefinition("app:about/page.tsx", "/about", file)],
+        visibility_states=[VisibilityState("open", "About_open", parent_component="about")],
+        navigation_links=[],
+    )
+
+    assert [h.parent_state_hint_id for h in hints] == [None, parent]
 
 
 def test_every_route_has_an_id_of_its_own(tmp_path: Path) -> None:
@@ -389,6 +441,9 @@ def test_pages_router_files_that_are_no_pages(tmp_path: Path) -> None:
     ]
 
 
+SHELL = "const Shell = () => <p />;\n"
+
+
 @pytest.mark.parametrize(
     "source, name",
     [
@@ -400,6 +455,9 @@ def test_pages_router_files_that_are_no_pages(tmp_path: Path) -> None:
         ("const Page = (() => <p />) satisfies NextPage;\nexport default Page;", "Page"),
         ("export default memo(function Page() { return <p />; });", "Page"),
         ("const Page = React.memo(() => <p />);\nexport { Page as default };", "Page"),
+        ("const Page = () => <p />;\nexport default pair(Page, withUser(Page));", "Page"),
+        (f"{SHELL}const Page = () => <p />;\nexport default withLayout(Shell, Page);", None),
+        (f"{SHELL}const Page = () => <p />;\nexport default a(b(Shell, Page), Page);", None),
         ("export default forwardRef((props, ref) => <p ref={ref} />);", "default"),
         (
             "export default class extends React.Component { render() { return <p />; } }",
