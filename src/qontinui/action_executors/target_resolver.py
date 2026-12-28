@@ -158,6 +158,18 @@ def _for_any_match(target: Any) -> Any:
     return target.model_copy(update={"search_options": options})
 
 
+def _is_searched_for(target: Any) -> bool:
+    """Whether the matches of a target were found, and are not a given place."""
+    return isinstance(
+        target,
+        ImageTarget
+        | StateImageTarget
+        | TextTarget
+        | StateStringTarget
+        | AccessibilityTarget,
+    )
+
+
 class _SearchedPattern(NamedTuple):
     """A pattern to search for."""
 
@@ -376,9 +388,11 @@ class TargetResolver:
             self.context.search_failed_for_good = True
             raise
         limit = search_options.max_matches if search_options else None
-        if result is None or not limit or len(result.matches) <= limit:
-            return result
-        return replace(result, matches=result.matches[:limit], limit_reached=True)
+        if result is not None and limit and len(result.matches) > limit:
+            result = replace(result, matches=result.matches[:limit], limit_reached=True)
+        if result is not None and not vanishing and _is_searched_for(target_config):
+            self.context.matches_found += len(result.matches)
+        return result
 
     async def _locate_all(
         self, target_config: Any, find_all: bool | None, vanishing: bool

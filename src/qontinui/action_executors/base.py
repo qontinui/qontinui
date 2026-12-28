@@ -199,6 +199,9 @@ class ExecutionContext:
     # cannot change, such as without an OCR engine
     search_failed_for_good: bool = field(default=False)
 
+    # How many matches the searches for targets have found so far
+    matches_found: int = field(default=0)
+
     # What warn_once() has logged
     warnings_given: set[str] = field(default_factory=set)
 
