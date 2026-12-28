@@ -363,11 +363,13 @@ def test_every_search_keeps_to_the_regions_of_the_image(
 def test_the_options_that_an_image_search_ignores_are_named(
     run: Run, caplog: pytest.LogCaptureFixture
 ):
-    options = {"similarity": 0.8, "timeout": 5, "maxMatchesToActOn": 2, "useDefinedRegion": True}
+    options = {"similarity": 0.8, "timeout": 5, "maxMatchesToActOn": 2, "minMatches": 1}
+    options["polling"] = {"interval": 5}
+    options["pattern"] = {"matchMethod": "CORRELATION"}
     with caplog.at_level("WARNING", "qontinui.action_executors"):
         run(action("FIND", target={**BUTTON_TARGET, "searchOptions": options}))
     [warning] = [m for m in caplog.messages if "without effect" in m]
-    assert warning.endswith(": max_matches_to_act_on, use_defined_region")
+    assert warning.endswith(": max_matches_to_act_on, pattern.match_method")
 
 
 def test_options_of_the_comparison_that_have_no_effect_are_named(

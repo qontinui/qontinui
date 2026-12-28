@@ -818,6 +818,22 @@ def test_search_options_without_effect_are_named(
     assert warning.endswith(": max_matches_to_act_on, similarity")
 
 
+def test_a_text_match_is_adjusted_and_keeps_its_text(rig: Rig, screen: Screen):
+    screen.write("OK", 300, 400)
+    target = text("OK")
+    target["searchOptions"] = {"adjustment": {"addX": 200, "targetOffset": {"x": 0, "y": 5}}}
+    assert found(rig, target) == [("OK", 510, 415)]
+
+
+def test_as_many_texts_are_clicked_as_the_options_say(rig: Rig, screen: Screen):
+    for left in (100, 300, 500):
+        screen.write("OK", left, 400)
+    target = text("OK")
+    target["searchOptions"] = {"maxMatchesToActOn": 2}
+    assert rig.run("CLICK", target=target) is True
+    assert rig.mouse.moves == [(-1810, 410), (-1610, 410)]
+
+
 # The engine
 
 

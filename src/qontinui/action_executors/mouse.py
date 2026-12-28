@@ -73,6 +73,7 @@ from ..hal.interfaces.input_controller import MouseButton as HALMouseButton
 from .accessibility_action import click_element, first_element
 from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
 from .registry import register_executor
+from .search_options import matches_to_act_on
 from .target_resolver import TargetResolver
 
 logger = logging.getLogger(__name__)
@@ -260,6 +261,44 @@ class MouseActionExecutor(ActionExecutorBase):
             return None
         meant = replace(last, matches=(last.matches[index],)) if index else last
         return meant if first_element(meant) is not None else None
+
+    async def _several_results(
+        self, target: TargetConfig | None
+    ) -> list[ActionResult] | None:
+        """Look for a target of which the action is to act on several matches.
+
+        Args:
+            target: Target configuration
+
+        Returns:
+            A result for each match to act on, the best first, or None if the action
+            acts on one match only
+
+        Raises:
+            TargetNotFoundError: If the target was not found
+            ValueError: If every match is to be acted on, and there are more than a
+                search returns
+        """
+        options = getattr(target, "search_options", None)
+        limit = matches_to_act_on(options)
+        if target is None or options is None or limit == 1:
+            return None
+        found = await TargetResolver(self.context).wait_for(
+            target, find_all=True, acts_on_several=True
+        )
+        if found is None:
+            raise TargetNotFoundError(target)
+        most = options.max_matches
+        if (
+            limit is None
+            and found.limit_reached
+            and (not most or most > len(found.matches))
+        ):
+            raise ValueError(
+                f"the target has more than the {len(found.matches)} matches that a "
+                "search returns; raise its similarity or limit maxMatchesToActOn"
+            )
+        return [replace(found, matches=(match,)) for match in found.matches[:limit]]
 
     # Helper methods
 
@@ -542,7 +581,9 @@ class MouseActionExecutor(ActionExecutorBase):
             if located is None or not located.matches:
                 logger.error(f"{target.type} target was not found")
                 return None
-            screen_point = await self._match_to_screen_point(located, located.matches[0])
+            screen_point = await self._match_to_screen_point(
+                located, located.matches[0]
+            )
             return (screen_point.x, screen_point.y)
 
         elif hasattr(target, "type") and target.type == "currentPosition":
@@ -799,7 +840,8 @@ class MouseActionExecutor(ActionExecutorBase):
     ) -> bool:
         """Execute CLICK action - combined move + down + up with timing.
 
-        This is a COMBINED action that orchestrates pure actions.
+        This is a COMBINED action that orchestrates pure actions. With the
+        maxMatchesToActOn of its target it clicks that many matches, the best first.
 
         Args:
             action: Action model
@@ -807,6 +849,24 @@ class MouseActionExecutor(ActionExecutorBase):
 
         Returns:
             True if successful
+        """
+        several = await self._several_results(typed_config.target)
+        for result in [None] if several is None else several:
+            await self._click_once(action, typed_config, result)
+        return True
+
+    async def _click_once(
+        self,
+        action: Action,
+        typed_config: ClickActionConfig,
+        found: ActionResult | None,
+    ) -> None:
+        """Click the target, or one match of it, as often as numberOfClicks says.
+
+        Args:
+            action: Action model
+            typed_config: Validated ClickActionConfig
+            found: Result with only the match to click, None to look for the target
         """
         # DEBUG: Write to file to confirm this method is called
 
@@ -823,7 +883,10 @@ class MouseActionExecutor(ActionExecutorBase):
             typed_config.mouse_button is None
             or str(typed_config.mouse_button.value).upper() == "LEFT"
         ) and (typed_config.number_of_clicks or 1) == 1
-        element = await self.element_result(target)
+        if found is None:
+            element = await self.element_result(target)
+        else:
+            element = found if first_element(found) is not None else None
         if element is not None and single_left:
             clicked = await self._click_itself(element)
             if clicked is not None:
@@ -831,12 +894,12 @@ class MouseActionExecutor(ActionExecutorBase):
                 # No mouse.clicked event: no coordinate was clicked
                 if typed_config.pause_after_release:
                     self.context.time.wait(typed_config.pause_after_release / 1000.0)
-                return True
+                return
 
         # Check if target is None or currentPosition (pure action)
         location = None
-        if element is not None:
-            screen_point = await self._match_to_screen_point(element, element.matches[0])
+        if (result := element or found) is not None:
+            screen_point = await self._match_to_screen_point(result, result.matches[0])
             location = (screen_point.x, screen_point.y)
         elif typed_config.target and typed_config.target.type != "currentPosition":
             logger.debug(f"Getting target location for: {typed_config.target}")
@@ -972,7 +1035,6 @@ class MouseActionExecutor(ActionExecutorBase):
             f"[COMBINED ACTION: CLICK] Completed {click_count} {button.value}-click(s)"
         )
         logger.debug(f"SUCCESS: Completed {click_count} {button.value}-click(s)")
-        return True
 
     async def _execute_double_click(
         self, action: Action, typed_config: ClickActionConfig
@@ -1120,6 +1182,8 @@ class MouseActionExecutor(ActionExecutorBase):
     ) -> bool:
         """Execute HIGHLIGHT action - visually highlight a screen region.
 
+        With the maxMatchesToActOn of its target it highlights that many matches.
+
         Args:
             action: Action model
             typed_config: Validated HighlightActionConfig
@@ -1129,10 +1193,16 @@ class MouseActionExecutor(ActionExecutorBase):
         """
         from .highlight_overlay import HighlightOverlay
 
-        # Get target location
-        location = await self._get_target_location(typed_config.target)
-        if not location:
-            raise TargetNotFoundError(typed_config.target)
+        several = await self._several_results(typed_config.target)
+        locations: list[tuple[int, int]] = []
+        for result in several or []:
+            point = await self._match_to_screen_point(result, result.matches[0])
+            locations.append((point.x, point.y))
+        if several is None:
+            location = await self._get_target_location(typed_config.target)
+            if not location:
+                raise TargetNotFoundError(typed_config.target)
+            locations = [location]
 
         # Extract configuration with defaults
         duration = typed_config.duration or 2000  # Default 2 seconds
@@ -1140,17 +1210,17 @@ class MouseActionExecutor(ActionExecutorBase):
         thickness = typed_config.thickness or 3  # Default 3px
         style = typed_config.style or "box"  # Default box style
 
-        logger.info(
-            f"Highlighting at ({location[0]}, {location[1]}) - "
-            f"duration={duration}ms, color={color}, thickness={thickness}px, style={style}"
-        )
-
-        HighlightOverlay(
-            x=location[0],
-            y=location[1],
-            duration_ms=duration,
-            color=color,
-            thickness=thickness,
-            style=style,
-        ).show()
+        for x, y in locations:
+            logger.info(
+                f"Highlighting at ({x}, {y}) - duration={duration}ms, color={color}, "
+                f"thickness={thickness}px, style={style}"
+            )
+            HighlightOverlay(
+                x=x,
+                y=y,
+                duration_ms=duration,
+                color=color,
+                thickness=thickness,
+                style=style,
+            ).show()
         return True

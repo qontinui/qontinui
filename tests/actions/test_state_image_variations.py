@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+import qontinui
 from qontinui.actions.action_result import ActionResultBuilder
 from qontinui.actions.basic.find import Find, PatternFindOptionsBuilder
 from qontinui.actions.basic.find.pattern_find_options import DoOnEach, Strategy
@@ -16,7 +17,13 @@ from qontinui.actions.find.state_image_find import find_state_images
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
-from qontinui.model.element import Image, Location, Pattern, Region
+from qontinui.model.element import (
+    Image,
+    Location,
+    MatchAdjustmentOptions,
+    Pattern,
+    Region,
+)
 from qontinui.model.match import Match
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
@@ -389,9 +396,7 @@ async def test_move_mouse_does_not_look_outside_the_regions(
     find_action = _FindAction()
     result = ActionResultBuilder(MouseMoveOptionsBuilder().build())
 
-    await MoveMouse(find_action=find_action).perform(
-        result, _collection(_in_regions(light=TOP))
-    )
+    await MoveMouse(find_action=find_action).perform(result, _collection(_in_regions(light=TOP)))
 
     assert find_action.regions == [[TOP]]
     assert not result.build().success
@@ -410,3 +415,73 @@ def test_the_regions_of_a_state_image_do_not_reach_a_shared_pattern():
         assert fixed.get_pattern().get_regions_for_search() == [BOTTOM]
 
     assert shared.search_regions.is_empty()
+
+
+async def _found_by(
+    builder: PatternFindOptionsBuilder, find_action: FindAction, *state_images: StateImage
+) -> list[tuple[int, int]]:
+    """The screen points of what the basic find returns."""
+    result = ActionResultBuilder(builder.build())
+    await Find(find_action=find_action).perform(result, _collection(*state_images))
+    found = result.build()
+    points = [found.to_screen(match) for match in found.matches]
+    return [(point.x, point.y) for point in points]
+
+
+@pytest.mark.parametrize("limit, xs", [(-1, [5, 45, 65]), (0, [5, 45, 65]), (2, [65, 45])])
+async def test_the_best_matches_are_kept_up_to_the_limit(limit: int, xs: list[int]):
+    find_action = _FindAction({"a": [_match(0, 0.8), _match(40, 0.85), _match(60, 0.9)]})
+    builder = PatternFindOptionsBuilder().set_max_matches_to_act_on(limit)
+    found = await _found_by(builder, find_action, _state_image("a"))
+    assert found == [(x - 1920, 5) for x in xs]
+
+
+async def test_the_basic_find_adjusts_its_matches():
+    find_action = _FindAction({"a": [_match(0, 0.8)]})
+    adjustment = MatchAdjustmentOptions(add_x=100, absolute_h=40)
+    builder = PatternFindOptionsBuilder().set_match_adjustment(adjustment)
+    assert await _found_by(builder, find_action, _state_image("a")) == [(-1815, 20)]
+    assert await _found_by(
+        PatternFindOptionsBuilder(builder.build()), find_action, _state_image("a")
+    ) == [(-1815, 20)]
+
+
+@pytest.mark.parametrize(
+    "strategy, points", [(Strategy.ALL, [(105, 25), (305, 25)]), (Strategy.FIRST, [(105, 25)])]
+)
+async def test_defined_regions_are_found_without_a_search(
+    strategy: Strategy, points: list[tuple[int, int]]
+):
+    find_action = _FindAction()
+    state_image = _state_image("light", "dark")
+    regions = SearchRegions([Region(100, 20, 10, 10), Region(300, 20, 10, 10)])
+    state_image.set_search_regions(regions)
+    builder = PatternFindOptionsBuilder().set_strategy(strategy).set_use_defined_region(True)
+
+    assert await _found_by(builder, find_action, state_image) == points
+    regions.monitor_index = 0
+    on_left = [(x - 1920, y) for x, y in points]
+    assert await _found_by(builder, find_action, state_image) == on_left
+    regions.set_fixed_region(Region(500, 20, 10, 10))
+    assert await _found_by(builder, find_action, state_image) == [(-1415, 25)]
+    assert find_action.calls == []
+
+
+async def test_a_state_image_without_a_region_has_none_to_use():
+    builder = PatternFindOptionsBuilder().set_use_defined_region(True)
+    result = ActionResultBuilder(builder.build())
+    await Find(find_action=_FindAction()).perform(result, _collection(_state_image("a")))
+    failed = result.build()
+    assert not failed.success
+    assert failed.output_text == "image 'a': it has no region"
+
+
+@pytest.mark.parametrize("x, adjusted_x", [(10, 100), (15, 200), (20, 300), (0, -100)])
+def test_an_adjusted_target_keeps_its_place_in_the_region(x: int, adjusted_x: int):
+    target = Location(x, 12, region=Region(10, 10, 10, 10))
+    adjusted = MatchAdjustmentOptions(add_x=90, add_w=190).apply_to(target)
+    assert (adjusted.x, adjusted.y) == (adjusted_x, 12)
+
+
+def test_the_package_exports_the_options_that_a_find_takes():
+    assert qontinui.FindOptions is FindOptions

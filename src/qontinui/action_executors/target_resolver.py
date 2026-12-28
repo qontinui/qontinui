@@ -51,10 +51,10 @@ from ..linked_regions import (
     captured_area,
     on_screen,
 )
-from ..model.element import Location, Pattern, Position, Region
+from ..model.element import Location, MatchAdjustmentOptions, Pattern, Position, Region
 from ..model.match import Match as ModelMatch
 from ..model.match import MatchMetadata
-from .search_options import enough_matches, options_without_effect
+from .search_options import adjustment_of, enough_matches, options_without_effect
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import Pattern as ConfigPattern
@@ -144,22 +144,35 @@ class _Wait(NamedTuple):
 
 
 def _for_any_match(target: Any) -> Any:
-    """Get the target without the minMatches of its search options.
+    """Get the target without what does not tell whether it is on the screen: the
+    minMatches and useDefinedRegion of its search options.
 
-    For an accessibility target minMatches has no effect. It stays the same object, by
+    For an accessibility target neither has an effect. It stays the same object, by
     which the accessibility session tells its action from others.
     """
     if isinstance(target, AccessibilityTarget):
         return target
     options = getattr(target, "search_options", None)
-    if options is None or options.min_matches is None:
+    if options is None:
         return target
-    options = options.model_copy(update={"min_matches": None})
+    options = options.model_copy(
+        update={"min_matches": None, "use_defined_region": None}
+    )
     return target.model_copy(update={"search_options": options})
+
+
+def _adjusted(match: FindMatch, adjustment: MatchAdjustmentOptions) -> FindMatch:
+    """Get a copy of a match with its region and target adjusted."""
+    target = adjustment.apply_to(match.target)
+    return replace(match, match_object=replace(match.match_object, target=target))
 
 
 def _is_searched_for(target: Any) -> bool:
     """Whether the matches of a target were found, and are not a given place."""
+    options = getattr(target, "search_options", None)
+    if options and options.use_defined_region:
+        if isinstance(target, ImageTarget | StateImageTarget):
+            return False
     return isinstance(
         target,
         ImageTarget
@@ -248,6 +261,7 @@ class TargetResolver:
         search_options: SearchOptions | None = None,
         *,
         find_all: bool | None = None,
+        acts_on_several: bool = False,
     ) -> ActionResult | None:
         """Look for a target until it is found or its configured timeout has passed.
 
@@ -263,6 +277,8 @@ class TargetResolver:
             search_options: The action's own search options. Their timeout and
                 polling apply where the target does not set them
             find_all: As for locate()
+            acts_on_several: The caller acts on as many matches as the target's
+                maxMatchesToActOn says
 
         Returns:
             ActionResult with matches or None if not found
@@ -279,7 +295,12 @@ class TargetResolver:
         """
         own_options = getattr(target_config, "search_options", None)
         wait = _Wait.configured(own_options, search_options)
-        self._name_ignored(target_config, own_options or search_options, waits=True)
+        self._name_ignored(
+            target_config,
+            own_options or search_options,
+            waits=True,
+            acts_on_several=acts_on_several,
+        )
         if not wait.timeout:
             return await self._look(target_config, find_all)
 
@@ -329,7 +350,8 @@ class TargetResolver:
         """Look for a target once, without changing the last action result.
 
         None means the target is not on screen, which VANISH reads as success.
-        So minMatches has no effect here: one match is enough. A target that cannot be
+        So minMatches has no effect here: one match is enough. Nor has
+        useDefinedRegion, which does not look at the screen. A target that cannot be
         looked for raises instead. The maxMatches of its search options limits the
         matches of an image or text to the first, which are the best.
 
@@ -356,7 +378,12 @@ class TargetResolver:
         )
 
     def _name_ignored(
-        self, target: Any, options: SearchOptions | None, *, waits: bool
+        self,
+        target: Any,
+        options: SearchOptions | None,
+        *,
+        waits: bool,
+        acts_on_several: bool = False,
     ) -> None:
         """Warn once of the search options that have no effect on this target."""
         if isinstance(target, TextTarget | StateStringTarget):
@@ -371,7 +398,9 @@ class TargetResolver:
             waits &= isinstance(
                 target, StateRegionTarget | StateLocationTarget | AccessibilityTarget
             )
-        if ignored := options_without_effect(options, kind, waits=waits):
+        if ignored := options_without_effect(
+            options, kind, waits=waits, acts_on_several=acts_on_several
+        ):
             self.context.warn_once(f"{_name(target)}: {ignored}")
 
     async def _look(
@@ -379,9 +408,13 @@ class TargetResolver:
     ) -> ActionResult | None:
         """Look for a target as locate() does, without a word about its options.
 
-        Fewer matches than minMatches are none.
+        Fewer matches than minMatches are none. The matches of an image or text are
+        adjusted as its search options say.
         """
         search_options = getattr(target_config, "search_options", None)
+        adjustment = None
+        if not isinstance(target_config, AccessibilityTarget):
+            adjustment = adjustment_of(search_options)
         try:
             result = await self._locate_all(target_config, find_all, vanishing)
         except PermanentSearchError:
@@ -392,7 +425,11 @@ class TargetResolver:
             result = replace(result, matches=result.matches[:limit], limit_reached=True)
         if result is not None and not vanishing and _is_searched_for(target_config):
             self.context.matches_found += len(result.matches)
-        return result
+        if result is None or adjustment is None:
+            return result
+        return replace(
+            result, matches=tuple(_adjusted(m, adjustment) for m in result.matches)
+        )
 
     async def _locate_all(
         self, target_config: Any, find_all: bool | None, vanishing: bool
@@ -526,13 +563,15 @@ class TargetResolver:
             of the first pattern that is found, of the one with the best match (BEST),
             every match of every pattern (ALL) or the best of each (EACH). Matches of
             several patterns at the same place count once, the best of them.
-            None if there are fewer than minMatches
+            None if there are fewer than minMatches. With useDefinedRegion nothing is
+            searched for, and every search region of a pattern is a match of it
 
         Raises:
             ValueError: If no image has a file to search for
             VisualSearchError: If the target was not found and an image could not be
                 searched for, so whether the target is on screen is unknown. An
                 UnplacedRegionError if that was in a region linked to another image
+            PermanentSearchError: With useDefinedRegion, if no image has a region
         """
         logger.debug("_resolve_image_target() called")
 
@@ -581,11 +620,22 @@ class TargetResolver:
         unplaced = False
         linked_images = linked_images or self._linked_images()
         own_regions = search_options is not None and search_options.search_regions
+        defined = search_options is not None and search_options.use_defined_region
+        if defined and not own_regions:
+            without = [p.name for p, _, _ in patterns if p.search_regions.is_empty()]
+            errors += [f"image '{name}': it has no region" for name in without]
+            patterns = [p for p in patterns if not p.pattern.search_regions.is_empty()]
+            if not patterns:
+                raise PermanentSearchError(
+                    f"No defined region to use for {image_ids}: {'; '.join(errors)}"
+                )
         for pattern, searched, image_id in patterns:
             monitor = searched.capture
-            if pattern.search_regions.unplaced_links and not own_regions:
+            if (pattern.search_regions.unplaced_links or defined) and not own_regions:
                 placed = await linked_images.place(
-                    pattern.search_regions, pattern, partial(captured_area, monitor)
+                    pattern.search_regions,
+                    pattern,
+                    (lambda: None) if defined else partial(captured_area, monitor),
                 )
                 unplaced = unplaced or bool(placed.unplaced)
                 errors += [f"image '{pattern.name}': {c}" for c in placed.causes]
@@ -605,6 +655,23 @@ class TargetResolver:
             logger.debug(
                 f"    Searching for '{pattern.name}' with similarity={options.similarity}, monitor={options.monitor_index}"
             )
+            if defined:
+                space = options.search_regions_monitor
+                if space is None and not options.search_regions_are_absolute:
+                    space = monitor
+                found.append(
+                    self._as_matches(
+                        options.search_regions[: None if options.find_all else 1],
+                        space,
+                        pattern,
+                        image_id,
+                    )
+                )
+                if strategy == SearchStrategy.FIRST and enough_matches(
+                    found[-1].matches, search_options
+                ):
+                    break
+                continue
             find_result = await action.find(pattern, options)
             if not (find_result.found and find_result.matches):
                 if cause := (find_result.debug_data or {}).get("error"):
@@ -651,6 +718,29 @@ class TargetResolver:
             )
         logger.debug("  No match, or fewer than minMatches")
         return None
+
+    @staticmethod
+    def _as_matches(
+        regions: list[Region], monitor: int | None, pattern: Pattern, image_id: str
+    ) -> ActionResult:
+        """Get a match for each region, without a search.
+
+        Args:
+            regions: Defined regions of the pattern
+            monitor: Monitor they are relative to, None if they are absolute
+            pattern: What the matches stand for
+            image_id: ID of the image in the target
+        """
+        builder = ActionResultBuilder().with_success(True).with_screen_coordinates()
+        for region in regions:
+            place = region if monitor is None else on_screen(region, monitor)
+            match = ModelMatch.from_region(place)
+            match.score = 1.0
+            match.name = pattern.name
+            match.search_image = pattern.image
+            match.metadata.source_image_id = image_id
+            builder.add_match(FindMatch(match_object=match, in_screen_coordinates=True))
+        return builder.build()
 
     def _linked_images(self) -> LinkedImages:
         """Get what finds the images that search regions are linked to, for one look."""

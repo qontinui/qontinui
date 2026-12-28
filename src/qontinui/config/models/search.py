@@ -80,7 +80,10 @@ class SearchOptions(BaseModel):
     search_regions: list[Region] | None = Field(None, alias="searchRegions")
     strategy: SearchStrategy | None = Field(None, alias="searchStrategy")
     use_defined_region: bool | None = Field(None, alias="useDefinedRegion")
+    """Take the regions an image is searched in as its matches, without a search."""
     max_matches_to_act_on: int | None = Field(None, alias="maxMatchesToActOn")
+    """The best matches to click or highlight at most; 0 or less is no limit. Without
+    it only the best one is."""
     min_matches: int | None = Field(None, alias="minMatches", ge=0)
     """With fewer matches, a target that is looked for is not found."""
     max_matches: int | None = Field(None, alias="maxMatches", ge=0)
@@ -88,6 +91,7 @@ class SearchOptions(BaseModel):
     polling: PollingConfig | None = None
     pattern: PatternOptions | None = None
     adjustment: MatchAdjustment | None = None
+    """Changes the region and target of every match of an image or text."""
     capture_image: bool | None = Field(None, alias="captureImage")
 
     model_config = {"populate_by_name": True}

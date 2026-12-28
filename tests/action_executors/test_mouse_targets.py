@@ -1230,3 +1230,184 @@ def test_a_location_on_a_monitor_that_is_not_at_the_origin(
 
     assert result.success
     assert clicks == [(-1890, 740), (30, 40), (30, 40), (30, 40), (30, 40)]
+
+
+# What the search options do with the matches
+
+
+def box(x: int, y: int, width: int, height: int, **settings: Any) -> dict[str, Any]:
+    name = f"box-{x}"
+    size = {"x": x, "y": y, "width": width, "height": height}
+    return {"id": name, "name": name} | size | settings
+
+
+THREE = [match_at(65, 72), match_at(165, 72, score=0.8), match_at(265, 72, score=0.7)]
+
+
+@EITHER_TARGET
+def test_a_defined_region_is_clicked_without_a_search(rig: Rig, configure: Any, target: Any):
+    regions = [box(100, 200, 40, 20), box(300, 200, 40, 20)]
+    configure(state_image("menu", "light", searchRegions=regions, monitors=[0]))
+    chosen = target("menu") | {"searchOptions": {"useDefinedRegion": True}}
+
+    assert rig.run("CLICK", target=chosen) is True
+    assert rig.mouse.moves == [(-1800, 910)]
+    assert rig.searches == []
+    assert rig.context.matches_found == 0
+
+    rig.mouse.log.clear()
+    chosen["searchOptions"]["maxMatchesToActOn"] = 0
+    assert rig.run("CLICK", target=chosen) is True
+    assert rig.mouse.moves == [(-1800, 910), (-1600, 910)]
+
+
+@pytest.mark.parametrize("monitors, point", [([-1], (120, 210)), ([0], (-1800, 910))])
+def test_the_regions_of_the_action_win_over_those_of_the_image(
+    rig: Rig, configure: Any, monitors: list[int], point: tuple[int, int]
+):
+    own = [box(700, 700, 40, 20)]
+    configure(state_image("menu", "light", searchRegions=own, monitors=monitors))
+    given = [{"x": 100, "y": 200, "width": 40, "height": 20}]
+    target = plain_image("menu", useDefinedRegion=True, searchRegions=given)
+    assert rig.run("FIND", target=target) is True
+    assert rig.searches == []
+    assert rig.run("CLICK", target=LAST) is True
+    assert rig.mouse.moves == [point]
+
+
+def test_a_defined_region_that_is_linked_is_where_its_image_is(rig: Rig, configure: Any):
+    linked = box(0, 0, 0, 0, referenceImageId="panel")
+    configure(
+        state_image("menu", "light", searchRegions=[linked]), state_image("panel", "dark")
+    )
+    rig.on_screen = {"dark": match_at(300, 400)}
+    target = plain_image("menu", useDefinedRegion=True)
+    assert rig.run("CLICK", target=target) is True
+    assert rig.mouse.moves == [(-1620, 400)]
+    assert [name for name, _ in rig.searches] == ["dark"]
+
+    rig.mouse.log.clear()
+    rig.on_screen = {}
+    assert rig.fails("CLICK", target=target)
+    assert rig.mouse.log == []
+
+
+def test_an_image_without_a_region_has_none_to_use(rig: Rig):
+    target = plain_image("desktop", useDefinedRegion=True, timeout=60000)
+    with pytest.raises(ActionExecutionError, match="'desktop': it has no region"):
+        rig.run("CLICK", target=target)
+    assert rig.searches == []
+    assert rig.mouse.log == []
+
+
+def test_vanish_looks_at_the_screen_for_an_image_with_a_defined_region(
+    rig: Rig, configure: Any, caplog: pytest.LogCaptureFixture
+):
+    configure(state_image("menu", "light", searchRegions=[box(100, 200, 40, 20)]))
+    rig.on_screen = {}
+    target = plain_image("menu", useDefinedRegion=True)
+    assert rig.run("VANISH", target=target, maxWaitTime=0) is True
+    assert [name for name, _ in rig.searches] == ["light"]
+    assert "without effect: use_defined_region" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "limit, points",
+    [
+        (None, [65]),
+        (1, [65]),
+        (2, [65, 165]),
+        (5, [65, 165, 265]),
+        (0, [65, 165, 265]),
+        (-1, [65, 165, 265]),
+    ],
+)
+@pytest.mark.parametrize("action_type", ["CLICK", "DOUBLE_CLICK", "RIGHT_CLICK", "HIGHLIGHT"])
+def test_as_many_matches_are_acted_on_as_the_options_say(
+    rig: Rig,
+    caplog: pytest.LogCaptureFixture,
+    action_type: str,
+    limit: int | None,
+    points: list[int],
+):
+    rig.on_screen = {"desktop": list(THREE)}
+    target = plain_image("desktop", maxMatchesToActOn=limit)
+    assert rig.run(action_type, target=target) is True
+    acted_on = rig.highlights if action_type == "HIGHLIGHT" else rig.mouse.moves
+    assert acted_on == [(x - 1920, 72) for x in points]
+    presses = len([entry for entry in rig.mouse.log if entry[0] == "down"])
+    each = {"HIGHLIGHT": 0, "DOUBLE_CLICK": 2}.get(action_type, 1)
+    assert presses == each * len(points)
+    assert "without effect" not in caplog.text
+
+
+def test_every_match_is_not_acted_on_when_the_search_was_cut_short(rig: Rig):
+    rig.on_screen = {"desktop": list(THREE)}
+    rig.cut_short = {"desktop"}
+    with pytest.raises(ActionExecutionError, match="more than the 3 matches"):
+        rig.run("CLICK", target=plain_image("desktop", maxMatchesToActOn=0))
+    assert rig.mouse.log == []
+
+    target = plain_image("desktop", maxMatchesToActOn=0, maxMatches=2)
+    assert rig.run("CLICK", target=target) is True
+    assert len(rig.mouse.moves) == 2
+
+
+def test_an_absent_image_of_which_several_are_wanted_fails(rig: Rig):
+    target = plain_image("off-screen", maxMatchesToActOn=2)
+    assert rig.run("CLICK", target=target) is False
+    assert rig.mouse.log == []
+
+
+def test_an_action_at_one_place_names_the_limit_it_ignores(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+):
+    rig.on_screen = {"desktop": list(THREE)}
+    assert rig.run("MOUSE_MOVE", target=plain_image("desktop", maxMatchesToActOn=2)) is True
+    assert rig.mouse.moves == [(-1855, 72)]
+    assert "without effect: max_matches_to_act_on" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "adjustment, point, area",
+    [
+        ({"addX": 10, "addY": 20}, (75, 92), (70, 87, 10, 10)),
+        ({"addW": 20, "addH": 40}, (75, 92), (60, 67, 30, 50)),
+        ({"absoluteW": 40, "absoluteH": 20, "addW": 7}, (80, 77), (60, 67, 40, 20)),
+        ({"targetPosition": "TOPLEFT"}, (60, 67), (60, 67, 10, 10)),
+        ({"targetPosition": "bottom_right"}, (70, 77), (60, 67, 10, 10)),
+        ({"targetPosition": "CENTER", "addX": 4}, (69, 72), (64, 67, 10, 10)),
+        ({"targetOffset": {"x": 3, "y": -4}}, (68, 68), (60, 67, 10, 10)),
+    ],
+)
+def test_a_match_is_adjusted(
+    rig: Rig,
+    caplog: pytest.LogCaptureFixture,
+    adjustment: dict[str, Any],
+    point: tuple[int, int],
+    area: tuple[int, int, int, int],
+):
+    target = plain_image("desktop", adjustment=adjustment)
+    assert rig.run("FIND", target=target) is True
+    assert found_at(rig) == point
+    found = rig.context.last_action_result.matches[0].region
+    assert (found.x, found.y, found.width, found.height) == area
+    assert rig.run("CLICK", target=target) is True
+    assert rig.mouse.moves == [clicked(point)]
+    assert "without effect" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "adjustment, reason",
+    [
+        ({"targetPosition": "SOMEWHERE"}, "Unknown targetPosition 'SOMEWHERE'"),
+        ({"addW": -10}, "leaves nothing of the region"),
+        ({"absoluteH": 0}, "leaves nothing of the region"),
+    ],
+)
+def test_an_adjustment_that_cannot_be_made_fails(
+    rig: Rig, adjustment: dict[str, Any], reason: str
+):
+    with pytest.raises(ActionExecutionError, match=reason):
+        rig.run("CLICK", target=plain_image("desktop", adjustment=adjustment))
+    assert rig.mouse.log == []

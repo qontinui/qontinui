@@ -6,10 +6,10 @@ Base configuration for all Find actions.
 from abc import ABC, abstractmethod
 from typing import Any, TypeVar
 
+from ....model.element import MatchAdjustmentOptions
 from ....model.search_regions import SearchRegions
 from ...action_config import ActionConfig, ActionConfigBuilder
 from .find_strategy import FindStrategy
-from .match_adjustment_options import MatchAdjustmentOptions
 
 # Default similarity from Sikuli
 DEFAULT_MIN_SIMILARITY = 0.7
@@ -119,9 +119,7 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
             self.capture_image = original.capture_image
             self.use_defined_region = original.use_defined_region
             self.max_matches_to_act_on = original.max_matches_to_act_on
-            self.match_adjustment_options = (
-                original.match_adjustment_options.to_builder().build()
-            )
+            self.match_adjustment_options = original.match_adjustment_options.copy()
             self.search_duration = original.search_duration
         else:
             self.similarity = DEFAULT_MIN_SIMILARITY
@@ -129,7 +127,7 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
             self.capture_image = True
             self.use_defined_region = False
             self.max_matches_to_act_on = -1
-            self.match_adjustment_options = MatchAdjustmentOptions.builder().build()
+            self.match_adjustment_options = MatchAdjustmentOptions()
             self.search_duration = 3.0  # Default 3 seconds, same as SikuliX default
 
     def _self(self) -> TBuilder:
@@ -189,9 +187,10 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
     def set_use_defined_region(self, use_defined_region: bool) -> TBuilder:
         """Set whether to use defined regions instead of searching.
 
-        If true, bypasses image search and creates Match objects directly from
-        pre-defined regions in the StateImage objects. This is useful when the
-        location of elements is known in advance.
+        If true, bypasses image search and creates Match objects directly from the
+        search regions of the StateImage objects. This is useful when the
+        location of elements is known in advance. A StateImage without a search
+        region is an error.
 
         Args:
             use_defined_region: True to use defined regions instead of searching
@@ -205,8 +204,8 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
     def set_max_matches_to_act_on(self, max_matches_to_act_on: int) -> TBuilder:
         """Limit the number of matches to act on.
 
-        Limits the number of matches to act on when using strategies that find
-        multiple matches. A value <= 0 means no limit.
+        The find returns the best matches up to this number, and an action on its
+        result acts on all of them. A value <= 0 means no limit.
 
         Args:
             max_matches_to_act_on: The maximum number of matches to process

@@ -12,12 +12,15 @@ from ....actions.find import FindAction, FindResult
 from ....actions.find import FindOptions as NewFindOptions
 from ....actions.find.matches import Matches
 from ....actions.find.state_image_find import find_state_images
+from ....model.element import MatchAdjustmentOptions
+from ....model.match import Match
 from ....model.state.state_image import StateImage
 from ...action_interface import ActionInterface
 from ...action_result import ActionResultBuilder
 from ...action_type import ActionType
 from ...object_collection import ObjectCollection
 from .base_find_options import BaseFindOptions
+from .defined_regions import defined_regions
 from .find_strategy import FindStrategy
 from .pattern_find_options import DoOnEach, PatternFindOptions
 
@@ -44,7 +47,9 @@ class Find(ActionInterface):
     - Color-based matching using k-means profiles
     - Text extraction from matched regions (OCR integration)
     - Match fusion for combining overlapping results
-    - Dynamic offset adjustments for precise targeting
+    - Match adjustment: moves or resizes the region and target of every match
+    - Defined regions: the search regions of the StateImages are taken as matches
+      without a search
 
     Find operations also handle non-image objects in ObjectCollections:
     - Existing Matches can be reused without re-searching
@@ -94,7 +99,8 @@ class Find(ActionInterface):
                               objects to find. At least one collection must be provided.
 
         Raises:
-            ValueError: If matches does not contain BaseFindOptions configuration
+            ValueError: If matches does not contain BaseFindOptions configuration, or
+                the match adjustment leaves nothing of a region
         """
         # Local import to avoid circular dep through find.match → actions.
         from ....find.match import Match as FindMatch
@@ -116,12 +122,29 @@ class Find(ActionInterface):
             results = await self._find(state_images, find_options_config)
             matches.with_limit_reached(any(result.limit_reached for result in results))
             errors: list[str] = []
+            found: list[Match] = []
             for result in results:
                 if result.found:
-                    for match in result.matches:
-                        matches.add_match(FindMatch(match_object=match))
+                    found += result.matches
                 elif result.debug_data and result.debug_data.get("error"):
                     errors.append(result.debug_data["error"])
+
+            limit = find_options_config.max_matches_to_act_on
+            if 0 < limit < len(found):
+                found = sorted(found, key=lambda match: match.score, reverse=True)
+                found = found[:limit]
+            adjustment = find_options_config.match_adjustment_options
+            for match in found:
+                target = match.target
+                if adjustment != MatchAdjustmentOptions() and target is not None:
+                    match = replace(match, target=adjustment.apply_to(target))
+                matches.add_match(
+                    FindMatch(
+                        match_object=match,
+                        # Defined regions are absolute
+                        in_screen_coordinates=find_options_config.use_defined_region,
+                    )
+                )
 
             if errors:
                 matches.with_output_text("; ".join(errors))
@@ -135,7 +158,7 @@ class Find(ActionInterface):
     async def _find(
         self, state_images: list[StateImage], config: BaseFindOptions
     ) -> list[FindResult]:
-        """Look for the StateImages as the strategy says.
+        """Look for the StateImages, or take their regions, as the strategy says.
 
         Args:
             state_images: What to look for
@@ -152,18 +175,19 @@ class Find(ActionInterface):
         if strategy == FindStrategy.EACH and isinstance(config, PatternFindOptions):
             find_all = config.do_on_each == DoOnEach.BEST
         options = NewFindOptions(similarity=config.similarity, find_all=find_all)
+        look = find_state_images
+        if config.use_defined_region:
+            look = defined_regions
 
         if strategy == FindStrategy.FIRST:
             results: list[FindResult] = []
             for state_image in state_images:
-                results += await find_state_images(
-                    self.find_action, [state_image], options
-                )
+                results += await look(self.find_action, [state_image], options)
                 if results[-1].found:
                     break
             return results
 
-        results = await find_state_images(self.find_action, state_images, options)
+        results = await look(self.find_action, state_images, options)
         if strategy not in (FindStrategy.BEST, FindStrategy.EACH):
             return results
         results = [

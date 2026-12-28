@@ -292,8 +292,8 @@ class AccessibilityTarget(SchemaAccessibilityTarget):
 
     Attributes:
         search_options: How long to wait for the element, by timeout and
-            polling, and how many matches to keep, by maxMatches. The other
-            options have no effect.
+            polling, how many matches to keep, by maxMatches, and how many to
+            click, by maxMatchesToActOn. The other options have no effect.
     """
 
     search_options: SearchOptions | None = Field(None, alias="searchOptions")

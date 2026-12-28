@@ -26,10 +26,6 @@ class MockMatch:
         self.name = name
         self.region = Region(x, y, 100, 100)
         self.location = Location(x, y)
-        self.times_acted_on = 0
-
-    def set_times_acted_on(self, times: int):
-        self.times_acted_on = times
 
     def __repr__(self):
         return f"MockMatch({self.name} at {self.x},{self.y})"

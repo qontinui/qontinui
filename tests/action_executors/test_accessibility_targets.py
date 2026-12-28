@@ -406,6 +406,16 @@ def test_max_matches_of_the_target_limits_the_elements(
     assert rig.desktop.log == [("click", "OK")]
 
 
+def test_as_many_elements_are_clicked_as_the_options_say(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+):
+    rig.desktop.elements[:] = [OK, CANCEL]
+    target = on_desktop(role="button", searchOptions={"maxMatchesToActOn": 2})
+    assert rig.run("CLICK", target=target)
+    assert rig.desktop.log == [("click", "OK"), ("click", "Cancel")]
+    assert "without effect" not in caplog.text
+
+
 def test_an_element_that_is_not_there_is_named(rig: Rig):
     missing = rig.outcome("CLICK", target=on_desktop(role="button", name="Nowhere"))
     assert missing.did_nothing

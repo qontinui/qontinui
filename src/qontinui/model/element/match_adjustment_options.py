@@ -8,8 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .location import Location
+from .region import Region
+
 if TYPE_CHECKING:
-    from .location import Location
     from .position import Position
 
 
@@ -71,6 +73,46 @@ class MatchAdjustmentOptions:
 
     # Number of pixels to add to the y-coordinate of the match region's origin
     add_y: int = 0
+
+    def apply_to(self, target: Location) -> Location:
+        """Get the target of a match with its region and place in it adjusted.
+
+        The region is moved and resized first. Without a target position, the target
+        keeps its relative place in the region. The offset comes last.
+
+        Args:
+            target: Target of the match, with the region of the match
+
+        Returns:
+            New target, in the same coordinates, with the adjusted region
+
+        Raises:
+            ValueError: If the match has no region, or none is left of it
+        """
+        region = target.region
+        if region is None:
+            raise ValueError("A match without a region cannot be adjusted")
+        width = self.absolute_w if self.absolute_w >= 0 else region.width + self.add_w
+        height = self.absolute_h if self.absolute_h >= 0 else region.height + self.add_h
+        if width <= 0 or height <= 0:
+            raise ValueError(
+                f"The match adjustment leaves nothing of the region {region}: "
+                f"it would be {width}x{height}"
+            )
+        adjusted = Region(region.x + self.add_x, region.y + self.add_y, width, height)
+        if self.target_position is not None:
+            point = Location(region=adjusted, position=self.target_position)
+            point = point.get_final_location()
+        elif (target.x, target.y) == (region.center.x, region.center.y):
+            point = adjusted.center
+        else:
+            point = Location(
+                adjusted.x + (target.x - region.x) * width // region.width,
+                adjusted.y + (target.y - region.y) * height // region.height,
+            )
+        if self.target_offset is not None:
+            point = point.offset(self.target_offset.x, self.target_offset.y)
+        return Location(point.x, point.y, name=target.name, region=adjusted)
 
     def with_target_position(self, position: Position) -> MatchAdjustmentOptions:
         """Set target position within match (fluent).
