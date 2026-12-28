@@ -2,7 +2,10 @@
 
 Wraps the HAL-level ``find_template_invariant()`` as a DetectionBackend
 for use in the CascadeDetector. More expensive than plain template matching
-(~120ms vs ~20ms) but handles DPI variance across displays.
+but handles DPI variance across displays.
+
+Compares in colour, like the exact search that runs before it: in grey, two
+buttons that differ only in colour and label pass the same threshold.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ..match_list import is_cut_short
 from .base import DetectionBackend, DetectionResult
 
 logger = logging.getLogger(__name__)
@@ -18,9 +22,9 @@ logger = logging.getLogger(__name__)
 class InvariantMatchBackend(DetectionBackend):
     """Detection backend using scale/rotation-invariant template matching.
 
-    Sits between the fast template backend (~20ms) and OmniParser (~1500ms)
-    in the cascade. Only activates as a fallback when standard matching
-    fails, or when explicitly requested via ``MatchSettings(preferred_backend="invariant_template")``.
+    Sits between the fast template backend and OmniParser in the cascade. Only
+    activates as a fallback when standard matching fails, or when explicitly
+    requested via ``MatchSettings(preferred_backend="invariant_template")``.
 
     Config keys consumed from *config* dict:
         invariant_scales (list[float]): Override default DPI scale factors.
@@ -52,7 +56,9 @@ class InvariantMatchBackend(DetectionBackend):
                     ``invariant_rotations``, ``color_reference``, ``color_tolerance``.
 
         Returns:
-            List of DetectionResult (at most one for invariant matching).
+            List of DetectionResult by descending confidence, which is the
+            colour score: at most one, or with ``find_all`` every match, with
+            ``limit_reached`` in the metadata if there are more.
         """
         from ...model.element import Pattern
 
@@ -75,9 +81,10 @@ class InvariantMatchBackend(DetectionBackend):
 
         # Pattern.pixel_data is np.ndarray (BGR) — convert to PIL RGB
         if isinstance(needle_data, np.ndarray):
-            if len(needle_data.shape) == 3 and needle_data.shape[2] == 3:
+            if len(needle_data.shape) == 3 and needle_data.shape[2] in (3, 4):
+                # Without the alpha channel, if there is one
                 needle_image = Image.fromarray(
-                    cv2.cvtColor(needle_data, cv2.COLOR_BGR2RGB)
+                    cv2.cvtColor(needle_data[:, :, :3], cv2.COLOR_BGR2RGB)
                 )
             else:
                 needle_image = Image.fromarray(needle_data)
@@ -90,9 +97,9 @@ class InvariantMatchBackend(DetectionBackend):
         # Convert haystack to PIL Image if needed
         if not isinstance(haystack, Image.Image):
             if isinstance(haystack, np.ndarray):
-                if len(haystack.shape) == 3 and haystack.shape[2] == 3:
+                if len(haystack.shape) == 3 and haystack.shape[2] in (3, 4):
                     haystack = Image.fromarray(
-                        cv2.cvtColor(haystack, cv2.COLOR_BGR2RGB)
+                        cv2.cvtColor(haystack[:, :, :3], cv2.COLOR_BGR2RGB)
                     )
                 else:
                     haystack = Image.fromarray(haystack)
@@ -120,7 +127,9 @@ class InvariantMatchBackend(DetectionBackend):
                 scales=scales,
                 rotations=rotations,
                 confidence=confidence,
+                grayscale=False,
             )
+            cut_short = is_cut_short(hal_matches)
             for m in hal_matches:
                 results.append(
                     DetectionResult(
@@ -130,6 +139,7 @@ class InvariantMatchBackend(DetectionBackend):
                         height=m.height,
                         confidence=m.confidence,
                         backend_name=self.name,
+                        metadata={"limit_reached": True} if cut_short else {},
                     )
                 )
         else:
@@ -139,6 +149,7 @@ class InvariantMatchBackend(DetectionBackend):
                 scales=scales,
                 rotations=rotations,
                 confidence=confidence,
+                grayscale=False,
             )
             if match is not None:
                 results.append(
@@ -167,7 +178,13 @@ class InvariantMatchBackend(DetectionBackend):
             )
 
             haystack_bgr = cv2.cvtColor(np.array(haystack), cv2.COLOR_RGB2BGR)
+            cut_short = any(r.metadata.get("limit_reached") for r in results)
             results = color_filter.filter_results(results, haystack_bgr)
+            if cut_short and not results:
+                logger.warning(
+                    "InvariantMatchBackend: no match has the reference colour, but "
+                    "there are more matches than were checked"
+                )
 
         return results
 
@@ -176,7 +193,12 @@ class InvariantMatchBackend(DetectionBackend):
         return needle_type == "template"
 
     def estimated_cost_ms(self) -> float:
-        """~120ms for scale-only (7 scales), up to ~600ms with rotations."""
+        """Places it after the edge search and before the model-based ones.
+
+        The time it takes grows with the screen and the number of scales and
+        rotations: measured in colour with three scales, about 1.1s at 1920x1080
+        and 3.5s at 3840x2160.
+        """
         return 120.0
 
     @property

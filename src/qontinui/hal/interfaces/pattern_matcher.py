@@ -83,15 +83,18 @@ class IPatternMatcher(ABC):
     ) -> list[Match]:
         """Find all pattern occurrences in image.
 
+        Of matches that overlap by half or more, only the best is returned.
+
         Args:
             haystack: Image to search in
             needle: Pattern to search for
             confidence: Minimum confidence threshold
             grayscale: Convert to grayscale before matching
-            limit: Maximum number of matches to return
+            limit: Maximum number of matches to return, at most MAX_MATCHES
 
         Returns:
-            List of Match objects
+            MatchList of the best matches by descending confidence, with
+            limit_reached set if there are more
         """
         pass
 
@@ -204,7 +207,8 @@ class IPatternMatcher(ABC):
         """Find all pattern occurrences with scale and rotation invariance.
 
         Like ``find_template_invariant`` but returns all matches across all
-        scale/rotation combinations, deduplicated via NMS.
+        scale/rotation combinations. Of matches that overlap by half or more,
+        only the best is returned.
 
         Args:
             haystack: Image to search in
@@ -213,10 +217,11 @@ class IPatternMatcher(ABC):
             rotations: Rotation angles in degrees to try (default: [0])
             confidence: Minimum confidence threshold (0.0 to 1.0)
             grayscale: Convert to grayscale before matching
-            limit: Maximum number of matches to return
+            limit: Maximum number of matches to return, at most MAX_MATCHES
 
         Returns:
-            List of Match objects sorted by confidence (highest first)
+            MatchList sorted by confidence (highest first), with limit_reached
+            set if there are more matches
         """
         pass
 

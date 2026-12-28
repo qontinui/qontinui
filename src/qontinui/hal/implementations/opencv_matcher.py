@@ -7,11 +7,20 @@ import numpy as np
 from PIL import Image
 
 from ...logging import get_logger
+from ...util.common.best_positions import (
+    MAX_MATCHES,
+    ScoreMap,
+    find_best_positions,
+    iou_above,
+)
 from ...util.common.template_checks import unmatchable_reason
 from ..config import HALConfig
 from ..interfaces.pattern_matcher import Feature, IPatternMatcher, Match
 
 logger = get_logger(__name__)
+
+# Two matches of one search are the same place from this overlap on
+_SAME_PLACE = iou_above(0.5, or_equal=True)
 
 
 class OpenCVMatcher(IPatternMatcher):
@@ -169,15 +178,18 @@ class OpenCVMatcher(IPatternMatcher):
     ) -> list[Match]:
         """Find all pattern occurrences in image.
 
+        Of matches that overlap by half or more, only the best is returned.
+
         Args:
             haystack: Image to search in
             needle: Pattern to search for
             confidence: Minimum confidence threshold
             grayscale: Convert to grayscale before matching
-            limit: Maximum number of matches to return
+            limit: Maximum number of matches to return, at most MAX_MATCHES
 
         Returns:
-            List of Match objects
+            MatchList of the best matches by descending confidence, with
+            limit_reached set if there are more
         """
         try:
             # Convert images
@@ -190,36 +202,15 @@ class OpenCVMatcher(IPatternMatcher):
                 needle_cv = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
 
             if not self._can_match(haystack_cv, needle_cv):
-                return []
+                return self._best_matches([], confidence, limit)
 
             # Perform template matching
             result = cv2.matchTemplate(haystack_cv, needle_cv, cv2.TM_CCOEFF_NORMED)
 
-            # Find all matches above threshold
             h, w = needle_cv.shape[:2]
-            locations = np.where(result >= confidence)
-            matches = []
-
-            # Convert locations to matches
-            for pt in zip(*locations[::-1], strict=False):
-                x, y = pt
-                match_confidence = float(result[y, x])
-
-                match = Match(
-                    x=x,
-                    y=y,
-                    width=w,
-                    height=h,
-                    confidence=match_confidence,
-                    center=(x + w // 2, y + h // 2),
-                )
-                matches.append(match)
-
-                if limit and len(matches) >= limit:
-                    break
-
-            # Sort by confidence
-            matches.sort(key=lambda m: m.confidence, reverse=True)
+            matches = self._best_matches(
+                [ScoreMap(result, w, h)], confidence, limit or None
+            )
 
             logger.debug("patterns_found", count=len(matches), confidence=confidence)
 
@@ -227,7 +218,7 @@ class OpenCVMatcher(IPatternMatcher):
 
         except Exception as e:
             logger.error(f"Pattern matching failed: {e}")
-            return []
+            return self._best_matches([], confidence, limit)
 
     def find_features(self, image: Image.Image, method: str = "orb") -> list[Feature]:
         """Detect features in image.
@@ -623,7 +614,8 @@ class OpenCVMatcher(IPatternMatcher):
         """Find all pattern occurrences with scale and rotation invariance.
 
         For each scale/rotation combination, extracts all matches above
-        *confidence* and deduplicates via NMS across the combined set.
+        *confidence*. Of matches that overlap by half or more, at the same or at
+        different scales and rotations, only the best is returned.
 
         Args:
             haystack: Image to search in
@@ -632,10 +624,11 @@ class OpenCVMatcher(IPatternMatcher):
             rotations: Rotation angles in degrees (default: [0])
             confidence: Minimum confidence threshold
             grayscale: Convert to grayscale before matching
-            limit: Maximum number of matches to return
+            limit: Maximum number of matches to return, at most MAX_MATCHES
 
         Returns:
-            List of Match objects sorted by confidence (highest first).
+            MatchList sorted by confidence (highest first), with limit_reached
+            set if there are more matches.
         """
         if scales is None:
             scales = self._DEFAULT_INVARIANT_SCALES
@@ -655,7 +648,7 @@ class OpenCVMatcher(IPatternMatcher):
         h_h, h_w = haystack_work.shape[:2]
         n_h, n_w = needle_work.shape[:2]
 
-        all_matches: list[Match] = []
+        score_maps: list[ScoreMap] = []
         ordered_scales = sorted(scales, key=lambda s: abs(s - 1.0))
 
         for scale in ordered_scales:
@@ -690,27 +683,12 @@ class OpenCVMatcher(IPatternMatcher):
                     haystack_work, match_needle, cv2.TM_CCOEFF_NORMED
                 )
 
-                # Extract all locations above confidence
-                locations = np.where(result >= confidence)
-                for pt in zip(*locations[::-1], strict=False):
-                    x, y = int(pt[0]), int(pt[1])
-                    all_matches.append(
-                        Match(
-                            x=x,
-                            y=y,
-                            width=match_w,
-                            height=match_h,
-                            confidence=float(result[y, x]),
-                            center=(x + match_w // 2, y + match_h // 2),
-                        )
-                    )
+                # The maps are kept until all are made, and one takes 32 MB on a
+                # 3840x2160 screen
+                if (result >= confidence).any():
+                    score_maps.append(ScoreMap(result, match_w, match_h))
 
-        # Deduplicate via NMS
-        all_matches = self._nms_matches(all_matches, iou_threshold=0.5)
-        all_matches.sort(key=lambda m: m.confidence, reverse=True)
-
-        if limit is not None:
-            all_matches = all_matches[:limit]
+        all_matches = self._best_matches(score_maps, confidence, limit)
 
         logger.debug(
             "invariant_find_all_done",
@@ -719,46 +697,33 @@ class OpenCVMatcher(IPatternMatcher):
         return all_matches
 
     @staticmethod
-    def _nms_matches(matches: list[Match], iou_threshold: float = 0.5) -> list[Match]:
-        """Non-maximum suppression for Match objects.
+    def _best_matches(
+        score_maps: list[ScoreMap], confidence: float, limit: int | None
+    ) -> list[Match]:
+        """Best matches that do not overlap, as a MatchList that knows if it was cut."""
+        # Not at the top of the module: qontinui.find imports the HAL
+        from ...find.match_list import MatchList
 
-        Keeps the highest-confidence match when two overlap above
-        *iou_threshold*.
-        """
-        if not matches:
-            return []
-
-        # Sort by confidence descending
-        sorted_matches = sorted(matches, key=lambda m: m.confidence, reverse=True)
-        keep: list[Match] = []
-
-        for candidate in sorted_matches:
-            suppressed = False
-            for kept in keep:
-                iou = OpenCVMatcher._iou(candidate, kept)
-                if iou >= iou_threshold:
-                    suppressed = True
-                    break
-            if not suppressed:
-                keep.append(candidate)
-
-        return keep
-
-    @staticmethod
-    def _iou(a: Match, b: Match) -> float:
-        """Intersection over Union of two Match bounding boxes."""
-        x1 = max(a.x, b.x)
-        y1 = max(a.y, b.y)
-        x2 = min(a.x + a.width, b.x + b.width)
-        y2 = min(a.y + a.height, b.y + b.height)
-
-        inter = max(0, x2 - x1) * max(0, y2 - y1)
-        if inter == 0:
-            return 0.0
-
-        area_a = a.width * a.height
-        area_b = b.width * b.height
-        return inter / (area_a + area_b - inter)
+        positions, limit_reached = find_best_positions(
+            score_maps,
+            confidence,
+            _SAME_PLACE,
+            MAX_MATCHES if limit is None else min(limit, MAX_MATCHES),
+        )
+        matches = []
+        for index, x, y, score in positions:
+            w, h = score_maps[index].width, score_maps[index].height
+            matches.append(
+                Match(
+                    x=x,
+                    y=y,
+                    width=w,
+                    height=h,
+                    confidence=score,
+                    center=(x + w // 2, y + h // 2),
+                )
+            )
+        return MatchList(matches, limit_reached)
 
     def compare_histograms(
         self, image1: Image.Image, image2: Image.Image, method: str = "correlation"
