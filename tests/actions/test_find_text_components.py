@@ -275,6 +275,7 @@ def test_engine_that_fails_raises(monkeypatch, engine, name):
 
     fake = SimpleNamespace(
         image_to_data=fail,
+        TesseractNotFoundError=type("TesseractNotFoundError", (OSError,), {}),
         Output=SimpleNamespace(DICT="dict"),
         Reader=fail,
         PaddleOCR=fail,

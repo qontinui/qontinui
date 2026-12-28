@@ -21,7 +21,6 @@
   },
   "find": {
     "default_similarity_threshold": 0.7,
-    "default_timeout": 10.0,
     "default_retry_count": 3,
     "search_interval": 0.5
   },

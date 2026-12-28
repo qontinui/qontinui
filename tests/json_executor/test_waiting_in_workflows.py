@@ -1,5 +1,6 @@
 """The wait for a target obeys the run that it is part of."""
 
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
+from qontinui.action_executors.text_search import TextSearch
 from qontinui.actions.find import FindAction, FindOptions
 from qontinui.wrappers.time_wrapper import TimeWrapper
 
@@ -123,6 +125,35 @@ def test_only_an_action_s_own_retry_count_waits_again(
     run({**absent, "execution": {"retryCount": 1}}, settings=settings)
     assert clock.waits == [0.5, 0.5, 1, 0.5, 0.5]
     assert len(searches) == 6
+
+
+@pytest.mark.parametrize("act", ["FIND", "VANISH"])
+def test_the_default_retries_do_not_repeat_a_search_without_an_ocr_engine(
+    run: Run,
+    clock: Clock,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    act: str,
+):
+    looks: list[str] = []
+    find = TextSearch.find
+
+    async def look(self: TextSearch, *args: Any) -> Any:
+        looks.append(self._text)
+        return await find(self, *args)
+
+    monkeypatch.setattr(TextSearch, "find", look)
+    monkeypatch.setitem(sys.modules, "easyocr", None)
+    search = action(act, target=waiting({"type": "text", "text": "OK"}))
+    settings = {"execution": {"defaultRetryCount": 2}}
+
+    run(search, settings=settings)
+    assert (looks, clock.waits) == (["OK"], [])
+    assert "EasyOCR is not available" in capsys.readouterr().out
+
+    looks.clear()
+    run({**search, "execution": {"retryCount": 1}}, settings=settings)
+    assert (looks, clock.waits) == (["OK"] * 2, [1])
 
 
 def test_a_wait_in_vain_leaves_the_retries_of_the_next_action_alone(

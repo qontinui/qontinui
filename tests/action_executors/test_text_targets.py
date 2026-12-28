@@ -45,6 +45,10 @@ def position_frame() -> np.ndarray:
     return np.dstack([x % 256, y % 256, x // 256 * 16 + y // 256]).astype(np.uint8)
 
 
+class TesseractNotFoundError(EnvironmentError):
+    """As pytesseract raises it when the tesseract program is missing."""
+
+
 class Screen:
     """What is written on each monitor, and the OCR packages that read it."""
 
@@ -171,7 +175,9 @@ class Screen:
             }
 
         return SimpleNamespace(
-            image_to_data=image_to_data, Output=SimpleNamespace(DICT="dict")
+            image_to_data=image_to_data,
+            Output=SimpleNamespace(DICT="dict"),
+            TesseractNotFoundError=TesseractNotFoundError,
         )
 
 

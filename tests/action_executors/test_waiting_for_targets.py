@@ -6,6 +6,8 @@ The clock, the capture and the searches are fakes; no test really waits.
 from __future__ import annotations
 
 import asyncio
+import importlib.abc
+import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -15,10 +17,11 @@ import pytest
 
 from qontinui.action_executors.control_flow import ControlFlowExecutorAdapter
 from qontinui.action_executors.mouse import MouseActionExecutor
+from qontinui.action_executors.text_search import TextSearch
 from qontinui.action_executors.vision import VisionActionExecutor
 from qontinui.actions.find import FindAction
 from qontinui.config import Action, get_typed_config
-from qontinui.exceptions import ActionExecutionError
+from qontinui.exceptions import ActionExecutionError, PermanentSearchError
 
 from .test_mouse_targets import (
     Rig,
@@ -29,9 +32,18 @@ from .test_mouse_targets import (
     rig,
     state_model,
 )
-from .test_text_targets import Screen, screen, text
+from .test_text_targets import (
+    QUIT,
+    SAVE,
+    Screen,
+    TesseractNotFoundError,
+    screen,
+    state_string,
+    strings,
+    text,
+)
 
-__all__ = ["desktop", "rig", "screen", "state_model"]
+__all__ = ["desktop", "rig", "screen", "state_model", "strings"]
 
 
 class Clock:
@@ -302,6 +314,130 @@ def test_a_look_that_failed_is_repeated(
     assert scene.looks == 3
     warnings = [r for r in caplog.records if "A look for" in r.getMessage()]
     assert len(warnings) == 1  # the same reason is reported once
+
+
+ENGINES = [
+    ("easyocr", "EASYOCR", "EasyOCR"),
+    ("paddleocr", "PADDLEOCR", "PaddleOCR"),
+    ("pytesseract", "TESSERACT", "Tesseract"),
+]
+
+
+@pytest.mark.parametrize(("package", "engine", "name"), ENGINES)
+def test_a_missing_ocr_engine_is_not_waited_for(
+    rig: Rig,
+    screen: Screen,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    package: str,
+    engine: str,
+    name: str,
+):
+    monkeypatch.setitem(sys.modules, package, None)
+    target = text("OK", ocrEngine=engine) | {"searchOptions": {"timeout": 60_000}}
+    with pytest.raises(ActionExecutionError, match=f"{name} is not available"):
+        rig.run("CLICK", target=target)
+    assert (len(screen.captured), clock.waits) == (1, [])
+    assert rig.mouse.log == []
+
+
+@pytest.mark.parametrize(("package", "engine", "name"), ENGINES)
+def test_an_ocr_engine_that_could_not_be_loaded_is_tried_again(
+    rig: Rig,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    package: str,
+    engine: str,
+    name: str,
+):
+    class NoMemory(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname: str, *_args: Any) -> None:
+            if fullname == package:
+                raise OSError("The paging file is too small")
+
+    monkeypatch.delitem(sys.modules, package, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [NoMemory(), *sys.meta_path])
+    target = text("OK", ocrEngine=engine) | {"searchOptions": {"timeout": 1000}}
+    with pytest.raises(ActionExecutionError, match="could not be loaded: The paging"):
+        rig.run("CLICK", target=target)
+    assert clock.waits == [0.5, 0.5]
+
+
+def test_a_missing_tesseract_program_is_not_waited_for(
+    rig: Rig, screen: Screen, clock: Clock, monkeypatch: pytest.MonkeyPatch
+):
+    def image_to_data(*_args: Any, **_options: Any) -> Any:
+        raise TesseractNotFoundError("tesseract is not in your PATH")
+
+    monkeypatch.setattr(sys.modules["pytesseract"], "image_to_data", image_to_data)
+    target = text("OK", ocrEngine="TESSERACT")
+    target["searchOptions"] = {"timeout": 60_000}
+    action = Action(id="a1", type="CLICK", config={"target": target})
+    executor = MouseActionExecutor(rig.context)
+    with pytest.raises(ActionExecutionError, match="Install the tesseract program"):
+        asyncio.run(executor.execute(action, get_typed_config(action)))
+    assert (len(screen.captured), clock.waits) == (1, [])
+
+
+def test_strings_without_an_ocr_engine_are_not_waited_for(
+    rig: Rig,
+    screen: Screen,
+    clock: Clock,
+    strings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    strings(SAVE, QUIT)
+    monkeypatch.setitem(sys.modules, "easyocr", None)
+    target = state_string("save", "quit", searchOptions={"timeout": 60_000})
+    with pytest.raises(ActionExecutionError, match="'save'.*'quit'"):
+        rig.run("CLICK", target=target)
+    assert clock.waits == []
+
+
+def test_one_string_without_an_ocr_engine_does_not_end_the_wait(
+    rig: Rig,
+    screen: Screen,
+    clock: Clock,
+    strings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    strings(SAVE | {"monitors": [0]}, QUIT | {"monitors": [1]})
+    monkeypatch.setitem(sys.modules, "easyocr", None)
+    capture = screen.capture
+
+    def capture_only_monitor_1(monitor: int | None = None) -> Any:
+        if monitor == 0:
+            raise RuntimeError("no capture")
+        return capture(monitor)
+
+    def recover() -> None:
+        monkeypatch.setitem(sys.modules, "easyocr", screen.easyocr())
+        monkeypatch.setattr(screen, "capture", capture)
+        screen.write("Save", 300, 400, monitor=0)
+
+    monkeypatch.setattr(screen, "capture", capture_only_monitor_1)
+    clock.at(1.0, recover)
+    target = state_string("save", "quit", searchOptions={"timeout": 60_000})
+    assert rig.run("CLICK", target=target) is True
+    assert clock.waits[:2] == [0.5, 0.5]
+
+
+def test_a_string_that_is_not_on_screen_keeps_the_wait_going(
+    rig: Rig, clock: Clock, strings: Any, monkeypatch: pytest.MonkeyPatch
+):
+    strings(SAVE, QUIT)
+    find = TextSearch.find
+
+    async def fail_for_save(self: TextSearch, *args: Any) -> Any:
+        if self._text == "Save":
+            raise PermanentSearchError("no engine")
+        return await find(self, *args)
+
+    monkeypatch.setattr(TextSearch, "find", fail_for_save)
+    target = state_string("save", "quit", searchOptions={"timeout": 1000})
+    with pytest.raises(ActionExecutionError, match="no engine"):
+        rig.run("CLICK", target=target)
+    assert clock.waits == [0.5, 0.5]
 
 
 def test_a_wait_that_ends_with_a_failed_look_says_so(

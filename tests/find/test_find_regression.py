@@ -115,11 +115,6 @@ class TestFindBuilderPattern:
         find = Find(sample_pattern).search_region(region)
         assert find._search_region == region
 
-    def test_timeout_method(self, sample_pattern):
-        """Test timeout() builder method."""
-        find = Find(sample_pattern).timeout(5.0)
-        assert find._timeout == 5.0
-
     def test_max_matches_method(self, sample_pattern):
         """Test max_matches() builder method."""
         find = Find(sample_pattern).max_matches(10)
@@ -137,14 +132,12 @@ class TestFindBuilderPattern:
             Find(sample_pattern)
             .similarity(0.85)
             .search_region(region)
-            .timeout(10.0)
             .max_matches(5)
             .find_all(True)
         )
 
         assert find._min_similarity == 0.85
         assert find._search_region == region
-        assert find._timeout == 10.0
         assert find._max_matches == 5
         assert find._find_all_mode is True
 

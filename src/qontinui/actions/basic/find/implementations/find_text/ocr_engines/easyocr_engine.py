@@ -4,7 +4,7 @@ from typing import Any
 
 import numpy as np
 
-from .......exceptions import OCRError
+from .......exceptions import OCRError, OCRUnavailableError
 from .......model.element.region import Region
 from ..writing_direction import read_drawn
 from .base_ocr_engine import BaseOCREngine, OCRResult, allowed_characters
@@ -60,16 +60,19 @@ class EasyOCREngine(BaseOCREngine):
             List of OCR results, one per line of text
 
         Raises:
-            OCRError: If EasyOCR is not installed, does not know the language,
-                or fails
+            OCRUnavailableError: If EasyOCR is not installed
+            OCRError: If it does not know the language, or fails
         """
         try:
             import easyocr
-        except Exception as e:
-            raise OCRError(
+        except ImportError as e:
+            raise OCRUnavailableError(
                 f"EasyOCR is not available ({e}). "
                 "Install it with: pip install qontinui[ml]"
             ) from e
+        except Exception as e:
+            # For example a library that could not be loaded for lack of memory
+            raise OCRError(f"EasyOCR could not be loaded: {e}") from e
 
         try:
             # Loading a reader is slow, so keep one per language

@@ -45,7 +45,7 @@ from ..config.framework_settings import FrameworkSettings
 from ..config.models.search import SearchOptions, TextSearchOptions
 from ..configured_search import monitor_to_search
 from ..coordinates import CoordinateService
-from ..exceptions import VisualSearchError
+from ..exceptions import OCRUnavailableError, PermanentSearchError, VisualSearchError
 from ..execution.variable_utils import substitute_variables
 from ..find.filters import merge_areas
 from ..find.match import Match as FindMatch
@@ -375,6 +375,7 @@ class TextSearch:
             then from top to bottom and from left to right
 
         Raises:
+            PermanentSearchError: If the OCR engine is not installed
             VisualSearchError: If the screen could not be captured or read
         """
         if FrameworkSettings.get_instance().core.mock:
@@ -391,7 +392,8 @@ class TextSearch:
                     self._reader.read, monitor, self._regions
                 )
         except Exception as e:
-            raise VisualSearchError(
+            is_permanent = isinstance(e, OCRUnavailableError)
+            raise (PermanentSearchError if is_permanent else VisualSearchError)(
                 f"Could not tell whether the text '{self._text_as_configured}' is on "
                 f"screen: {e}"
             ) from e
@@ -499,6 +501,7 @@ async def locate_text(
     Raises:
         ValueError: If the target cannot be searched for, or uses a variable that
             has no value
+        PermanentSearchError: If the OCR engine is not installed
         VisualSearchError: If the screen could not be captured or read
     """
     options = target.text_options
@@ -535,6 +538,7 @@ async def locate_state_strings(
     Raises:
         ValueError: If the state or a string is not configured, has no text,
             uses a variable that has no value, or cannot be searched for
+        PermanentSearchError: If no string can ever be searched for
         VisualSearchError: If the strings were not found and one could not be
             searched for
     """
@@ -554,12 +558,15 @@ async def locate_state_strings(
     found: list[tuple[int | None, list[FindMatch]]] = []
     missing: list[str] = []
     errors: list[str] = []
+    can_succeed = False  # whether a later look can still find a string
     for string_id, search, searched_monitor in searches:
         try:
             matches = await search.find(searched_monitor, readings)
         except VisualSearchError as e:
             errors.append(f"string '{string_id}': {e}")
+            can_succeed |= not isinstance(e, PermanentSearchError)
             continue
+        can_succeed = True
         if not matches:
             missing.append(f"string '{string_id}': not on screen")
             continue
@@ -572,7 +579,8 @@ async def locate_state_strings(
     result = _one_result(found)
     if result is None or not enough_matches(result.matches, target.search_options):
         if errors:
-            raise VisualSearchError("; ".join(errors))
+            error = VisualSearchError if can_succeed else PermanentSearchError
+            raise error("; ".join(errors))
         return None
     if target.use_all and (missing or errors):
         logger.warning(

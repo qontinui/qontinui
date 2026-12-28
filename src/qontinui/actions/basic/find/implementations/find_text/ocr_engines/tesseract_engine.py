@@ -5,7 +5,7 @@ import sys
 
 import numpy as np
 
-from .......exceptions import OCRError
+from .......exceptions import OCRError, OCRUnavailableError
 from .......model.element.region import Region
 from .base_ocr_engine import BaseOCREngine, OCRResult, allowed_characters
 
@@ -94,16 +94,19 @@ class TesseractEngine(BaseOCREngine):
             List of OCR results
 
         Raises:
-            OCRError: If pytesseract or Tesseract is not installed, the language
-                is not, or Tesseract fails
+            OCRUnavailableError: If pytesseract or Tesseract is not installed
+            OCRError: If the language is not installed, or Tesseract fails
         """
         try:
             import pytesseract
-        except Exception as e:
-            raise OCRError(
+        except ImportError as e:
+            raise OCRUnavailableError(
                 f"Tesseract is not available ({e}). Install the tesseract program, "
                 "and its Python package with: pip install qontinui[tesseract]"
             ) from e
+        except Exception as e:
+            # For example a library that could not be loaded for lack of memory
+            raise OCRError(f"pytesseract could not be loaded: {e}") from e
 
         try:
             data = pytesseract.image_to_data(
@@ -112,6 +115,10 @@ class TesseractEngine(BaseOCREngine):
                 config=self._config,
                 output_type=pytesseract.Output.DICT,
             )
+        except pytesseract.TesseractNotFoundError as e:
+            raise OCRUnavailableError(
+                f"Tesseract is not available ({e}). Install the tesseract program"
+            ) from e
         except Exception as e:
             raise OCRError(f"Tesseract failed with language '{language}': {e}") from e
 
