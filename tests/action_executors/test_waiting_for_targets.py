@@ -363,13 +363,32 @@ def test_an_ocr_engine_that_could_not_be_loaded_is_tried_again(
     assert clock.waits == [0.5, 0.5]
 
 
+def tesseract_fails_to_start(monkeypatch: pytest.MonkeyPatch, error: OSError) -> None:
+    """As pytesseract reports it, whatever the error is."""
+
+    def image_to_data(*_args: Any, **_options: Any) -> Any:
+        try:
+            raise error
+        except OSError:
+            raise TesseractNotFoundError("tesseract is not in your PATH")  # noqa: B904
+
+    monkeypatch.setattr(sys.modules["pytesseract"], "image_to_data", image_to_data)
+
+
+def test_a_tesseract_program_that_could_not_be_started_is_tried_again(
+    rig: Rig, clock: Clock, monkeypatch: pytest.MonkeyPatch
+):
+    tesseract_fails_to_start(monkeypatch, OSError(12, "Not enough memory"))
+    target = text("OK", ocrEngine="TESSERACT") | {"searchOptions": {"timeout": 1000}}
+    with pytest.raises(ActionExecutionError, match="not be started.*Not enough memory"):
+        rig.run("CLICK", target=target)
+    assert clock.waits == [0.5, 0.5]
+
+
 def test_a_missing_tesseract_program_is_not_waited_for(
     rig: Rig, screen: Screen, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ):
-    def image_to_data(*_args: Any, **_options: Any) -> Any:
-        raise TesseractNotFoundError("tesseract is not in your PATH")
-
-    monkeypatch.setattr(sys.modules["pytesseract"], "image_to_data", image_to_data)
+    tesseract_fails_to_start(monkeypatch, FileNotFoundError(2, "No such file"))
     target = text("OK", ocrEngine="TESSERACT")
     target["searchOptions"] = {"timeout": 60_000}
     action = Action(id="a1", type="CLICK", config={"target": target})
