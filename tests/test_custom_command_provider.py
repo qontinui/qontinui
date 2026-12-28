@@ -8,11 +8,11 @@ file and only then the error or the output, so a failure says which one it is.
 import asyncio
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -30,9 +30,7 @@ REFUSED = "Command validation failed"
 on_windows = pytest.mark.skipif(sys.platform != "win32", reason="needs cmd.exe")
 on_posix = pytest.mark.skipif(sys.platform == "win32", reason="needs /bin/sh")
 
-SHOW_ARGUMENTS = (
-    "import json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.stdout.flush()\n"
-)
+SHOW_ARGUMENTS = "import json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.stdout.flush()\n"
 
 
 def make_request(prompt="", results="results", cwd=None):
@@ -65,14 +63,10 @@ def build(monkeypatch):
             "subprocess",
             SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired),
         )
-        monkeypatch.setattr(
-            custom, "shell_command_line", lambda executable, flag, command: command
-        )
+        monkeypatch.setattr(custom, "shell_command_line", lambda executable, flag, command: command)
         provider = CustomCommandProvider(template, shell=shell)
         result = provider.analyze(make_request(prompt, results))
-        return SimpleNamespace(
-            args=started.get("args"), env=started.get("env"), error=result.error
-        )
+        return SimpleNamespace(args=started.get("args"), env=started.get("env"), error=result.error)
 
     return _build
 
@@ -103,6 +97,10 @@ def test_windows_shell_refuses_what_cmd_acts_on(build, template, char):
         ('tool "C:\\{prompt}" next', "", 'tool "C:\\\\" next'),
         ("tool {prompt}", "C:\\Program Files (x86)", 'tool "C:\\Program Files (x86)"'),
         ('tool "{prompt}"', "C:\\Program Files (x86)", 'tool "C:\\Program Files (x86)"'),
+        ('tool "%OUT%{prompt}"', "a", 'tool "%OUT%a"'),
+        ('tool "Hello!{prompt}"', "a", 'tool "Hello!a"'),
+        ("for %i in (*) do tool {prompt} %i", "a", 'for %i in (*) do tool "a" %i'),
+        ("tool %TEMP%\\x {prompt} %OUT%", "a", 'tool %TEMP%\\x "a" %OUT%'),
         ('tool "%TEMP%\\{prompt}"', "a", 'tool "%TEMP%\\a"'),
         ("tool {prompt}", "{results_directory}", 'tool "{results_directory}"'),
         # A caret keeps a quote from counting, but only outside quotes
@@ -133,6 +131,7 @@ def test_windows_shell_joins_placeholders_inside_quotes(build):
         'echo "%{prompt}%"',
         'echo "!{prompt}!"',
         'echo "%SECRET{prompt}%"',
+        'echo "%MY-{prompt}%"',
     ],
 )
 def test_windows_shell_refuses_a_place_it_cannot_quote(build, template):
@@ -172,10 +171,18 @@ def test_a_batch_file_gets_no_value_that_cmd_acts_on(build, program, value):
 
 
 def test_a_batch_file_named_by_a_value_is_checked(build):
-    built = build(
-        "win32", "{results_directory} {prompt}", "a&b", shell=False, results="t.cmd"
-    )
+    built = build("win32", "{results_directory} {prompt}", "a&b", shell=False, results="t.cmd")
     assert_refused(built, "{prompt}")
+
+
+@pytest.mark.parametrize("template", ['cmd /c "tool {prompt}"', "cmd /c tool {prompt}"])
+def test_cmd_gets_no_parenthesis_even_with_a_space(build, template):
+    # cmd removes the outer quotes that subprocess writes
+    assert_refused(build("win32", template, "x) y", shell=False), "{prompt}")
+
+
+def test_a_batch_file_gets_no_chosen_variable(build):
+    assert_refused(build("win32", "tool.cmd %{prompt}%", "PATH", shell=False), "two %")
 
 
 def test_a_batch_file_gets_values_that_stand_in_quotes(build):
@@ -203,6 +210,10 @@ def test_a_batch_file_gets_no_quote_from_the_template(build, template):
         ('p={prompt}; tool "$(filter "$p")"', 'p="${V}"; tool "$(filter "$p")"'),
         ("tool '$(x) `' {prompt}", "tool '$(x) `' \"${V}\""),
         ("ls [[:digit:]]*; tool {prompt}", 'ls [[:digit:]]*; tool "${V}"'),
+        ("tool \\${prompt} $${prompt}", 'tool \\$"${V}" $$"${V}"'),
+        ("# don't\ntool {prompt}", '# don\'t\ntool "${V}"'),
+        ("tool [{prompt}] x[1] {prompt}", 'tool ["${V}"] x[1] "${V}"'),
+        ('[ -f {prompt} ] && tool "a[{prompt}]"', '[ -f "${V}" ] && tool "a[${V}]"'),
         ("tool \\$\\( {prompt}", 'tool \\$\\( "${V}"'),
     ],
 )
@@ -235,7 +246,10 @@ POSIX_REFUSED = [
     "echo $[ {prompt} ]",
     "[[ {prompt} -eq 1 ]]",
     "a[{prompt}]=1",
+    'a["{prompt}"]=1',
+    "a[1 + {prompt}]=1",
     "a=([{prompt}]=1)",
+    "a=([0]=x [{prompt}]=1)",
 ]
 
 
@@ -245,9 +259,7 @@ def test_posix_shell_refuses_a_place_for_every_value(build, template):
         assert_refused(build("linux", template, value))
 
 
-@pytest.mark.parametrize(
-    "script", ["/opt/my tools/run.py", "C:\\my dir\\run.py", "/opt/it's.py"]
-)
+@pytest.mark.parametrize("script", ["/opt/my tools/run.py", "C:\\my dir\\run.py", "/opt/it's.py"])
 def test_the_script_provider_keeps_paths_whole(build, script):
     build("linux", "tool")
     started = {}
@@ -334,9 +346,7 @@ def test_sh_gets_the_exact_value(run_provider, no_new_file, template, value):
 
 @on_posix
 def test_sh_does_not_fill_a_placeholder_inside_a_value(run_provider, no_new_file):
-    output = run_provider(
-        "printf '<%s>' {prompt}", "x{results_directory}", results="a; : > ran"
-    )
+    output = run_provider("printf '<%s>' {prompt}", "x{results_directory}", results="a; : > ran")
     no_new_file()
     assert output == "<x{results_directory}>"
 
@@ -384,9 +394,7 @@ QUOTE_AND_COMMAND = '" & type nul> ran & rem "'
         pytest.param('echo "{prompt}"', "%HOSTILE%", id="W3"),
     ],
 )
-def test_cmd_runs_no_command_from_a_value(
-    run_provider, no_new_file, monkeypatch, template, value
-):
+def test_cmd_runs_no_command_from_a_value(run_provider, no_new_file, monkeypatch, template, value):
     monkeypatch.setenv("HOSTILE", QUOTE_AND_COMMAND)
     output = run_provider(template, value)
     no_new_file()
@@ -416,10 +424,16 @@ def test_a_batch_file_runs_no_command_from_a_value(
     monkeypatch.setenv("HOSTILE", "& type nul> ran & rem")
     batch_file = tmp_path / "tool.cmd"
     batch_file.write_text("@if exist nowhere ( echo %* )\n")
-    output = run_provider(
-        f"{shlex.quote(str(batch_file))} {arguments}", value, shell=False
-    )
+    output = run_provider(f"{shlex.quote(str(batch_file))} {arguments}", value, shell=False)
     no_new_file("tool.cmd")
+    assert REFUSED in output
+
+
+@on_windows
+def test_cmd_as_a_program_does_not_leave_a_block(run_provider, no_new_file):  # W11
+    template = 'cmd /c "if exist nowhere (echo {prompt})"'
+    output = run_provider(template, "x) else mkdir ran", shell=False)
+    no_new_file()
     assert REFUSED in output
 
 
@@ -437,6 +451,24 @@ def test_a_program_on_windows_gets_one_argument(  # W8
 
 
 def test_the_placeholder_names_are_the_documented_ones():
-    text = Path(custom.__file__).read_text(encoding="utf-8")
-    for name in ("prompt", "working_directory", "results_directory", "timeout"):
-        assert f"{{{name}}} - " in text
+    documented = re.findall(r"^ +\{(\w+)\} - ", CustomCommandProvider.__doc__, re.MULTILINE)
+    template = " ".join(f"{{{name}}}" for name in documented)
+    command = CustomCommandProvider(template)._build_command(make_request("p", "r", "w"))
+    assert command == (["p", "w", "r", "60"], None)
+
+
+def test_output_that_is_not_text_is_not_a_refusal(run_provider, tmp_path):
+    script = tmp_path / "bytes.py"
+    script.write_text(r"import sys; sys.stdout.buffer.write(b'a\xff\xfe')")
+    python = sys.executable.replace("\\", "/")
+    output = run_provider(f'"{python}" bytes.py', shell=False)
+    assert output.startswith("a")
+    assert REFUSED not in output
+
+
+def test_a_line_too_long_to_stream_is_not_a_refusal(run_provider, tmp_path):
+    (tmp_path / "long.py").write_text("print('x' * 200_000)")
+    python = sys.executable.replace("\\", "/")
+    output = run_provider(f'"{python}" long.py', shell=False)
+    assert output
+    assert REFUSED not in output
