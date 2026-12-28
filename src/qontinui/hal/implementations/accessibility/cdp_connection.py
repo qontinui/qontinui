@@ -156,9 +156,9 @@ class CdpConnection:
         """Wait until a session can be asked.
 
         Raises:
-            RuntimeError: If it is not ready in time; it is then silent
+            RuntimeError: If it is silent, or not ready in time; it is then silent
         """
-        if not session.is_ready and session.reviving:
+        if not (session.is_ready or session.is_silent) and session.reviving:
             await asyncio.wait([session.reviving], timeout=timeout)
         if not session.is_ready:
             self._silence(session)
@@ -273,7 +273,8 @@ class CdpConnection:
                     logger.debug(f"Frame {session.frame_id} does not answer: {e}")
                 await asyncio.sleep(_ASK_AGAIN_S)
         finally:
-            session.reviving = None
+            if session.reviving is asyncio.current_task():  # not after a crash
+                session.reviving = None
 
     async def _set_up(self, session: CdpSession) -> None:
         for domain in ("Accessibility", "DOM", "Page"):
@@ -332,12 +333,17 @@ class CdpConnection:
                 )
                 self._frames[params["sessionId"]] = frame
                 self.home_of[str(frame.frame_id)] = session
+                # Only then the browser tells of a crash that was before this
+                self.tell("Inspector.enable", {}, frame)
                 frame.reviving = asyncio.create_task(self._revive(frame))
         elif method == "Target.detachedFromTarget":
             if frame_gone := self._frames.get(params["sessionId"]):
                 self._forget(frame_gone)
         elif method == "Inspector.targetCrashed" and session is not self.page:
             session.is_ready = False
+            if session.reviving:  # wakes a read that waits for it
+                session.reviving.cancel()
+                session.reviving = None
             self._silence(session)
             self._give_up([p for p in self._pending.values() if p.session is session], _SILENT)
         elif method == "Page.frameAttached":

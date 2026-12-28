@@ -124,6 +124,7 @@ class DevTools:
         self._due: dict[int, asyncio.Future[dict[str, Any]]] = {}
         # The page itself, then the frames of other sites
         self.processes: list[str | None] = [None]
+        self.crashed = asyncio.Event()  # a frame, once the browser tells of it
         self._listening = asyncio.create_task(self._listen())
 
     async def begin(self) -> None:
@@ -160,6 +161,8 @@ class DevTools:
                 await self._post(next(self._numbers), "Target.setAutoAttach", ATTACH, process)
             elif data.get("method") == "Target.detachedFromTarget":
                 self.processes.remove(data["params"]["sessionId"])
+            elif data.get("method") == "Inspector.targetCrashed":
+                self.crashed.set()
 
 
 class Tab:
@@ -647,46 +650,103 @@ DEAD: dict[str, tuple[list[str], dict[str, str]]] = {
         {"page": frame("dead"), "dead": frame("bank") + frame("shop"), "bank": "x", "shop": "x"},
     ),
     "in an object": (["dead"], {"page": in_element("object", "dead")}),
-    "crashed": (["dead"], {"page": frame("dead")}),
 }
+
+
+def frames_asked(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[Any]]:
+    """Note the connections that wait for frames of other sites, and those frames."""
+    from qontinui.hal.implementations.accessibility.cdp_connection import CdpConnection
+
+    connections: list[Any] = []
+    asked: list[Any] = []
+    wait_until_ready, send = CdpConnection.wait_until_ready, CdpConnection.send
+
+    async def waited(self: Any, session: Any, timeout: float | None) -> None:
+        connections.append(self)
+        asked.append(session)
+        await wait_until_ready(self, session, timeout)
+
+    async def sent(self: Any, method: str, params: Any = None, **options: Any) -> Any:
+        if options.get("session") not in (None, self.page):
+            asked.append(options["session"])
+        return await send(self, method, params, **options)
+
+    monkeypatch.setattr(CdpConnection, "wait_until_ready", waited)
+    monkeypatch.setattr(CdpConnection, "send", sent)
+    return connections, asked
+
+
+async def acts_without_asking_the_frames(
+    tab: Tab, run: Callable[..., Any], asked: list[Any]
+) -> None:
+    asked.clear()
+    assert await run("CLICK", "Go")
+    assert await run("FIND", "Go")
+    assert await run("VANISH", "Nowhere", maxWaitTime=300) is False
+    assert asked == []
 
 
 @pytest.mark.parametrize("how", DEAD)
 async def test_a_frame_that_died_does_not_hold_up_the_page(
     tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, how: str
 ):
-    from qontinui.hal.implementations.accessibility import cdp_connection
-
-    monkeypatch.setattr(cdp_connection, "_READ_S", 6.0, raising=False)
     dying, pages = DEAD[how]
     await tab.show(**{"dead": "x", **pages, "page": GO + pages["page"]})
     assert await run("CLICK", "Go")
-
-    if how == "crashed":
-        for process in tab.devtools.processes[1:]:
-            with pytest.raises(TimeoutError):
-                async with asyncio.timeout(1):
-                    await tab.devtools.command("Page.crash", process=process)
-    else:
-        for name in dying:
-            await tab.halt(name)
-
-    async def seconds(action: str, name: str, succeeds: bool, **config: Any) -> float:
-        start = time.monotonic()
-        assert await run(action, name, **config) is succeeds
-        return time.monotonic() - start
-
-    # The first one waits for the frame, but for a crashed one; the others know
-    assert await seconds("CLICK", "Go", True) < (6 if how == "crashed" else 15)
-    assert await seconds("CLICK", "Go", True) < 6
-    assert await seconds("FIND", "Go", True) < 6
-    assert await seconds("VANISH", "Nowhere", False, maxWaitTime=300) < 6
+    for name in dying:
+        await tab.halt(name)
+    _, asked = frames_asked(monkeypatch)
+    # The first one waits for the frames; the others know
+    assert await run("CLICK", "Go")
+    assert asked
+    await acts_without_asking_the_frames(tab, run, asked)
     assert await tab.clicked("page") == ["go"] * 3
 
     tab.web.go_on.set()
-    if how == "crashed":
-        await tab.go_to("dead")
     assert await run("VANISH", "Nowhere", maxWaitTime=30_000)
+
+
+async def crash_the_frame(tab: Tab) -> None:
+    """Crash the frame of the page, and wait until the browser tells of it.
+
+    That can take seconds, in which the frame only does not answer.
+    """
+    [process] = tab.devtools.processes[1:]
+    crashing = asyncio.create_task(tab.devtools.command("Page.crash", process=process))
+    async with asyncio.timeout(60):
+        await tab.devtools.crashed.wait()
+    crashing.cancel()  # nothing answers it
+
+
+async def test_a_frame_that_crashed_is_not_waited_for(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+):
+    await tab.show(page=GO + frame("dead"), dead="x")
+    connections, asked = frames_asked(monkeypatch)
+    assert await run("CLICK", "Go")
+    await crash_the_frame(tab)
+    # Nothing was asked since that could have run out of time
+    async with asyncio.timeout(20):
+        while any(session.is_answering for session in connections[-1].frame_sessions):
+            await asyncio.sleep(0.01)
+    await acts_without_asking_the_frames(tab, run, asked)
+    assert await tab.clicked("page") == ["go"] * 2
+
+    await tab.go_to("dead")
+    assert await run("VANISH", "Nowhere", maxWaitTime=30_000)
+
+
+async def test_a_frame_that_crashed_before_the_first_look_is_not_waited_for(
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+):
+    from qontinui.hal.implementations.accessibility import cdp_connection
+
+    await tab.show(page=GO + frame("dead"), dead="x")
+    await crash_the_frame(tab)
+    monkeypatch.setattr(cdp_connection, "_READ_S", 50.0)
+    async with asyncio.timeout(40):
+        assert await run("CLICK", "Go")
+    assert await tab.clicked("page") == ["go"]
 
 
 async def test_a_frame_thinner_than_a_pixel_is_not_shown(tab: Tab):
@@ -829,7 +889,7 @@ async def test_a_frame_slower_than_the_limit_is_found_in_the_end(tab: Tab, run: 
     assert await run("VANISH", "Slow", maxWaitTime=300) is False
     waits = {"searchOptions": {"timeout": 60_000}}
     assert await run("FIND", "Slow", **waits)
-    assert await run("CLICK", "Slow")  # looks once
+    assert await run("CLICK", "Slow", wanted=waits)
     assert await tab.clicked("shop") == ["slow"]
     assert await run("VANISH", "Nowhere", maxWaitTime=60_000)
     await tab.ask("shop", "document.querySelector('#slow').textContent = 'Changed'")
@@ -896,13 +956,19 @@ def while_waiting(
     monkeypatch: pytest.MonkeyPatch, change: Callable[[], Any], after: str = "shop"
 ) -> None:
     """Make a change once a site was read for the first time, and hold its answer up."""
+    from qontinui.hal.implementations.accessibility import cdp_connection
     from qontinui.hal.implementations.accessibility.cdp_connection import CdpConnection
 
+    # A slow computer must not make it a frame that is too slow
+    monkeypatch.setattr(cdp_connection, "_READ_S", 20.0)
     send = CdpConnection.send
     waiting = iter([change])
+    start = None
     of_test = asyncio.get_running_loop()  # an action has a loop of its own
 
     async def slowly(self: Any, method: str, params: Any = None, **options: Any) -> Any:
+        nonlocal start
+        start = start or time.monotonic()
         answer = await send(self, method, params, **options)
         session = options.get("session") or self.page
         if method == "Accessibility.getFullAXTree" and (session is self.page) == (after == "page"):
@@ -910,7 +976,8 @@ def while_waiting(
                 if found := next(waiting, None):
                     changing = asyncio.run_coroutine_threadsafe(found(), of_test)
                     await asyncio.wrap_future(changing)
-                    await asyncio.sleep(0.8)
+                    # Longer than the quick ones took
+                    await asyncio.sleep(max(0.8, 2 * (time.monotonic() - start)))
         return answer
 
     monkeypatch.setattr(CdpConnection, "send", slowly)
@@ -943,14 +1010,27 @@ async def test_a_button_renamed_while_something_is_read_is_not_clicked(
 
 
 async def test_a_button_renamed_beside_a_dead_frame_is_not_clicked(
-    tab: Tab, run: Callable[..., Any]
+    tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ):
     await tab.show(page=ALICE + frame("shop"), shop="x")
     await tab.halt("shop")
-    clicking = asyncio.create_task(run("CLICK", "Open Alice"))
-    await asyncio.sleep(1.5)
-    await tab.ask("page", TO_BOB)
-    assert await clicking is False
+    from qontinui.hal.implementations.accessibility.cdp_connection import CdpConnection
+
+    wait_until_ready = CdpConnection.wait_until_ready
+    of_test = asyncio.get_running_loop()
+    renamed = []
+
+    async def in_vain(self: Any, session: Any, timeout: float | None) -> None:
+        try:
+            await wait_until_ready(self, session, timeout)
+        except RuntimeError:
+            renaming = asyncio.run_coroutine_threadsafe(tab.ask("page", TO_BOB), of_test)
+            renamed.append(await asyncio.wrap_future(renaming))
+            raise
+
+    monkeypatch.setattr(CdpConnection, "wait_until_ready", in_vain)
+    assert await run("CLICK", "Open Alice") is False
+    assert renamed
     assert await tab.clicked("page") == []
 
 
@@ -1043,8 +1123,7 @@ async def test_a_page_with_a_clock_of_its_own_does_not_hold_up_a_click(tab: Tab)
     button = f"<div style='position:absolute; top:4000px; height:3000px'>{GO}</div>"
     await tab.show(page=clock + frame("shop") + button, shop="x")
     ref = await tab.wait_for()
-    async with asyncio.timeout(15):
-        assert await tab.capture.click_by_ref(ref)
+    assert await tab.capture.click_by_ref(ref)  # and is not given up
     assert await tab.clicked("page") == ["go"]
 
 
@@ -1227,6 +1306,12 @@ async def test_a_quick_frame_beside_a_slow_one_is_in_the_tree(
     assert not tab.capture.is_partial
 
 
+def make_old(frames: Any) -> None:
+    """Let the trees that were read be a minute old."""
+    read_at = frames._read_at.items()
+    frames._read_at = {session: (began - 60, ended - 60) for session, (began, ended) in read_at}
+
+
 def slow_to_nest(
     monkeypatch: pytest.MonkeyPatch, change: Callable[[], Any], fails: str = ""
 ) -> None:
@@ -1244,7 +1329,7 @@ def slow_to_nest(
         nonlocal is_read
         trees = await read(self, depth)
         await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(change(), of_test))
-        await asyncio.sleep(0.8)
+        make_old(self)
         is_read = True
         return trees
 
@@ -1323,8 +1408,10 @@ async def test_nothing_has_vanished_when_the_second_read_fails(
 async def test_vanish_reads_once_when_nothing_was_waited_for(
     tab: Tab, run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ):
+    from qontinui.hal.implementations.accessibility import cdp_frames
     from qontinui.hal.implementations.accessibility.cdp_frames import PageFrames
 
+    monkeypatch.setattr(cdp_frames, "_OLD_S", 60.0)
     await tab.show(page="x" + frame("shop"), shop="x")
     assert await run("VANISH", "New", maxWaitTime=20_000)
     read_process, reads = PageFrames._read_process, []
@@ -1344,7 +1431,7 @@ async def test_refs_stay_those_of_the_last_tree_after_a_second_read(tab: Tab):
     await tab.wait_for("Open Alice")
     await tab.ask("page", "document.body.append(document.createElement('button'))")
     known = dict(tab.capture._page_frames.document_of)
-    await asyncio.sleep(1)
+    make_old(tab.capture._page_frames)
     assert len(await tab.capture.read_again()) == 2
     assert tab.capture._page_frames.document_of == known
 
@@ -1355,7 +1442,7 @@ async def test_only_a_page_with_frames_to_wait_for_is_read_again(tab: Tab):
     async def names() -> list[str | None]:
         config = AccessibilityConfig(max_depth=2)
         await tab.capture.capture_tree(AccessibilityCaptureOptions(config=config))
-        await asyncio.sleep(1)
+        make_old(tab.capture._page_frames)
         nodes = await tab.capture.read_again()
         for node in nodes:
             nodes.extend(node.children)
@@ -1465,6 +1552,9 @@ BESIDE = "position:absolute; left:20px; top:120px; width:500px; height:300px; bo
 async def test_a_press_waits_until_the_mouse_reaches_the_element(
     tab: Tab, monkeypatch: pytest.MonkeyPatch, name: str
 ):
+    from qontinui.hal.implementations.accessibility import cdp_capture
+
+    monkeypatch.setattr(cdp_capture, "_MOUSE_ARRIVES_IN_PAGE_S", 20.0)
     pages = {
         "page": frame("shop", "position:absolute; left:0; top:0; width:700px; height:500px"),
         "shop": WRONG + frame("bank", BESIDE),

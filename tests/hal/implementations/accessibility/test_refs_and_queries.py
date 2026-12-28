@@ -749,6 +749,40 @@ class TestConnection:
         await page.send(mouse, {"type": "mouseMoved"}, timeout=1)
         await page.close()
 
+    @pytest.mark.parametrize("when", ["set up", "waited for", "about to be waited for"])
+    async def test_a_crash_ends_the_wait_for_a_frame(self, when: str):
+        """Also one that the browser tells of right after its last answer."""
+        socket = FrameSocket()
+        connection = CdpConnection(socket)
+        await connection.start()
+        is_set_up = when == "set up"
+        if not is_set_up:
+            socket.unanswered.add("Accessibility.enable")
+        socket.sent.clear()
+        socket.attach("dead")
+        last = "Target.setAutoAttach" if is_set_up else "Accessibility.enable"
+        async with asyncio.timeout(20):
+            while last not in socket.sent:
+                await asyncio.sleep(0)
+        [dead] = connection.frame_sessions
+        waiting = asyncio.create_task(connection.wait_until_ready(dead, 60))
+        if when == "waited for":
+            await asyncio.sleep(0.01)
+        socket.unanswered.add("Accessibility.enable")
+        socket.tell({"method": "Inspector.targetCrashed", "sessionId": "dead"})
+        with pytest.raises(RuntimeError, match="does not answer"):
+            async with asyncio.timeout(20):
+                await waiting
+        await asyncio.sleep(0.01)
+        assert not dead.is_answering
+        assert dead.reviving
+
+        socket.unanswered.clear()
+        socket.answer_late()
+        await asyncio.wait([dead.reviving], timeout=20)
+        assert dead.is_answering
+        await connection.close()
+
     async def test_the_end_of_a_frame_ends_what_was_asked_of_it(self):
         socket = FrameSocket()
         connection = CdpConnection(socket)
