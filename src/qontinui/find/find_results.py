@@ -30,7 +30,6 @@ class FindResults:
     duration: float = 0.0  # Time taken for find operation
     timestamp: float = field(default_factory=time.time)
     screenshot: Any | None = None  # Screenshot used for finding
-    method: str = "template"  # Finding method used
     metadata: dict[str, Any] = field(default_factory=dict)
     # True if the search stopped at a limit (its own, or max_matches), so there
     # may be more matches on the screen than in this result
@@ -108,7 +107,6 @@ class FindResults:
             duration=self.duration,
             timestamp=self.timestamp,
             screenshot=self.screenshot,
-            method=self.method,
             metadata={**self.metadata, "filtered_similarity": min_similarity},
             limit_reached=self.limit_reached,
         )
@@ -129,7 +127,6 @@ class FindResults:
             duration=self.duration,
             timestamp=self.timestamp,
             screenshot=self.screenshot,
-            method=self.method,
             metadata={**self.metadata, "filtered_region": region},
             limit_reached=self.limit_reached,
         )
@@ -150,7 +147,6 @@ class FindResults:
             duration=self.duration,
             timestamp=self.timestamp,
             screenshot=self.screenshot,
-            method=self.method,
             metadata={**self.metadata, "overlap_removed": True},
             limit_reached=self.limit_reached,
         )
@@ -171,7 +167,6 @@ class FindResults:
             duration=self.duration,
             timestamp=self.timestamp,
             screenshot=self.screenshot,
-            method=self.method,
             metadata=self.metadata,
             limit_reached=self.limit_reached,
         )

@@ -521,3 +521,12 @@ class TestFindApi:
         assert (first_two.count, first_two.limit_reached) == (2, True)
         assert cut.limit_reached
         assert cut.filter_by_similarity(0.5).limit_reached
+
+
+@pytest.mark.parametrize("find_all", [False, True])
+@pytest.mark.parametrize("similarity", [0.9, 1.1], ids=["found", "not found"])
+def test_a_search_writes_nothing_to_the_console(
+    capsys: pytest.CaptureFixture[str], find_all: bool, similarity: float
+):
+    TemplateMatcher().find_matches(_stripes(1), _half_and_half(), find_all, similarity)
+    assert capsys.readouterr() == ("", "")

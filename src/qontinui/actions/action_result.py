@@ -263,10 +263,6 @@ class ActionResultBuilder:
         """
         with self._lock:
             self._times_acted_on = times
-            # Update all matches
-            for match in self._matches:
-                if hasattr(match, "set_times_acted_on"):
-                    match.set_times_acted_on(times)
         return self
 
     def add_text(self, text: str) -> ActionResultBuilder:

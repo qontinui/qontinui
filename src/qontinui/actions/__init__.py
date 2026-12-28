@@ -6,7 +6,7 @@ Core action system including ObjectCollection.
 from .action import Action
 from .action_config import ActionConfig, ActionConfigBuilder, Illustrate, LoggingOptions
 from .action_interface import ActionInterface
-from .action_options import FindOptions, KeyModifier, KeyUpOptions
+from .action_options import KeyModifier, KeyUpOptions
 from .action_result import ActionResult
 from .action_type import ActionType
 
@@ -39,6 +39,7 @@ from .composite import DragOptions, DragOptionsBuilder
 
 # Import control flow
 from .control_flow import BreakLoop, ContinueLoop, ControlFlowExecutor
+from .find import FindOptions
 from .fluent import FluentActions
 from .keys import Key, KeyCombo, KeyCombos
 from .object_collection import ObjectCollection, ObjectCollectionBuilder

@@ -192,27 +192,6 @@ class TemplateMatcher(ImageMatcher):
                 similarity=similarity,
             )
 
-            # DEBUG: Log how many matches were extracted
-            import sys
-
-            print(
-                f"[MATCH_DEBUG] Extracted {len(matches)} matches for pattern {pattern.name}",
-                file=sys.stderr,
-                flush=True,
-            )
-            if len(matches) == 0:
-                print(
-                    "[MATCH_DEBUG] WARNING: No matches extracted but debug_data might have matches",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                if debug_data and "top_matches" in debug_data:
-                    print(
-                        f"[MATCH_DEBUG] debug_data has {len(debug_data['top_matches'])} top_matches",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-
             return matches, debug_data
 
         except cv2.error as e:
@@ -374,8 +353,7 @@ class TemplateMatcher(ImageMatcher):
             )
         if mask is None and is_unscorable(template, self.METHODS[self.method]):
             raise ImageProcessingError(
-                f"Pattern '{pattern.name}' is a single colour, so {self.method} "
-                "cannot locate it"
+                f"Pattern '{pattern.name}' is a single colour, so {self.method} cannot locate it"
             )
 
     def _match_template(
@@ -494,22 +472,6 @@ class TemplateMatcher(ImageMatcher):
             # Find only best match
             min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
 
-            # DEBUG: Log what we found
-            logger.info(
-                f"[MATCH_DEBUG] find_all=False: max_val={max_val}, similarity={similarity}, passes={max_val >= similarity}"
-            )
-            logger.info(
-                f"[MATCH_DEBUG] Location: max_loc={max_loc}, offset=({offset_x}, {offset_y})"
-            )
-
-            import sys
-
-            print(
-                f"[MATCH_DEBUG] find_all=False: max_val={max_val}, similarity={similarity}, passes={max_val >= similarity}",
-                file=sys.stderr,
-                flush=True,
-            )
-
             if max_val >= similarity:
                 x = int(max_loc[0]) + offset_x
                 y = int(max_loc[1]) + offset_y
@@ -528,17 +490,6 @@ class TemplateMatcher(ImageMatcher):
                     name=pattern.name,
                 )
                 matches_list.append(Match(match_obj))
-                print(
-                    f"[MATCH_DEBUG] Created match: region_top_left=({x}, {y}), center=({center_x}, {center_y}), score={float(max_val)}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            else:
-                print(
-                    f"[MATCH_DEBUG] NO MATCH CREATED - max_val ({max_val}) < similarity ({similarity})",
-                    file=sys.stderr,
-                    flush=True,
-                )
 
         # Sort by similarity (highest first)
         matches_list.sort(key=lambda m: m.similarity, reverse=True)
