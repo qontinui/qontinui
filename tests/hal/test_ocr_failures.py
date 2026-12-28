@@ -14,7 +14,7 @@ from qontinui.discovery.element_detection.omniparser_detector import OmniParserD
 from qontinui.discovery.region_analysis.base import RegionAnalysisInput
 from qontinui.discovery.region_analysis.ocr_text_detector import OCRTextDetector
 from qontinui.discovery.region_analysis.window_title_bar_detector import WindowTitleBarDetector
-from qontinui.exceptions import OCRError
+from qontinui.exceptions import OCRError, OCRUnavailableError
 from qontinui.extraction.abstract_extractor import ExtractedElement, ExtractionContext
 from qontinui.extraction.extractor_config import ElementFilter, ExtractorConfig, SizeThreshold
 from qontinui.extraction.vision.models import OCRConfig
@@ -31,7 +31,10 @@ from qontinui.semantic.processors import ProcessorManager, ocr_processor
 from qontinui.semantic.processors.sam3_processor import SAM3Processor
 from qontinui.text_reading import is_installed, read_text, read_text_in
 from qontinui.vision.environment.discovery import GUIEnvironmentDiscovery
+from qontinui.vision.verification.assertions.count import CountAssertion
+from qontinui.vision.verification.assertions.text import TextAssertion
 from qontinui.vision.verification.assertions.unsearchable import report_unsearchable
+from qontinui.vision.verification.assertions.visibility import VisibilityAssertion
 from qontinui.vision.verification.config import VisionConfig
 from qontinui.vision.verification.detection.ocr import OCREngine
 from qontinui.vision.verification.dsl import ElementsVerifier
@@ -117,6 +120,8 @@ class TestReadText:
         with pytest.raises(OCRError, match="c10.dll is missing") as error:
             read_text(PIXELS, engine)
         assert isinstance(error.value.__cause__, OSError)
+        # A library that did not load can load later, so it is still waited for
+        assert not isinstance(error.value, OCRUnavailableError)
 
     def test_easyocr_uses_the_cpu_if_torch_does_not_load(self, does_not_load):
         does_not_load("torch")
@@ -205,6 +210,66 @@ class TestVerification:
                 await OCREngine(config).detect_text(PIXELS)
             with pytest.raises(OCRError, match=name):
                 await TextLocator("Save", ocr_engine=engine).find_all(PIXELS)
+
+    @pytest.mark.parametrize(
+        "check",
+        [
+            lambda locator, config: TextAssertion(locator, config).to_have_text(
+                "Save", PIXELS
+            ),
+            lambda locator, config: VisibilityAssertion(locator, config).to_be_visible(PIXELS),
+            lambda locator, config: VisibilityAssertion(locator, config).to_be_hidden(PIXELS),
+            lambda locator, config: CountAssertion(locator, config).to_have_count(1, PIXELS),
+            lambda locator, config: CountAssertion(locator, config).to_have_count_at_least(
+                1, PIXELS
+            ),
+            lambda locator, config: CountAssertion(locator, config).to_have_count_at_most(
+                1, PIXELS
+            ),
+            lambda locator, config: CountAssertion(locator, config).to_have_count_between(
+                1, 2, PIXELS
+            ),
+        ],
+    )
+    async def test_a_missing_engine_is_not_waited_for(self, monkeypatch, check):
+        text_reading._easyocr.cache_clear()
+        monkeypatch.setitem(sys.modules, "easyocr", None)
+        config = VisionConfig()
+        config.wait.default_timeout = 2000
+        config.detection.ocr_engine = "easyocr"
+        locator = TextLocator("Save", ocr_engine="easyocr")
+
+        result = await check(locator, config)
+
+        assert result.status == AssertionStatus.ERROR
+        assert "EasyOCR cannot be imported" in result.error_message
+        assert result.retry_count == 0
+
+    @pytest.mark.parametrize("soft", [False, True])
+    async def test_an_expectation_does_not_wait_for_a_missing_engine(self, soft):
+        looks = []
+
+        class Locator(RegionLocator):
+            async def find_all(self, screenshot):
+                looks.append(screenshot)
+                raise OCRUnavailableError("no engine")
+
+        expect = self._expect(Locator(0, 0, 60, 40))
+        expect._config.wait.default_timeout = 2000
+
+        if soft:
+            result = await expect.soft().to_be_visible()
+            assert result.status == AssertionStatus.ERROR
+        else:
+            with pytest.raises(OCRUnavailableError):
+                await expect.to_be_visible()
+        assert len(looks) == 1
+
+    async def test_no_installed_engine_is_unavailable(self, monkeypatch):
+        monkeypatch.setattr(text_reading, "is_installed", lambda _engine: False)
+
+        with pytest.raises(OCRUnavailableError, match=NEITHER):
+            await TextLocator("Save", ocr_engine="auto").find_all(PIXELS)
 
     async def test_an_unknown_engine(self):
         config = VisionConfig()

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from PIL import Image
 
-from ...exceptions import OCRError
+from ...exceptions import OCRError, OCRUnavailableError
 from ...logging import get_logger
 from ..config import HALConfig
 from ..interfaces.ocr_engine import IOCREngine, TextMatch, TextRegion
@@ -67,6 +67,7 @@ class EasyOCREngine(IOCREngine):
             EasyOCR Reader instance
 
         Raises:
+            OCRUnavailableError: If EasyOCR cannot be imported for an ImportError
             OCRError: If EasyOCR or the languages cannot be loaded
         """
         # Use default if no languages specified
@@ -82,11 +83,14 @@ class EasyOCREngine(IOCREngine):
 
         try:
             import easyocr as _easyocr
-        except Exception as e:
-            raise OCRError(
+        except ImportError as e:
+            raise OCRUnavailableError(
                 f"EasyOCR cannot be imported: {e}. "
                 'Install it with: pip install "qontinui[ml]"'
             ) from e
+        except Exception as e:
+            # For example a library that could not be loaded for lack of memory
+            raise OCRError(f"EasyOCR cannot be imported: {e}") from e
 
         # Another language must not stand in: it would misread the text
         try:

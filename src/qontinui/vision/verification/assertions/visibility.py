@@ -20,6 +20,8 @@ from qontinui_schemas.testing.assertions import (
     VisionLocatorMatch,
 )
 
+from qontinui.exceptions import OCRUnavailableError
+
 if TYPE_CHECKING:
     from qontinui.vision.verification.config import VisionConfig
     from qontinui.vision.verification.locators.base import BaseLocator
@@ -157,6 +159,8 @@ class VisibilityAssertion:
                 errored = False
 
             except Exception as e:
+                if isinstance(e, OCRUnavailableError):
+                    deadline = start_time  # no later look can succeed
                 last_error = str(e)
                 errored = True
                 logger.debug(f"Visibility check failed: {e}")
@@ -250,6 +254,8 @@ class VisibilityAssertion:
                     )
 
             except Exception as e:
+                if isinstance(e, OCRUnavailableError):
+                    deadline = start_time  # no later look can succeed
                 # Nothing is known about the element, so it is not "hidden"
                 logger.debug(f"Visibility check failed: {e}")
                 search_error = str(e)
