@@ -170,6 +170,7 @@ def _context(
     state_map = {state.id: state for state in states}
     return SimpleNamespace(
         config=SimpleNamespace(state_map=state_map, states=states, image_map={}),
+        matches_found=0,
         state_executor=object(),
         monitor_index=monitor,
         variable_context=None,

@@ -243,6 +243,7 @@ async def test_state_image_target_misses_a_state_not_shown(tmp_path: Path):
     registry.register_image("si-target", _image("si-target"), str(file_path))
     resolver = TargetResolver(
         SimpleNamespace(
+            matches_found=0,
             monitor_index=None,
             update_last_action_result=lambda _: None,
             note_find=lambda *_args: None,

@@ -174,6 +174,7 @@ class Rig:
             note_find=lambda *_args: None,
             monitor_index=None,
             last_action_result=None,
+            matches_found=0,
             wait=lambda seconds: self.context.time.wait(seconds),
             within_time_limit=lambda seconds: seconds,
             halt_reason=lambda: None,
