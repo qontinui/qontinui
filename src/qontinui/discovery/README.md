@@ -136,12 +136,12 @@ Constructs complete state objects from detected elements and regions.
 [Learn more →](state_construction/README.md)
 
 ### Experimental
-Contains cutting-edge detection algorithms and research implementations.
+Detectors that find elements by classical image processing, without a model.
 
 **Key features:**
-- YOLO object detection
-- Vision transformers
-- Novel detection algorithms
+- Edges, contours, stable regions, colour clusters and corners
+- Agreement of several detectors on one screenshot
+- What stays the same across several screenshots
 
 ⚠️ **Warning**: Experimental APIs are unstable and may change.
 

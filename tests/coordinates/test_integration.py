@@ -4,10 +4,11 @@ These tests use the actual MSS library to detect real monitors on the system.
 They should work on any monitor configuration (single, dual, triple, etc.).
 """
 
+from unittest.mock import patch
+
 import pytest
 
 from qontinui.coordinates.service import CoordinateService
-from tests._env_probe import HAS_FUNCTIONAL_DISPLAY
 
 
 class TestIntegrationRealMonitors:
@@ -151,33 +152,26 @@ class TestIntegrationRealMonitors:
         assert "CoordinateService" in repr_str
         assert "monitors=" in repr_str
 
-    @pytest.mark.skipif(
-        not HAS_FUNCTIONAL_DISPLAY,
-        reason="enumerates real monitors via mss; needs a functional display",
-    )
     def test_refresh_maintains_accuracy(self) -> None:
-        """Test that refresh() maintains accurate monitor detection."""
-        service = CoordinateService.get_instance()
+        """Test that refresh() reads the same monitors as the first detection."""
+        monitors = [
+            {"left": -1920, "top": 0, "width": 5760, "height": 2160},  # All of them
+            {"left": 0, "top": 0, "width": 3840, "height": 2160},
+            {"left": -1920, "top": 702, "width": 1920, "height": 1080},
+        ]
+        with patch("mss.mss") as mss:
+            mss.return_value.__enter__.return_value.monitors = monitors
+            service = CoordinateService()
+            before = service.get_virtual_desktop()
+            service.refresh()
+            after = service.get_virtual_desktop()
 
-        # Get initial state
-        initial_count = service.get_monitor_count()
-        initial_desktop = service.get_virtual_desktop()
-
-        # Refresh
-        service.refresh()
-
-        # Count should be the same (monitors didn't change)
-        new_count = service.get_monitor_count()
-        assert new_count == initial_count
-
-        # Virtual desktop should be the same
-        new_desktop = service.get_virtual_desktop()
-        assert new_desktop.origin_x == initial_desktop.origin_x
-        assert new_desktop.origin_y == initial_desktop.origin_y
-        assert new_desktop.width == initial_desktop.width
-        assert new_desktop.height == initial_desktop.height
-
-        print("\nRefresh maintains accuracy: OK")
+        assert mss.call_count == 2
+        assert after is not before
+        assert after == before
+        assert (after.origin_x, after.origin_y) == (-1920, 0)
+        assert (after.width, after.height) == (5760, 2160)
+        assert service.get_monitor_count() == 2
 
 
 class TestIntegrationMultiMonitorScenarios:

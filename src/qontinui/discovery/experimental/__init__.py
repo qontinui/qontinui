@@ -1,20 +1,8 @@
-"""Experimental detection features and research implementations.
-
-This module contains experimental and research-level implementations of detection
-algorithms, new approaches to state discovery, and cutting-edge techniques that
-are being evaluated for inclusion in the main detection pipeline.
+"""Experimental detectors that find interface elements by classical image processing.
 
 Warning:
     Code in this module is experimental and may change or be removed without notice.
     APIs are not stable and should not be relied upon in production code.
-
-Key Areas:
-    - Advanced machine learning models (YOLO, transformers)
-    - Novel detection algorithms
-    - Performance optimization experiments
-    - Alternative state representation approaches
-    - Experimental API designs
-    - Research prototypes
 
 Available Detectors:
     - HybridDetector: Combines multiple detection strategies with consensus voting
@@ -23,7 +11,7 @@ Available Detectors:
     - ContourDetector: Adaptive thresholding and contour detection
     - MSERDetector: Maximally Stable Extremal Regions detection
     - ColorClusterDetector: Color-based k-means clustering detection
-    - TemplateDetector: Corner detection and rectangular pattern matching
+    - TemplateDetector: Groups of nearby corners
 
 Example:
     >>> from qontinui.discovery.experimental import EdgeBasedDetector

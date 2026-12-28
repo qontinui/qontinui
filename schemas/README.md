@@ -38,7 +38,7 @@ const action = {
   config: {
     target: {
       type: 'image',
-      imageId: 'login-button'
+      imageIds: ['login-button']
     }
   }
 };
@@ -79,100 +79,26 @@ if (result.valid) {
 
 ## Available Schemas
 
-The schemas include definitions for:
+There is a definition for each name that `qontinui.config.models` exports:
 
-### Main Models
-- **Action** - Individual action definition
-- **Workflow** - Complete workflow with actions and connections
-
-### Action Configuration Types
-All action types have corresponding configuration schemas:
-
-#### Mouse Actions
-- ClickActionConfig
-- MouseMoveActionConfig
-- MouseDownActionConfig
-- MouseUpActionConfig
-- DragActionConfig
-- ScrollActionConfig
-
-#### Keyboard Actions
-- TypeActionConfig
-- KeyPressActionConfig
-- KeyDownActionConfig
-- KeyUpActionConfig
-- HotkeyActionConfig
-
-#### Find/Wait Actions
-- FindActionConfig
-- FindStateImageActionConfig
-- VanishActionConfig
-- ExistsActionConfig
-- WaitActionConfig
-
-#### Control Flow Actions
-- IfActionConfig
-- LoopActionConfig
-- BreakActionConfig
-- ContinueActionConfig
-- SwitchActionConfig
-- TryCatchActionConfig
-
-#### Data Actions
-- SetVariableActionConfig
-- GetVariableActionConfig
-- SortActionConfig
-- FilterActionConfig
-- MapActionConfig
-- ReduceActionConfig
-- StringOperationActionConfig
-- MathOperationActionConfig
-
-#### State Actions
-- GoToStateActionConfig
-- RunWorkflowActionConfig
-- ScreenshotActionConfig
-
-### Supporting Types
-
-#### Targets
-- ImageTarget
-- RegionTarget
-- TextTarget
-- CoordinatesTarget
-- StateStringTarget
-- CurrentPositionTarget
-
-#### Basic Types
-- Region
-- Coordinates
-- LoggingOptions
-- SearchOptions
-- VerificationConfig
-- BaseActionSettings
-- ExecutionSettings
-
-#### Workflow Types
-- Connection
-- Connections
-- WorkflowMetadata
-- Variables
-- WorkflowSettings
+- `Action` and `Workflow`, with what they consist of
+- The configuration of each type of action, such as `ClickActionConfig` and `ExistsActionConfig`.
+  `ACTION_CONFIG_MAP` in `src/qontinui/config/models/action.py` says which belongs to which type
+- Each type of target, and `TargetConfig` for any of them
+- Search options, verification, geometry and the other parts that these share
+- The enums, such as `MouseButton` and `SearchStrategy`
 
 ## Regenerating Schemas
 
-If the Pydantic models are updated, regenerate the schemas by running:
+After a change of the models, write the file again and commit it:
 
 ```bash
-cd path/to/qontinui
-python scripts/export_schemas.py
+poetry run python scripts/export_schemas.py
 ```
 
-Or from the project root:
-
-```bash
-python -m scripts.export_schemas
-```
+With `--check` the script writes nothing and fails if the file is not current. CI runs that.
+Some of the models come from the `qontinui-schemas` package, so a change there can make the
+file stale too.
 
 ## Schema Structure
 
@@ -202,7 +128,7 @@ The schemas respect the Pydantic field aliases, using camelCase naming (e.g., `m
 ## Support
 
 For issues or questions about the schemas:
-1. Check the Pydantic models in `src/qontinui/config/schema.py`
+1. Check the Pydantic models in `src/qontinui/config/models/`
 2. Refer to the main Qontinui documentation
 3. File an issue in the repository
 

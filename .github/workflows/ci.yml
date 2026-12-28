@@ -224,6 +224,10 @@ jobs:
       - name: Install the TypeScript parser
         run: npm ci --prefix src/qontinui/extraction/static/typescript --no-audit --no-fund
 
+      # Importing qontinui needs a display, as the tests below do.
+      - name: Check that the exported JSON schemas are current
+        run: xvfb-run -a poetry run python scripts/export_schemas.py --check
+
       - name: Run tests with coverage
         run: |
           # Use xvfb-run to provide DISPLAY *and* a per-run ~/.Xauthority.

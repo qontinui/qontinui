@@ -1,262 +1,91 @@
-# Experimental Detection Features
+# Experimental Detectors
 
-## Overview
+Detectors that find the elements of a user interface in screenshots by classical image
+processing, with OpenCV and NumPy and without a model. The rest of the library does not use
+them. Their names, parameters and results can change without notice.
 
-The `experimental` module contains cutting-edge detection algorithms, research implementations, and experimental features being evaluated for inclusion in the main detection pipeline.
+## What is here
 
-## Warning
+All of it is exported by `qontinui.discovery.experimental`.
 
-**This module is experimental and unstable:**
-- APIs may change without notice
-- Features may be removed or significantly modified
-- Performance characteristics are not guaranteed
-- Not suitable for production use
-- Documentation may be incomplete
-- No backward compatibility guarantees
+| Module | Class | How it finds elements |
+|--------|-------|-----------------------|
+| `edge_detector.py` | `EdgeBasedDetector` | Contours of dilated Canny edges |
+| `contour_detector.py` | `ContourDetector` | Contours after an adaptive or an Otsu threshold |
+| `mser_detector.py` | `MSERDetector` | Maximally stable extremal regions |
+| `color_detector.py` | `ColorClusterDetector` | Connected regions of each k-means colour cluster, in BGR or HSV |
+| `template_detector.py` | `TemplateDetector` | Groups of nearby corners. It compares with no template |
+| `hybrid_detector.py` | `HybridDetector` | Boxes that several of the edge, contour and MSER detectors agree on |
+| `consistency_detector.py` | `ConsistencyDetector` | Regions that stay the same across several screenshots |
+| `base_detector.py` | `BaseDetector`, `MultiScreenshotDetector` | Base classes, with helpers that merge and filter boxes |
+| `types.py` | `BBox`, `ScreenshotInfo`, `MultiScreenshotDataset` | Input and results |
 
-## Recent Migrations (2024)
+`MSERDetector` does not work with OpenCV 4.13: it raises a `TypeError`, because that version
+refuses the names of the arguments it passes to `cv2.MSER_create`. `HybridDetector` uses it too,
+unless it gets `use_mser=False`.
 
-The following experimental detectors have been migrated from `qontinui-web/research_env/detectors/` to this module:
+## One screenshot
 
-**Migrated Files:**
-- `hybrid_detector.py` - Multi-method consensus detection
-- `consistency_detector.py` - Multi-screenshot consistency analysis
-- `edge_detector.py` - Canny edge-based detection
-- `contour_detector.py` - Adaptive threshold contour detection
-- `mser_detector.py` - MSER region detection
-- `color_detector.py` - K-means color clustering detection
-- `template_detector.py` - Corner detection and pattern matching
-- `base_detector.py` - Base classes for all detectors
-
-**Migration Changes:**
-- Updated imports to use qontinui library paths (`from .types import BBox`)
-- Added comprehensive EXPERIMENTAL warnings in all docstrings
-- Standardized module documentation format
-- Created `types.py` for shared type definitions
-- Updated `__init__.py` with proper exports
-
-**Stability Status:**
-All migrated detectors are marked as **EXPERIMENTAL** and **UNSTABLE**. They are research implementations that may have:
-- Inconsistent performance across different UI types
-- High computational costs
-- Incomplete error handling
-- Limited testing coverage
-- Dependency on external models or checkpoints
-
-## Purpose
-
-This module serves as:
-
-- Testing ground for new detection approaches
-- Integration point for research implementations
-- Performance optimization experiments
-- Proof-of-concept implementations
-- Evaluation of new ML models and techniques
-
-## Current Experimental Features
-
-### Traditional Computer Vision Detectors
-
-#### Edge-Based Detector
-**Status**: Migrated from research_env
-**Module**: `edge_detector.py`
-- Canny edge detection with configurable thresholds
-- Morphological operations for edge connection
-- Best for high-contrast UIs with well-defined boundaries
-
-#### Contour Detector
-**Status**: Migrated from research_env
-**Module**: `contour_detector.py`
-- Adaptive thresholding for varying lighting conditions
-- Otsu thresholding option
-- Effective for text-heavy interfaces and complex backgrounds
-
-#### MSER Detector
-**Status**: Migrated from research_env
-**Module**: `mser_detector.py`
-- Maximally Stable Extremal Regions detection
-- Configurable stability parameters
-- Ideal for text, icons, and buttons with distinct boundaries
-
-#### Color Cluster Detector
-**Status**: Migrated from research_env
-**Module**: `color_detector.py`
-- K-means color clustering (RGB or HSV)
-- Connected component analysis per cluster
-- Useful for color-coded UI elements
-
-#### Template/Corner Detector
-**Status**: Migrated from research_env
-**Module**: `template_detector.py`
-- Good features to track (corner detection)
-- Morphological clustering of corners
-- Works well for rectangular UI elements
-
-### Multi-Method Detectors
-
-#### Hybrid Detector
-**Status**: Migrated from research_env
-**Module**: `hybrid_detector.py`
-- Combines edge, contour, and MSER detection
-- Consensus voting mechanism
-- Configurable agreement threshold
-- Reduces false positives through multi-method validation
-
-#### Consistency Detector
-**Status**: Migrated from research_env
-**Module**: `consistency_detector.py`
-- Analyzes multiple screenshots to find persistent elements
-- Pixel-wise consistency scoring with edge weighting
-- Optional screenshot alignment (simple or feature-based)
-- Identifies static navigation, headers, and UI chrome
-
-### Novel Algorithms
-
-- **Perceptual Hashing**: Fast visual similarity matching
-- **Structural Similarity**: Layout-aware state comparison
-- **Temporal Coherence**: Multi-frame detection smoothing
-- **Uncertainty Quantification**: Confidence estimation improvements
-
-### Performance Optimizations
-
-- GPU acceleration experiments
-- Parallel processing strategies
-- Caching and memoization approaches
-- Approximate algorithms for speed
-
-## Usage Pattern
-
-### Basic Single-Method Detection
+Every detector but `ConsistencyDetector` is a `BaseDetector`: `detect()` takes the path of an
+image and parameters by name, and returns a list of `BBox`.
 
 ```python
 from qontinui.discovery.experimental import EdgeBasedDetector
 
-# Initialize detector
-detector = EdgeBasedDetector()
-
-# Run detection with custom parameters
-boxes = detector.detect(
-    "screenshot.png",
-    canny_low=50,
-    canny_high=150,
-    min_area=100
-)
-
-# Results are BBox objects with x1, y1, x2, y2, label, confidence
+boxes = EdgeBasedDetector().detect("screenshot.png", canny_low=50, canny_high=150, min_area=100)
 for box in boxes:
-    print(f"Detected element at ({box.x1}, {box.y1}) - ({box.x2}, {box.y2})")
+    print(f"({box.x1}, {box.y1}) - ({box.x2}, {box.y2})")
 ```
 
-### Hybrid Multi-Method Detection
+- An image that cannot be read gives an empty list, as one without elements does.
+- A parameter with an unknown name is ignored. The docstring of each `detect()` lists the
+  main ones, with their defaults.
+- The `confidence` of every box is 1.0 and its `label` is empty: no detector rates or names
+  what it finds.
+- `get_param_grid()` returns combinations of parameters to try in a search for the best.
+
+`HybridDetector` keeps a box if at least `consensus_threshold` boxes overlap there. Each of its
+three detectors can be left out, and has parameters of its own:
 
 ```python
 from qontinui.discovery.experimental import HybridDetector
 
-# Initialize hybrid detector (combines multiple methods)
-detector = HybridDetector()
-
-# Run with consensus voting
-boxes = detector.detect(
+boxes = HybridDetector().detect(
     "screenshot.png",
-    use_edge=True,
-    use_contour=True,
-    use_mser=True,
-    consensus_threshold=2  # Require 2+ methods to agree
+    use_mser=False,
+    consensus_threshold=2,
+    edge_params={"canny_low": 30},
 )
 ```
 
-### Multi-Screenshot Consistency Detection
+## Several screenshots
+
+`ConsistencyDetector` is a `MultiScreenshotDetector`. It finds what does not change, such as a
+navigation bar, and returns the same boxes for each screenshot:
 
 ```python
-from qontinui.discovery.experimental import ConsistencyDetector, MultiScreenshotDataset, ScreenshotInfo
-
-# Prepare dataset with multiple screenshots
-screenshots = [
-    ScreenshotInfo(screenshot_id=1, path="screen1.png"),
-    ScreenshotInfo(screenshot_id=2, path="screen2.png"),
-    ScreenshotInfo(screenshot_id=3, path="screen3.png"),
-]
-dataset = MultiScreenshotDataset(screenshots=screenshots)
-
-# Detect consistent elements across all screenshots
-detector = ConsistencyDetector()
-results = detector.detect_multi(
-    dataset,
-    consistency_threshold=0.9,
-    edge_weight=0.3
+from qontinui.discovery.experimental import (
+    ConsistencyDetector,
+    MultiScreenshotDataset,
+    ScreenshotInfo,
 )
 
-# Results map screenshot_id -> List[BBox]
+dataset = MultiScreenshotDataset(
+    screenshots=[
+        ScreenshotInfo(screenshot_id=1, path="first.png"),
+        ScreenshotInfo(screenshot_id=2, path="second.png"),
+    ]
+)
+results = ConsistencyDetector().detect_multi(dataset, consistency_threshold=0.9, edge_weight=0.3)
 for screenshot_id, boxes in results.items():
-    print(f"Screenshot {screenshot_id}: {len(boxes)} consistent elements")
+    print(screenshot_id, len(boxes))
 ```
 
-## Experimental Projects
+- A screenshot that cannot be read raises a `ValueError`. A single one gives no boxes.
+- Screenshots of another size than the first are resized to it, unless `alignment_method` is
+  `"none"`. With `"feature"` they are also shifted to match it.
 
-### 1. Semantic State Understanding
-**Status**: Research phase
-**Goal**: Use NLP and vision models for semantic state labeling
-**Files**: `semantic_analyzer.py`, `clip_integration.py`
+## Adding a detector
 
-### 2. Few-Shot Learning
-**Status**: Prototype
-**Goal**: Enable state detection with minimal training examples
-**Files**: `few_shot_detector.py`, `meta_learning.py`
-
-### 3. Active Learning Pipeline
-**Status**: Planning
-**Goal**: Intelligently select examples for labeling
-**Files**: `active_learning.py`, `uncertainty_sampling.py`
-
-## Migration Path
-
-When experimental features mature:
-
-1. **Evaluation**: Thorough testing and benchmarking
-2. **Stabilization**: API design and stabilization
-3. **Documentation**: Complete documentation
-4. **Testing**: Comprehensive test coverage
-5. **Migration**: Move to appropriate stable module
-6. **Deprecation**: Mark experimental version as deprecated
-
-## Contributing Experimental Features
-
-When adding experimental features:
-
-- Document the research goal and approach
-- Include performance characteristics (if known)
-- Provide example usage
-- Note any special dependencies
-- Mark stability level clearly
-
-## Dependencies
-
-Experimental features may require additional dependencies:
-
-```python
-# YOLO integration
-pip install ultralytics
-
-# Transformer models
-pip install transformers accelerate
-
-# Research tools
-pip install opencv-contrib-python scikit-image
-```
-
-## Related Modules
-
-- `element_detection`: Stable element detection
-- `state_detection`: Stable state detection
-- `vision`: Core vision utilities
-- `config`: Configuration for experimental features
-
-## Future Directions
-
-Potential areas for future experimental work:
-
-- Reinforcement learning for state exploration
-- Generative models for synthetic training data
-- Multi-modal fusion (vision + accessibility tree)
-- Graph neural networks for UI structure
-- Self-supervised learning approaches
+Derive from `BaseDetector` or `MultiScreenshotDetector`, implement `detect()` or
+`detect_multi()`, export the class in `__init__.py`, and add it to the table above.

@@ -48,7 +48,8 @@ Tests for `CoordinateService` singleton and coordinate conversions.
 All tests mock MSS monitor data for predictable testing of specific layouts.
 
 ### 4. `test_integration.py`
-Integration tests using REAL MSS monitor detection.
+Integration tests using REAL MSS monitor detection. Only the test of `refresh()` stubs the
+monitors, because those of the machine can change between its two reads.
 
 **Key Tests:**
 - Real monitor detection

@@ -1,393 +1,196 @@
-"""Integration tests for CDP accessibility capture.
+"""The browser capture as its callers use it: connect, read the tree, look for elements.
 
-Tests cover:
-- Connecting to Chrome via CDP
-- Capturing accessibility tree
-- Verifying node structure
-- Performing click_by_ref on a button
-- Performing type_by_ref in a textbox
-
-These tests require Chrome/Chromium running with remote debugging enabled:
-    chrome --remote-debugging-port=9222
-
-Use the pytest marker to skip when CDP is unavailable:
-    pytest -m "not cdp_required"
+What it clicks and types is tested in tests/hal/implementations/accessibility.
 """
 
-import os
+import socket
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
+import pytest_asyncio
+from playwright.async_api import async_playwright
 from qontinui_schemas.accessibility import (
     AccessibilityBackend,
     AccessibilityCaptureOptions,
     AccessibilityConfig,
+    AccessibilityNode,
     AccessibilityRole,
     AccessibilitySelector,
 )
 
 from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
 
-# Mark all tests in this module as requiring CDP
-pytestmark = pytest.mark.cdp_required
+# One browser serves all tests, as starting and closing it is slow
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+PAGE = """<title>Shop</title>
+<h1>Cart</h1>
+<button>Buy</button>
+<button disabled>Sell</button>
+<a href="#">Help</a>
+<input aria-label="Email" value="a@b.c">"""
 
 
-def is_cdp_available(host: str = "localhost", port: int = 9222) -> bool:
-    """Check if CDP is available at the given host:port."""
-    import socket
-
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(1)
-        result = sock.connect_ex((host, port))
-        sock.close()
-        return result == 0
-    except Exception:
-        return False
+@pytest.fixture(scope="module")
+def free_port() -> int:
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        return int(free.getsockname()[1])
 
 
-# Skip all tests if CDP is not available
-CDP_HOST = os.environ.get("CDP_HOST", "localhost")
-CDP_PORT = int(os.environ.get("CDP_PORT", "9222"))
-CDP_AVAILABLE = is_cdp_available(CDP_HOST, CDP_PORT)
-
-skip_if_no_cdp = pytest.mark.skipif(
-    not CDP_AVAILABLE,
-    reason=f"CDP not available at {CDP_HOST}:{CDP_PORT}. Start Chrome with --remote-debugging-port={CDP_PORT}",
-)
-
-
-@pytest.fixture
-def cdp_config() -> AccessibilityConfig:
-    """Create CDP config with test settings."""
-    return AccessibilityConfig(
-        backend=AccessibilityBackend.CDP,
-        cdp_host=CDP_HOST,
-        cdp_port=CDP_PORT,
-        cdp_timeout=10.0,
-        interactive_only=False,
-        include_hidden=False,
-        include_bounds=True,
-        include_value=True,
-    )
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def browser(free_port: int) -> AsyncIterator[int]:
+    """Show the page in a browser of our own, and get its port."""
+    async with async_playwright() as playwright:
+        chromium = await playwright.chromium.launch(args=[f"--remote-debugging-port={free_port}"])
+        page = await chromium.new_page()
+        await page.set_content(PAGE)
+        yield free_port
+        await chromium.close()
 
 
-@pytest.fixture
-async def cdp_capture(cdp_config: AccessibilityConfig) -> CDPAccessibilityCapture:
-    """Create and connect a CDP capture instance."""
-    capture = CDPAccessibilityCapture(config=cdp_config)
+@pytest_asyncio.fixture(loop_scope="module")
+async def capture(tmp_path: Path) -> AsyncIterator[CDPAccessibilityCapture]:
+    capture = CDPAccessibilityCapture(AccessibilityConfig(backend=AccessibilityBackend.CDP))
+    capture._persistence_dir = tmp_path
     yield capture
     await capture.disconnect()
 
 
-@skip_if_no_cdp
-class TestCDPConnection:
-    """Test CDP connection functionality."""
-
-    @pytest.mark.asyncio
-    async def test_connect_success(self, cdp_config: AccessibilityConfig) -> None:
-        """Can connect to Chrome via CDP."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            result = await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            assert result is True
-            assert capture.is_connected() is True
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_connect_bad_port(self, cdp_config: AccessibilityConfig) -> None:
-        """Connection fails gracefully on bad port."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            result = await capture.connect(host=CDP_HOST, port=19999, timeout=2.0)
-            assert result is False
-            assert capture.is_connected() is False
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_disconnect(self, cdp_config: AccessibilityConfig) -> None:
-        """Disconnect cleans up properly."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        await capture.connect(host=CDP_HOST, port=CDP_PORT)
-        assert capture.is_connected() is True
-
-        await capture.disconnect()
-
-        assert capture.is_connected() is False
-
-    @pytest.mark.asyncio
-    async def test_disconnect_when_not_connected(
-        self, cdp_config: AccessibilityConfig
-    ) -> None:
-        """Disconnect is safe when not connected."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        # Should not raise
-        await capture.disconnect()
-        await capture.disconnect()  # Multiple calls should be safe
+@pytest_asyncio.fixture(loop_scope="module")
+async def connected(capture: CDPAccessibilityCapture, browser: int) -> CDPAccessibilityCapture:
+    assert await capture.connect(port=browser)
+    return capture
 
 
-@skip_if_no_cdp
-class TestCDPCaptureTree:
-    """Test accessibility tree capture."""
-
-    @pytest.mark.asyncio
-    async def test_capture_tree_basic(self, cdp_config: AccessibilityConfig) -> None:
-        """Can capture accessibility tree."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            connected = await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            assert connected
-
-            snapshot = await capture.capture_tree()
-
-            assert snapshot is not None
-            assert snapshot.backend == AccessibilityBackend.CDP
-            assert snapshot.root is not None
-            assert snapshot.timestamp > 0
-            assert snapshot.total_nodes > 0
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_capture_tree_with_options(
-        self, cdp_config: AccessibilityConfig
-    ) -> None:
-        """Capture respects options."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-
-            options = AccessibilityCaptureOptions(
-                target="auto",
-                include_screenshot=False,
-                config=AccessibilityConfig(interactive_only=True),
-            )
-            snapshot = await capture.capture_tree(options=options)
-
-            assert snapshot is not None
-            # With interactive_only, should have fewer nodes with refs
-            assert snapshot.interactive_nodes <= snapshot.total_nodes
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_capture_tree_has_refs(self, cdp_config: AccessibilityConfig) -> None:
-        """Captured nodes have refs assigned."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            snapshot = await capture.capture_tree()
-
-            # Root should have a ref
-            assert snapshot.root.ref.startswith("@e")
-
-            # Check first few nodes
-            def check_refs(node, count: int = 0) -> int:
-                if count >= 5:
-                    return count
-                if node.ref:
-                    assert node.ref.startswith("@e")
-                    count += 1
-                for child in node.children:
-                    count = check_refs(child, count)
-                return count
-
-            count = check_refs(snapshot.root)
-            assert count > 0
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_capture_tree_not_connected_raises(
-        self, cdp_config: AccessibilityConfig
-    ) -> None:
-        """Capture raises when not connected."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-
-        with pytest.raises(RuntimeError, match="Not connected"):
-            await capture.capture_tree()
+def nodes_of(root: AccessibilityNode) -> list[AccessibilityNode]:
+    nodes = [root]
+    for node in nodes:
+        nodes.extend(node.children)
+    return nodes
 
 
-@skip_if_no_cdp
-class TestCDPNodeLookup:
-    """Test node lookup by ref."""
-
-    @pytest.mark.asyncio
-    async def test_get_node_by_ref(self, cdp_config: AccessibilityConfig) -> None:
-        """Can find node by ref."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            snapshot = await capture.capture_tree()
-
-            # Get root by ref
-            node = await capture.get_node_by_ref(snapshot.root.ref)
-
-            assert node is not None
-            assert node.ref == snapshot.root.ref
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_get_node_by_ref_not_found(
-        self, cdp_config: AccessibilityConfig
-    ) -> None:
-        """Returns None for non-existent ref."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            await capture.capture_tree()
-
-            node = await capture.get_node_by_ref("@e99999")
-
-            assert node is None
-        finally:
-            await capture.disconnect()
+# The connection
 
 
-@skip_if_no_cdp
-class TestCDPFindNodes:
-    """Test node finding by selector."""
-
-    @pytest.mark.asyncio
-    async def test_find_by_role(self, cdp_config: AccessibilityConfig) -> None:
-        """Can find nodes by role."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            await capture.capture_tree()
-
-            selector = AccessibilitySelector(role=AccessibilityRole.DOCUMENT)
-            nodes = await capture.find_nodes(selector)
-
-            # Most pages have at least one document role
-            assert len(nodes) >= 1
-            for node in nodes:
-                assert node.role == AccessibilityRole.DOCUMENT
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_find_by_multiple_roles(
-        self, cdp_config: AccessibilityConfig
-    ) -> None:
-        """Can find nodes matching any of multiple roles."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            await capture.capture_tree()
-
-            selector = AccessibilitySelector(
-                role=[AccessibilityRole.BUTTON, AccessibilityRole.LINK]
-            )
-            nodes = await capture.find_nodes(selector)
-
-            for node in nodes:
-                assert node.role in [AccessibilityRole.BUTTON, AccessibilityRole.LINK]
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_find_interactive(self, cdp_config: AccessibilityConfig) -> None:
-        """Can find interactive nodes."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            await capture.capture_tree()
-
-            selector = AccessibilitySelector(is_interactive=True)
-            nodes = await capture.find_nodes(selector)
-
-            for node in nodes:
-                assert node.is_interactive is True
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_find_no_matches(self, cdp_config: AccessibilityConfig) -> None:
-        """Returns empty list when no matches."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            await capture.capture_tree()
-
-            selector = AccessibilitySelector(
-                name="ThisNameDoesNotExistAnywhere123456789"
-            )
-            nodes = await capture.find_nodes(selector)
-
-            assert nodes == []
-        finally:
-            await capture.disconnect()
+async def test_it_is_connected_until_it_disconnects(connected: CDPAccessibilityCapture):
+    assert connected.is_connected() is True
+    await connected.disconnect()
+    assert connected.is_connected() is False
+    await connected.disconnect()
 
 
-@skip_if_no_cdp
-class TestCDPAIContext:
-    """Test AI context generation."""
-
-    @pytest.mark.asyncio
-    async def test_to_ai_context(self, cdp_config: AccessibilityConfig) -> None:
-        """Generates AI-friendly context string."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            snapshot = await capture.capture_tree()
-
-            context = capture.to_ai_context(snapshot)
-
-            assert "## Accessibility Tree" in context
-            assert "### Interactive Elements" in context
-            # Should have at least one element listed
-            assert "@e" in context
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_to_ai_context_with_url(
-        self, cdp_config: AccessibilityConfig
-    ) -> None:
-        """Context includes URL when available."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            snapshot = await capture.capture_tree()
-
-            context = capture.to_ai_context(snapshot)
-
-            if snapshot.url:
-                assert "URL:" in context
-            if snapshot.title:
-                assert "Title:" in context
-        finally:
-            await capture.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_to_ai_context_truncation(
-        self, cdp_config: AccessibilityConfig
-    ) -> None:
-        """Context respects max_elements limit."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        try:
-            await capture.connect(host=CDP_HOST, port=CDP_PORT)
-            snapshot = await capture.capture_tree()
-
-            context = capture.to_ai_context(snapshot, max_elements=5)
-
-            # Count lines starting with "- @e"
-            element_lines = [
-                line for line in context.split("\n") if line.strip().startswith("- @e")
-            ]
-            assert len(element_lines) <= 5
-        finally:
-            await capture.disconnect()
+async def test_a_port_that_nothing_listens_on_is_no_connection(
+    capture: CDPAccessibilityCapture,
+):
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+        assert await capture.connect(port=port, timeout=5.0) is False
+    assert capture.is_connected() is False
 
 
-@skip_if_no_cdp
-class TestCDPBackendName:
-    """Test backend name."""
+async def test_there_is_no_tree_without_a_connection(capture: CDPAccessibilityCapture):
+    with pytest.raises(RuntimeError, match="Not connected"):
+        await capture.capture_tree()
 
-    def test_backend_name(self, cdp_config: AccessibilityConfig) -> None:
-        """Returns correct backend name."""
-        capture = CDPAccessibilityCapture(config=cdp_config)
-        assert capture.get_backend_name() == "cdp"
+
+async def test_the_backend_is_named(capture: CDPAccessibilityCapture):
+    assert capture.get_backend_name() == "cdp"
+
+
+# The tree
+
+
+async def test_the_snapshot_describes_the_page(connected: CDPAccessibilityCapture):
+    snapshot = await connected.capture_tree()
+    assert snapshot.backend == AccessibilityBackend.CDP
+    assert (snapshot.url, snapshot.title) == ("about:blank", "Shop")
+    assert snapshot.root.role == AccessibilityRole.DOCUMENT
+    assert snapshot.timestamp > 0
+    assert snapshot.total_nodes == len(nodes_of(snapshot.root))
+    assert 0 < snapshot.interactive_nodes <= snapshot.total_nodes
+
+
+async def test_every_node_has_a_ref_of_its_own(connected: CDPAccessibilityCapture):
+    nodes = nodes_of((await connected.capture_tree()).root)
+    refs = {node.ref for node in nodes}
+    assert len(refs) == len(nodes) > 5
+    assert all(ref.startswith("@e") for ref in refs)
+
+
+async def test_only_what_is_interactive_gets_a_ref_if_asked(connected: CDPAccessibilityCapture):
+    config = AccessibilityConfig(interactive_only=True)
+    options = AccessibilityCaptureOptions(config=config)
+    nodes = nodes_of((await connected.capture_tree(options)).root)
+    with_ref = {node.name for node in nodes if node.ref}
+    assert {"Buy", "Help", "Email"} <= with_ref
+    assert "Cart" not in with_ref
+
+
+async def test_a_node_is_found_by_its_ref(connected: CDPAccessibilityCapture):
+    root = (await connected.capture_tree()).root
+    [buy] = [node for node in nodes_of(root) if node.name == "Buy" and node.is_interactive]
+    found = await connected.get_node_by_ref(buy.ref)
+    assert found is not None
+    assert (found.role, found.name) == (AccessibilityRole.BUTTON, "Buy")
+    assert await connected.get_node_by_ref("@e99999") is None
+
+
+# Selectors
+
+
+@pytest.mark.parametrize(
+    "selector, names",
+    [
+        ({"role": AccessibilityRole.DOCUMENT}, ["Shop"]),
+        ({"role": AccessibilityRole.LINK}, ["Help"]),
+        (
+            {"role": [AccessibilityRole.BUTTON, AccessibilityRole.LINK]},
+            ["Buy", "Sell", "Help"],
+        ),
+        ({"role": AccessibilityRole.BUTTON, "name": "buy", "case_sensitive": False}, ["Buy"]),
+        ({"name": "ThisNameDoesNotExistAnywhere"}, []),
+    ],
+)
+async def test_nodes_are_found_by_a_selector(
+    connected: CDPAccessibilityCapture, selector: dict[str, object], names: list[str]
+):
+    await connected.capture_tree()
+    found = await connected.find_nodes(AccessibilitySelector.model_validate(selector))
+    assert [node.name for node in found] == names
+
+
+async def test_interactive_nodes_are_found(connected: CDPAccessibilityCapture):
+    await connected.capture_tree()
+    found = await connected.find_nodes(AccessibilitySelector(is_interactive=True))
+    assert {"Buy", "Help", "Email"} <= {node.name for node in found}
+    assert "Cart" not in {node.name for node in found}
+
+
+# The text for an AI
+
+
+async def test_the_text_for_an_ai_lists_the_elements(connected: CDPAccessibilityCapture):
+    snapshot = await connected.capture_tree()
+    lines = connected.to_ai_context(snapshot).splitlines()
+    assert lines[:5] == [
+        "## Accessibility Tree",
+        "URL: about:blank",
+        "Title: Shop",
+        "",
+        "### Interactive Elements",
+    ]
+    elements = [line.partition(": ")[2] for line in lines[5:]]
+    assert 'button "Buy"' in elements
+    assert 'link "Help"' in elements
+    assert 'textbox "Email" = a@b.c' in elements
+    # It is disabled
+    assert not [element for element in elements if "Sell" in element]
+
+
+async def test_the_text_for_an_ai_has_a_limit(connected: CDPAccessibilityCapture):
+    snapshot = await connected.capture_tree()
+    text = connected.to_ai_context(snapshot, max_elements=2)
+    assert len([line for line in text.splitlines() if line.startswith("- @e")]) == 2
