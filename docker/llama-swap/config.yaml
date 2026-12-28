@@ -46,7 +46,6 @@ models:
       --port ${PORT}
       --dtype bfloat16
       --max-model-len 8192
-      --trust-remote-code
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
@@ -61,7 +60,6 @@ models:
       --port ${PORT}
       --dtype bfloat16
       --max-model-len 8192
-      --trust-remote-code
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
@@ -82,7 +80,6 @@ models:
       --port ${PORT}
       --dtype bfloat16
       --max-model-len 8192
-      --trust-remote-code
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
@@ -102,7 +99,6 @@ models:
       --port ${PORT}
       --dtype bfloat16
       --max-model-len 8192
-      --trust-remote-code
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
@@ -122,7 +118,6 @@ models:
       --port ${PORT}
       --dtype bfloat16
       --max-model-len 8192
-      --trust-remote-code
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
@@ -142,7 +137,6 @@ models:
   #     --port ${PORT}
   #     --dtype bfloat16
   #     --max-model-len 8192
-  #     --trust-remote-code
   #   proxy: "http://127.0.0.1:${PORT}"
   #   checkEndpoint: /health
   #   ttl: 300
@@ -185,7 +179,6 @@ models:
       --dtype bfloat16
       --max-model-len 16384
       --limit-mm-per-prompt '{"image":2}'
-      --trust-remote-code
     proxy: "http://127.0.0.1:${PORT}"
     checkEndpoint: /health
     ttl: 300
