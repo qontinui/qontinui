@@ -346,6 +346,11 @@ class ExecutionContext:
         self.page_field, self.page_field_missed = None, False
         self.page_field_clicked = self.page_has_focus = True
 
+    def forget_focus(self) -> None:
+        """Forget where earlier actions put the focus, for a run that begins anew."""
+        self.page_field, self.page_field_missed = None, False
+        self.page_field_clicked = self.page_has_focus = False
+
 
 class ActionExecutorBase(ABC):
     """Base class for all specialized action executors.
