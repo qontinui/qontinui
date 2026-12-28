@@ -296,6 +296,13 @@ class PageFrames:
         )
         return int(answer["executionContextId"])
 
+    def session_showing(self, frame_id: str, around: CdpSession) -> CdpSession:
+        """Get the process that shows a frame: one of its own, or that around it."""
+        try:
+            return self._connection.session_of(frame_id)
+        except RuntimeError:
+            return around
+
     async def _note_unread(self, trees: dict[CdpSession, list[FrameTree]]) -> None:
         """Note the elements of known frames that were not read."""
         read = {tree.frame.document.frame_id for of_one in trees.values() for tree in of_one}

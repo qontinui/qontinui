@@ -783,6 +783,34 @@ class TestConnection:
         assert dead.is_answering
         await connection.close()
 
+    @pytest.mark.parametrize("event", ["Target.detachedFromTarget", "Inspector.targetCrashed"])
+    async def test_a_press_while_a_frame_ends(self, event: str):
+        """The browser never answers for a frame that closed. A crash fails nothing: the
+        press may be with another frame, which answers yet."""
+        socket = FrameSocket()
+        connection = CdpConnection(socket)
+        await connection.start()
+        socket.attach("closing")
+        await asyncio.sleep(0.01)
+        [closing] = connection.frame_sessions
+        await connection.wait_until_ready(closing, 1)
+        mouse = "Input.dispatchMouseEvent"
+        socket.unanswered.add(mouse)
+        pressing = asyncio.create_task(connection.send(mouse, {"type": "mousePressed"}))
+        await asyncio.sleep(0.01)
+        assert not pressing.done()
+        if event == "Inspector.targetCrashed":
+            socket.tell({"method": event, "sessionId": "closing"})
+            await asyncio.sleep(0.01)
+            assert not pressing.done()
+            socket.unanswered.clear()
+            socket.answer_late()
+        else:
+            socket.tell({"method": event, "params": {"sessionId": "closing"}})
+        async with asyncio.timeout(20):
+            await pressing
+        await connection.close()
+
     async def test_the_end_of_a_frame_ends_what_was_asked_of_it(self):
         socket = FrameSocket()
         connection = CdpConnection(socket)
@@ -944,6 +972,57 @@ class TestConnection:
         with pytest.raises(RuntimeError, match="connection was lost"):
             await page.start()
         assert not page.is_open
+
+    async def test_a_socket_that_is_closing_is_a_lost_connection(self):
+        """It is not closed yet, but takes nothing any more."""
+
+        class Closing(FrameSocket):
+            async def send_json(self, message: Any) -> None:
+                raise aiohttp.ClientConnectionResetError("Cannot write to closing transport")
+
+        capture = CDPAccessibilityCapture()
+        connection = capture._connection = CdpConnection(Closing())
+        with pytest.raises(RuntimeError, match="connection was lost"):
+            await connection.send("DOM.getDocument")
+        assert not capture.is_connected()
+
+    @pytest.mark.parametrize(
+        "last, is_written, is_clicked",
+        [
+            ("mousePressed", False, False),
+            ("mousePressed", True, True),
+            ("mouseReleased", False, True),
+            ("mouseReleased", True, True),
+        ],
+    )
+    async def test_a_press_that_was_sent_counts_when_the_connection_ends(
+        self, last: str, is_written: bool, is_clicked: bool
+    ):
+        class Ending(FrameSocket):
+            async def send_json(self, message: Any) -> None:
+                if message.get("params", {}).get("type") != last:
+                    await super().send_json(message)
+                elif is_written:
+                    self.events.put_nowait(None)
+                else:
+                    raise aiohttp.ClientConnectionResetError("Cannot write to closing transport")
+
+            async def __anext__(self) -> Any:
+                if (event := await self.events.get()) is None:
+                    raise StopAsyncIteration
+                return event
+
+        capture = CDPAccessibilityCapture()
+        capture._connection = CdpConnection(Ending())
+        await capture._connection.start()
+        async with asyncio.timeout(20):
+            if is_clicked:
+                await capture._press(1, 1)
+            else:
+                with pytest.raises(RuntimeError, match="connection was lost"):
+                    await capture._press(1, 1)
+        assert not capture.is_connected()
+        await capture.disconnect()
 
     async def test_a_runner_capture_that_fails_is_no_longer_connected(
         self, monkeypatch: pytest.MonkeyPatch

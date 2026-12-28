@@ -65,20 +65,22 @@ _OF_TYPING = "qontinui typing"
 
 
 # Where a point of the viewport is inside a frame; null when a press misses the
-# frame. A rotated, skewed or zoomed frame is not converted, so its elements count as
-# covered.
+# frame, or meets only its border or padding. A rotated, skewed or zoomed frame is not
+# converted, so its elements count as covered.
 _INTO_FRAME_JS = """function(x, y) {
   if (this.getRootNode().elementFromPoint(x, y) !== this) return null;
   const box = this.getBoundingClientRect(), style = getComputedStyle(this);
   x = (x - box.left) * (this.offsetWidth / box.width);
   y = (y - box.top) * (this.offsetHeight / box.height);
-  return [
-    x - this.clientLeft - parseFloat(style.paddingLeft),
-    y - this.clientTop - parseFloat(style.paddingTop),
-  ];
+  const left = parseFloat(style.paddingLeft), top = parseFloat(style.paddingTop);
+  x -= this.clientLeft + left;
+  y -= this.clientTop + top;
+  const width = this.clientWidth - left - parseFloat(style.paddingRight);
+  const height = this.clientHeight - top - parseFloat(style.paddingBottom);
+  return x >= 0 && y >= 0 && x < width && y < height ? [x, y] : null;
 }"""
 
-_HAS_ARRIVED_JS = "function(x, y) { return this.hasArrived(x, y); }"
+_HAS_ARRIVED_JS = "function(...at) { return this.hasArrived(...at); }"
 
 # Whether a press at a point of its frame reaches the element, or the control it is
 # a part of
@@ -132,6 +134,9 @@ _IS_HIT_JS = """function(x, y) {
 # its own, and in that of the page, which is pressed after that even without a sign of it
 _MOUSE_ARRIVES_S = 5.0
 _MOUSE_ARRIVES_IN_PAGE_S = 0.5
+# As long at most with the time that the browser takes to accept the moves, which is not
+# counted above: it can be seconds for each while nothing is displayed
+_MOUSE_MOVES_S = 30.0
 # When it took longer than this, the element may have become another one meanwhile
 _MOUSE_IS_QUICK_S = 0.5
 # How long to wait before it is moved there again
@@ -155,8 +160,10 @@ _WATCH_MOUSE_JS = """(() => {
   setTimeout(stop, 60000);
   return {
     stop,
+    // At a point, or anywhere
     hasArrived: (x, y) => {
-      const there = last && Math.abs(last[0] - x) <= 2 && Math.abs(last[1] - y) <= 2;
+      const there = last && (x === undefined
+        || Math.abs(last[0] - x) <= 2 && Math.abs(last[1] - y) <= 2);
       last = null;
       return !!there;
     },
@@ -171,10 +178,16 @@ _DRAWN_JS = """new Promise(done => {
   requestAnimationFrame(() => requestAnimationFrame(done));
 }).then(() => true)"""
 
-# Whether a frame is at a point. The mouse is reported inside that frame then.
-_IS_ON_FRAME_JS = """function(x, y) {
-  const hit = this.getRootNode().elementFromPoint(x, y);
-  return !!hit && ["IFRAME", "FRAME", "OBJECT", "EMBED"].includes(hit.nodeName);
+# The frame at a point of a document: that of an element, or that of a watch of the mouse
+_FRAME_AT_JS = """function(x, y) {
+  let root = this.getRootNode ? this.getRootNode() : document, hit = null;
+  while (root) {
+    const inner = root.elementFromPoint(x, y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+    root = hit.shadowRoot;
+  }
+  return hit && ["IFRAME", "FRAME", "OBJECT", "EMBED"].includes(hit.nodeName) ? hit : null;
 }"""
 
 # DOM.focus refuses a component that passes the focus on to a field inside it
@@ -1107,8 +1120,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         center_x, center_y = point
 
         try:
+            # Just after a frame was first displayed, a press can go to what is around it
             if has_other_processes and (
-                before is None or before != await self.get_bounds_by_ref(ref)
+                owners or before is None or before != await self.get_bounds_by_ref(ref)
             ):
                 await self._wait_until_drawn([*owners, dom_node])
 
@@ -1130,30 +1144,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             ):
                 return False
 
-            # Mouse down
-            await self._cdp.send(
-                "Input.dispatchMouseEvent",
-                {
-                    "type": "mousePressed",
-                    "x": center_x,
-                    "y": center_y,
-                    "button": "left",
-                    "clickCount": 1,
-                },
-            )
-
-            # Mouse up
-            await self._cdp.send(
-                "Input.dispatchMouseEvent",
-                {
-                    "type": "mouseReleased",
-                    "x": center_x,
-                    "y": center_y,
-                    "button": "left",
-                    "clickCount": 1,
-                },
-            )
-
+            await self._press(center_x, center_y)
             logger.info(f"Clicked {ref} at ({center_x}, {center_y})")
             return True
 
@@ -1161,7 +1152,28 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             logger.error(f"Click failed for {ref}: {e}")
             return False
 
-    async def _wait_until_drawn(self, nodes: list[DomNode]) -> None:
+    async def _press(self, x: int, y: int) -> None:
+        """Press the mouse at a point of the page and release it, also when cancelled.
+
+        The press counts when the connection ends after it was sent: a tab can close
+        itself on a click.
+        """
+        event = {"x": x, "y": y, "button": "left", "clickCount": 1}
+        release = {"type": "mouseReleased", **event}
+        try:
+            await self._cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", **event})
+        except BaseException:
+            self._cdp.tell("Input.dispatchMouseEvent", release, self._cdp.page)
+            raise
+        try:
+            await self._cdp.send("Input.dispatchMouseEvent", release)
+        except RuntimeError:
+            if self._cdp.is_open:
+                raise
+
+    async def _wait_until_drawn(
+        self, nodes: list[DomNode], frames_at: dict[str, _Handle] | None = None
+    ) -> None:
         """Wait until the browser shows an element where it was scrolled to.
 
         Until then it can send the mouse to the process that was there before, even
@@ -1169,6 +1181,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
 
         Args:
             nodes: The elements that show the frames down to it, and itself
+            frames_at: Watches of the frames that it shows, by the frame
         """
         frames = self._page_frames
         by_process = {
@@ -1176,6 +1189,8 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             for node in nodes
             if (document := frames.document_of.get(node))
         }
+        for frame_id, watch in (frames_at or {}).items():
+            by_process.setdefault(watch.session, Document(frame_id, ""))
 
         async def wait(session: CdpSession, document: Document) -> None:
             world = await frames.world_of(document, session)
@@ -1222,7 +1237,13 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         """Move the mouse to a point of an element, and see that it arrives there.
 
         For a moment after something scrolled, the browser sends the mouse to the process
-        that was at the point before. A press would then reach that one.
+        that was at the point before. A press would then reach that one. A frame that it
+        has not displayed yet gets nothing: what is around the frame gets it instead. So
+        when a frame is at the point, the mouse has to arrive inside that frame.
+
+        A frame can hide the mouse, or go away when it comes. So waiting for one only
+        delays the press and never forbids it. A press that goes elsewhere although the
+        mouse had arrived is not noticed.
 
         Returns:
             False if the element must not be pressed
@@ -1233,6 +1254,66 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             await self._cdp.send("Input.dispatchMouseEvent", move)
             return True
         document = self._page_frames.document_of[dom_node]
+        watch = await self._watch_mouse(document, session)
+        inner: dict[str, _Handle] = {}
+        shown: _Handle | None = None
+        was_on_frame = False
+        is_direct = True  # the first move came to the element, with no frame there
+        spent, began = 0.0, time.monotonic()
+        try:
+            while time.monotonic() - began < _MOUSE_MOVES_S:
+                is_in_page = all(w.session is self._cdp.page for w in (watch, *inner.values()))
+                if spent >= (_MOUSE_ARRIVES_IN_PAGE_S if is_in_page else _MOUSE_ARRIVES_S):
+                    break
+                # A busy page answers late, which says nothing about where the mouse is
+                await self._cdp.send("Input.dispatchMouseEvent", move)
+                start = time.monotonic()
+                inside = await self._inside_frame(owners, x, y)
+                if inside is None:
+                    return False
+                frame = await self._call_for_handle(element, _FRAME_AT_JS, *inside)
+                goal = watch
+                at: tuple[float, ...] = inside
+                try:
+                    if frame is None:
+                        self._stop_watching(*inner.values())
+                        inner.clear()
+                    else:
+                        was_on_frame, is_direct = True, False
+                        goal = await self._watch_inside(frame, inside, watch, inner)
+                        at = inside if goal is watch else ()
+                    if await self._call(goal, _HAS_ARRIVED_JS, *at):
+                        if is_direct or goal is shown:
+                            return True
+                        # A frame may have just been displayed, or be going away now that
+                        # the mouse is there. So it has to arrive once more after that.
+                        shown = goal
+                        await self._wait_until_drawn([*owners, dom_node], inner)
+                except RuntimeError as e:
+                    if frame is None:
+                        raise
+                    logger.debug(f"A frame at the point is gone or silent: {e}")
+                    self._stop_watching(*inner.values())
+                    inner.clear()
+                is_direct = False
+                await asyncio.sleep(_MOVE_AGAIN_S)
+                spent += time.monotonic() - start
+            if shown is None and not was_on_frame and session is not self._cdp.page:
+                return False
+            logger.warning("Nothing shows where the mouse is, so it is pressed regardless")
+            return True
+        finally:
+            self._stop_watching(watch, *inner.values())
+
+    def _stop_watching(self, *watches: _Handle) -> None:
+        """Remove the listeners of watches; one of a frame that is gone needs nothing."""
+        for watch in watches:
+            stop = {"objectId": watch.id, "functionDeclaration": "function() { this.stop(); }"}
+            self._cdp.tell("Runtime.callFunctionOn", stop, watch.session)
+
+    async def _watch_mouse(self, document: Document, session: CdpSession) -> _Handle:
+        """Begin to note the moves of the mouse that reach a document."""
+        self._holding.setdefault(_OF_SNAPSHOT, set()).add(session)
         answer = await self._cdp.send(
             "Runtime.evaluate",
             {
@@ -1242,27 +1323,39 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             },
             session=session,
         )
-        watch = _Handle(str(answer["result"]["objectId"]), session)
-        try:
-            is_in_page = session is self._cdp.page
-            left = _MOUSE_ARRIVES_IN_PAGE_S if is_in_page else _MOUSE_ARRIVES_S
-            while left > 0:
-                # A busy page answers late, which says nothing about where the mouse is
-                await self._cdp.send("Input.dispatchMouseEvent", move)
-                start = time.monotonic()
-                inside = await self._inside_frame(owners, x, y)
-                if inside is None:
-                    return False
-                if await self._call(
-                    watch, _HAS_ARRIVED_JS, *inside
-                ) or await self._call(element, _IS_ON_FRAME_JS, *inside):
-                    return True
-                await asyncio.sleep(_MOVE_AGAIN_S)
-                left -= time.monotonic() - start
-            return is_in_page
-        finally:
-            stop = {"objectId": watch.id, "functionDeclaration": "function() { this.stop(); }"}
-            self._cdp.tell("Runtime.callFunctionOn", stop, session)
+        return _Handle(str(answer["result"]["objectId"]), session)
+
+    async def _watch_inside(
+        self, frame: _Handle, at: Point, around: _Handle, inner: dict[str, _Handle]
+    ) -> _Handle:
+        """Get the watch of the innermost frame at a point, where the mouse has to come.
+
+        Args:
+            frame: The element that shows a frame at the point
+            at: The point in the document of that element
+            around: The watch of that document, which gets the mouse where the element
+                shows a picture, or its border
+            inner: The watches of frames that were begun, by the frame; gets the new ones
+
+        Raises:
+            RuntimeError: If a frame there is gone or does not answer
+        """
+        owner: _Handle | None = frame
+        while owner:
+            described = await self._cdp.send(
+                "DOM.describeNode", {"objectId": owner.id}, session=owner.session
+            )
+            frame_id = described["node"].get("frameId")
+            inside = await self._call(owner, _INTO_FRAME_JS, *at)
+            if frame_id is None or inside is None:
+                break
+            at = inside
+            session = self._page_frames.session_showing(frame_id, owner.session)
+            if frame_id not in inner or inner[frame_id].session is not session:
+                inner[frame_id] = await self._watch_mouse(Document(frame_id, ""), session)
+            around = inner[frame_id]
+            owner = await self._call_for_handle(around, _FRAME_AT_JS, *at)
+        return around
 
     async def _release(self, group: str) -> None:
         """Let the page and its frames forget what a group of handles stands for."""
@@ -1364,11 +1457,17 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         )
         return _Handle(str(resolved["object"]["objectId"]), session)
 
-    async def _call_for_handle(self, handle: _Handle, function: str) -> _Handle | None:
+    async def _call_for_handle(
+        self, handle: _Handle, function: str, *arguments: float
+    ) -> _Handle | None:
         """Like _call, but get a handle of the answer, or None for null."""
         answer = await self._cdp.send(
             "Runtime.callFunctionOn",
-            {"objectId": handle.id, "functionDeclaration": function},
+            {
+                "objectId": handle.id,
+                "functionDeclaration": function,
+                "arguments": [{"value": argument} for argument in arguments],
+            },
             session=handle.session,
         )
         object_id = answer["result"].get("objectId")

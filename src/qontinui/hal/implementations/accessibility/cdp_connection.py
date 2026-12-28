@@ -34,6 +34,7 @@ _LONGEST_READ_S = 30.0
 _ASK_AGAIN_S = 0.2
 
 _SILENT = "The frame does not answer"
+_LOST = "The CDP connection was lost"
 _GONE = "The frame is gone, or now shows another site"
 
 
@@ -76,7 +77,7 @@ class CdpSession:
 class _Pending:
     answer: "asyncio.Future[dict[str, Any]]"
     session: CdpSession
-    is_input: bool
+    method: str
 
 
 class CdpConnection:
@@ -91,6 +92,7 @@ class CdpConnection:
         self._pending: dict[int, _Pending] = {}
         # Chromium tells the page's session about a dialog of any of its frames
         self._dialog_is_open = False
+        self._is_closing = False
         self.page = CdpSession()
         self._frames: dict[str, CdpSession] = {}
         # Where the element of each frame is that was seen, also while the frame moves
@@ -129,7 +131,7 @@ class CdpConnection:
     def is_open(self) -> bool:
         """Whether the browser can still be asked."""
         lost = self._receiving is not None and self._receiving.done()
-        return not (lost or self._socket.closed)
+        return not (lost or self._is_closing or self._socket.closed)
 
     @property
     def frame_sessions(self) -> list[CdpSession]:
@@ -169,9 +171,16 @@ class CdpConnection:
         if self.is_open and self._has(session):
             self._last_id += 1
             message = _message(self._last_id, method, params, session)
-            task = asyncio.create_task(self._socket.send_json(message))
+            task = asyncio.create_task(self._write(message))
             self._telling.add(task)
             task.add_done_callback(self._told)
+
+    async def _write(self, message: dict[str, Any]) -> None:
+        try:
+            await self._socket.send_json(message)
+        except ConnectionResetError as e:  # it is closing, and does not say so before
+            self._is_closing = True
+            raise RuntimeError(_LOST) from e
 
     def _told(self, task: "asyncio.Task[None]") -> None:
         self._telling.discard(task)
@@ -231,13 +240,11 @@ class CdpConnection:
         answer: asyncio.Future[dict[str, Any]] = (
             asyncio.get_running_loop().create_future()
         )
-        self._pending[message_id] = _Pending(
-            answer, session, method.startswith("Input.")
-        )
+        self._pending[message_id] = _Pending(answer, session, method)
         if timeout is None:
             timeout = _PAGE_ANSWERS_S if session is self.page else _FRAME_ANSWERS_S
         try:
-            await self._socket.send_json(_message(message_id, method, params, session))
+            await self._write(_message(message_id, method, params, session))
             async with asyncio.timeout(timeout):
                 return await answer
         finally:
@@ -300,7 +307,9 @@ class CdpConnection:
         except Exception as e:
             logger.error(f"Receive error: {e}")
         finally:
-            self._give_up(list(self._pending.values()), "The CDP connection was lost")
+            # A tab can close itself on a click, and the browser answers no more then
+            self._stop_waiting_for_input("Input.dispatchMouseEvent")
+            self._give_up(list(self._pending.values()), _LOST)
 
     def _answer(self, data: dict[str, Any]) -> None:
         pending = self._pending.get(data["id"])
@@ -321,9 +330,7 @@ class CdpConnection:
         if method == "Page.javascriptDialogOpening":
             self._dialog_is_open = True
             # The page answers an event that opened a dialog only when it closes
-            for pending in self._pending.values():
-                if pending.is_input and not pending.answer.done():
-                    pending.answer.set_result({})
+            self._stop_waiting_for_input()
         elif method == "Page.javascriptDialogClosed":
             self._dialog_is_open = False
         elif method == "Target.attachedToTarget":
@@ -339,17 +346,26 @@ class CdpConnection:
         elif method == "Target.detachedFromTarget":
             if frame_gone := self._frames.get(params["sessionId"]):
                 self._forget(frame_gone)
+                # An event that the frame had and did not answer yet is never answered
+                self._stop_waiting_for_input()
         elif method == "Inspector.targetCrashed" and session is not self.page:
             session.is_ready = False
             if session.reviving:  # wakes a read that waits for it
                 session.reviving.cancel()
                 session.reviving = None
             self._silence(session)
+            # Not the mouse and key events: nothing says whether this frame had them
             self._give_up([p for p in self._pending.values() if p.session is session], _SILENT)
         elif method == "Page.frameAttached":
             self.home_of[params["frameId"]] = session
         elif method == "Page.frameDetached" and params.get("reason") == "remove":
             self.home_of.pop(params["frameId"], None)
+
+    def _stop_waiting_for_input(self, kind: str = "Input.") -> None:
+        """Take the mouse and key events that were sent for done."""
+        for pending in self._pending.values():
+            if pending.method.startswith(kind) and not pending.answer.done():
+                pending.answer.set_result({})
 
     def _forget(self, session: CdpSession) -> None:
         """Drop a session that ended, with those of the frames inside it."""
