@@ -28,7 +28,7 @@ from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import AssertionResult, AssertionStatus, BoundingBox
 from qontinui_schemas.testing.environment import GUIEnvironment
 
-from qontinui.exceptions import OCRError
+from qontinui.exceptions import OCRError, OCRUnavailableError
 from qontinui.vision.verification.config import VisionConfig, get_default_config
 from qontinui.vision.verification.detection.ocr import OCREngine, get_ocr_engine
 from qontinui.vision.verification.detection.template import TemplateEngine, get_template_engine
@@ -268,9 +268,10 @@ class VisionExpect:
 
                 last_result_builder = result_builder
 
-            # Check timeout
+            # Check timeout, which a search that can never run does not wait for
             elapsed_ms = (time.time() - start_time) * 1000
-            if elapsed_ms >= timeout_ms:
+            is_for_good = isinstance(search_error, OCRUnavailableError)
+            if is_for_good or elapsed_ms >= timeout_ms:
                 # A search that could not run is neither a pass nor a failure
                 if search_error is not None:
                     if not self._soft:

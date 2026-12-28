@@ -20,6 +20,8 @@ from qontinui_schemas.testing.assertions import (
     VisionLocatorMatch,
 )
 
+from qontinui.exceptions import OCRUnavailableError
+
 if TYPE_CHECKING:
     from qontinui.vision.verification.config import VisionConfig
     from qontinui.vision.verification.locators.base import BaseLocator
@@ -163,6 +165,8 @@ class CountAssertion:
                     )
 
             except Exception as e:
+                if isinstance(e, OCRUnavailableError):
+                    deadline = start_time  # no later look can succeed
                 logger.debug(f"Count assertion failed: {e}")
                 search_error = str(e)
 
@@ -271,6 +275,8 @@ class CountAssertion:
                     )
 
             except Exception as e:
+                if isinstance(e, OCRUnavailableError):
+                    deadline = start_time  # no later look can succeed
                 logger.debug(f"Count assertion failed: {e}")
                 search_error = str(e)
 
@@ -378,6 +384,8 @@ class CountAssertion:
                     )
 
             except Exception as e:
+                if isinstance(e, OCRUnavailableError):
+                    deadline = start_time  # no later look can succeed
                 logger.debug(f"Count assertion failed: {e}")
                 search_error = str(e)
 
@@ -487,6 +495,8 @@ class CountAssertion:
                     )
 
             except Exception as e:
+                if isinstance(e, OCRUnavailableError):
+                    deadline = start_time  # no later look can succeed
                 logger.debug(f"Count assertion failed: {e}")
                 search_error = str(e)
 

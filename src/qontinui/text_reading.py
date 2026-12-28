@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from PIL import Image
 
-from .exceptions import OCRError
+from .exceptions import OCRError, OCRUnavailableError
 from .hal.config import HALConfig
 from .hal.interfaces.ocr_engine import TextRegion
 
@@ -83,7 +83,8 @@ def choose_engine(engine: str) -> str:
         'easyocr' or 'tesseract'
 
     Raises:
-        OCRError: If there is no such engine, or none is installed for 'auto'
+        OCRUnavailableError: If none is installed for 'auto'
+        OCRError: If there is no such engine
     """
     if engine in ("easyocr", "tesseract"):
         return engine
@@ -92,7 +93,7 @@ def choose_engine(engine: str) -> str:
     for candidate in ("easyocr", "tesseract"):
         if is_installed(candidate):
             return candidate
-    raise OCRError("Neither easyocr nor pytesseract is installed")
+    raise OCRUnavailableError("Neither easyocr nor pytesseract is installed")
 
 
 def is_installed(engine: str) -> bool:

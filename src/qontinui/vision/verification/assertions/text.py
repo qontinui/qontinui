@@ -21,6 +21,7 @@ from qontinui_schemas.testing.assertions import (
     VisionLocatorMatch,
 )
 
+from qontinui.exceptions import OCRUnavailableError
 from qontinui.vision.verification.detection.ocr import OCREngine, get_ocr_engine
 
 if TYPE_CHECKING:
@@ -295,6 +296,8 @@ class TextAssertion:
                     )
 
             except Exception as e:
+                if isinstance(e, OCRUnavailableError):
+                    deadline = start_time  # no later look can succeed
                 logger.debug(f"Text assertion failed: {e}")
                 search_error = str(e)
 
