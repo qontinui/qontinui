@@ -267,7 +267,7 @@ def test_without_an_address_the_action_after_the_one_that_failed_chooses_again(
 
 @pytest.mark.parametrize("is_reused", [False, True])
 def test_a_repeated_attempt_does_not_go_to_another_tab_but_the_next_action_does(
-    run: Run, browser: RealBrowser, monkeypatch: pytest.MonkeyPatch, is_reused: bool
+    run: Run, browser: RealBrowser, is_reused: bool
 ):
     [shop] = browser.show(shop=SHOP)
     assert run.finds("Shop")
@@ -275,8 +275,6 @@ def test_a_repeated_attempt_does_not_go_to_another_tab_but_the_next_action_does(
     target: Any = {"type": "accessibility", "cdpPort": browser.port, "name": "Bank"}
     if is_reused:
         target = AccessibilityTarget.model_validate(target)
-        # The event of a success cannot be written with an object in the configuration
-        monkeypatch.setattr(run.executor, "_emit_action_event", lambda *_: None)
     action = Action(id="a", type="FIND", config={"target": target}, execution={"retryCount": 2})
     assert CLOSED in str(asyncio.run(run.executor.run_action(action)).error)
     assert asyncio.run(run.executor.execute_action(action))
