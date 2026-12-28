@@ -60,7 +60,8 @@ class ImageLoader:
             # Try each path
             for path in paths_to_try:
                 try:
-                    img = Image.open(path)
+                    with Image.open(path) as img:
+                        size = img.size
                     load_time_ms = (time.time() - start_time) * 1000
 
                     result = LoadResult(
@@ -68,7 +69,7 @@ class ImageLoader:
                         image_name=image_name,
                         loaded_from=str(path),
                         load_time_ms=load_time_ms,
-                        image_dimensions=img.size,
+                        image_dimensions=size,
                     )
                     self.load_history[image_name] = result
                     return result

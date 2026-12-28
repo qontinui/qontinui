@@ -71,7 +71,7 @@ def sam3_installed() -> bool:
 def find_checkpoint() -> str | None:
     """The model weights on this computer, or None. Downloads nothing."""
     for path in (f"checkpoints/{CHECKPOINT}", f"~/.cache/sam3/{CHECKPOINT}"):
-        path = os.path.expanduser(path)
+        path = os.path.normpath(os.path.expanduser(path))
         if os.path.exists(path):
             return path
     try:
