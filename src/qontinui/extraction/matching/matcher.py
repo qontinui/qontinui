@@ -6,7 +6,9 @@ a complete state model with confidence scores.
 """
 
 import logging
+import re
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from ..models.base import (
     CorrelatedState,
@@ -26,6 +28,15 @@ logger = logging.getLogger(__name__)
 
 # What the parser calls a component without a name of its own
 ANONYMOUS = "default"
+
+# How a segment of a route path begins, its rank and the pattern of what it stands for;
+# a fixed segment stands for itself
+SEGMENT_KINDS = [
+    ("[[...", 3, "(/.+)?"),
+    ("[...", 2, "/.+"),
+    ("[", 1, "/[^/]+"),
+    ("", 0, None),
+]
 
 
 class DefaultStateMatcher(StateMatcher):
@@ -48,7 +59,11 @@ class DefaultStateMatcher(StateMatcher):
         Give a state for each component that shows in the running application.
 
         A component shows if its name is found in what identifies an element, such as its
-        selector or ARIA label. An anonymous component has no name to look for.
+        test ID or ARIA label. An anonymous component has no name to look for.
+
+        The runtime state of a page component is that of its route, because links to a
+        page often carry its name elsewhere. For another component, it is the one that
+        has the most of the elements.
 
         Args:
             static: Results from static code analysis
@@ -58,6 +73,11 @@ class DefaultStateMatcher(StateMatcher):
             List of correlated states, with the confidence that the evidence gives them
         """
         paths = {route["component"]: route["path"] for route in static.routes}
+        states_by_path: dict[str | None, list[Any]] = {}
+        for state in runtime.states:
+            path = self._route_of(state.source_url, [route["path"] for route in static.routes])
+            if path is not None:
+                states_by_path.setdefault(path, []).append(state)
         states: list[CorrelatedState] = []
 
         for component in static.components:
@@ -74,7 +94,14 @@ class DefaultStateMatcher(StateMatcher):
                 continue
 
             matched = {item.runtime_reference for item in evidence}
-            runtime_state = self._find_best_runtime_state(runtime.states, matched)
+            route_path = paths.get(component["id"])
+            own_states = states_by_path.get(route_path, [])
+            runtime_state = self._find_best_runtime_state(own_states, matched) or (
+                own_states[0]
+                if own_states
+                else self._find_best_runtime_state(runtime.states, matched)
+            )
+            shown = matched.intersection(runtime_state.element_ids) if runtime_state else matched
             confidence = compute_state_confidence(evidence)
             states.append(
                 CorrelatedState(
@@ -82,7 +109,7 @@ class DefaultStateMatcher(StateMatcher):
                     name=component["name"],
                     confidence=confidence,
                     component_name=component["name"],
-                    route_path=paths.get(component["id"]),
+                    route_path=route_path,
                     state_variables=[
                         variable["id"]
                         for variable in static.state_definitions
@@ -93,7 +120,7 @@ class DefaultStateMatcher(StateMatcher):
                     runtime_state_id=runtime_state.id if runtime_state else None,
                     screenshot_id=runtime_state.screenshot_id if runtime_state else None,
                     url=runtime_state.source_url if runtime_state else None,
-                    visible_elements=[e.id for e in runtime.elements if e.id in matched],
+                    visible_elements=[e.id for e in runtime.elements if e.id in shown],
                     correlation_score=confidence,
                     metadata={"evidence": get_evidence_summary(evidence)},
                 )
@@ -101,6 +128,27 @@ class DefaultStateMatcher(StateMatcher):
 
         logger.info(f"Correlation complete: {len(states)} correlated states")
         return states
+
+    @staticmethod
+    def _route_of(url: str, route_paths: list[str]) -> str | None:
+        """
+        Give the route path that a URL belongs to, or None.
+
+        If several fit, a fixed segment goes before `[id]`, that before `[...rest]`, and
+        that before `[[...rest]]`, as in Next.js.
+        """
+        path = unquote(urlparse(url).path).rstrip("/")
+        fitting: list[tuple[list[int], str]] = []
+        for route_path in route_paths:
+            pattern = ""
+            ranks = []
+            for segment in route_path.strip("/").split("/") if route_path != "/" else []:
+                kind = next(kind for kind in SEGMENT_KINDS if segment.startswith(kind[0]))
+                ranks.append(kind[1])
+                pattern += kind[2] or "/" + re.escape(segment)
+            if re.fullmatch(pattern, path):
+                fitting.append((ranks, route_path))
+        return min(fitting)[1] if fitting else None
 
     def _find_best_runtime_state(self, states: list[Any], element_ids: set[str | None]) -> Any:
         """Give the runtime state with the most of these elements, or None if none has any."""

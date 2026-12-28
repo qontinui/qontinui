@@ -6,12 +6,16 @@ at runtime using multiple matching strategies.
 """
 
 import logging
+import re
 from difflib import SequenceMatcher
 
 from ..models.correlated import EvidenceType, MatchingEvidence
 from ..models.runtime import ExtractedElement
 
 logger = logging.getLogger(__name__)
+
+# A tag name in a CSS selector, after what comes before it
+TAG_NAME = re.compile(r"(^|[\s>+~])[a-zA-Z][\w-]*")
 
 
 class ComponentMatcher:
@@ -75,13 +79,11 @@ class ComponentMatcher:
         evidence: list[MatchingEvidence] = []
 
         # Convert component name to common test ID patterns
-        component_lower = component_name.lower()
+        joined_name = "".join(self._words(component_name))
         test_id_patterns = [
-            component_lower,
-            component_lower.replace("_", "-"),
-            component_lower.replace("_", ""),
-            f"{component_lower}-container",
-            f"{component_lower}-wrapper",
+            joined_name,
+            f"{joined_name}container",
+            f"{joined_name}wrapper",
         ]
 
         for element in elements:
@@ -89,10 +91,8 @@ class ComponentMatcher:
             if not test_id:
                 continue
 
-            test_id_lower = test_id.lower()
-
             # Exact match
-            if test_id_lower in test_id_patterns:
+            if "".join(self._words(test_id)) in test_id_patterns:
                 evidence.append(
                     MatchingEvidence(
                         evidence_type=EvidenceType.TEST_ID_MATCH,
@@ -104,7 +104,7 @@ class ComponentMatcher:
                     )
                 )
             # Partial match
-            elif any(pattern in test_id_lower for pattern in test_id_patterns):
+            elif self._names(component_name, test_id):
                 evidence.append(
                     MatchingEvidence(
                         evidence_type=EvidenceType.TEST_ID_MATCH,
@@ -135,18 +135,9 @@ class ComponentMatcher:
         """
         evidence: list[MatchingEvidence] = []
 
-        component_lower = component_name.lower()
-        component_kebab = self._to_kebab_case(component_name)
-
         for element in elements:
-            if not element.class_names:
-                continue
-
             for class_name in element.class_names:
-                class_lower = class_name.lower()
-
-                # Exact component name match
-                if component_lower in class_lower or component_kebab in class_lower:
+                if self._names(component_name, class_name):
                     evidence.append(
                         MatchingEvidence(
                             evidence_type=EvidenceType.CLASS_NAME_MATCH,
@@ -201,8 +192,8 @@ class ComponentMatcher:
                         )
                     )
 
-            # Match accessible name
-            if element.name:
+            # Match accessible name, which often is the ARIA label
+            if element.name and element.name != element.aria_label:
                 name_lower = element.name.lower()
                 similarity = SequenceMatcher(None, component_lower, name_lower).ratio()
 
@@ -237,15 +228,9 @@ class ComponentMatcher:
         """
         evidence: list[MatchingEvidence] = []
 
-        component_lower = component_name.lower()
-        component_kebab = self._to_kebab_case(component_name)
-
         for element in elements:
-            # Check selector
-            if (
-                component_lower in element.selector.lower()
-                or component_kebab in element.selector
-            ):
+            # Check selector, without the tag names in it
+            if self._names(component_name, TAG_NAME.sub(r"\1", element.selector)):
                 evidence.append(
                     MatchingEvidence(
                         evidence_type=EvidenceType.NAME_MATCH,
@@ -259,10 +244,7 @@ class ComponentMatcher:
 
             # Check element ID attribute
             element_id_attr = element.attributes.get("id")
-            if element_id_attr and (
-                component_lower in element_id_attr.lower()
-                or component_kebab in element_id_attr.lower()
-            ):
+            if element_id_attr and self._names(component_name, element_id_attr):
                 evidence.append(
                     MatchingEvidence(
                         evidence_type=EvidenceType.NAME_MATCH,
@@ -276,11 +258,25 @@ class ComponentMatcher:
 
         return evidence
 
-    @staticmethod
-    def _to_kebab_case(name: str) -> str:
-        """Convert PascalCase/camelCase to kebab-case."""
-        import re
+    @classmethod
+    def _names(cls, component_name: str, text: str) -> bool:
+        """
+        Whether whole words of a text are the name of a component.
 
-        # Insert hyphens before uppercase letters
-        s1 = re.sub("(.)([A-Z][a-z]+)", r"\1-\2", name)
-        return re.sub("([a-z0-9])([A-Z])", r"\1-\2", s1).lower()
+        `about-page`, `aboutpage` and `AboutPage_root` name AboutPage; `append` does not
+        name App.
+        """
+        name = "".join(cls._words(component_name))
+        words = cls._words(text)
+        return any(
+            "".join(words[start:end]) == name
+            for start in range(len(words))
+            for end in range(start + 1, len(words) + 1)
+        )
+
+    @staticmethod
+    def _words(text: str) -> list[str]:
+        """Split PascalCase, camelCase, kebab-case and snake_case into lowercase words."""
+        text = re.sub("([A-Z]+)([A-Z][a-z])", r"\1 \2", text)
+        text = re.sub("([a-z0-9])([A-Z])", r"\1 \2", text)
+        return re.findall("[a-z0-9]+", text.lower())

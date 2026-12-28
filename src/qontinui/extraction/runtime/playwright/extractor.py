@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections import Counter
+from collections.abc import Callable
+from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -26,6 +29,26 @@ if TYPE_CHECKING:
     from ..types import ExtractionTarget, RuntimeExtractionSession, RuntimeStateCapture
 
 logger = logging.getLogger(__name__)
+
+
+def _only_in(items: list[Any], others: list[Any], name: Callable[[Any], str]) -> list[str]:
+    """
+    Give the ids of the items that have no counterpart among the others.
+
+    Each capture gives ids of its own, so the counterpart is the item of the same name
+    and, among several of that name, of the same position.
+    """
+
+    def keys(of: list[Any]) -> list[tuple[str, int]]:
+        count: Counter[str] = Counter()
+        found = []
+        for item in of:
+            found.append((name(item), count[name(item)]))
+            count[name(item)] += 1
+        return found
+
+    known = set(keys(others))
+    return [item.id for item, key in zip(items, keys(items), strict=True) if key not in known]
 
 
 class PlaywrightExtractor(RuntimeExtractor):
@@ -235,6 +258,9 @@ class PlaywrightExtractor(RuntimeExtractor):
                 text_content=ie.text,
                 aria_label=ie.aria_label,
                 semantic_role=ie.aria_role,
+                name=ie.name,
+                attributes=ie.attributes,
+                class_names=ie.class_names,
                 is_interactive=True,
                 is_visible=True,
                 tag_name=ie.tag_name,
@@ -421,32 +447,16 @@ class PlaywrightExtractor(RuntimeExtractor):
             after_capture = await self.extract_current_state()
             after_url = self.page.url
 
-            before_element_ids = {e.id for e in before_capture.elements}
-            after_element_ids = {e.id for e in after_capture.elements}
-
-            appeared_elements = [
-                e.id for e in after_capture.elements if e.id not in before_element_ids
-            ]
-            disappeared_elements = [
-                e.id for e in before_capture.elements if e.id not in after_element_ids
-            ]
-
-            before_state_ids = {s.id for s in before_capture.states}
-            after_state_ids = {s.id for s in after_capture.states}
-
-            appeared_states = [
-                s.id for s in after_capture.states if s.id not in before_state_ids
-            ]
-            disappeared_states = [
-                s.id for s in before_capture.states if s.id not in after_state_ids
-            ]
+            before, after = before_capture, after_capture
+            by_selector = attrgetter("selector")
+            by_url = attrgetter("source_url")
 
             state_change = StateChange(
-                appeared_elements=appeared_elements,
-                disappeared_elements=disappeared_elements,
+                appeared_elements=_only_in(after.elements, before.elements, by_selector),
+                disappeared_elements=_only_in(before.elements, after.elements, by_selector),
                 modified_elements=[],
-                appeared_states=appeared_states,
-                disappeared_states=disappeared_states,
+                appeared_states=_only_in(after.states, before.states, by_url),
+                disappeared_states=_only_in(before.states, after.states, by_url),
                 url_changed=(before_url != after_url),
                 new_url=after_url if before_url != after_url else None,
                 screenshot_before=(

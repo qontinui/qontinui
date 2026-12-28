@@ -769,6 +769,7 @@ class ExtractionOrchestrator:
                     error = "Correlation threshold not met and require_correlation=True"
                     logger.error(error)
                     result.errors.append(error)
+                    result.states = self._states_from_static(result.static_analysis)
 
             # Extract transitions
             result.transitions = self._transitions_from_static(result.static_analysis)

@@ -16,7 +16,9 @@ from qontinui.extraction import (
     ExtractionResult,
     ExtractionTarget,
 )
-from qontinui.extraction.models.base import RuntimeExtractionResult
+from qontinui.extraction.matching import ComponentMatcher, DefaultStateMatcher
+from qontinui.extraction.models.base import FrameworkType, RuntimeExtractionResult
+from qontinui.extraction.models.base import StaticAnalysisResult as StaticAnalysis
 from qontinui.extraction.models.static import (
     ComponentDefinition,
     ComponentType,
@@ -24,12 +26,27 @@ from qontinui.extraction.models.static import (
     StateVariable,
     StaticAnalysisResult,
 )
+from qontinui.extraction.runtime.base import InteractionAction, StateChange
 from qontinui.extraction.runtime.playwright.extractor import PlaywrightExtractor
+from qontinui.extraction.runtime.types import (
+    BoundingBox,
+    ElementType,
+    ExtractedElement,
+    ExtractedState,
+    RuntimeType,
+    StateType,
+)
+from qontinui.extraction.runtime.types import ExtractionTarget as RuntimeTarget
 from qontinui.extraction.static.nextjs import NextJSStaticAnalyzer
 
 PAGES = {
-    "/": "<title>Home</title><a id='home-link' href='/about'>Go</a>",
-    "/about": "<title>About</title><button id='about-us'>Us</button><button id='x'>X</button>",
+    "/": (
+        "<title>Home</title><button data-testid='home'>Hello</button>"
+        "<a id='nav-about' href='/about'>Go</a>"
+    ),
+    "/about": (
+        "<title>About</title><button data-testid='about'>Us</button><button id='x'>X</button>"
+    ),
 }
 
 
@@ -87,17 +104,17 @@ def _extract(
     project: Path, url: str, mode: ExtractionMode = ExtractionMode.WHITE_BOX
 ) -> ExtractionResult:
     target = ExtractionTarget(project_path=project, url=url)
-    config = ExtractionConfig(target=target, mode=mode, correlation_threshold=0.3)
+    config = ExtractionConfig(target=target, mode=mode)
     return asyncio.run(ExtractionOrchestrator().extract(config))
 
 
 def test_components_are_found_on_the_pages_that_show_them(project: Path, url: str) -> None:
     result = _extract(project, url)
 
-    assert result.errors == []
+    assert (result.errors, result.warnings) == ([], [])
     assert result.runtime_extraction is not None
     ids = [element.id for element in result.runtime_extraction.elements]
-    assert len(ids) == len(set(ids)) == 3
+    assert len(ids) == len(set(ids)) == 4
     home, about = result.states
     assert (home.name, home.route_path, home.url) == ("Home", "/", f"{url}/")
     assert (about.name, about.route_path, about.url) == ("About", "/about", f"{url}/about")
@@ -106,19 +123,155 @@ def test_components_are_found_on_the_pages_that_show_them(project: Path, url: st
     second = result.runtime_extraction.states[1]
     assert (about.runtime_state_id, about.screenshot_id) == (second.id, second.screenshot_id)
     assert about.visible_elements == second.element_ids[:1]
-    assert about.correlation_score == about.confidence > 0.3
+    assert about.correlation_score == about.confidence > 0.8
 
 
-def test_an_application_that_shows_no_component_is_an_error(
-    project: Path, monkeypatch: pytest.MonkeyPatch, url: str
+@pytest.mark.parametrize(("name", "score"), [("x", "0.00"), ("home", "0.4")])
+def test_without_correlation_the_static_states_stay_beside_the_error(
+    project: Path, monkeypatch: pytest.MonkeyPatch, url: str, name: str, score: str
 ) -> None:
-    monkeypatch.setitem(PAGES, "/", "<title>Other</title><button id='x'>X</button>")
+    monkeypatch.setitem(PAGES, "/", f"<title>Other</title><button class='{name}'>X</button>")
 
     result = _extract(project, url)
 
-    assert result.states == []
-    assert result.warnings == ["Low correlation score (0.00 < 0.3). Results may be unreliable."]
+    assert [(s.name, s.correlation_method) for s in result.states] == [
+        ("/", "static_only"),
+        ("/about", "static_only"),
+    ]
+    [warning] = result.warnings
+    assert warning.startswith(f"Low correlation score ({score}")
     assert result.errors == ["Correlation threshold not met and require_correlation=True"]
+
+
+def _element(number: int, selector: str = "button", **more: Any) -> ExtractedElement:
+    box = BoundingBox(0, 0, 10, 10)
+    return ExtractedElement(f"e{number}", box, ElementType.BUTTON, selector, **more)
+
+
+def _state(number: int, url: str, elements: list[str]) -> ExtractedState:
+    box = BoundingBox(0, 0, 10, 10)
+    return ExtractedState(
+        f"s{number}", "Page", box, StateType.PAGE, elements, f"shot{number}", source_url=url
+    )
+
+
+@pytest.mark.parametrize(
+    ("route", "state"),
+    [
+        ("/about", "s2"),
+        ("/users/[id]", "s3"),
+        ("/docs/[...rest]", "s4"),
+        ("/docs/[[...rest]]", "s4"),
+        # /about has a route of its own, so it is no page of this one
+        ("/[slug]", "s5"),
+        # No page was visited
+        ("/gone", "s1"),
+        (None, "s1"),
+    ],
+)
+def test_a_page_component_is_on_the_page_of_its_route(route: str | None, state: str) -> None:
+    routes = [{"path": "/", "component": "home"}, {"path": "/about", "component": "other"}]
+    if route:
+        routes.insert(0, {"path": route, "component": "item"})
+    static = StaticAnalysis(
+        FrameworkType.REACT,
+        components=[{"id": "item", "name": "Item", "file_path": "Item.tsx", "line": 1}],
+        routes=routes,
+    )
+    urls = ["", "/about/?a=1#b", "/users/7", "/docs/a/b", "/imprint"]
+    runtime = RuntimeExtractionResult(
+        # The first page has the name twice, the others once
+        elements=[_element(n, "#nav-item") for n in range(6)],
+        states=[
+            _state(n, f"http://a{path}", [f"e{n}"] + ["e0"] * (n == 1))
+            for n, path in enumerate(urls, start=1)
+        ],
+    )
+
+    [item] = asyncio.run(DefaultStateMatcher().match(static, runtime))
+
+    assert (item.runtime_state_id, item.route_path) == (state, route)
+    assert item.screenshot_id == f"shot{state[1:]}"
+    assert item.visible_elements == (["e0", "e1"] if state == "s1" else [f"e{state[1:]}"])
+
+
+@pytest.mark.parametrize(
+    ("name", "element", "shows"),
+    [
+        ("App", {"selector": "a.append"}, False),
+        ("App", {"class_names": ["wrapper"]}, False),
+        ("App", {"attributes": {"id": "map-pane"}}, False),
+        ("App", {"attributes": {"data-testid": "wrapper"}}, False),
+        ("Button", {"selector": "button"}, False),
+        ("Button", {"selector": "div > button.primary"}, False),
+        ("Button", {"selector": "button.primary-button"}, True),
+        ("AboutPage", {"selector": "#about-page"}, True),
+        ("AboutPage", {"class_names": ["AboutPage_root__x1"]}, True),
+        ("AboutPage", {"attributes": {"id": "main-aboutpage"}}, True),
+        ("AboutPage", {"attributes": {"data-testid": "about-page"}}, True),
+        ("AboutPage", {"name": "About page"}, True),
+    ],
+)
+def test_a_name_is_found_as_whole_words(name: str, element: dict[str, Any], shows: bool) -> None:
+    found = ComponentMatcher().match_component_to_elements(name, [_element(1, **element)])
+    assert bool(found) is shows
+
+
+def test_elements_carry_what_names_them(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(
+        PAGES,
+        "/",
+        "<button id='a' data-testid='save' class='x md:y z'>Save it</button>"
+        "<label for='b'>Your name</label><input id='b'>"
+        "<h1 id='t'>Title</h1><a href='#' aria-labelledby='t' aria-label='No'>More</a>"
+        "<input type='submit' value='Send'><input placeholder='Search'>",
+    )
+
+    async def extract() -> list[ExtractedElement]:
+        extractor = PlaywrightExtractor()
+        await extractor.connect(RuntimeTarget(RuntimeType.WEB, url=url))
+        try:
+            return await extractor.extract_elements()
+        finally:
+            await extractor.disconnect()
+
+    button, *others = asyncio.run(extract())
+    assert button.attributes == {"id": "a", "data-testid": "save"}
+    assert (button.name, button.class_names) == ("Save it", ["x", "md:y", "z"])
+    assert [e.name for e in others] == ["Your name", "Your name", "Title", "Send", "Search"]
+
+
+def test_an_interaction_reports_only_what_changed(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        PAGES,
+        "/",
+        "<button>A</button><button>B</button><button id='gone' onclick=\"this.outerHTML="
+        "'<button>C</button>'\">Go</button>",
+    )
+
+    async def interact() -> list[StateChange]:
+        extractor = PlaywrightExtractor()
+        await extractor.connect(RuntimeTarget(RuntimeType.WEB, url=url))
+        try:
+            return [
+                await extractor.simulate_interaction(InteractionAction("scroll")),
+                await extractor.simulate_interaction(
+                    InteractionAction("click", target_selector="#gone")
+                ),
+            ]
+        finally:
+            await extractor.disconnect()
+
+    scroll, click = asyncio.run(interact())
+    assert (scroll.appeared_elements, scroll.disappeared_elements) == ([], [])
+    assert (scroll.appeared_states, scroll.disappeared_states) == ([], [])
+    # The third button has no name of its own, so it is the third of its selector
+    assert (click.appeared_elements, click.disappeared_elements) == (
+        ["elem_000012"],
+        ["elem_000009"],
+    )
 
 
 async def _raise(*_: object) -> RuntimeExtractionResult:

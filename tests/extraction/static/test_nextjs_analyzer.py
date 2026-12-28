@@ -373,6 +373,9 @@ def test_a_page_that_is_only_in_a_slot_is_a_page(tmp_path: Path) -> None:
             "app/@analytics/page-views/page.tsx": page,
             "app/@team/page-views/page.tsx": page,
             "app/@analytics/page-views/loading.tsx": page,
+            # These show nothing beside any page, as to close a modal
+            "app/@modal/[...rest]/page.tsx": page,
+            "app/@modal/shop/[[...rest]]/page.tsx": page,
         },
     )
 

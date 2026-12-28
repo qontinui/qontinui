@@ -150,6 +150,11 @@ class InteractiveElement:
     # Shadow DOM context (if extracted from shadow root)
     shadow_path: str | None = None  # e.g., "shadow >> shadow" for nested
 
+    # What names the element, apart from its selector
+    name: str | None = None  # Accessible name
+    attributes: dict[str, str] = field(default_factory=dict)  # id and data-testid
+    class_names: list[str] = field(default_factory=list)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -163,6 +168,9 @@ class InteractiveElement:
             "aria_label": self.aria_label,
             "aria_role": self.aria_role,
             "shadow_path": self.shadow_path,
+            "name": self.name,
+            "attributes": self.attributes,
+            "class_names": self.class_names,
         }
 
     @classmethod
@@ -179,6 +187,9 @@ class InteractiveElement:
             aria_label=data.get("aria_label"),
             aria_role=data.get("aria_role"),
             shadow_path=data.get("shadow_path"),
+            name=data.get("name"),
+            attributes=data.get("attributes", {}),
+            class_names=data.get("class_names", []),
         )
 
 

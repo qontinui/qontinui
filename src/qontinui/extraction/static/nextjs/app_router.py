@@ -73,8 +73,9 @@ def extract_app_routes(
     Returns:
         List of route definitions. In their metadata:
         - `slots` are the parallel slots that a route is in, such as "modal".
-        - `beside_page` is whether a page in a slot shows beside another page of the same
-          path. Of pages that are all in slots, the first one stands for the path.
+        - `beside_page` is whether a page in a slot shows beside other pages: one of the
+          same path or, for a catch-all such as `@modal/[...rest]`, any. Of pages that
+          are all in slots, the first one stands for the path.
         - `intercepts` is the path that an intercepting route takes over, and None for
           any other. It is also the path of the route.
         - `methods` are the HTTP methods of a route handler, and None for another route
@@ -124,7 +125,10 @@ def extract_app_routes(
     ]
     paths: set[str] = set()
     for page in sorted(pages, key=lambda page: bool(page.metadata["slots"])):
-        page.metadata["beside_page"] = bool(page.metadata["slots"]) and page.path in paths
+        is_catch_all = page.path.rpartition("/")[2].startswith(("[...", "[[..."))
+        page.metadata["beside_page"] = bool(page.metadata["slots"]) and (
+            is_catch_all or page.path in paths
+        )
         paths.add(page.path)
 
     return routes

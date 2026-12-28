@@ -225,6 +225,41 @@ SKIP_TAGS = frozenset(
 )
 
 
+# Defines describe(el): what names an element, apart from its selector
+_DESCRIBE_JS = """
+    const textOf = (nodes) =>
+        Array.from(nodes).map(node => (node?.innerText || '').trim()).filter(Boolean).join(' ');
+
+    function accessibleName(el) {
+        const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/[ ]+/)
+            .map(id => id && el.getRootNode().getElementById(id));
+        const isButton = ['submit', 'button', 'reset'].includes(el.type);
+        const isField = ['input', 'select', 'textarea'].includes(el.tagName.toLowerCase());
+        return textOf(labelledBy)
+            || el.getAttribute('aria-label')
+            || textOf(el.labels || [])
+            || (isField ? isButton && el.value : textOf([el]))
+            || el.querySelector('img[alt]')?.alt
+            || el.getAttribute('title')
+            || el.getAttribute('placeholder')
+            || null;
+    }
+
+    function describe(el) {
+        const attributes = {};
+        for (const name of ['id', 'data-testid']) {
+            const value = el.getAttribute(name);
+            if (value) attributes[name] = value;
+        }
+        return {
+            name: accessibleName(el)?.substring(0, 200) || null,
+            attributes: attributes,
+            classNames: Array.from(el.classList),
+        };
+    }
+"""
+
+
 class InteractiveElementExtractor:
     """
     Extracts interactive elements from a web page using DOM analysis.
@@ -358,8 +393,9 @@ class InteractiveElementExtractor:
             # - Cache scroll position
             # - Minimize getComputedStyle calls
             elements_data = await page.evaluate(
-                """
-                (config) => {
+                "(config) => {"
+                + _DESCRIBE_JS
+                + """
                     const minWidth = config.minWidth;
                     const minHeight = config.minHeight;
                     const skipTags = new Set(config.skipTags);
@@ -506,6 +542,7 @@ class InteractiveElementExtractor:
                             ariaLabel: el.getAttribute('aria-label') || null,
                             ariaRole: ariaRole || null,
                             shadowPath: shadowPath || null,
+                            ...describe(el),
                         });
                     }
 
@@ -601,8 +638,9 @@ class InteractiveElementExtractor:
                 # Retry without shadow DOM
                 try:
                     elements_data = await page.evaluate(
-                        """
-                        (config) => {
+                        "(config) => {"
+                        + _DESCRIBE_JS
+                        + """
                             const minWidth = config.minWidth;
                             const minHeight = config.minHeight;
                             const skipTags = new Set(config.skipTags);
@@ -678,6 +716,7 @@ class InteractiveElementExtractor:
                                     ariaLabel: el.getAttribute('aria-label') || null,
                                     ariaRole: ariaRole || null,
                                     shadowPath: null,
+                                    ...describe(el),
                                 });
                             }
                             return results;
@@ -737,6 +776,9 @@ class InteractiveElementExtractor:
                 aria_label=data.get("ariaLabel"),
                 aria_role=data.get("ariaRole"),
                 shadow_path=data.get("shadowPath"),
+                name=data["name"],
+                attributes=data["attributes"],
+                class_names=data["classNames"],
             )
 
         except Exception as e:
