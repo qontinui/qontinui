@@ -6,15 +6,33 @@ with real input sequences and no interference between components.
 
 import threading
 import time
+from contextlib import nullcontext
 from unittest.mock import Mock
 
 import pytest
 from pynput import keyboard, mouse
+from pynput.keyboard import _NORMAL_MODIFIERS
 
 from qontinui.exceptions import InputControlError
 from qontinui.hal.implementations.keyboard_operations import KeyboardOperations
 from qontinui.hal.implementations.mouse_operations import MouseOperations
 from qontinui.hal.interfaces.input_controller import Key, MouseButton, MousePosition
+
+
+def fake_keyboard() -> Mock:
+    """pynput's keyboard controller, which knows the modifiers that it holds down."""
+    held: set[object] = set()
+
+    def modifiers(_: Mock) -> nullcontext[set[keyboard.Key]]:
+        # Like pynput: Key.ctrl for either Ctrl key, and nothing for other keys
+        values = {key.value for key in held if isinstance(key, keyboard.Key)}
+        return nullcontext({_NORMAL_MODIFIERS[v] for v in values if v in _NORMAL_MODIFIERS})
+
+    fake = Mock(spec=keyboard.Controller)
+    fake.press.side_effect = held.add
+    fake.release.side_effect = held.discard
+    type(fake).modifiers = property(modifiers)
+    return fake
 
 
 class TestKeyboardMouseIntegration:
@@ -23,7 +41,7 @@ class TestKeyboardMouseIntegration:
     def test_keyboard_and_mouse_independent_operations(self):
         """Test that keyboard and mouse operations don't interfere."""
         # Create mock controllers
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         mock_mouse = Mock(spec=mouse.Controller)
         mock_mouse.position = (100, 100)
 
@@ -50,7 +68,7 @@ class TestKeyboardMouseIntegration:
 
     def test_coordinated_keyboard_mouse_workflow(self):
         """Test realistic workflow using both keyboard and mouse."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         mock_mouse = Mock(spec=mouse.Controller)
         mock_mouse.position = (0, 0)
 
@@ -72,7 +90,7 @@ class TestKeyboardMouseIntegration:
 
     def test_concurrent_keyboard_mouse_operations(self):
         """Test keyboard and mouse operations executing concurrently."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         mock_mouse = Mock(spec=mouse.Controller)
         mock_mouse.position = (0, 0)
 
@@ -122,7 +140,7 @@ class TestKeyboardOperationsIntegration:
 
     def test_text_typing_with_special_keys(self):
         """Test typing text with special key combinations."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         kbd_ops = KeyboardOperations(mock_keyboard)
 
         # Type text, then use special keys
@@ -138,7 +156,7 @@ class TestKeyboardOperationsIntegration:
 
     def test_keyboard_key_sequences(self):
         """Test sequences of key presses."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         kbd_ops = KeyboardOperations(mock_keyboard)
 
         # Simulate navigation with arrow keys
@@ -151,7 +169,7 @@ class TestKeyboardOperationsIntegration:
 
     def test_keyboard_hotkey_combinations(self):
         """Test various hotkey combinations."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         kbd_ops = KeyboardOperations(mock_keyboard)
 
         # Test common hotkeys
@@ -164,7 +182,7 @@ class TestKeyboardOperationsIntegration:
 
     def test_keyboard_error_handling(self):
         """Test keyboard error handling."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         mock_keyboard.press.side_effect = OSError("Keyboard error")
 
         kbd_ops = KeyboardOperations(mock_keyboard)
@@ -258,7 +276,7 @@ class TestRealWorldScenarios:
 
     def test_form_filling_workflow(self):
         """Test complete form filling workflow."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         mock_mouse = Mock(spec=mouse.Controller)
         mock_mouse.position = (0, 0)
 
@@ -294,7 +312,7 @@ class TestRealWorldScenarios:
 
     def test_text_editing_workflow(self):
         """Test text editing workflow with keyboard and mouse."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         mock_mouse = Mock(spec=mouse.Controller)
         mock_mouse.position = (0, 0)
 
@@ -323,7 +341,7 @@ class TestRealWorldScenarios:
 
     def test_navigation_workflow(self):
         """Test navigation workflow with keyboard."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         kbd_ops = KeyboardOperations(mock_keyboard)
 
         # Navigate through menu with keyboard
@@ -338,7 +356,7 @@ class TestRealWorldScenarios:
 
     def test_copy_paste_workflow(self):
         """Test copy-paste workflow."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         mock_mouse = Mock(spec=mouse.Controller)
         mock_mouse.position = (0, 0)
 
@@ -368,7 +386,7 @@ class TestConcurrentComponentUsage:
 
     def test_multiple_threads_using_keyboard(self):
         """Multiple threads using keyboard operations."""
-        mock_keyboard = Mock(spec=keyboard.Controller)
+        mock_keyboard = fake_keyboard()
         kbd_ops = KeyboardOperations(mock_keyboard)
 
         errors: list[Exception] = []
