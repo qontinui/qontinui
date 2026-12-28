@@ -57,6 +57,10 @@ class TransitionSetProcessor:
     ) -> int:
         """Process all transition set annotations in the given module.
 
+        With state_ids, a transition that names a state which only a later module
+        registers is refused and not kept for later: forward references between
+        modules are not supported.
+
         Args:
             module: Module to scan for annotations. If None, scans
                    the entire application.

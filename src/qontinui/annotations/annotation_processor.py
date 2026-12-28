@@ -72,6 +72,10 @@ class AnnotationProcessor:
     def process_annotations(self, module: Any = None) -> StatesRegisteredEvent:
         """Process all annotations in the given module.
 
+        A transition may name states of this module and of those processed before.
+        Forward references to a module processed later are not supported: such a
+        transition is refused and not kept for later.
+
         Args:
             module: Module to scan for annotations. If None, scans
                    the entire application.
