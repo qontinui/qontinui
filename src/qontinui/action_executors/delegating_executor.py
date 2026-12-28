@@ -71,7 +71,15 @@ def _set_types(value: object) -> None:
 _RUNS_OTHER_ACTIONS = _CONTROL_FLOW_TYPES | {"RUN_WORKFLOW", "GO_TO_STATE"}
 
 # A failed attempt of these only looked or waited, so another one repeats nothing
-_WITHOUT_EFFECT = {"FIND", "VANISH", "FIND_STATE", "WAIT", "SCREENSHOT"}
+_WITHOUT_EFFECT = {
+    "FIND",
+    "FIND_STATE",
+    "FIND_STATE_IMAGE",
+    "EXISTS",
+    "VANISH",
+    "WAIT",
+    "SCREENSHOT",
+}
 
 
 class DelegatingActionExecutor:

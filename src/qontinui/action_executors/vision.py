@@ -1,13 +1,19 @@
 """Vision/image recognition action executor.
 
 This module provides the VisionActionExecutor for handling image recognition
-actions (FIND, VANISH) using template matching with mask support.
+actions (FIND, FIND_STATE_IMAGE, EXISTS, VANISH) using template matching with mask support.
 """
 
 import logging
 from typing import Any
 
-from ..config import FindActionConfig, VanishActionConfig
+from ..config import (
+    ExistsActionConfig,
+    FindStateImageActionConfig,
+    SearchOptions,
+    StateImageTarget,
+    VanishActionConfig,
+)
 from ..config.schema import Action
 from ..exceptions import ActionExecutionError
 from ..hal.services.accessibility_session import TreeUnsettledError
@@ -25,10 +31,13 @@ class VisionActionExecutor(ActionExecutorBase):
 
     Handles:
         - FIND: Locate image on screen, store complete ActionResult with all matches
+        - FIND_STATE_IMAGE: The same for images of one state
+        - EXISTS: Look once, and answer whether the target is on screen
         - VANISH: Wait for image to disappear
 
     Uses OpenCV template matching with configurable similarity thresholds.
-    Results are stored in context.last_action_result for subsequent targeting.
+    What is found is stored in context.last_action_result for subsequent targeting,
+    except by EXISTS.
     """
 
     def __init__(self, context: Any):
@@ -45,16 +54,16 @@ class VisionActionExecutor(ActionExecutorBase):
         """Get list of vision action types this executor handles.
 
         Returns:
-            List containing ["FIND", "VANISH"]
+            List containing FIND, FIND_STATE_IMAGE, EXISTS and VANISH
         """
-        return ["FIND", "VANISH"]
+        return ["FIND", "FIND_STATE_IMAGE", "EXISTS", "VANISH"]
 
     async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute vision action with validated configuration.
 
         Args:
             action: Pydantic Action model
-            typed_config: Type-specific config (FindActionConfig, VanishActionConfig)
+            typed_config: Type-specific config, such as FindActionConfig
 
         Returns:
             True if the action succeeded, or how it failed
@@ -65,7 +74,13 @@ class VisionActionExecutor(ActionExecutorBase):
         logger.debug(f"Executing vision action: {action.type}")
 
         if action.type == "FIND":
-            return await self._execute_find(action, typed_config)
+            return await self._execute_find(
+                action, typed_config.target, typed_config.search_options
+            )
+        elif action.type == "FIND_STATE_IMAGE":
+            return await self._execute_find_state_image(action, typed_config)
+        elif action.type == "EXISTS":
+            return await self._execute_exists(action, typed_config)
         elif action.type == "VANISH":
             return await self._execute_vanish(action, typed_config)
         else:
@@ -75,84 +90,102 @@ class VisionActionExecutor(ActionExecutorBase):
             )
 
     async def _execute_find(
-        self, action: Action, typed_config: FindActionConfig
+        self, action: Action, target: Any, search_options: SearchOptions | None
     ) -> bool | ActionOutcome:
-        """Execute FIND action - locate image and store ActionResult.
+        """Locate a target as FIND does, and store the ActionResult.
 
         Args:
             action: Pydantic Action model
-            typed_config: Pre-validated FindActionConfig
+            target: Target configuration
+            search_options: The action's own search options
 
         Returns:
             True if the target was found, or a failure that names it
         """
-
-        logger.debug(f"FIND ACTION EXECUTION START: {action.id}")
-        logger.debug(f"  Action type: {action.type}")
-        logger.debug(f"  Action config type: {type(typed_config)}")
-        logger.debug(f"  Target type: {type(typed_config.target)}")
-        logger.debug(f"  Target config: {typed_config.target}")
-
-        logger.debug(f"Executing FIND action: {action.id}")
+        logger.debug(f"Executing {action.type} action: {action.id}, target: {target}")
 
         try:
-            logger.debug("STEP 1: Calling target_resolver.resolve()")
-            logger.debug(f"  Target resolver type: {type(self.target_resolver)}")
-            logger.debug(f"  Target config being passed: {typed_config.target}")
-
-            # Resolve target to ActionResult
             result = await self.target_resolver.resolve(
-                typed_config.target,
-                wait=True,
-                search_options=typed_config.search_options,
+                target, wait=True, search_options=search_options
             )
-
-            logger.debug("STEP 2: Target resolution completed")
-            logger.debug(f"  Result is None: {result is None}")
-
-            if result:
-                logger.debug(f"  Result type: {type(result)}")
-                logger.debug(f"  Result.success: {result.success}")
-                logger.debug(
-                    f"  Result.matches count: {len(result.matches) if result.matches else 0}"
-                )
-
-                if result.matches:
-                    for i, match in enumerate(result.matches):
-                        # Not the match: its text can hold the values of variables
-                        logger.debug(f"  Match {i}: {match.region}")
-                        if hasattr(match, "score"):
-                            logger.debug(f"    Score: {match.score}")
-                        if hasattr(match, "location"):
-                            logger.debug(f"    Location: {match.location}")
-            else:
-                logger.debug("  Result is None - no matches found")
-
-            if result and result.success:
-                logger.debug("STEP 3: SUCCESS - Result has matches")
-                logger.info(
-                    f"FIND action succeeded: found {len(result.matches)} matches"
-                )
-                logger.debug("FIND ACTION RETURNING: True")
-                return True
-            else:
-                error = TargetNotFoundError(typed_config.target)
-                logger.warning(f"FIND action failed: {error}")
-                return ActionOutcome(success=False, error=error, did_nothing=True)
-
         except Exception as e:
-            logger.debug("STEP X: EXCEPTION occurred")
-            logger.debug(f"  Exception type: {type(e)}")
-            logger.debug(f"  Exception message: {str(e)}")
+            return self._failed(action, e)
 
-            error_msg = f"FIND action failed: {e}"
-            logger.error(error_msg, exc_info=True)
+        if result is None or not result.success:
+            error = TargetNotFoundError(target)
+            logger.warning(f"{action.type} action failed: {error}")
+            return ActionOutcome(success=False, error=error, did_nothing=True)
 
-            logger.debug("  Full traceback:", exc_info=True)
+        for i, match in enumerate(result.matches):
+            # Not the match: its text can hold the values of variables
+            logger.debug(f"  Match {i}: {match.region}, score {match.score}")
+        logger.info(f"{action.type} action succeeded: found {len(result.matches)} matches")
+        return True
 
-            self._emit_action_failure(action, error_msg)
-            logger.debug("FIND ACTION RETURNING: False (exception)")
-            return False
+    async def _execute_find_state_image(
+        self, action: Action, typed_config: FindStateImageActionConfig
+    ) -> bool | ActionOutcome:
+        """Execute FIND_STATE_IMAGE action - a FIND of images of one state.
+
+        Args:
+            action: Pydantic Action model
+            typed_config: Pre-validated FindStateImageActionConfig
+
+        Returns:
+            True if an image was found, or a failure that names them or says that the
+            state or an image of it is not configured
+        """
+        state_id, image_ids = typed_config.state_id, typed_config.image_ids
+        states = getattr(self.context.config, "state_map", None) or {}
+        state = states.get(state_id)
+        if state is None:
+            return self._failed(action, ValueError(f"there is no state '{state_id}'"))
+        known = {image.id for image in state.identifying_images}
+        known |= {p.image_id for i in state.identifying_images for p in i.patterns}
+        if unknown := [image_id for image_id in image_ids if image_id not in known]:
+            reason = f"state '{state.name}' has no image {', '.join(unknown)}"
+            return self._failed(action, ValueError(reason))
+        target = StateImageTarget(
+            state_id=state_id,
+            image_ids=image_ids,
+            state_name=state.name,
+            search_options=typed_config.search_options,
+        )
+        return await self._execute_find(action, target, typed_config.search_options)
+
+    async def _execute_exists(
+        self, action: Action, typed_config: ExistsActionConfig
+    ) -> bool:
+        """Execute EXISTS action - look once whether a target is on screen.
+
+        The answer goes into the output variable. As a condition does, the action leaves
+        the last action result as it is.
+
+        Args:
+            action: Pydantic Action model
+            typed_config: Pre-validated ExistsActionConfig
+
+        Returns:
+            True with either answer, False if there is none because the search failed
+        """
+        try:
+            result = await self.target_resolver.look_once(typed_config.target)
+        except Exception as e:
+            return self._failed(action, e)
+
+        exists = result is not None and result.success
+        logger.info(f"EXISTS action {action.id}: {exists}")
+        if typed_config.output_variable:
+            self.context.variable_context.set(typed_config.output_variable, exists)
+        self._emit_action_success(action, {"exists": exists})
+        return True
+
+    def _failed(self, action: Action, error: Exception) -> bool:
+        """Report what kept an action from its answer. Returns False."""
+        message = f"{action.type} action failed: {error}"
+        logger.error(message, exc_info=error)
+        self._emit_action_failure(action, message)
+        return False
 
     async def _execute_vanish(
         self, action: Action, typed_config: VanishActionConfig
@@ -223,7 +256,4 @@ class VisionActionExecutor(ActionExecutorBase):
             return False
 
         except Exception as e:
-            error_msg = f"VANISH action failed: {e}"
-            logger.error(error_msg, exc_info=True)
-            self._emit_action_failure(action, error_msg)
-            return False
+            return self._failed(action, e)

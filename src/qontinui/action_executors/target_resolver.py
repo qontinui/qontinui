@@ -299,6 +299,7 @@ class TargetResolver:
             target_config,
             own_options or search_options,
             waits=True,
+            finds=True,
             acts_on_several=acts_on_several,
         )
         if not wait.timeout:
@@ -339,6 +340,27 @@ class TargetResolver:
             if left > 0:
                 pause = min(wait.interval, left)
                 self.context.wait(self.context.within_time_limit(pause))
+
+    async def look_once(self, target_config: Any) -> ActionResult | None:
+        """Look a single time for the matches that wait_for() waits for.
+
+        The timeout and the polling of the target have no effect. The last action
+        result does not change.
+
+        Args:
+            target_config: Target configuration
+
+        Returns:
+            ActionResult with matches, or None if not found
+
+        Raises:
+            ValueError: As for locate()
+            VisualSearchError or TreeUnsettledError: If it is unknown whether the target
+                is on screen
+        """
+        options = getattr(target_config, "search_options", None)
+        self._name_ignored(target_config, options, waits=False, finds=True)
+        return await self._look(target_config, None)
 
     async def locate(
         self,
@@ -383,6 +405,7 @@ class TargetResolver:
         options: SearchOptions | None,
         *,
         waits: bool,
+        finds: bool = False,
         acts_on_several: bool = False,
     ) -> None:
         """Warn once of the search options that have no effect on this target."""
@@ -399,7 +422,7 @@ class TargetResolver:
                 target, StateRegionTarget | StateLocationTarget | AccessibilityTarget
             )
         if ignored := options_without_effect(
-            options, kind, waits=waits, acts_on_several=acts_on_several
+            options, kind, waits=waits, finds=finds, acts_on_several=acts_on_several
         ):
             self.context.warn_once(f"{_name(target)}: {ignored}")
 

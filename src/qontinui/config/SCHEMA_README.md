@@ -123,7 +123,15 @@ except ActionValidationError as e:
 ### Find Actions
 
 - **FIND** - Search for a target on screen
-- **FIND_STATE_IMAGE** - Find an image associated with a state
+- **FIND_STATE_IMAGE** - Find images of a state, as a FIND of a `stateImage` target does.
+  A `stateId` that is not configured, or an ID in `imageIds` that is no image of that state,
+  fails the action
+- **EXISTS** - Look once whether a target is on the screen. The action succeeds with either
+  answer, and sets its `outputVariable` to `true` or `false`, for a condition of an IF or a
+  LOOP to read (`{"type": "variable", "variableName": "shown", "expectedValue": true}`). It fails,
+  and leaves the variable as it is, if the search itself fails. The last find result stays
+  that of the last FIND. A target that is a place, such as `coordinates` or a `stateRegion`,
+  is refused. With `useDefinedRegion` the answer is `true` without a look at the screen
 - **VANISH** - Wait for a target to disappear
 - **WAIT** - Wait for a condition or time
 
@@ -332,15 +340,15 @@ A FIND of a region or location of a state waits for the image that it is linked 
 Of the search options of an `accessibility` target, only `timeout`, `polling` and
 `maxMatches` have an effect.
 VANISH ignores the timeout of its target and waits for `maxWaitTime`, where 0 is a single
-look. FIND_STATE and conditions look once.
+look. EXISTS, FIND_STATE and conditions look once.
 
 An action with a `retryCount` of its own waits again for each retry. After a wait
 `execution.defaultRetryCount` does not try the action again.
 
 The targets `image`, `stateImage`, `text`, `stateString` and `accessibility` have
 `searchOptions`. Those
-of a FIND action are for its target, whose own come first, option by option, also within
-`pattern`. Options that are not valid, such as a negative `maxMatches` or a `minMatches` above
+of a FIND or EXISTS action are for its target, whose own come first, option by option, also
+within `pattern`. Options that are not valid, such as a negative `maxMatches` or a `minMatches` above
 a `maxMatches` that is not 0, are refused when the configuration is loaded.
 
 Images, texts and the strings of a state are searched for in the same way by actions,
@@ -394,13 +402,15 @@ linked image is not on screen and is itself one of the images that identify the 
   because another text could be found instead.
 - Any other option or setting without effect is accepted, and the action goes on. The log
   has one warning in a run that names it if it is a recognition setting or one of
-  `searchOptions`. For an image, also one of a state, these search options are
-  `adjustment`, `useDefinedRegion`, `maxMatchesToActOn`, and in `pattern` all but
-  `useGrayscale`, `useEdges` and `scaleInvariant`; for a text or the strings of a state all
-  but `searchRegions`, `minMatches`, `maxMatches`, `timeout` and `polling`; for FIND_STATE
-  those of an image, `searchStrategy`, `minMatches` and `maxMatches`; for a FIND of any other
-  target all of them. `minMatches`, `timeout` and `polling` are among them where nothing is waited for, as in VANISH, FIND_STATE and a FIND of
-  coordinates, and so is `polling` without a `timeout`.
+  `searchOptions`. For an image, also one of a state, these search options are, in
+  `pattern`, all but `useGrayscale`, `useEdges` and `scaleInvariant`; for a text or the
+  strings of a state all but `adjustment`, `searchRegions`, `minMatches`, `maxMatches`,
+  `timeout` and `polling`; for FIND_STATE those of an image, `adjustment`, `searchStrategy`
+  and `maxMatches`; for a FIND of any other target all of them. `timeout` and `polling` are
+  among them where nothing is waited for, as in EXISTS, VANISH, FIND_STATE and a FIND of
+  coordinates, and so is `polling` without a `timeout`. `minMatches` and `useDefinedRegion`
+  are where it is only asked whether there is a match, as in VANISH and FIND_STATE.
+  `maxMatchesToActOn` above 1 has an effect only on a click and a HIGHLIGHT.
 - Regions that the web extraction wrote do not limit a search. The log says so.
 
 ## Verification

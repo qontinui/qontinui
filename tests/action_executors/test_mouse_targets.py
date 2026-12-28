@@ -193,7 +193,7 @@ class Rig:
 
     def run(self, action_type: str, **config: Any) -> bool:
         executor: Any = MouseActionExecutor
-        if action_type in ("FIND", "VANISH"):
+        if action_type in ("FIND", "FIND_STATE_IMAGE", "EXISTS", "VANISH"):
             executor = VisionActionExecutor
         elif action_type == "FIND_STATE":
             executor = FindStateExecutor

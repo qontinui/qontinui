@@ -10,7 +10,22 @@ from typing import Any, Literal, Self
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .search import SearchOptions
-from .targets import TargetConfig
+from .targets import (
+    AccessibilityTarget,
+    ImageTarget,
+    StateImageTarget,
+    StateStringTarget,
+    TargetConfig,
+    TextTarget,
+)
+
+_LOOKED_FOR = (
+    ImageTarget,
+    StateImageTarget,
+    TextTarget,
+    StateStringTarget,
+    AccessibilityTarget,
+)
 
 
 def _completed(options: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
@@ -22,8 +37,8 @@ def _completed(options: dict[str, Any], defaults: dict[str, Any]) -> dict[str, A
     return completed
 
 
-class FindActionConfig(BaseModel):
-    """FIND action configuration."""
+class _SearchConfig(BaseModel):
+    """A target, and search options for what it does not say itself."""
 
     target: TargetConfig
     search_options: SearchOptions | None = Field(None, alias="searchOptions")
@@ -49,11 +64,15 @@ class FindActionConfig(BaseModel):
         return self
 
 
+class FindActionConfig(_SearchConfig):
+    """FIND action configuration."""
+
+
 class FindStateImageActionConfig(BaseModel):
     """FIND_STATE_IMAGE action configuration.
 
-    Breaking change: Changed from single image_id to multiple image_ids.
-    Use image_ids with a single-element list for single image targeting.
+    Finds images of one state as FIND does. The image_ids are those of StateImages of
+    the state, or of images in their patterns.
     """
 
     state_id: str = Field(alias="stateId")
@@ -105,18 +124,24 @@ class WaitCondition(BaseModel):
     expression: str
 
 
-class ExistsActionConfig(BaseModel):
+class ExistsActionConfig(_SearchConfig):
     """EXISTS action configuration.
 
-    Checks if a target exists on screen without waiting.
-    Returns boolean result that can be stored in a variable.
+    Checks if a target exists on screen without waiting. The action succeeds with
+    either answer.
     """
 
-    target: TargetConfig
-    search_options: SearchOptions | None = Field(None, alias="searchOptions")
     output_variable: str | None = Field(None, alias="outputVariable")
+    """Local variable that is set to the answer, True or False."""
 
-    model_config = {"populate_by_name": True}
+    @model_validator(mode="after")
+    def _refuse_a_place(self) -> Self:
+        if not isinstance(self.target, _LOOKED_FOR):
+            raise ValueError(
+                f"EXISTS cannot look for a target of type {self.target.type}: "
+                "it is a place, not an image, a text or an element"
+            )
+        return self
 
 
 class WaitActionConfig(BaseModel):

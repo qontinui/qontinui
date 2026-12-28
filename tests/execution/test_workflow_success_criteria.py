@@ -149,6 +149,17 @@ def test_the_matches_of_all_searches_count(
     assert summary_of(runner)["success"] is succeeded
 
 
+@pytest.mark.parametrize("written, wanted, succeeded", [(2, 2, True), (2, 3, False), (0, 0, True)])
+def test_the_matches_that_an_exists_sees_count(
+    load: Load, screen: Screen, written: int, wanted: int, succeeded: bool
+):
+    for line in range(written):
+        screen.write("OK", 100, 100 * (line + 1))
+    spec = workflow("wf", e={"type": "EXISTS", "config": FIND["config"]})
+    summary = summary_of(load(expecting(spec, type="min_matches", min_matches=wanted)))
+    assert (summary["success"], summary["failed"]) == (succeeded, 0)
+
+
 def test_a_click_counts_the_match_that_it_acts_on(load: Load, screen: Screen, mouse: FakeInput):
     screen.write("OK", 100, 100)
     spec = expecting(workflow("wf", c=CLICK), type="custom", custom_expression="len(matches) == 1")

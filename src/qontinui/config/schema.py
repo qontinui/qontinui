@@ -26,6 +26,7 @@ from .models import (
                      CurrentPositionTarget,
                      DragActionConfig,
                      ExecutionSettings,
+                     ExistsActionConfig,
                      FilterActionConfig,
                      FilterCondition,
                      FindActionConfig,
@@ -153,6 +154,7 @@ __all__ = [
     "TextSource",
     "TypeActionConfig",
     # Find actions
+    "ExistsActionConfig",
     "FindActionConfig",
     "FindStateActionConfig",
     "FindStateImageActionConfig",

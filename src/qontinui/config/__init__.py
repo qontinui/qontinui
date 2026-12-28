@@ -112,6 +112,7 @@ from .schema import (  # Workflow graph format support; WorkflowFormat,  # Does 
                                     CoordinatesTarget,
                                     DragActionConfig,
                                     ExecutionSettings,
+                                    ExistsActionConfig,
                                     FilterActionConfig,
                                     FindActionConfig,
                                     FindStateActionConfig,
@@ -296,6 +297,7 @@ __all__ = [
     "KeyUpActionConfig",
     "HotkeyActionConfig",
     # Action Schema - Find actions
+    "ExistsActionConfig",
     "FindActionConfig",
     "FindStateActionConfig",
     "FindStateImageActionConfig",
