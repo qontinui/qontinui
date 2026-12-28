@@ -110,20 +110,27 @@ def browser_scripts() -> list[Any]:
     return [pytest.param(script, id=name) for script, name in scripts.items()]
 
 
-def has_what_the_scripts_call() -> bool:
-    """bash, and a ps that takes their options. The ps of Git for Windows does not."""
-    calls = [
-        ["ps", "-ww", "-o", "args=", "-p", str(os.getpid())],
-        ["bash", "-c", "ps -ww -o args= -p $$"],
-    ]
-    try:
-        answers = (subprocess.run(call, capture_output=True, timeout=20) for call in calls)
-        return all(a.returncode == 0 and a.stdout.strip() for a in answers)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+def bash_sees_our_processes() -> bool:
+    """Whether the ps that the scripts call finds a process that a test started.
+
+    On Windows, bash may be that of WSL, whose ps sees the processes of Linux only.
+    """
+    marker = f"started-by-test-{os.getpid()}"
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)", marker]
+    with subprocess.Popen(sleeper) as child:
+        call = ["bash", "-c", f"ps -ww -o args= -p {child.pid}"]
+        try:
+            found = subprocess.run(call, capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        finally:
+            child.kill()
+    return found.returncode == 0 and marker.encode() in found.stdout
 
 
-@pytest.mark.skipif(not has_what_the_scripts_call(), reason="needs bash and a ps with -ww and -o")
+@pytest.mark.skipif(
+    not bash_sees_our_processes(), reason="needs a bash whose ps sees our processes"
+)
 @pytest.mark.parametrize("script", browser_scripts())
 def test_an_example_closes_only_the_browser_that_it_opened(
     script: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
