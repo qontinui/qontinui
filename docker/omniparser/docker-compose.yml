@@ -19,7 +19,7 @@ services:
       # OMNIPARSER_YOLO_MODEL is set in the Dockerfile to the pre-downloaded
       # local path (/app/weights/icon_detect.pt). Override only if mounting
       # alternate weights.
-      - OMNIPARSER_CAPTION_MODEL=microsoft/Florence-2-base
+      - OMNIPARSER_CAPTION_MODEL=florence-community/Florence-2-base
     volumes:
       # Persist HuggingFace and EasyOCR model caches across rebuilds
       - omniparser-hf-cache:/root/.cache/huggingface
@@ -32,7 +32,7 @@ services:
     ports:
       - "${OMNIPARSER_BIND:-127.0.0.1}:8081:8080"
     environment:
-      - OMNIPARSER_CAPTION_MODEL=microsoft/Florence-2-base
+      - OMNIPARSER_CAPTION_MODEL=florence-community/Florence-2-base
       - CUDA_VISIBLE_DEVICES=  # Force CPU mode
     volumes:
       - omniparser-hf-cache:/root/.cache/huggingface

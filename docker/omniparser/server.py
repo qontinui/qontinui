@@ -22,7 +22,7 @@ import torch
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 from PIL import Image
-from transformers import AutoModelForCausalLM, AutoProcessor
+from transformers import AutoModelForImageTextToText, AutoProcessor
 from ultralytics import YOLO
 
 logging.basicConfig(level=logging.INFO)
@@ -37,7 +37,7 @@ app = FastAPI(title="OmniParser Service", version="1.0.0")
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 YOLO_MODEL_ID = os.environ.get("OMNIPARSER_YOLO_MODEL", "microsoft/OmniParser-v2.0")
 CAPTION_MODEL_ID = os.environ.get(
-    "OMNIPARSER_CAPTION_MODEL", "microsoft/Florence-2-base"
+    "OMNIPARSER_CAPTION_MODEL", "florence-community/Florence-2-base"
 )
 
 yolo_model: YOLO | None = None
@@ -63,14 +63,10 @@ def load_models():
     logger.info("EasyOCR loaded")
 
     # Florence-2
-    caption_processor = AutoProcessor.from_pretrained(
-        CAPTION_MODEL_ID, trust_remote_code=True
-    )
+    caption_processor = AutoProcessor.from_pretrained(CAPTION_MODEL_ID)
     dtype = torch.float16 if DEVICE == "cuda" else torch.float32
-    caption_model = AutoModelForCausalLM.from_pretrained(
-        CAPTION_MODEL_ID,
-        torch_dtype=dtype,
-        trust_remote_code=True,
+    caption_model = AutoModelForImageTextToText.from_pretrained(
+        CAPTION_MODEL_ID, dtype=dtype
     ).to(DEVICE)
     caption_model.eval()
     logger.info("Florence-2 loaded")

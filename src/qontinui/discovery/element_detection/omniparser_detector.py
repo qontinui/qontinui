@@ -540,16 +540,12 @@ class OmniParserDetector(BaseAnalyzer):
 
             # Florence-2 captioning model
             import torch
-            from transformers import AutoModelForCausalLM, AutoProcessor
+            from transformers import AutoModelForImageTextToText, AutoProcessor
 
-            self._caption_processor = AutoProcessor.from_pretrained(
-                self._settings.caption_model, trust_remote_code=True
-            )
+            self._caption_processor = AutoProcessor.from_pretrained(self._settings.caption_model)
             dtype = torch.float16 if self._device == "cuda" else torch.float32
-            self._caption_model = AutoModelForCausalLM.from_pretrained(
-                self._settings.caption_model,
-                torch_dtype=dtype,
-                trust_remote_code=True,
+            self._caption_model = AutoModelForImageTextToText.from_pretrained(
+                self._settings.caption_model, dtype=dtype
             ).to(
                 self._device  # type: ignore[arg-type]
             )
