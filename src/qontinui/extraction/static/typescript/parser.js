@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 
-import { readFileSync, writeFileSync } from 'fs';
+import { readFileSync, realpathSync, writeFileSync } from 'fs';
+import { pathToFileURL } from 'url';
 import { parse as babelParse } from '@babel/parser';
 import traverse from '@babel/traverse';
 import ts from 'typescript';
+
+const REQUEST_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
 
 /**
  * QontinUI TypeScript/JavaScript Parser
@@ -13,7 +16,9 @@ import ts from 'typescript';
  * - React hooks (useState, useReducer, useContext, etc.)
  * - Conditional rendering patterns
  * - Event handlers
- * - Import/export relationships
+ * - Import/export relationships, with the function behind each export
+ * - Module and function directives ('use client', 'use server')
+ * - Hook calls, with the module each hook comes from and what the code reads from it
  * - JSX element hierarchy
  */
 
@@ -28,7 +33,7 @@ class TypeScriptParser {
   parseFile(filePath, extractTypes) {
     try {
       const sourceCode = readFileSync(filePath, 'utf-8');
-      const fileExt = filePath.split('.').pop();
+      this.sourceCode = sourceCode;
 
       // Determine parser options based on file extension
       const parserOptions = {
@@ -73,10 +78,11 @@ class TypeScriptParser {
         exports: [],
         jsx_elements: [],
         navigation_links: [],  // Links that navigate between routes/states
+        directives: ast.program.directives.map(d => d.value.value),
+        directive_functions: [],  // Functions with a directive of their own
+        hook_calls: [],
       };
 
-      // Track scope for better context
-      const scopeStack = [];
       let currentComponent = null;
 
       // Store 'this' reference for use inside visitor callbacks
@@ -126,24 +132,19 @@ class TypeScriptParser {
         ExportNamedDeclaration(path) {
           if (!extractTypes.includes('imports')) return;
 
-          if (path.node.declaration) {
-            const { declaration } = path.node;
-            if (declaration.type === 'VariableDeclaration') {
-              declaration.declarations.forEach(decl => {
-                fileResult.exports.push({
-                  type: 'named',
-                  name: decl.id.name,
-                  line: path.node.loc?.start.line || 0,
-                });
-              });
-            } else if (declaration.id) {
-              fileResult.exports.push({
-                type: 'named',
-                name: declaration.id.name,
-                line: path.node.loc?.start.line || 0,
-              });
-            }
-          }
+          fileResult.exports.push(...self.extractNamedExports(path));
+        },
+
+        ExportAllDeclaration(path) {
+          if (!extractTypes.includes('imports')) return;
+
+          fileResult.exports.push({
+            type: 'all',
+            name: '*',
+            line: path.node.loc?.start.line || 0,
+            source: path.node.source.value,
+            is_type: path.node.exportKind === 'type',
+          });
         },
 
         ExportDefaultDeclaration(path) {
@@ -156,6 +157,21 @@ class TypeScriptParser {
             type: 'default',
             name,
             line: path.node.loc?.start.line || 0,
+            source: self.importSource(path.get('declaration')),
+            is_type: path.node.declaration.type === 'TSInterfaceDeclaration',
+            function: self.extractFunction(path.get('declaration')),
+          });
+        },
+
+        // Extract functions that carry a directive, such as inline server actions
+        Function(path) {
+          const directives = path.node.body.directives;
+          if (!directives?.length) return;
+
+          fileResult.directive_functions.push({
+            name: self.functionName(path),
+            directives: directives.map(d => d.value.value),
+            ...self.extractFunction(path),
           });
         },
 
@@ -173,8 +189,9 @@ class TypeScriptParser {
         ArrowFunctionExpression(path) {
           if (!extractTypes.includes('components')) return;
 
-          // Check if this is assigned to a variable (component declaration)
-          if (path.parent.type === 'VariableDeclarator') {
+          // Check if this is assigned to a variable or is the default export
+          if (path.parent.type === 'VariableDeclarator' ||
+              path.parent.type === 'ExportDefaultDeclaration') {
             const component = self.extractArrowComponent(path);
             if (component) {
               fileResult.components.push(component);
@@ -200,6 +217,11 @@ class TypeScriptParser {
 
           // Extract state hooks
           if (extractTypes.includes('state')) {
+            const hookCall = self.extractHookCall(path);
+            if (hookCall) {
+              fileResult.hook_calls.push(hookCall);
+            }
+
             if (calleeName === 'useState' || calleeName === 'useReducer' ||
                 calleeName === 'useContext' || calleeName === 'useRef' ||
                 calleeName === 'useMemo' || calleeName === 'useCallback') {
@@ -333,7 +355,7 @@ class TypeScriptParser {
    * Extract function component information
    */
   extractFunctionComponent(path) {
-    const name = path.node.id?.name;
+    const name = this.functionName(path);
     if (!name) return null;
 
     // Check if it returns JSX
@@ -367,7 +389,7 @@ class TypeScriptParser {
    * Extract arrow function component information
    */
   extractArrowComponent(path) {
-    const name = path.parent.id?.name;
+    const name = this.functionName(path);
     if (!name) return null;
 
     let returnsJSX = false;
@@ -431,6 +453,379 @@ class TypeScriptParser {
       children,
       extends: extendsReact ? 'React.Component' : 'unknown',
     };
+  }
+
+  /**
+   * Extract the names that an `export { ... }` or `export <declaration>` statement exports
+   */
+  extractNamedExports(path) {
+    const { declaration, specifiers, source, exportKind } = path.node;
+    const line = path.node.loc?.start.line || 0;
+
+    if (!declaration) {
+      return specifiers.map((specifier, index) => {
+        const local = source ? null : path.get(`specifiers.${index}.local`);
+        const name = specifier.exported.name ?? specifier.exported.value;
+        return {
+          type: name === 'default' ? 'default' : 'named',
+          name,
+          line,
+          source: source ? source.value : this.importSource(local),
+          is_type: exportKind === 'type' || specifier.exportKind === 'type',
+          function: local && this.extractFunction(local),
+        };
+      });
+    }
+
+    // An overload signature; the implementation is exported by its own statement
+    if (declaration.type === 'TSDeclareFunction') return [];
+
+    if (declaration.type === 'VariableDeclaration') {
+      return path.get('declaration.declarations').flatMap(declarator =>
+        Object.keys(declarator.getBindingIdentifiers()).map(name => ({
+          type: 'named',
+          name,
+          line,
+          source: null,
+          is_type: Boolean(declaration.declare),
+          function: declarator.node.id.type === 'Identifier' ?
+                    this.extractFunction(declarator.get('init')) : null,
+        }))
+      );
+    }
+
+    if (!declaration.id?.name) return [];
+    return [{
+      type: 'named',
+      name: declaration.id.name,
+      line,
+      source: null,
+      is_type: exportKind === 'type' || Boolean(declaration.declare),
+      function: this.extractFunction(path.get('declaration')),
+    }];
+  }
+
+  /**
+   * Skip `x as T`, `x satisfies T`, `<T>x` and `x!`, which do not change the value
+   */
+  unwrapType(path) {
+    while (path.isTSAsExpression() || path.isTSSatisfiesExpression() ||
+           path.isTSTypeAssertion() || path.isTSNonNullExpression()) {
+      path = path.get('expression');
+    }
+    return path;
+  }
+
+  /**
+   * The outermost path that only adds a type to the given value
+   */
+  wrapType(path) {
+    while (path.parentPath.isTSAsExpression() || path.parentPath.isTSSatisfiesExpression() ||
+           path.parentPath.isTSTypeAssertion() || path.parentPath.isTSNonNullExpression()) {
+      path = path.parentPath;
+    }
+    return path;
+  }
+
+  /**
+   * The module that an identifier is imported from, or null
+   */
+  importSource(path) {
+    if (!path.isIdentifier()) return null;
+    const binding = path.scope.getBinding(path.node.name);
+    return binding?.kind === 'module' ? binding.path.parent.source.value : null;
+  }
+
+  /**
+   * Describe the function that an expression or declaration stands for.
+   * Null when the file does not show it: an import, or the result of a call.
+   */
+  extractFunction(path, seen = new Set()) {
+    path = this.unwrapType(path);
+
+    if (path.isIdentifier()) {
+      const binding = path.scope.getBinding(path.node.name);
+      if (!binding || seen.has(binding)) return null;
+      seen.add(binding);
+      if (binding.path.isVariableDeclarator()) {
+        if (binding.path.node.id.type !== 'Identifier' || !binding.path.node.init) return null;
+        return this.extractFunction(binding.path.get('init'), seen);
+      }
+      return binding.path.isFunctionDeclaration() ?
+             this.extractFunction(binding.path, seen) : null;
+    }
+    if (!path.isFunction()) return null;
+
+    return {
+      line: path.node.loc?.start.line || 0,
+      column: path.node.loc?.start.column || 0,
+      is_async: path.node.async,
+      parameters: path.node.params.map(param => this.getParameterString(param)),
+      requests: this.extractRequests(path),
+      returned_props: this.extractReturnedProps(path),
+    };
+  }
+
+  /**
+   * The name a function is defined under, or null for an anonymous one
+   */
+  functionName(path) {
+    if (path.node.id) return path.node.id.name;
+    if (path.node.key) return path.node.key.name ?? path.node.key.value ?? null;
+
+    let value = this.wrapType(path);
+    while (value.parentPath.isCallExpression() && value.listKey === 'arguments') {
+      value = this.wrapType(value.parentPath);
+    }
+    const { parent } = value;
+    if (parent.type === 'VariableDeclarator') return parent.id.name ?? null;
+    if (parent.type === 'AssignmentExpression') return parent.left.name ?? null;
+    if (parent.type === 'ObjectProperty') return parent.key.name ?? parent.key.value ?? null;
+    if (parent.type === 'ExportDefaultDeclaration') return 'default';
+    return null;
+  }
+
+  /**
+   * Get a function parameter as string
+   */
+  getParameterString(node) {
+    if (!node) return '';
+
+    if (node.type === 'Identifier') {
+      return node.name;
+    } else if (node.type === 'AssignmentPattern') {
+      return this.getParameterString(node.left);
+    } else if (node.type === 'RestElement') {
+      return `...${this.getParameterString(node.argument)}`;
+    } else if (node.type === 'TSParameterProperty') {
+      return this.getParameterString(node.parameter);
+    } else if (node.type === 'ObjectPattern') {
+      const names = node.properties.map(prop =>
+        prop.type === 'RestElement' ? this.getParameterString(prop) : this.getSource(prop.key));
+      return `{${names.join(', ')}}`;
+    } else if (node.type === 'ArrayPattern') {
+      return `[${node.elements.map(element => this.getParameterString(element)).join(', ')}]`;
+    }
+    return this.getSource(node);
+  }
+
+  /**
+   * The source text of a node
+   */
+  getSource(node) {
+    return this.sourceCode.slice(node.start, node.end);
+  }
+
+  /**
+   * The value of a string, or the source text of any other expression
+   */
+  getStringOrSource(node) {
+    if (!node) return null;
+    if (node.type === 'StringLiteral') return node.value;
+    if (node.type === 'TemplateLiteral') return this.getSource(node).slice(1, -1);
+    return this.getSource(node);
+  }
+
+  /**
+   * The value of a property of an object literal, or undefined
+   */
+  getObjectProperty(node, name) {
+    return node.properties.find(prop =>
+      prop.type === 'ObjectProperty' && !prop.computed &&
+      (prop.key.name ?? prop.key.value) === name)?.value;
+  }
+
+  /**
+   * Extract the fetch and axios calls inside a function.
+   * The method is null when the code does not write it out.
+   */
+  extractRequests(path) {
+    const requests = [];
+    const self = this;
+
+    const methodOf = options => {
+      if (!options) return 'GET';
+      if (options.type !== 'ObjectExpression') return null;
+      const method = self.getObjectProperty(options, 'method');
+      if (method) return method.type === 'StringLiteral' ? method.value.toUpperCase() : null;
+      return options.properties.some(prop => prop.type === 'SpreadElement') ? null : 'GET';
+    };
+
+    path.traverse({
+      CallExpression(callPath) {
+        const { callee, arguments: args } = callPath.node;
+        const request = { line: callPath.node.loc?.start.line || 0 };
+
+        if (callee.type === 'Identifier' && (callee.name === 'fetch' || callee.name === 'axios')) {
+          request.caller = callee.name;
+          if (args[0]?.type === 'ObjectExpression') {
+            request.url = self.getStringOrSource(self.getObjectProperty(args[0], 'url'));
+            request.method = methodOf(args[0]);
+          } else {
+            request.url = self.getStringOrSource(args[0]);
+            request.method = methodOf(args[1]);
+          }
+        } else if (callee.type === 'MemberExpression' && !callee.computed &&
+                   callee.object.name === 'axios' && REQUEST_METHODS.has(callee.property.name)) {
+          request.caller = 'axios';
+          request.url = self.getStringOrSource(args[0]);
+          request.method = callee.property.name.toUpperCase();
+        } else {
+          return;
+        }
+        requests.push(request);
+      },
+    });
+
+    return requests;
+  }
+
+  /**
+   * Extract the names in the `props` object that a data fetching function returns.
+   * Props that the code does not write out by name are given as `...<source>`.
+   */
+  extractReturnedProps(path) {
+    const names = new Set();
+
+    const collect = valuePath => {
+      const { node } = this.unwrapType(valuePath);
+      if (node?.type !== 'ObjectExpression') return;
+      const props = this.getObjectProperty(node, 'props');
+      if (!props) return;
+      if (props.type !== 'ObjectExpression') {
+        names.add(`...${this.getSource(props)}`);
+        return;
+      }
+      props.properties.forEach(prop => names.add(
+        prop.type === 'SpreadElement' ? this.getSource(prop) :
+        prop.computed ? `[${this.getSource(prop.key)}]` : prop.key.name ?? String(prop.key.value)
+      ));
+    };
+
+    if (!path.get('body').isBlockStatement()) {
+      collect(path.get('body'));
+    } else {
+      path.traverse({
+        Function(innerPath) {
+          innerPath.skip();
+        },
+        ReturnStatement(returnPath) {
+          if (returnPath.node.argument) collect(returnPath.get('argument'));
+        },
+      });
+    }
+
+    return Array.from(names);
+  }
+
+  /**
+   * Extract a call of a hook: where the hook comes from, what its result is
+   * assigned to, and which members of the result the code reads
+   */
+  extractHookCall(path) {
+    const { callee } = path.node;
+    let hook = null;
+    let source = null;
+
+    if (callee.type === 'Identifier') {
+      hook = callee.name;
+      const binding = path.scope.getBinding(callee.name);
+      if (binding?.kind === 'module') {
+        const imported = binding.path.node.imported;
+        hook = imported?.name ?? imported?.value ?? hook;
+        source = binding.path.parent.source.value;
+      }
+    } else if (callee.type === 'MemberExpression' && !callee.computed) {
+      hook = callee.property.name;
+      source = this.importSource(path.get('callee.object'));
+    }
+    if (!hook || !/^use[A-Z]/.test(hook)) return null;
+
+    const call = {
+      hook,
+      source,
+      line: path.node.loc?.start.line || 0,
+      component: this.enclosingFunctionName(path),
+      name: null,
+      properties: [],
+      uses: [],
+    };
+
+    const value = this.wrapType(path);
+    const parent = value.parentPath;
+    if (parent.isVariableDeclarator()) {
+      const { id } = parent.node;
+      if (id.type === 'Identifier') {
+        call.name = id.name;
+        const binding = parent.scope.getBinding(id.name);
+        call.uses = (binding?.referencePaths ?? []).flatMap(ref => this.extractUses(ref));
+      } else if (id.type === 'ObjectPattern') {
+        call.properties = this.extractPatternProperties(id);
+      }
+    } else {
+      call.uses = this.extractUses(path);
+    }
+    return call;
+  }
+
+  /**
+   * The name of the innermost named function around a path, or null
+   */
+  enclosingFunctionName(path) {
+    let functionPath = path.getFunctionParent();
+    while (functionPath) {
+      const name = this.functionName(functionPath);
+      if (name) return name;
+      functionPath = functionPath.getFunctionParent();
+    }
+    return null;
+  }
+
+  /**
+   * Extract the members that the code reads from one occurrence of a value
+   */
+  extractUses(path) {
+    const value = this.wrapType(path);
+    const parent = value.parentPath;
+
+    if (parent.isVariableDeclarator() && value.key === 'init' &&
+        parent.node.id.type === 'ObjectPattern') {
+      return this.extractPatternProperties(parent.node.id)
+        .filter(prop => prop.property)
+        .map(prop => ({ member: prop.property, argument: null }));
+    }
+    if (!(parent.isMemberExpression() || parent.isOptionalMemberExpression()) ||
+        value.key !== 'object') {
+      return [];
+    }
+
+    const { property, computed } = parent.node;
+    if (computed && property.type !== 'StringLiteral') return [];
+    const call = parent.parent;
+    const isCalled = (call.type === 'CallExpression' || call.type === 'OptionalCallExpression') &&
+                     call.callee === parent.node;
+    return [{
+      member: computed ? property.value : property.name,
+      argument: isCalled && call.arguments[0]?.type === 'StringLiteral' ?
+                call.arguments[0].value : null,
+    }];
+  }
+
+  /**
+   * Extract the properties and local names of an object pattern.
+   * The property is null for a rest element, the name for a nested pattern.
+   */
+  extractPatternProperties(pattern) {
+    return pattern.properties.map(prop => {
+      if (prop.type === 'RestElement') {
+        return { property: null, name: prop.argument.name };
+      }
+      const target = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+      return {
+        property: prop.computed ? this.getSource(prop.key) : prop.key.name ?? String(prop.key.value),
+        name: target.name ?? null,
+      };
+    });
   }
 
   /**
@@ -750,7 +1145,7 @@ async function main() {
 }
 
 // Run if executed directly
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main();
 }
 

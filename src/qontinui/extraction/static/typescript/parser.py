@@ -79,12 +79,79 @@ class ImportInfo:
 
 
 @dataclass
+class RequestInfo:
+    """A fetch or axios call."""
+
+    caller: str  # 'fetch' or 'axios'
+    line: int
+    url: str | None  # A string's value, or the source text of any other expression
+    method: str | None  # None when the code does not write the method out
+
+
+@dataclass
+class FunctionInfo:
+    """Information about a function, whether or not it is a component."""
+
+    line: int
+    column: int
+    is_async: bool
+    parameters: list[str]
+    requests: list[RequestInfo] = field(default_factory=list)
+    # Names in the `props` object that the function returns; props that the code does
+    # not write out by name are given as "...<source>"
+    returned_props: list[str] = field(default_factory=list)
+
+
+@dataclass
+class DirectiveFunctionInfo:
+    """A function with a directive of its own, such as an inline server action."""
+
+    name: str | None  # None for an anonymous function
+    directives: list[str]
+    function: FunctionInfo
+
+
+@dataclass
+class HookPropertyInfo:
+    """One property taken out of a hook's result by destructuring."""
+
+    property: str | None  # None for a rest element
+    name: str | None  # The local name; None for a nested pattern
+
+
+@dataclass
+class HookUseInfo:
+    """A member that the code reads from a hook's result."""
+
+    member: str
+    argument: str | None  # The first argument, if the member is called with a string
+
+
+@dataclass
+class HookCallInfo:
+    """A call of a hook, built in or not."""
+
+    hook: str  # The name the hook is exported under
+    source: str | None  # The module it is imported from; None for a local hook
+    line: int
+    component: str | None  # The innermost named function around the call
+    name: str | None  # The variable that holds the result
+    properties: list[HookPropertyInfo] = field(default_factory=list)
+    uses: list[HookUseInfo] = field(default_factory=list)
+
+
+@dataclass
 class ExportInfo:
     """Information about an export statement."""
 
-    type: str  # 'named' or 'default'
+    type: str  # 'named', 'default' or 'all' (`export * from`)
     name: str
     line: int
+    source: str | None = None  # The module that the exported name comes from
+    is_type: bool = False  # Whether it exists for the type checker only
+    # None when the file does not show a function: another kind of value, one from
+    # another module, or the result of a call
+    function: FunctionInfo | None = None
 
 
 @dataclass
@@ -119,6 +186,9 @@ class FileParseResult:
     exports: list[ExportInfo] = field(default_factory=list)
     jsx_elements: list[JSXElementInfo] = field(default_factory=list)
     navigation_links: list[NavigationLinkInfo] = field(default_factory=list)
+    directives: list[str] = field(default_factory=list)
+    directive_functions: list[DirectiveFunctionInfo] = field(default_factory=list)
+    hook_calls: list[HookCallInfo] = field(default_factory=list)
     error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -134,6 +204,9 @@ class FileParseResult:
             "exports": [asdict(e) for e in self.exports],
             "jsx_elements": [asdict(j) for j in self.jsx_elements],
             "navigation_links": [asdict(n) for n in self.navigation_links],
+            "directives": list(self.directives),
+            "directive_functions": [asdict(f) for f in self.directive_functions],
+            "hook_calls": [asdict(h) for h in self.hook_calls],
             "function_declarations": [
                 {"name": c.name, "line": c.line, "async": False, "parameters": []}
                 for c in self.components
@@ -184,7 +257,7 @@ class TypeScriptParser:
             files: List of file paths to parse
             extract: List of what to extract. Options:
                 - 'components': Component definitions
-                - 'state': React hooks and state
+                - 'state': Hook calls and React state
                 - 'conditionals': Conditional rendering patterns
                 - 'handlers': Event handlers
                 - 'imports': Import/export statements
@@ -465,6 +538,13 @@ class TypeScriptParser:
                     type=e["type"],
                     name=e["name"],
                     line=e["line"],
+                    source=e.get("source"),
+                    is_type=e.get("is_type", False),
+                    function=(
+                        self._to_function_info(e["function"])
+                        if e.get("function")
+                        else None
+                    ),
                 )
                 for e in file_data.get("exports", [])
             ]
@@ -491,6 +571,28 @@ class TypeScriptParser:
                 for n in file_data.get("navigation_links", [])
             ]
 
+            directive_functions = [
+                DirectiveFunctionInfo(
+                    name=f["name"],
+                    directives=f["directives"],
+                    function=self._to_function_info(f),
+                )
+                for f in file_data.get("directive_functions", [])
+            ]
+
+            hook_calls = [
+                HookCallInfo(
+                    hook=h["hook"],
+                    source=h["source"],
+                    line=h["line"],
+                    component=h["component"],
+                    name=h["name"],
+                    properties=[HookPropertyInfo(**p) for p in h["properties"]],
+                    uses=[HookUseInfo(**u) for u in h["uses"]],
+                )
+                for h in file_data.get("hook_calls", [])
+            ]
+
             files[file_path] = FileParseResult(
                 components=components,
                 state_variables=state_variables,
@@ -500,10 +602,24 @@ class TypeScriptParser:
                 exports=exports,
                 jsx_elements=jsx_elements,
                 navigation_links=navigation_links,
+                directives=file_data.get("directives", []),
+                directive_functions=directive_functions,
+                hook_calls=hook_calls,
                 error=file_data.get("error"),
             )
 
         return ParseResult(files=files, errors=errors)
+
+    @staticmethod
+    def _to_function_info(data: dict[str, Any]) -> FunctionInfo:
+        return FunctionInfo(
+            line=data["line"],
+            column=data["column"],
+            is_async=data["is_async"],
+            parameters=data["parameters"],
+            requests=[RequestInfo(**r) for r in data["requests"]],
+            returned_props=data["returned_props"],
+        )
 
 
 def create_parser(node_path: str = "node") -> TypeScriptParser:

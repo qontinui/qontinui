@@ -115,10 +115,12 @@ echo '{
 Specify which information to extract:
 
 - `components`: Component definitions (function, class, arrow function)
-- `state`: React hooks and state variables
+- `state`: Hook calls and React state variables
 - `conditionals`: Conditional rendering patterns
 - `handlers`: Event handlers
 - `imports`: Import and export statements
+
+Directives are always extracted.
 
 ### File Patterns
 
@@ -207,9 +209,43 @@ ImportInfo(
 )
 
 ExportInfo(
-    type="default",  # or "named"
+    type="default",  # or "named", or "all" for `export * from`
     name="App",
     line=50,
+    source=None,  # the module the name comes from, when it is not this one
+    is_type=False,
+    function=FunctionInfo(  # None when the file does not show a function
+        line=50,
+        column=15,
+        is_async=False,
+        parameters=["{title}"],
+        requests=[RequestInfo(caller="fetch", line=52, url="/api/items", method="GET")],
+        returned_props=[],
+    ),
+)
+```
+
+### Directives
+
+`FileParseResult.directives` lists the directives at the top of a file, such as
+`"use client"`. `directive_functions` lists the functions that have a directive of
+their own:
+
+```python
+DirectiveFunctionInfo(name="save", directives=["use server"], function=FunctionInfo(...))
+```
+
+### Hook Calls
+
+```python
+HookCallInfo(
+    hook="useSearchParams",
+    source="next/navigation",
+    line=8,
+    component="Search",
+    name="searchParams",
+    properties=[],  # what `const { a } = useHook()` takes out
+    uses=[HookUseInfo(member="get", argument="q")],
 )
 ```
 
