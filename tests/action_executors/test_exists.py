@@ -122,16 +122,21 @@ def test_exists_searches_at_the_similarity_of_its_options(rig: Rig):
     assert rig.searches == [("desktop", 0.97)]
 
 
-def test_exists_uses_a_defined_region_without_a_search(rig: Rig, configure: Any):
+@pytest.mark.parametrize("beside", [True, False])
+def test_exists_looks_at_the_screen_despite_a_defined_region(
+    rig: Rig, configure: Any, caplog: pytest.LogCaptureFixture, beside: bool
+):
     configure(state_image("menu", "light", searchRegions=[box(100, 200, 40, 20)]))
+    options = {"useDefinedRegion": True}
+    target, config = plain_image("menu"), {"searchOptions": options}
+    if not beside:
+        target, config = plain_image("menu", **options), {}
     rig.on_screen = {}
-    assert exists(rig, plain_image("menu", useDefinedRegion=True)) is True
-    assert rig.searches == []
-
-
-def test_exists_fails_without_a_region_to_use(rig: Rig):
-    target = plain_image("desktop", useDefinedRegion=True)
-    assert rig.run("EXISTS", target=target) is False
+    assert exists(rig, target, **config) is False
+    assert "search options without effect: use_defined_region" in caplog.text
+    rig.on_screen = {"light": [match_at(110, 210)]}
+    assert exists(rig, target, **config) is True
+    assert len(rig.searches) == 2
 
 
 @pytest.mark.parametrize(

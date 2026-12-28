@@ -143,21 +143,18 @@ class _Wait(NamedTuple):
         )
 
 
-def _for_any_match(target: Any) -> Any:
-    """Get the target without what does not tell whether it is on the screen: the
-    minMatches and useDefinedRegion of its search options.
+def _without(target: Any, *names: str) -> Any:
+    """Get the target without these search options.
 
-    For an accessibility target neither has an effect. It stays the same object, by
-    which the accessibility session tells its action from others.
+    An accessibility target stays the same object, by which the accessibility session
+    tells its action from others. Its minMatches and useDefinedRegion have no effect.
     """
     if isinstance(target, AccessibilityTarget):
         return target
     options = getattr(target, "search_options", None)
     if options is None:
         return target
-    options = options.model_copy(
-        update={"min_matches": None, "use_defined_region": None}
-    )
+    options = options.model_copy(update=dict.fromkeys(names))
     return target.model_copy(update={"search_options": options})
 
 
@@ -299,6 +296,7 @@ class TargetResolver:
             target_config,
             own_options or search_options,
             waits=True,
+            counts=True,
             finds=True,
             acts_on_several=acts_on_several,
         )
@@ -342,10 +340,10 @@ class TargetResolver:
                 self.context.wait(self.context.within_time_limit(pause))
 
     async def look_once(self, target_config: Any) -> ActionResult | None:
-        """Look a single time for the matches that wait_for() waits for.
+        """Look at the screen a single time, for as many matches as the target needs.
 
-        The timeout and the polling of the target have no effect. The last action
-        result does not change.
+        The timeout, the polling and useDefinedRegion of the target have no effect. The
+        last action result does not change.
 
         Args:
             target_config: Target configuration
@@ -359,8 +357,8 @@ class TargetResolver:
                 is on screen
         """
         options = getattr(target_config, "search_options", None)
-        self._name_ignored(target_config, options, waits=False, finds=True)
-        return await self._look(target_config, None)
+        self._name_ignored(target_config, options, waits=False, counts=True)
+        return await self._look(_without(target_config, "use_defined_region"), None)
 
     async def locate(
         self,
@@ -396,7 +394,9 @@ class TargetResolver:
         search_options = getattr(target_config, "search_options", None)
         self._name_ignored(target_config, search_options, waits=False)
         return await self._look(
-            _for_any_match(target_config), find_all, vanishing=vanishing
+            _without(target_config, "min_matches", "use_defined_region"),
+            find_all,
+            vanishing=vanishing,
         )
 
     def _name_ignored(
@@ -405,6 +405,7 @@ class TargetResolver:
         options: SearchOptions | None,
         *,
         waits: bool,
+        counts: bool = False,
         finds: bool = False,
         acts_on_several: bool = False,
     ) -> None:
@@ -422,7 +423,12 @@ class TargetResolver:
                 target, StateRegionTarget | StateLocationTarget | AccessibilityTarget
             )
         if ignored := options_without_effect(
-            options, kind, waits=waits, finds=finds, acts_on_several=acts_on_several
+            options,
+            kind,
+            waits=waits,
+            counts=counts,
+            finds=finds,
+            acts_on_several=acts_on_several,
         ):
             self.context.warn_once(f"{_name(target)}: {ignored}")
 

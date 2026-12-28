@@ -33,6 +33,7 @@ def options_without_effect(
     kind: str,
     *,
     waits: bool = False,
+    counts: bool = False,
     finds: bool = False,
     acts_on_several: bool = False,
 ) -> str | None:
@@ -44,8 +45,9 @@ def options_without_effect(
             "element" (of an accessibility tree) or "place", which is not
             searched for itself
         waits: Whether what is searched for is waited for
-        finds: Whether its matches are found as the options say, and it is not only
-            asked whether there is any on the screen
+        counts: Whether it needs as many matches as minMatches says, and not only one
+        finds: Whether its matches are used, and it is not only asked whether it is on
+            the screen
         acts_on_several: Whether the action acts on as many matches as
             maxMatchesToActOn says
 
@@ -60,11 +62,10 @@ def options_without_effect(
     if waits:
         # Without a timeout, a wait is over after the first look
         names -= {"timeout", "polling"} if options.timeout else {"timeout"}
-    if finds:
-        if kind in ("image", "text"):
-            names -= {"min_matches"}
-        if kind == "image":
-            names -= {"use_defined_region"}
+    if counts and kind in ("image", "text"):
+        names -= {"min_matches"}
+    if finds and kind == "image":
+        names -= {"use_defined_region"}
     # One match is what every other action acts on
     if acts_on_several or options.max_matches_to_act_on == 1:
         names -= {"max_matches_to_act_on"}

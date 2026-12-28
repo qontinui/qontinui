@@ -131,7 +131,7 @@ except ActionValidationError as e:
   LOOP to read (`{"type": "variable", "variableName": "shown", "expectedValue": true}`). It fails,
   and leaves the variable as it is, if the search itself fails. The last find result stays
   that of the last FIND. A target that is a place, such as `coordinates` or a `stateRegion`,
-  is refused. With `useDefinedRegion` the answer is `true` without a look at the screen
+  is refused. `useDefinedRegion` has no effect: the action always looks at the screen
 - **VANISH** - Wait for a target to disappear
 - **WAIT** - Wait for a condition or time
 
@@ -408,8 +408,9 @@ linked image is not on screen and is itself one of the images that identify the 
   `timeout` and `polling`; for FIND_STATE those of an image, `adjustment`, `searchStrategy`
   and `maxMatches`; for a FIND of any other target all of them. `timeout` and `polling` are
   among them where nothing is waited for, as in EXISTS, VANISH, FIND_STATE and a FIND of
-  coordinates, and so is `polling` without a `timeout`. `minMatches` and `useDefinedRegion`
-  are where it is only asked whether there is a match, as in VANISH and FIND_STATE.
+  coordinates, and so is `polling` without a `timeout`. `useDefinedRegion` is where it is only
+  asked whether there is a match, as in EXISTS, VANISH and FIND_STATE, and so is `minMatches`,
+  but not for EXISTS.
   `maxMatchesToActOn` above 1 has an effect only on a click and a HIGHLIGHT.
 - Regions that the web extraction wrote do not limit a search. The log says so.
 
