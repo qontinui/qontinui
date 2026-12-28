@@ -26,7 +26,6 @@ Example:
 from .detector import (
                        DetectionMethod,
                        MultiFrameValidator,
-                       SignatureBasedDetector,
                        StateDetectionResult,
                        StateDetector,
                        StateSignature,
@@ -37,7 +36,6 @@ from .differential_consistency_detector import DifferentialConsistencyDetector, 
 __all__ = [
     # Core detectors
     "DifferentialConsistencyDetector",
-    "SignatureBasedDetector",
     "TransitionDetector",
     # Base classes
     "StateDetector",

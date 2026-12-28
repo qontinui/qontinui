@@ -3,8 +3,7 @@
 This module provides a unified pipeline that orchestrates all analysis components:
 1. State Boundary Detection - Identifies unique screen states from frames
 2. Image Extraction - Extracts StateImages from detected states
-3. Element Detection - Identifies UI elements within states
-4. Transition Analysis - Correlates states with input events
+3. Transition Analysis - Correlates states with input events
 
 The pipeline generates detailed processing logs for review and supports
 re-running with different parameters for optimization.
@@ -69,11 +68,6 @@ class PipelineConfig:
         extract_from_contours: Extract images from contour detection
         max_contours: Maximum number of contours to extract
 
-        # Element Detection Configuration
-        detect_buttons: Enable button detection
-        detect_text_fields: Enable text field detection
-        element_confidence_threshold: Confidence threshold for element detection
-
         # Transition Analysis Configuration
         event_correlation_window_ms: Time window to correlate events with state changes
         click_proximity_threshold: Max distance to match click with StateImage
@@ -94,11 +88,6 @@ class PipelineConfig:
     max_image_size: tuple[int, int] = (500, 500)
     extract_from_contours: bool = True
     max_contours: int = 50
-
-    # Element detection
-    detect_buttons: bool = True
-    detect_text_fields: bool = True
-    element_confidence_threshold: float = 0.7
 
     # Transition analysis
     event_correlation_window_ms: int = 1000
@@ -123,9 +112,6 @@ class PipelineConfig:
             "max_image_size": self.max_image_size,
             "extract_from_contours": self.extract_from_contours,
             "max_contours": self.max_contours,
-            "detect_buttons": self.detect_buttons,
-            "detect_text_fields": self.detect_text_fields,
-            "element_confidence_threshold": self.element_confidence_threshold,
             "event_correlation_window_ms": self.event_correlation_window_ms,
             "click_proximity_threshold": self.click_proximity_threshold,
         }
@@ -262,9 +248,8 @@ class AnalysisPipeline:
         1. Frame validation and preparation
         2. State boundary detection
         3. StateImage extraction
-        4. UI element detection (if enabled)
-        5. Transition analysis
-        6. Result compilation and logging
+        4. Transition analysis
+        5. Result compilation and logging
 
         Args:
             session: The capture session to analyze
@@ -312,17 +297,8 @@ class AnalysisPipeline:
             if not extraction_step.success:
                 errors.append(f"Image extraction failed: {extraction_step.error}")
 
-            # Phase 4: Element detection (optional)
-            if self.config.detect_buttons or self.config.detect_text_fields:
-                logger.info("Phase 4: Detecting UI elements...")
-                element_step = self._run_element_detection(states, session.frames)
-                steps.append(element_step)
-
-                if not element_step.success:
-                    errors.append(f"Element detection failed: {element_step.error}")
-
-            # Phase 5: Transition analysis
-            logger.info("Phase 5: Analyzing state transitions...")
+            # Phase 4: Transition analysis
+            logger.info("Phase 4: Analyzing state transitions...")
             transitions, transition_step = self._run_transition_analysis(
                 states, session.events, session.frames
             )
@@ -332,8 +308,8 @@ class AnalysisPipeline:
                 errors.append(f"Transition analysis failed: {transition_step.error}")
                 transitions = []
 
-            # Phase 6: Calculate confidence scores
-            logger.info("Phase 6: Calculating confidence scores...")
+            # Phase 5: Calculate confidence scores
+            logger.info("Phase 5: Calculating confidence scores...")
             confidence_scores = self._calculate_confidence_scores(states, transitions)
 
             # Build processing log
@@ -427,7 +403,7 @@ class AnalysisPipeline:
 
         Args:
             phase: Name of the phase to run ("state_detection", "image_extraction",
-                   "element_detection", "transition_analysis")
+                   "transition_analysis")
             session: The capture session to process
             **kwargs: Additional phase-specific parameters
 
@@ -450,13 +426,6 @@ class AnalysisPipeline:
             step = self._run_image_extraction(states, session.frames, session.events)
             return states  # Modified in place
 
-        elif phase == "element_detection":
-            states = kwargs.get("states")  # type: ignore[assignment]
-            if not states:
-                raise ValueError("element_detection phase requires 'states' parameter")
-            step = self._run_element_detection(states, session.frames)
-            return states  # Modified in place
-
         elif phase == "transition_analysis":
             states = kwargs.get("states")  # type: ignore[assignment]
             if not states:
@@ -471,7 +440,7 @@ class AnalysisPipeline:
         else:
             raise ValueError(
                 f"Unknown phase: {phase}. Valid phases: state_detection, "
-                "image_extraction, element_detection, transition_analysis"
+                "image_extraction, transition_analysis"
             )
 
     def rerun_with_config(
@@ -689,57 +658,6 @@ class AnalysisPipeline:
             ProcessingStep with extraction results
         """
         return self.state_extractor.extract_images(states, frames, events)
-
-    def _run_element_detection(
-        self, states: list[DetectedState], frames: list[Frame]
-    ) -> ProcessingStep:
-        """Run UI element detection phase.
-
-        Note: This is a placeholder for future element detection implementation.
-
-        Args:
-            states: States to detect elements in
-            frames: All frames
-
-        Returns:
-            ProcessingStep with detection results
-        """
-        start_time = time.time()
-        total_elements = 0
-        error = None
-        success = False
-
-        try:
-            # Placeholder: Element detection not yet implemented
-            # Future implementation would use computer vision to detect buttons,
-            # text fields, and other UI elements
-
-            success = True
-            logger.info(
-                "Element detection complete: %d elements detected", total_elements
-            )
-
-        except Exception as e:
-            error = str(e)
-            logger.error("Element detection failed: %s", error, exc_info=True)
-
-        end_time = time.time()
-
-        return ProcessingStep(
-            name="element_detection",
-            start_time=start_time,
-            end_time=end_time,
-            input_count=len(states),
-            output_count=total_elements,
-            parameters={
-                "detect_buttons": self.config.detect_buttons,
-                "detect_text_fields": self.config.detect_text_fields,
-                "confidence_threshold": self.config.element_confidence_threshold,
-            },
-            success=success,
-            error=error,
-            metadata={"placeholder": True},
-        )
 
     def _run_transition_analysis(
         self, states: list[DetectedState], events: list[InputEvent], frames: list[Frame]

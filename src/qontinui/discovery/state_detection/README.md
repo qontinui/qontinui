@@ -49,13 +49,6 @@ if detector.is_transition(previous_frame, current_frame):
 
 ## Detection Strategies
 
-### Signature-Based Detection
-Uses distinctive visual features to identify states:
-- Presence/absence of specific elements
-- Layout patterns
-- Color distributions
-- Text content
-
 ### Probabilistic Detection
 Calculates likelihood of being in each state:
 - Feature matching scores

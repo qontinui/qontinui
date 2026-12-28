@@ -385,7 +385,6 @@ Two fundamental base classes provide the foundation for all detection algorithms
 New implementations in `state_detection/`:
 - **detector.py**: Core state detection interfaces and data models
 - **differential_consistency_detector.py**: Main detection algorithm
-- Support for signature-based detection
 - Transition detection and validation
 - Multi-frame stability analysis
 
