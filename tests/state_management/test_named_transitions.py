@@ -88,6 +88,31 @@ def test_the_service_executes_and_records_once(outcome, successful):
     assert service.find_path("Login", "Menu") == ["Login", "Menu"]
 
 
+def test_the_service_prefers_the_highest_priority():
+    runs = []
+    service = StateTransitionService()
+    for name, target, priority in (
+        ("low", "Menu", 1),
+        ("high", "Menu", 5),
+        ("later", "Menu", 5),
+        ("elsewhere", "Bar", 9),
+    ):
+        service.register_transition(
+            CodeStateTransition(
+                name=name,
+                from_state="Login",
+                to_state=target,
+                priority=priority,
+                action=lambda name=name: runs.append(name),
+            )
+        )
+
+    assert service.get_transition("Login", "Menu").name == "high"
+    assert service.execute_transition("Login", "Menu") is True
+    assert runs == ["high"]
+    assert service.get_transition("Login", "Nowhere") is None
+
+
 class TestResolver:
     @pytest.fixture
     def service(self):

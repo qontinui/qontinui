@@ -125,15 +125,15 @@ class StateTransitionService:
             to_state: Target state name
 
         Returns:
-            The transition if found, None otherwise
+            The one with the highest priority, the first registered of several such,
+            or None if there is none
         """
-        transitions = self._transitions.get(from_state, [])
-
-        for transition in transitions:
-            if to_state in _target_names(transition):
-                return transition
-
-        return None
+        candidates = [
+            transition
+            for transition in self._transitions.get(from_state, [])
+            if to_state in _target_names(transition)
+        ]
+        return max(candidates, key=lambda transition: transition.priority, default=None)
 
     def can_transition(self, from_state: str, to_state: str) -> bool:
         """Check if a transition is possible between two states.
