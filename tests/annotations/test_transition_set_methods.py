@@ -1,0 +1,174 @@
+"""Outgoing and incoming methods of a transition set, sync and async."""
+
+import importlib.util
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+from qontinui.annotations import (
+    AnnotatedStateBuilder,
+    AnnotationProcessor,
+    StateComponentExtractor,
+    StateRegistrationService,
+    incoming_transition,
+    outgoing_transition,
+    state,
+    transition_set,
+)
+from qontinui.model.state.initial_states import InitialStates
+from qontinui.model.state.state_service import StateService
+from qontinui.model.transition import TransitionContext
+from qontinui.model.transition.state_transition_service import StateTransitionService
+from qontinui.model.transition.state_transitions_joint_table import (
+    StateTransitionsJointTable,
+)
+
+EXAMPLE = Path(__file__).parents[2] / "examples" / "transition_set_example.py"
+
+
+@state(name="Menu", initial=True)
+class MenuState:
+    pass
+
+
+@state(name="Settings")
+class SettingsState:
+    pass
+
+
+def _process(*classes):
+    """Process classes as if they were those of one module."""
+    module = ModuleType("app")
+    for one in classes:
+        setattr(module, one.__name__, one)
+    table, service = StateTransitionsJointTable(), StateService()
+    event = AnnotationProcessor(
+        table,
+        service,
+        StateTransitionService(),
+        InitialStates(),
+        AnnotatedStateBuilder(StateComponentExtractor()),
+        StateRegistrationService(service),
+    ).process_annotations(module)
+    return table, service, event
+
+
+def _open_settings(go, arrive, required=True):
+    """Execute the transition of a set whose methods return what go and arrive do."""
+
+    @transition_set(to_states=SettingsState)
+    class ToSettings:
+        @outgoing_transition(from_state=MenuState)
+        def from_menu(self):
+            return go()
+
+        @incoming_transition(required=required)
+        def verify(self):
+            return arrive()
+
+    table, service, _event = _process(MenuState, SettingsState, ToSettings)
+    transition = table.find_transition("Menu", "Settings")
+    menu = service.get_state_by_name("Menu").id
+    settings = service.get_state_by_name("Settings").id
+    assert (transition.from_states, transition.activate) == ({menu}, {settings})
+    return transition.execute(TransitionContext({menu}, {settings}, set()))
+
+
+def _sync(outcome, runs):
+    def run():
+        runs.append(outcome)
+        return outcome
+
+    return run
+
+
+def _async(outcome, runs):
+    async def run():
+        runs.append(outcome)
+        return outcome
+
+    return run
+
+
+@pytest.mark.parametrize("kind", [_sync, _async])
+@pytest.mark.parametrize(
+    ("go", "arrive", "required", "successful", "expected_runs"),
+    [
+        (True, True, True, True, [True, True]),
+        (None, None, True, True, [None, None]),
+        (False, True, True, False, [False]),
+        (True, False, True, False, [True, False]),
+        (True, False, False, True, [True, False]),
+    ],
+)
+def test_only_a_returned_false_fails(kind, go, arrive, required, successful, expected_runs):
+    runs = []
+    result = _open_settings(kind(go, runs), kind(arrive, runs), required)
+    assert result.successful is successful
+    assert runs == expected_runs
+
+
+def test_an_error_is_in_the_result():
+    def go():
+        raise RuntimeError("no menu")
+
+    result = _open_settings(go, lambda: True)
+    assert result.successful is False
+    assert "RuntimeError: no menu" in result.errors[0]
+
+
+def test_the_highest_priority_is_preferred():
+    def transitions(priority):
+        @transition_set(to_states=SettingsState, name=f"P{priority}")
+        class ToSettings:
+            @outgoing_transition(from_state=MenuState, priority=priority)
+            def go(self): ...
+
+        ToSettings.__name__ = f"P{priority}"
+        return ToSettings
+
+    table, _service, _event = _process(
+        MenuState, SettingsState, transitions(1), transitions(5), transitions(3)
+    )
+    assert table.find_transition("Menu", "Settings").name == "P5.go"
+
+
+def test_a_transition_from_an_unknown_state_is_refused():
+    @transition_set(to_states=SettingsState)
+    class ToSettings:
+        @outgoing_transition(from_state=MenuState)
+        def go(self): ...
+
+    with pytest.raises(ValueError, match="'ToSettings.go' names unknown states: Menu"):
+        _process(SettingsState, ToSettings)
+
+
+def test_the_example_runs_its_actions(monkeypatch):
+    spec = importlib.util.spec_from_file_location("transition_set_example", EXAMPLE)
+    example = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "transition_set_example", example)
+    spec.loader.exec_module(example)
+    calls = []
+
+    class Action:
+        async def click(self, target):
+            calls.append(("click", target.name))
+            return SimpleNamespace(is_success=True)
+
+        async def find(self, target):
+            calls.append(("find", target.name))
+            return SimpleNamespace(is_success=target.name != "world_map")
+
+    monkeypatch.setattr(example, "Action", Action)
+    decorated = [c for n, c in vars(example).items() if n.endswith(("State", "Transitions"))]
+    table, _service, event = _process(*decorated)
+    assert (event.state_count, event.transition_count) == (3, 5)
+
+    to_island = table.find_transition("World", "Island")
+    assert to_island.execute(TransitionContext.of(to_island)).successful is True
+    assert calls == [("click", "island_button"), ("find", "island_view")]
+
+    to_world = table.find_transition("Home", "World")
+    assert to_world.execute(TransitionContext.of(to_world)).successful is False

@@ -7,7 +7,7 @@ import logging
 import threading
 from typing import Any
 
-from ..transition.state_transition import StateTransition
+from ..transition.enhanced_state_transition import StateTransition
 from .state import State
 from .state_cache_manager import StateCacheManager
 from .state_enum import StateEnum

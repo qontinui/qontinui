@@ -11,8 +11,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from ..state.state import State
 
-from ..transition.state_transition import StateTransition
-from ..transition.transition_function import TransitionType
+from .enhanced_state_transition import StateTransition, TransitionContext
 
 
 @dataclass
@@ -27,6 +26,7 @@ class StateTransitions:
     name: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     state_name: str | None = None
+    state_id: int | None = None
 
     def get_state_name(self) -> str | None:
         """Get the state name this transition set is associated with.
@@ -101,9 +101,7 @@ class StateTransitions:
         # Filter transitions where to_state matches
         return [t for t in self.transitions if t.to_state == state.name]
 
-    def get_between_states(
-        self, from_state: State, to_state: State
-    ) -> list[StateTransition]:
+    def get_between_states(self, from_state: State, to_state: State) -> list[StateTransition]:
         """Get transitions between two states.
 
         Args:
@@ -120,20 +118,18 @@ class StateTransitions:
             if t.from_state == from_state.name and t.to_state == to_state.name
         ]
 
-    def get_by_type(self, transition_type: TransitionType) -> list[StateTransition]:
+    def get_by_type(self, transition_type: str) -> list[StateTransition]:
         """Get transitions of a specific type.
 
         Args:
-            transition_type: Type of transition
+            transition_type: The transition_type of a transition class, such as "code"
 
         Returns:
             List of transitions of that type
         """
         return [t for t in self.transitions if t.transition_type == transition_type]
 
-    def get_best_transition(
-        self, from_state: State, to_state: State
-    ) -> StateTransition | None:
+    def get_best_transition(self, from_state: State, to_state: State) -> StateTransition | None:
         """Get the best transition between states.
 
         Args:
@@ -141,37 +137,42 @@ class StateTransitions:
             to_state: Target state
 
         Returns:
-            Best transition or None
+            The one with the highest priority and, among those, the lowest cost, or None
         """
         candidates = self.get_between_states(from_state, to_state)
         if not candidates:
             return None
 
-        # Return transition with highest score * probability
-        return max(candidates, key=lambda t: t.score * t.probability)
+        return max(candidates, key=lambda t: (t.priority, -t.get_total_cost()))
 
-    def execute_first_valid(self) -> bool:
-        """Execute the first valid transition.
+    def execute_first_valid(self, context: TransitionContext) -> bool:
+        """Execute valid transitions up to the first that succeeds.
+
+        Args:
+            context: Execution context for the transitions
 
         Returns:
             True if a transition was executed successfully
         """
         for transition in self.transitions:
-            if transition.check_conditions():
-                if transition.execute():
+            if transition.can_execute(context):
+                if transition.execute(context).successful:
                     return True
         return False
 
-    def execute_all_valid(self) -> int:
+    def execute_all_valid(self, context: TransitionContext) -> int:
         """Execute all valid transitions.
+
+        Args:
+            context: Execution context for the transitions
 
         Returns:
             Number of successful executions
         """
         successful = 0
         for transition in self.transitions:
-            if transition.check_conditions():
-                if transition.execute():
+            if transition.can_execute(context):
+                if transition.execute(context).successful:
                     successful += 1
         return successful
 
@@ -299,9 +300,7 @@ class StateTransitionsBuilder:
         self._transitions.append(transition)
         return self
 
-    def add_transitions(
-        self, transitions: list[StateTransition]
-    ) -> StateTransitionsBuilder:
+    def add_transitions(self, transitions: list[StateTransition]) -> StateTransitionsBuilder:
         """Add multiple transitions (fluent).
 
         Args:

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from threading import RLock
 from typing import Any
 
-from .state_transition import StateTransition
+from .enhanced_state_transition import StateTransition
 from .state_transitions import StateTransitions
 
 logger = logging.getLogger(__name__)
@@ -87,17 +87,13 @@ class StateTransitionsJointTable:
                 self._add_single_transition(state_name, transition, entry)
 
             # Update statistics
-            self._total_transitions = sum(
-                len(e.transitions) for e in self._table.values()
-            )
+            self._total_transitions = sum(len(e.transitions) for e in self._table.values())
 
             import time
 
             self._last_update_time = time.time()  # type: ignore[assignment]
 
-            logger.debug(
-                f"Added {len(transitions)} transitions for state: {state_name}"
-            )
+            logger.debug(f"Added {len(transitions)} transitions for state: {state_name}")
             logger.debug(f"Total transitions in joint table: {self._total_transitions}")
 
     def _add_single_transition(
@@ -110,21 +106,14 @@ class StateTransitionsJointTable:
             transition: The transition to add
             entry: The table entry to update
         """
-        # Add to entry
+        # Highest priority first; those of equal priority keep their order
         entry.transitions.append(transition)
+        entry.transitions.sort(key=lambda t: t.priority, reverse=True)
 
         # Determine target states
-        target_states = set()
-
-        # Check various transition types for target states
-        if hasattr(transition, "to_state") and transition.to_state:
+        target_states = set(transition.activate_names)
+        if transition.to_state:
             target_states.add(transition.to_state)
-
-        if hasattr(transition, "activate_names"):
-            target_states.update(transition.activate_names)
-
-        if hasattr(transition, "target_state") and transition.target_state:
-            target_states.add(transition.target_state)
 
         # Update reachability map
         self._reachability_map[from_state].update(target_states)
@@ -230,7 +219,7 @@ class StateTransitionsJointTable:
             to_state: Target state
 
         Returns:
-            The transition if found, None otherwise
+            The one with the highest priority, or None if there is none
         """
         with self._lock:
             if from_state not in self._table:
@@ -239,20 +228,7 @@ class StateTransitionsJointTable:
             entry = self._table[from_state]
 
             for transition in entry.transitions:
-                # Check if this transition leads to the target
-                if hasattr(transition, "to_state") and transition.to_state == to_state:
-                    return transition
-
-                if (
-                    hasattr(transition, "activate_names")
-                    and to_state in transition.activate_names
-                ):
-                    return transition
-
-                if (
-                    hasattr(transition, "target_state")
-                    and transition.target_state == to_state
-                ):
+                if transition.to_state == to_state or to_state in transition.activate_names:
                     return transition
 
             return None
@@ -289,9 +265,7 @@ class StateTransitionsJointTable:
                 self._reachability_map[source_state].discard(state_name)
 
             # Update statistics
-            self._total_transitions = sum(
-                len(e.transitions) for e in self._table.values()
-            )
+            self._total_transitions = sum(len(e.transitions) for e in self._table.values())
 
             logger.info(f"Removed state from joint table: {state_name}")
             return True
@@ -382,15 +356,11 @@ class StateTransitionsJointTable:
                             f"Reverse map references non-existent source: {source} -> {target}"
                         )
                     elif target not in self._reachability_map.get(source, set()):
-                        issues.append(
-                            f"Reverse map inconsistency: {source} -> {target}"
-                        )
+                        issues.append(f"Reverse map inconsistency: {source} -> {target}")
 
             # Check for isolated states (no incoming or outgoing)
             for state in registered:
-                has_outgoing = (
-                    state in self._reachability_map and self._reachability_map[state]
-                )
+                has_outgoing = state in self._reachability_map and self._reachability_map[state]
                 has_incoming = state in self._reverse_map and self._reverse_map[state]
 
                 if not has_outgoing and not has_incoming and state in self._table:

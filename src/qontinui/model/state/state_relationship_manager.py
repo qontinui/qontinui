@@ -6,7 +6,7 @@ Handles parent-child hierarchies and state transitions.
 import logging
 import threading
 
-from ..transition.state_transition import StateTransition
+from ..transition.enhanced_state_transition import StateTransition
 
 logger = logging.getLogger(__name__)
 

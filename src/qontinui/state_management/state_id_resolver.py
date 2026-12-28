@@ -3,10 +3,8 @@
 Service for resolving state names to IDs in state transitions.
 """
 
-import logging
-from typing import Any, Optional, cast
-
-logger = logging.getLogger(__name__)
+from ..model.state.state_service import StateService
+from ..model.transition.state_transitions import StateTransitions
 
 
 class StateIdResolver:
@@ -21,7 +19,7 @@ class StateIdResolver:
 
     Key responsibilities:
     - Convert state names to IDs within StateTransitions objects
-    - Process CodeStateTransition activate lists to resolve state names
+    - Add the IDs of the states that each transition names
     - Perform batch conversion during application initialization
 
     This service is essential for the model-based approach as it bridges the gap between
@@ -29,9 +27,7 @@ class StateIdResolver:
     developer productivity and runtime performance.
     """
 
-    def __init__(
-        self, all_states_in_project_service: Optional["StateService"] = None
-    ) -> None:
+    def __init__(self, all_states_in_project_service: StateService) -> None:
         """Initialize StateIdResolver.
 
         Args:
@@ -39,9 +35,7 @@ class StateIdResolver:
         """
         self.all_states_in_project_service = all_states_in_project_service
 
-    def convert_all_state_transitions(
-        self, all_state_transitions: list["StateTransitions"]
-    ) -> None:
+    def convert_all_state_transitions(self, all_state_transitions: list[StateTransitions]) -> None:
         """Batch convert state names to IDs for all state transitions.
 
         Processes a collection of StateTransitions objects, converting human-readable
@@ -52,15 +46,18 @@ class StateIdResolver:
         Side effects:
         - Modifies StateTransitions objects in-place
         - Sets state IDs based on registered state names
-        - Updates CodeStateTransition activate lists with IDs
+        - Adds IDs to the from_states, activate and exit sets of the transitions
 
         Args:
             all_state_transitions: List of StateTransitions to process
+
+        Raises:
+            ValueError: If a named state is not registered
         """
         for state_transitions in all_state_transitions:
             self.convert_names_to_ids(state_transitions)
 
-    def convert_names_to_ids(self, state_transitions: "StateTransitions") -> None:
+    def convert_names_to_ids(self, state_transitions: StateTransitions) -> None:
         """Convert state names to IDs within a single StateTransitions object.
 
         Performs name-to-ID conversion for both the parent state and all target
@@ -68,84 +65,29 @@ class StateIdResolver:
         efficient numeric comparisons during runtime while allowing developers
         to define states using meaningful names.
 
-        Conversion process:
-        1. Convert the parent state name to ID if not already set
-        2. For CodeStateTransition objects, convert activate state names
-        3. Build parallel lists of state IDs for runtime use
-
-        Prerequisites:
-        - State names must be unique within the project
-        - All referenced states must be registered in StateService
-        - StateService must be initialized with all states
+        State names must be unique within the project.
 
         Side effects:
-        - Sets state_id field if currently None
-        - Populates activate ID lists in CodeStateTransition objects
-        - Silently ignores unregistered state names
+        - Sets state_id if it is None and the parent state is named
+        - Adds IDs to the from_states, activate and exit sets of the transitions
 
         Args:
             state_transitions: The StateTransitions object to process
+
+        Raises:
+            ValueError: If a named state is not registered; the message names it
         """
-        if not self.all_states_in_project_service:
-            return
+        state_ids = {
+            state.name: state.id
+            for state in self.all_states_in_project_service.get_all_states()
+            if state.id is not None
+        }
 
-        # Convert the parent state name to ID
-        state_id = self.all_states_in_project_service.get_state_id(
-            state_transitions.state_name
-        )
-        if state_transitions.state_id is None and state_id is not None:
-            state_transitions.state_id = state_id  # type: ignore[assignment]
+        name = state_transitions.state_name
+        if state_transitions.state_id is None and name is not None:
+            if name not in state_ids:
+                raise ValueError(f"State '{name}' is not registered")
+            state_transitions.state_id = state_ids[name]
 
-        # Process each transition
         for transition in state_transitions.get_transitions():
-            # Check if this is a CodeStateTransition (has activate_names)
-            if hasattr(transition, "activate_names") and hasattr(
-                transition, "activate"
-            ):
-                for state_to_activate in transition.activate_names:
-                    state_to_activate_id = (
-                        self.all_states_in_project_service.get_state_id(
-                            state_to_activate
-                        )
-                    )
-                    if state_to_activate_id is not None:
-                        transition.activate.append(state_to_activate_id)
-
-
-class StateService:
-    """Placeholder for StateService.
-
-    Will be implemented when migrating the navigation package.
-    """
-
-    def get_state_id(self, state_name: str) -> int | None:
-        """Get state ID by name.
-
-        Args:
-            state_name: State name
-
-        Returns:
-            State ID or None
-        """
-        return None
-
-
-class StateTransitions:
-    """Placeholder for StateTransitions.
-
-    Will be implemented when migrating the navigation package.
-    """
-
-    def __init__(self) -> None:
-        """Initialize StateTransitions."""
-        self.state_name = ""
-        self.state_id = None
-        self.transitions: list[Any] = []
-
-    def get_transitions(self) -> list[Any]:
-        """Get transitions.
-
-        Returns:
-            List of transitions
-        """
-        return cast(list[Any], self.transitions)
+            transition.resolve_names(state_ids)

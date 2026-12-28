@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from qontinui.model.state.state_location import StateLocation
     from qontinui.model.state.state_region import StateRegion
     from qontinui.model.state.state_string import StateString
-    from qontinui.model.transition.state_transition import StateTransition
+    from qontinui.model.transition.enhanced_state_transition import StateTransition
 
     from .action_history import ActionHistory
 

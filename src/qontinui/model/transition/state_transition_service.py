@@ -7,12 +7,18 @@ services for managing state transitions within the state machine.
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
-from .state_transition import StateTransition
+from .enhanced_state_transition import StateTransition, TransitionContext
 from .state_transitions import StateTransitions
 
 logger = logging.getLogger(__name__)
+
+
+def _target_names(transition: StateTransition) -> set[str]:
+    """Names of every state that a transition leads to."""
+    main = {transition.to_state} if transition.to_state else set()
+    return main | transition.activate_names
 
 
 @dataclass
@@ -69,13 +75,9 @@ class StateTransitionService:
             self._transitions[from_state].append(transition)
             self._registered_states.add(from_state)
 
-            # Track destination state if available
-            if transition.to_state:
-                self._registered_states.add(transition.to_state)
+            self._registered_states.update(_target_names(transition))
 
-            logger.debug(
-                f"Registered transition: {from_state} -> {transition.to_state}"
-            )
+            logger.debug(f"Registered transition: {from_state} -> {transition.to_state}")
         else:
             logger.warning("Cannot register transition without from_state")
 
@@ -98,10 +100,7 @@ class StateTransitionService:
             self._transitions[state_name].append(transition)
             self._registered_states.add(state_name)
 
-            # Track destination states if specified
-            if hasattr(transition, "activate_names"):
-                for dest_state in transition.activate_names:
-                    self._registered_states.add(dest_state)
+            self._registered_states.update(_target_names(transition))
 
         logger.debug(
             f"Registered {len(transitions.get_transitions())} transitions for state: {state_name}"
@@ -131,13 +130,7 @@ class StateTransitionService:
         transitions = self._transitions.get(from_state, [])
 
         for transition in transitions:
-            # Check if this transition leads to the target state
-            if hasattr(transition, "to_state") and transition.to_state == to_state:
-                return transition
-            elif (
-                hasattr(transition, "activate_names")
-                and to_state in transition.activate_names
-            ):
+            if to_state in _target_names(transition):
                 return transition
 
         return None
@@ -194,33 +187,25 @@ class StateTransitionService:
             # Execute the transition
             logger.info(f"Executing transition: {from_state} -> {to_state}")
 
-            # For CodeStateTransition objects
-            if hasattr(transition, "transition_function"):
-                success = transition.transition_function()
-            # For other transition types
-            elif hasattr(transition, "execute"):
-                success = transition.execute()
-            else:
-                logger.error(f"Transition has no executable method: {transition}")
-                success = False
+            result = transition.execute(TransitionContext.of(transition))
+            error = "; ".join(result.errors) or None
+            self._record_transition(
+                from_state, to_state, result.successful, start_time, error=error
+            )
 
-            self._record_transition(from_state, to_state, success, start_time)
-
-            if success:
+            if result.successful:
                 logger.info(f"Transition successful: {from_state} -> {to_state}")
             else:
-                logger.warning(f"Transition failed: {from_state} -> {to_state}")
+                logger.warning(f"Transition failed: {from_state} -> {to_state}: {error}")
 
-            return cast(bool, success)
+            return result.successful
 
         except Exception as e:
             logger.error(
                 f"Error executing transition from {from_state} to {to_state}",
                 exc_info=e,
             )
-            self._record_transition(
-                from_state, to_state, False, start_time, error=str(e)
-            )
+            self._record_transition(from_state, to_state, False, start_time, error=str(e))
             return False
 
     def _record_transition(
@@ -297,10 +282,7 @@ class StateTransitionService:
             destinations = set()
 
             for transition in transitions:
-                if hasattr(transition, "to_state") and transition.to_state:
-                    destinations.add(transition.to_state)
-                elif hasattr(transition, "activate_names"):
-                    destinations.update(transition.activate_names)
+                destinations.update(_target_names(transition))
 
             graph[from_state] = list(destinations)
 
@@ -342,14 +324,7 @@ class StateTransitionService:
             transitions = self._transitions.get(current_state, [])
 
             for transition in transitions:
-                next_states = set()
-
-                if hasattr(transition, "to_state") and transition.to_state:
-                    next_states.add(transition.to_state)
-                elif hasattr(transition, "activate_names"):
-                    next_states.update(transition.activate_names)
-
-                for next_state in next_states:
+                for next_state in sorted(_target_names(transition)):
                     if next_state == to_state:
                         return path + [next_state]
 

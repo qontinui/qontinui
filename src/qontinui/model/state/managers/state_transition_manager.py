@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from ...transition.state_transition import StateTransition
+    from ...transition.enhanced_state_transition import StateTransition
 
 
 @dataclass

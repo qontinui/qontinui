@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from ..model.state.state_memory import StateMemory
-    from ..model.transition.state_transition import StateTransition
+    from ..model.transition.enhanced_state_transition import StateTransition
 
 logger = logging.getLogger(__name__)
 

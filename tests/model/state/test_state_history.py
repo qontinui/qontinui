@@ -3,13 +3,7 @@
 from qontinui.healing.context_mapper import build_aria_ui_context
 from qontinui.model.state import StateMemory, UnknownState
 from qontinui.model.state.state_service import StateService
-from qontinui.navigation.transition.code_state_transition import CodeStateTransition
-
-
-class _Transition(CodeStateTransition):
-    """A transition that knows where it starts; code transitions leave that open."""
-
-    from_state = "login"
+from qontinui.model.transition import CodeStateTransition
 
 
 class _Screenshots:
@@ -17,16 +11,14 @@ class _Screenshots:
         return {"login": b"png"}.get(state_name)
 
 
-def _transition(cls=_Transition):
-    transition = cls()
-    transition.activate_names = {"menu"}
-    return transition
+def _transition(from_state="login"):
+    return CodeStateTransition(from_state=from_state, activate_names={"menu"})
 
 
 def test_memory_records_a_transition():
     memory = StateMemory()
     memory.record_transition(_transition())
-    memory.record_transition(_transition(CodeStateTransition))
+    memory.record_transition(_transition(from_state=None))
 
     assert memory.get_transition_count("login", "menu") == 1
     record = memory._transition_history[-1]

@@ -105,18 +105,14 @@ class AdjacentStates:
         if not self.state_transitions_in_project_service:
             return adjacent
 
-        transitions_opt = self.state_transitions_in_project_service.get_transitions(
-            state_id
-        )
+        transitions_opt = self.state_transitions_in_project_service.get_transitions(state_id)
         if not transitions_opt:
             return adjacent
 
         # Get states with static transitions (those with activation methods)
         states_with_static_transitions = set()
         for transition in transitions_opt.get_transitions():
-            activate_states = transition.get_activate()
-            if activate_states and len(activate_states) > 0:
-                states_with_static_transitions.update(activate_states)
+            states_with_static_transitions.update(transition.activate)
 
         adjacent.update(states_with_static_transitions)
 

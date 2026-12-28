@@ -10,10 +10,11 @@ import logging
 from collections.abc import Callable
 from typing import Any, cast
 
+from ..execution.coroutine_runner import resolve_awaitable
+from ..model.transition.enhanced_state_transition import CodeStateTransition, returned_false
 from ..model.transition.state_transition_service import StateTransitionService
 from ..model.transition.state_transitions import StateTransitions
 from ..model.transition.state_transitions_joint_table import StateTransitionsJointTable
-from ..navigation.transition.code_state_transition import CodeStateTransition
 from .incoming_transition import get_incoming_transition_metadata, is_incoming_transition
 from .outgoing_transition import get_outgoing_transition_metadata, is_outgoing_transition
 from .state import get_state_metadata
@@ -68,9 +69,7 @@ class TransitionSetProcessor:
 
         # Find all transition set classes
         transition_set_classes = self._find_decorated_classes(module, is_transition_set)
-        logger.info(
-            f"Found {len(transition_set_classes)} classes with @transition_set decorator"
-        )
+        logger.info(f"Found {len(transition_set_classes)} classes with @transition_set decorator")
 
         for transition_set_class in transition_set_classes:
             # Create instance if needed
@@ -81,9 +80,7 @@ class TransitionSetProcessor:
                 )
                 continue
 
-            self._transition_set_instances[transition_set_class] = (
-                transition_set_instance
-            )
+            self._transition_set_instances[transition_set_class] = transition_set_instance
 
             # Get transition set metadata
             metadata = get_transition_set_metadata(transition_set_class)
@@ -99,22 +96,14 @@ class TransitionSetProcessor:
                 )
                 continue
 
-            target_state_names = [
-                self._get_state_name(state) for state in target_states
-            ]
-            logger.info(
-                f"Processing transition set for states: {', '.join(target_state_names)}"
-            )
+            target_state_names = [self._get_state_name(state) for state in target_states]
+            logger.info(f"Processing transition set for states: {', '.join(target_state_names)}")
 
             # Find @incoming_transition method (arrival verification)
-            incoming_transition_method = self._find_incoming_transition(
-                transition_set_instance
-            )
+            incoming_transition_method = self._find_incoming_transition(transition_set_instance)
 
             # Find all @outgoing_transition methods
-            outgoing_transitions = self._find_outgoing_transitions(
-                transition_set_instance
-            )
+            outgoing_transitions = self._find_outgoing_transitions(transition_set_instance)
 
             # Register each outgoing transition with its corresponding incoming transition
             for outgoing_method, outgoing_metadata in outgoing_transitions:
@@ -135,10 +124,16 @@ class TransitionSetProcessor:
                 )
 
                 # Create CodeStateTransition
-                code_transition = CodeStateTransition()
-                code_transition.transition_function = transition_function
-                code_transition.activate_names = set(target_state_names)
-                code_transition.score = priority
+                code_transition = CodeStateTransition(
+                    name=f"{metadata.name}.{outgoing_method.__name__}",
+                    description=outgoing_metadata["description"],
+                    priority=priority,
+                    path_cost=metadata.path_cost,
+                    stays_visible=metadata.stays_visible,
+                    from_state=source_state_name,
+                    activate_names=set(target_state_names),
+                    action=transition_function,
+                )
 
                 # Create StateTransitions container for the source state
                 state_transitions = (
@@ -173,9 +168,7 @@ class TransitionSetProcessor:
                 logger.debug(f"Found @incoming_transition method: {name}")
                 return method
 
-        logger.warning(
-            f"No @incoming_transition method found in {instance.__class__.__name__}"
-        )
+        logger.warning(f"No @incoming_transition method found in {instance.__class__.__name__}")
         return None
 
     def _find_outgoing_transitions(self, instance: Any) -> list[tuple[Any, ...]]:
@@ -211,6 +204,8 @@ class TransitionSetProcessor:
         1. Execute the outgoing transition first
         2. Then execute all incoming transitions for states to activate
 
+        Either method may be ``async``. Only a returned False is a failure.
+
         Args:
             outgoing_method: The outgoing_transition method
             incoming_method: The incoming_transition method (optional)
@@ -218,69 +213,36 @@ class TransitionSetProcessor:
             target_names: Set of target state names to activate
 
         Returns:
-            Combined transition function
+            Function that returns False if a method failed, and raises what they raise
         """
 
-        def combined_transition():
-            try:
-                target_names_str = ", ".join(target_names)
+        def combined_transition() -> bool:
+            target_names_str = ", ".join(sorted(target_names))
 
-                # Step 1: Execute the outgoing transition FIRST
-                logger.debug(
-                    f"Executing outgoing_transition: {source_name} -> {target_names_str}"
-                )
-                outgoing_result = outgoing_method()
-
-                if not outgoing_result:
-                    logger.warning(
-                        f"Outgoing transition failed: {source_name} -> {target_names_str}"
-                    )
-                    return False
-
-                # Step 2: Execute the incoming transition(s) for verification
-                if incoming_method:
-                    logger.debug(
-                        f"Executing incoming_transition to verify arrival at {target_names_str}"
-                    )
-
-                    # Get metadata to check if verification is required
-                    incoming_metadata = get_incoming_transition_metadata(
-                        incoming_method
-                    )
-
-                    incoming_result = incoming_method()
-
-                    if not incoming_result:
-                        if incoming_metadata and incoming_metadata.get(
-                            "required", True
-                        ):
-                            logger.error(
-                                f"Required incoming_transition verification failed for {target_names_str}"
-                            )
-                            return False
-                        else:
-                            logger.warning(
-                                f"Optional incoming_transition verification failed for {target_names_str}"
-                            )
-                            # Continue anyway since it's not required
-
-                logger.debug(
-                    f"Transition successful: {source_name} -> {target_names_str}"
-                )
-                return True
-
-            except (RuntimeError, ValueError, AttributeError, TypeError) as e:
-                # Catch transition execution errors:
-                # - RuntimeError: Transition logic failures
-                # - ValueError: Invalid state or parameter values
-                # - AttributeError: Missing methods or attributes during transition
-                # - TypeError: Type mismatches in transition parameters
-                # Note: KeyboardInterrupt and SystemExit will propagate
-                logger.error(
-                    f"Error executing transition from {source_name} to {target_names_str}",
-                    exc_info=e,
-                )
+            # Step 1: Execute the outgoing transition FIRST
+            logger.debug(f"Executing outgoing_transition: {source_name} -> {target_names_str}")
+            if returned_false(resolve_awaitable(outgoing_method())):
+                logger.warning(f"Outgoing transition failed: {source_name} -> {target_names_str}")
                 return False
+
+            # Step 2: Execute the incoming transition(s) for verification
+            if incoming_method:
+                logger.debug(
+                    f"Executing incoming_transition to verify arrival at {target_names_str}"
+                )
+                if returned_false(resolve_awaitable(incoming_method())):
+                    incoming_metadata = get_incoming_transition_metadata(incoming_method)
+                    if incoming_metadata is None or incoming_metadata["required"]:
+                        logger.error(
+                            f"Required incoming_transition verification failed for {target_names_str}"
+                        )
+                        return False
+                    logger.warning(
+                        f"Optional incoming_transition verification failed for {target_names_str}"
+                    )
+
+            logger.debug(f"Transition successful: {source_name} -> {target_names_str}")
+            return True
 
         return combined_transition
 
@@ -303,9 +265,7 @@ class TransitionSetProcessor:
             return class_name[:-5]
         return class_name
 
-    def _find_decorated_classes(
-        self, module: Any, predicate: Callable[..., Any]
-    ) -> list[type]:
+    def _find_decorated_classes(self, module: Any, predicate: Callable[..., Any]) -> list[type]:
         """Find all classes matching the predicate.
 
         Args:

@@ -18,15 +18,17 @@ def outgoing_transition(
     TO the state(s) defined in the enclosing @transition_set class.
 
     The annotated method should:
-    - Return boolean (true if transition succeeds, false otherwise)
+    - Return False if the transition failed; any other result is a success
+    - Be ``async`` if it awaits actions; it is then run to its end
     - Contain the actions needed to navigate FROM the source state
     - Be a member of a class annotated with @transition_set
 
     Example usage:
         @outgoing_transition(from_state=MenuState, priority=1)
-        def from_menu(self) -> bool:
+        async def from_menu(self) -> bool:
             logger.info("Navigating from Menu (outgoing transition)")
-            return self.action.click(self.menu_state.pricing_button).is_success
+            result = await self.action.click(self.menu_state.pricing_button)
+            return result.is_success
 
     Args:
         from_state: The source state class for this transition.
@@ -75,10 +77,7 @@ def is_outgoing_transition(method: Any) -> bool:
     Returns:
         True if method is decorated with @outgoing_transition
     """
-    return (
-        hasattr(method, "_qontinui_outgoing_transition")
-        and method._qontinui_outgoing_transition
-    )
+    return hasattr(method, "_qontinui_outgoing_transition") and method._qontinui_outgoing_transition
 
 
 def get_outgoing_transition_metadata(method: Any) -> dict[str, Any] | None:

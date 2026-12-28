@@ -9,16 +9,15 @@ from functools import wraps
 from typing import Any
 
 
-def incoming_transition(
-    description: str = "", timeout: int = 5, required: bool = True
-) -> Any:
+def incoming_transition(description: str = "", timeout: int = 5, required: bool = True) -> Any:
     """Marks a method as an IncomingTransition.
 
     An IncomingTransition (arrival/finish transition) verifies that we have
     successfully arrived at the target state (incoming to that state).
 
     The annotated method should:
-    - Return boolean (true if state is confirmed, false otherwise)
+    - Return False if the state is not confirmed; any other result confirms it
+    - Be ``async`` if it awaits actions; it is then run to its end
     - Verify the presence of unique elements that confirm the state is active
     - Be a member of a class annotated with @transition_set
     - There should be only ONE @incoming_transition method per @transition_set class
@@ -27,10 +26,11 @@ def incoming_transition(
     navigation to the target state, regardless of which state we came from.
 
     Example usage:
-        @incoming_transition
-        def verify_arrival(self) -> bool:
+        @incoming_transition()
+        async def verify_arrival(self) -> bool:
             logger.info("Verifying arrival at Pricing state (incoming transition)")
-            return self.action.find(self.pricing_state.start_for_free_button).is_success
+            result = await self.action.find(self.pricing_state.start_for_free_button)
+            return result.is_success
 
     Args:
         description: Optional description of this arrival verification.
@@ -76,10 +76,7 @@ def is_incoming_transition(method: Any) -> bool:
     Returns:
         True if method is decorated with @incoming_transition
     """
-    return (
-        hasattr(method, "_qontinui_incoming_transition")
-        and method._qontinui_incoming_transition
-    )
+    return hasattr(method, "_qontinui_incoming_transition") and method._qontinui_incoming_transition
 
 
 def get_incoming_transition_metadata(method: Any) -> dict[str, Any] | None:

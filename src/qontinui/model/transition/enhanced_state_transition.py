@@ -1,17 +1,25 @@
-"""Enhanced State Transition with multi-state activation support.
+"""State transitions with multi-state activation support."""
 
-This module implements the hybrid approach combining Brobot's comprehensive
-state management with Qontinui's superior algorithms.
-"""
-
+import logging
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+def returned_false(outcome: Any) -> bool:
+    """Whether a transition function said that it failed.
+
+    Only a returned False does. None is what a function without a return gives. A
+    comparison of numpy values gives numpy's own False.
+    """
+    return isinstance(outcome, bool | np.bool_) and not outcome
 
 
 class StaysVisible(Enum):
@@ -31,6 +39,18 @@ class TransitionContext:
     exit_states: set[int]  # States to exit
     timestamp: datetime = field(default_factory=datetime.now)
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, transition: "StateTransition") -> "TransitionContext":
+        """Context for a caller that does not track active states by ID.
+
+        It holds the states that the transition itself leaves, activates and exits.
+        """
+        return cls(
+            current_states=transition.from_states.copy(),
+            target_states=transition.activate.copy(),
+            exit_states=transition.exit.copy(),
+        )
 
     def add_metadata(self, key: str, value: Any) -> None:
         """Add metadata to the context."""
@@ -78,7 +98,14 @@ class StateTransition(ABC):
     - All activated states participate in pathfinding
     - Incoming transitions execute for all activated states
     - Path costs influence route selection
+
+    States are referred to by ID. A transition defined before its states have IDs
+    names them in ``from_state``, ``activate_names`` and ``exit_names``, and
+    resolve_names() adds the IDs.
     """
+
+    # What the transition history and the healing context call this kind of transition
+    transition_type: ClassVar[str] = "transition"
 
     # Identification
     id: int = field(default_factory=lambda: id(object()))  # Unique transition ID
@@ -104,6 +131,47 @@ class StateTransition(ABC):
     name: str = ""
     description: str = ""
 
+    # States by name. to_state is the main target; without one given, it is the first
+    # of activate_names in alphabetical order.
+    from_state: str | None = None
+    to_state: str | None = None
+    activate_names: set[str] = field(default_factory=set)
+    exit_names: set[str] = field(default_factory=set)
+
+    # Among transitions between the same states, the one with the highest is preferred
+    priority: int = 0
+
+    def __post_init__(self) -> None:
+        """Take the main target from the names."""
+        if self.to_state is None and self.activate_names:
+            self.to_state = min(self.activate_names)
+
+    def resolve_names(self, state_ids: Mapping[str, int]) -> None:
+        """Add the IDs of the states that this transition names.
+
+        Args:
+            state_ids: ID of each state by its name
+
+        Raises:
+            ValueError: If a name has no ID; the message lists them all
+        """
+        source = {self.from_state} if self.from_state else set()
+        unknown = (source | self.activate_names | self.exit_names) - state_ids.keys()
+        if unknown:
+            raise ValueError(
+                f"Transition '{self.name}' names unknown states: {', '.join(sorted(unknown))}"
+            )
+        self.from_states |= {state_ids[name] for name in source}
+        self.activate |= {state_ids[name] for name in self.activate_names}
+        self.exit |= {state_ids[name] for name in self.exit_names}
+
+    @property
+    def has_unresolved_names(self) -> bool:
+        """Whether states are named whose IDs resolve_names() has not added."""
+        return bool(
+            (self.activate_names and not self.activate) or (self.exit_names and not self.exit)
+        )
+
     @abstractmethod
     def execute(self, context: TransitionContext) -> TransitionResult:
         """Execute this transition with full state management.
@@ -112,7 +180,7 @@ class StateTransition(ABC):
         1. Perform the transition action
         2. Handle state activation/deactivation
         3. Manage visibility changes
-        4. Track success/failure
+        4. Record success or failure; the caller does not
 
         Args:
             context: Transition execution context
@@ -144,6 +212,11 @@ class StateTransition(ABC):
         if total == 0:
             return 1.0  # Assume success if never executed
         return self.times_successful / total
+
+    @property
+    def probability(self) -> float:
+        """Probability that this transition succeeds, from its executions."""
+        return self.get_success_rate()
 
     def record_success(self) -> None:
         """Record a successful execution."""
@@ -202,6 +275,8 @@ class TaskSequenceStateTransition(StateTransition):
     them, because running a workflow needs a workflow executor.
     """
 
+    transition_type: ClassVar[str] = "workflow"
+
     workflow_ids: list[str] = field(
         default_factory=list
     )  # Workflows to execute for this transition
@@ -240,19 +315,22 @@ class CodeStateTransition(StateTransition):
     """Code-based transition using callable functions.
 
     This is the Python equivalent of Brobot's JavaStateTransition,
-    using Python callables instead of Java's BooleanSupplier.
+    using Python callables instead of Java's BooleanSupplier. Each callable may be
+    an ``async`` function, which is run to its end.
     """
 
+    transition_type: ClassVar[str] = "code"
+
     # Condition to check if transition is possible
-    condition: Callable[[], bool] | None = None
+    condition: Callable[[], Any] | None = None
 
     # Action to perform during transition. One that returns False has failed; None,
     # which is what a function without a return gives, has not.
-    action: Callable[[], bool | None] | None = None
+    action: Callable[[], Any] | None = None
 
     # Optional context-aware versions
-    condition_with_context: Callable[[TransitionContext], bool] | None = None
-    action_with_context: Callable[[TransitionContext], bool | None] | None = None
+    condition_with_context: Callable[[TransitionContext], Any] | None = None
+    action_with_context: Callable[[TransitionContext], Any] | None = None
 
     def execute(self, context: TransitionContext) -> TransitionResult:
         """Execute the code-based transition.
@@ -264,6 +342,8 @@ class CodeStateTransition(StateTransition):
             TransitionResult with execution details
         """
         import time
+
+        from qontinui.execution.coroutine_runner import resolve_awaitable
 
         start_time = time.time()
 
@@ -279,12 +359,11 @@ class CodeStateTransition(StateTransition):
             # Execute the action
             outcome: Any = None
             if self.action_with_context:
-                outcome = self.action_with_context(context)
+                outcome = resolve_awaitable(self.action_with_context(context))
             elif self.action:
-                outcome = self.action()
+                outcome = resolve_awaitable(self.action())
 
-            # A comparison of numpy values gives numpy's own False
-            if isinstance(outcome, bool | np.bool_) and not outcome:
+            if returned_false(outcome):
                 result.add_error(f"The action of transition '{self.name}' returned False")
                 self.record_failure()
                 return result
@@ -301,8 +380,9 @@ class CodeStateTransition(StateTransition):
             self.record_success()
             result.execution_time = time.time() - start_time
 
-        except (RuntimeError, ValueError, TypeError) as e:
-            result.add_error(f"Code transition execution failed: {str(e)}")
+        except Exception as e:
+            logger.exception(f"Transition '{self.name}' raised an error")
+            result.add_error(f"Code transition execution failed: {type(e).__name__}: {e}")
             self.record_failure()
 
         return result
@@ -316,14 +396,16 @@ class CodeStateTransition(StateTransition):
         Returns:
             True if transition can be executed
         """
+        from qontinui.execution.coroutine_runner import resolve_awaitable
+
         try:
             # Check context-aware condition first
             if self.condition_with_context:
-                return self.condition_with_context(context)
+                return bool(resolve_awaitable(self.condition_with_context(context)))
 
             # Check simple condition
             if self.condition:
-                return self.condition()
+                return bool(resolve_awaitable(self.condition()))
 
             # No condition means always executable
             return True

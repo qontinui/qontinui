@@ -35,7 +35,8 @@ class AnnotationProcessor:
     1. Discovers all classes decorated with @state
     2. Registers them with the StateTransitionsJointTable
     3. Discovers all classes decorated with @transition_set
-    4. Creates StateTransition objects using @from_transition and @to_transition
+    4. Creates StateTransition objects from their @outgoing_transition and
+       @incoming_transition methods, with the IDs of the registered states
     5. Marks initial states as specified by @state(initial=True)
     """
 
@@ -66,9 +67,7 @@ class AnnotationProcessor:
         self.registration_service = registration_service
         self._state_instances: dict[type, Any] = {}
         # Create transition set processor for transitions
-        self.transition_set_processor = TransitionSetProcessor(
-            joint_table, transition_service
-        )
+        self.transition_set_processor = TransitionSetProcessor(joint_table, transition_service)
 
     def process_annotations(self, module: Any = None) -> StatesRegisteredEvent:
         """Process all annotations in the given module.
@@ -79,6 +78,9 @@ class AnnotationProcessor:
 
         Returns:
             Event with registration statistics
+
+        Raises:
+            ValueError: If a transition names a state that is not registered
         """
         logger.info("=== ANNOTATION PROCESSOR START ===")
         logger.info("Processing Brobot annotations...")
@@ -86,14 +88,15 @@ class AnnotationProcessor:
         # Process @state annotations
         state_map = self._process_states(module)
 
-        # Process @transition_set annotations (with @from_transition and @to_transition)
+        # Process @transition_set annotations (with @outgoing_transition and @incoming_transition)
         transition_count = self.transition_set_processor.process_transition_sets(module)
+        self._resolve_transition_names()
 
         logger.info(
             f"Brobot annotation processing complete. "
             f"{len(state_map)} states and {transition_count} transitions registered."
         )
-        logger.info(f"Total states in StateService: {len(self.state_service.states)}")  # type: ignore[attr-defined]
+        logger.info(f"Total states in StateService: {len(self.state_service.get_all_states())}")
 
         # Create and return event
         event = StatesRegisteredEvent(
@@ -102,6 +105,17 @@ class AnnotationProcessor:
         logger.info("Created StatesRegisteredEvent")
 
         return event
+
+    def _resolve_transition_names(self) -> None:
+        """Give every transition the IDs of the states that it names."""
+        state_ids = {
+            state.name: state.id
+            for state in self.state_service.get_all_states()
+            if state.id is not None
+        }
+        for transitions in self.joint_table.get_all_transitions().values():
+            for transition in transitions:
+                transition.resolve_names(state_ids)
 
     def _process_states(self, module: Any = None) -> dict[type, Any]:
         """Process all @state decorated classes.
@@ -123,9 +137,7 @@ class AnnotationProcessor:
             # Create instance if needed
             state_instance = self._get_or_create_instance(state_class)
             if state_instance is None:
-                logger.error(
-                    f"Failed to create instance of state class: {state_class.__name__}"
-                )
+                logger.error(f"Failed to create instance of state class: {state_class.__name__}")
                 continue
 
             logger.info(f"Processing state class: {state_class.__name__}")
@@ -164,14 +176,12 @@ class AnnotationProcessor:
             )
             # Add initial states to the registry
             for state_name in initial_state_names:
-                initial_state: State | None = self.state_service.get_state(state_name)  # type: ignore[arg-type]
+                initial_state: State | None = self.state_service.get_state_by_name(state_name)
                 if initial_state is not None:
                     self.initial_states.add_state(initial_state)
                     logger.debug(f"Added {state_name} to initial states registry")
                 else:
-                    logger.warning(
-                        f"Could not find state {state_name} to add to initial states"
-                    )
+                    logger.warning(f"Could not find state {state_name} to add to initial states")
         else:
             logger.warning("No initial states found!")
 
@@ -200,9 +210,7 @@ class AnnotationProcessor:
             return class_name[:-5]
         return class_name
 
-    def _find_decorated_classes(
-        self, module: Any, predicate: Callable[..., Any]
-    ) -> list[type]:
+    def _find_decorated_classes(self, module: Any, predicate: Callable[..., Any]) -> list[type]:
         """Find all classes matching the predicate.
 
         Args:

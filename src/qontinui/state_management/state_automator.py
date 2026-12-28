@@ -15,6 +15,7 @@ from ..annotations.state import get_state_metadata, is_state
 from ..annotations.transition_method import collect_transitions, create_code_transition
 from ..model.state import State
 from ..model.state.state_store import StateStore
+from ..model.transition.enhanced_state_transition import TransitionContext
 
 logger = logging.getLogger(__name__)
 
@@ -106,9 +107,7 @@ class StateAutomator:
         logger.info(f"Registered {registered_count} states with StateStore")
         return registered_count
 
-    def collect_and_register_transitions(
-        self, objects_with_transitions: list[Any]
-    ) -> int:
+    def collect_and_register_transitions(self, objects_with_transitions: list[Any]) -> int:
         """Collect @transition decorated methods and register them with StateStore.
 
         Scans provided objects for @transition decorated methods and automatically
@@ -193,13 +192,11 @@ class StateAutomator:
                 "name": trans.name,
                 "to_state": trans.to_state,
                 "priority": trans.priority,
-                "description": getattr(trans, "description", ""),
+                "description": trans.description,
                 "from_state": current.name,
             }
             transition_info.append(info)
-            logger.info(
-                f"  - {trans.name} -> {trans.to_state} (priority: {trans.priority})"
-            )
+            logger.info(f"  - {trans.name} -> {trans.to_state} (priority: {trans.priority})")
 
         return transition_info
 
@@ -229,30 +226,20 @@ class StateAutomator:
                 )
 
                 try:
-                    # Execute the transition function if it exists
-                    if (
-                        hasattr(trans, "transition_function")
-                        and trans.transition_function
-                    ):
-                        success = trans.transition_function()
-                    else:
-                        # No function means automatic success
-                        success = True
+                    result = trans.execute(TransitionContext.of(trans))
 
-                    if success:
+                    if result.successful:
                         # Update state store based on transition metadata
 
                         # Handle exit states
-                        if hasattr(trans, "exit_names"):
-                            for state_name in trans.exit_names:
-                                self.state_store.deactivate(state_name)
-                                logger.debug(f"Deactivated state: {state_name}")
+                        for state_name in trans.exit_names:
+                            self.state_store.deactivate(state_name)
+                            logger.debug(f"Deactivated state: {state_name}")
 
                         # Handle activate states
-                        if hasattr(trans, "activate_names"):
-                            for state_name in trans.activate_names:
-                                self.state_store.activate(state_name)
-                                logger.debug(f"Activated state: {state_name}")
+                        for state_name in trans.activate_names:
+                            self.state_store.activate(state_name)
+                            logger.debug(f"Activated state: {state_name}")
 
                         # Update current state if specified
                         if trans.to_state:
@@ -267,16 +254,14 @@ class StateAutomator:
                     else:
                         # Update failure statistics
                         self.state_store.record_failed_transition(
-                            current.name, "Transition function returned False"
+                            current.name, "; ".join(result.errors)
                         )
-                        logger.error(f"✗ Transition '{transition_name}' failed")
+                        logger.error(f"✗ Transition '{transition_name}' failed: {result.errors}")
                         return False
 
                 except Exception as e:
                     self.state_store.record_failed_transition(current.name, str(e))
-                    logger.error(
-                        f"Exception during transition '{transition_name}': {e}"
-                    )
+                    logger.error(f"Exception during transition '{transition_name}': {e}")
                     return False
 
         logger.error(f"Transition not found: {transition_name}")
@@ -307,9 +292,7 @@ class StateAutomator:
         """
         return list(self._registered_states)
 
-    def get_transition_history(
-        self, state_name: str | None = None
-    ) -> list[dict[str, Any]]:
+    def get_transition_history(self, state_name: str | None = None) -> list[dict[str, Any]]:
         """Get transition history for a state or all states.
 
         Args:
@@ -370,9 +353,7 @@ class StateAutomator:
             for trans in transitions:
                 to_state = trans.get("to_state")
                 if to_state and to_state not in self._registered_states:
-                    errors.append(
-                        f"Transition target state '{to_state}' not registered"
-                    )
+                    errors.append(f"Transition target state '{to_state}' not registered")
 
         return errors
 

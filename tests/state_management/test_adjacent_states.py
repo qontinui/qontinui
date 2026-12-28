@@ -7,7 +7,7 @@ from qontinui.state_management.state_memory import SpecialStateId
 
 
 def test_previous_stands_for_the_hidden_states():
-    transition = SimpleNamespace(get_activate=lambda: {5, SpecialStateId.PREVIOUS})
+    transition = SimpleNamespace(activate={5, SpecialStateId.PREVIOUS})
     transitions = SimpleNamespace(get_transitions=lambda: [transition])
     adjacent = AdjacentStates(
         all_states_in_project_service=SimpleNamespace(

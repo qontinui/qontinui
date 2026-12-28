@@ -7,7 +7,10 @@ Following Brobot's @Transition annotation pattern for methods.
 import logging
 from collections.abc import Callable
 from functools import wraps
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..model.transition.enhanced_state_transition import CodeStateTransition
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +32,7 @@ def transition(
     automatic registration with the state management system.
 
     Methods decorated with @transition should:
-    - Return bool indicating success/failure
+    - Return False if they failed; any other result, None included, is a success
     - Perform the actions needed to transition between states
     - Be idempotent when possible
 
@@ -124,16 +127,7 @@ def transition(
             # Log transition attempt
             logger.debug(f"Executing transition: {func._qontinui_transition_name}")
 
-            # Execute the transition
-            result = func(*args, **kwargs)
-
-            # Log result
-            if result:
-                logger.info(f"Transition succeeded: {func._qontinui_transition_name}")
-            else:
-                logger.warning(f"Transition failed: {func._qontinui_transition_name}")
-
-            return result
+            return func(*args, **kwargs)
 
         # Copy metadata to wrapper
         wrapper._qontinui_transition = func._qontinui_transition  # type: ignore[attr-defined]
@@ -232,7 +226,7 @@ def collect_transitions(obj: Any) -> list[dict[str, Any]]:
     return transitions
 
 
-def create_code_transition(metadata: dict[str, Any]):
+def create_code_transition(metadata: dict[str, Any]) -> "CodeStateTransition":
     """Create a CodeStateTransition from transition metadata.
 
     Args:
@@ -241,13 +235,15 @@ def create_code_transition(metadata: dict[str, Any]):
     Returns:
         CodeStateTransition instance
     """
-    from ..navigation.transition.code_state_transition import CodeStateTransition
+    from ..model.transition.enhanced_state_transition import CodeStateTransition
 
-    transition = CodeStateTransition(
-        activate_names=metadata["activate"],
-        exit_names=metadata["exit"],
-        transition_function=metadata["function"],
+    return CodeStateTransition(
+        name=metadata["name"],
+        description=metadata["description"],
+        priority=metadata["priority"],
+        from_state=metadata["from_state"],
+        to_state=metadata["to_state"],
+        activate_names=set(metadata["activate"]),
+        exit_names=set(metadata["exit"]),
+        action=metadata["function"],
     )
-    # Note: name, from_state, and to_state are not parameters of CodeStateTransition
-    # These are typically managed by the StateTransitions container
-    return transition
