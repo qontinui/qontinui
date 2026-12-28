@@ -210,10 +210,17 @@ class RouteDefinition:
 
     @property
     def is_page(self) -> bool:
-        """Whether this is a page, not a layout, a loading view or an API route."""
+        """
+        Whether this is a page that a browser can open by its path.
+
+        A layout, a loading view and an API route are none. Nor is a page in a parallel
+        slot or of an intercepting route: it shows as a part of another page.
+        """
         return (
             self.route_type == RouteType.PAGE
             and self.metadata.get("special_file", "page") == "page"
+            and not self.metadata.get("slots")
+            and not self.metadata.get("intercepts")
         )
 
 

@@ -6,6 +6,8 @@ Handles the App Router file-system based routing including:
 - Dynamic routes: [id], [...slug], [[...slug]]
 - Route groups: (group)
 - Parallel routes: @modal
+- Intercepting routes: (.)photo, (..)photo, (...)photo
+- Route handlers: route.ts
 - Server Components and Server Actions
 """
 
@@ -37,7 +39,13 @@ SPECIAL_FILES = {
     "default",
 }
 
+# What a route handler can export; other exports of its file are settings
+HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"}
+
 ROUTE_GROUP_PATTERN = re.compile(r"\([^)]+\)")
+
+# (.)photo, (..)photo, (..)(..)photo and (...)photo
+INTERCEPTION_PATTERN = re.compile(r"(?P<marker>\(\.\)|(?:\(\.\.\))+|\(\.\.\.\))(?P<segment>.+)")
 
 
 def extract_app_routes(
@@ -55,38 +63,54 @@ def extract_app_routes(
     - Dynamic routes: [id], [...slug], [[...slug]]
     - Route groups: (group)
     - Parallel routes: @modal
+    - Intercepting routes: (.)photo
+    - Route handlers: route.ts
 
     Args:
         app_dir: Path to the app/ directory
         parse_results: What the parser found, by file
 
     Returns:
-        List of route definitions. `metadata["is_server_component"]` is None for a
-        file that was not parsed.
+        List of route definitions. In their metadata:
+        - `slots` are the parallel slots that a route is in, such as "modal".
+        - `intercepts` is the path that an intercepting route takes over, and None for
+          any other. It is also the path of the route.
+        - `methods` are the HTTP methods of a route handler, and None for another route
+          or if the file does not name them all.
+        - `is_server_component` is None for a file that was not parsed.
     """
     routes: list[RouteDefinition] = []
 
     for file_path in source_files(app_dir):
         special_file = file_path.stem
         relative_path = file_path.relative_to(app_dir)
-        if special_file not in SPECIAL_FILES or _is_private(relative_path):
+        is_handler = special_file == "route"
+        if special_file not in SPECIAL_FILES and not is_handler or _is_private(relative_path):
             continue
 
+        folders = relative_path.parts[:-1]
+        is_intercepting = any(INTERCEPTION_PATTERN.fullmatch(folder) for folder in folders)
         route_path = parse_route_path(file_path, app_dir)
         result = parse_results.get(file_path)
+        route_type = RouteType.LAYOUT if special_file == "layout" else RouteType.PAGE
         routes.append(
             RouteDefinition(
-                id=f"app_{special_file}_{route_path.replace('/', '_')}",
+                id=f"app:{relative_path.as_posix()}",
                 path=route_path,
                 file_path=file_path,
-                route_type=(RouteType.LAYOUT if special_file == "layout" else RouteType.PAGE),
-                params=route_params(relative_path.parts[:-1]),
-                component=default_component_id(file_path, parse_results),
+                route_type=RouteType.API if is_handler else route_type,
+                params=route_params(route_path.split("/")),
+                component=(None if is_handler else default_component_id(file_path, parse_results)),
                 metadata={
                     "router": "app",
                     "relative_path": relative_path.as_posix(),
                     "special_file": special_file,
-                    "is_server_component": (None if result is None else _is_server_module(result)),
+                    "slots": [folder[1:] for folder in folders if folder.startswith("@")],
+                    "intercepts": route_path if is_intercepting else None,
+                    "methods": _handler_methods(result) if is_handler else None,
+                    "is_server_component": (
+                        None if result is None else not is_handler and _is_server_module(result)
+                    ),
                 },
             )
         )
@@ -209,7 +233,10 @@ def parse_route_path(file_path: Path, app_dir: Path) -> str:
     - app/users/[id]/page.tsx -> /users/[id]
     - app/blog/[...slug]/page.tsx -> /blog/[...slug]
     - app/(marketing)/about/page.tsx -> /about (route groups ignored)
-    - app/@modal/login/page.tsx -> /@modal/login (parallel routes preserved)
+    - app/@modal/login/page.tsx -> /login (parallel slots ignored)
+    - app/feed/(.)photo/page.tsx -> /feed/photo (the path that it intercepts)
+    - app/feed/(..)photo/page.tsx -> /photo
+    - app/feed/likes/(...)photo/page.tsx -> /photo
 
     Args:
         file_path: Path to the file
@@ -218,8 +245,30 @@ def parse_route_path(file_path: Path, app_dir: Path) -> str:
     Returns:
         Route path string
     """
-    segments = file_path.relative_to(app_dir).parts[:-1]
-    return "/" + "/".join(s for s in segments if not ROUTE_GROUP_PATTERN.fullmatch(s))
+    segments: list[str] = []
+    for folder in file_path.relative_to(app_dir).parts[:-1]:
+        if folder.startswith("@") or ROUTE_GROUP_PATTERN.fullmatch(folder):
+            continue
+        if match := INTERCEPTION_PATTERN.fullmatch(folder):
+            marker, folder = match.group("marker", "segment")
+            if marker == "(...)":
+                segments = []
+            else:
+                levels_up = marker.count("(..)")
+                segments = segments[: max(0, len(segments) - levels_up)]
+        segments.append(folder)
+    return "/" + "/".join(segments)
+
+
+def _handler_methods(result: FileParseResult | None) -> list[str] | None:
+    """Give the HTTP methods that a route handler exports a function for."""
+    if result is None or any(export.type == "all" for export in result.exports):
+        return None
+    return [
+        export.name
+        for export in result.exports
+        if export.name in HTTP_METHODS and export.type == "named" and not export.is_type
+    ]
 
 
 def _server_action(

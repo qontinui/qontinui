@@ -8,6 +8,9 @@ import ts from 'typescript';
 
 const REQUEST_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
 
+// Calls that give a component made from the function they get
+const COMPONENT_WRAPPERS = new Set(['memo', 'forwardRef', 'observer']);
+
 /**
  * QontinUI TypeScript/JavaScript Parser
  *
@@ -35,28 +38,10 @@ class TypeScriptParser {
       const sourceCode = readFileSync(filePath, 'utf-8');
       this.sourceCode = sourceCode;
 
-      // Determine parser options based on file extension
-      const parserOptions = {
-        sourceType: 'module',
-        plugins: [
-          'jsx',
-          'typescript',
-          'classProperties',
-          'decorators-legacy',
-          'dynamicImport',
-          'exportDefaultFrom',
-          'exportNamespaceFrom',
-          'objectRestSpread',
-          'optionalChaining',
-          'nullishCoalescingOperator',
-        ],
-      };
-
       let ast;
       try {
-        ast = babelParse(sourceCode, parserOptions);
+        ast = this.parseSource(filePath, sourceCode);
       } catch (parseError) {
-        // If Babel fails, try with more permissive settings
         console.error(`Babel parse error for ${filePath}: ${parseError.message}`, { file: 'stderr' });
         return {
           error: parseError.message,
@@ -84,6 +69,9 @@ class TypeScriptParser {
       };
 
       let currentComponent = null;
+
+      // The default exports of this file, with the path of what they export
+      const defaultExports = [];
 
       // Store 'this' reference for use inside visitor callbacks
       const self = this;
@@ -132,7 +120,14 @@ class TypeScriptParser {
         ExportNamedDeclaration(path) {
           if (!extractTypes.includes('imports')) return;
 
-          fileResult.exports.push(...self.extractNamedExports(path));
+          const named = self.extractNamedExports(path);
+          fileResult.exports.push(...named);
+          if (path.node.source) return;
+          named.forEach((info, index) => {
+            if (info.type === 'default') {
+              defaultExports.push([info, path.get(`specifiers.${index}.local`)]);
+            }
+          });
         },
 
         ExportAllDeclaration(path) {
@@ -153,14 +148,16 @@ class TypeScriptParser {
           const name = path.node.declaration.id?.name ||
                       path.node.declaration.name ||
                       'default';
-          fileResult.exports.push({
+          const info = {
             type: 'default',
             name,
             line: path.node.loc?.start.line || 0,
             source: self.importSource(path.get('declaration')),
             is_type: path.node.declaration.type === 'TSInterfaceDeclaration',
             function: self.extractFunction(path.get('declaration')),
-          });
+          };
+          fileResult.exports.push(info);
+          defaultExports.push([info, path.get('declaration')]);
         },
 
         // Extract functions that carry a directive, such as inline server actions
@@ -186,13 +183,15 @@ class TypeScriptParser {
           }
         },
 
-        ArrowFunctionExpression(path) {
+        'ArrowFunctionExpression|FunctionExpression'(path) {
           if (!extractTypes.includes('components')) return;
 
           // Check if this is assigned to a variable or is the default export
-          if (path.parent.type === 'VariableDeclarator' ||
-              path.parent.type === 'ExportDefaultDeclaration') {
-            const component = self.extractArrowComponent(path);
+          const { parent } = self.skipComponentWrappers(path);
+          if (parent.type === 'VariableDeclarator' ||
+              parent.type === 'ExportDefaultDeclaration') {
+            const component = path.isArrowFunctionExpression() ?
+              self.extractArrowComponent(path) : self.extractFunctionComponent(path);
             if (component) {
               fileResult.components.push(component);
               currentComponent = component;
@@ -237,8 +236,8 @@ class TypeScriptParser {
             // Look for common event handler patterns
             if (path.parent.type === 'JSXExpressionContainer' &&
                 path.parentPath.parent.type === 'JSXAttribute') {
-              const attrName = path.parentPath.parent.name.name;
-              if (attrName && attrName.startsWith('on')) {
+              const attrName = self.getJSXAttributeName(path.parentPath.parent);
+              if (attrName.startsWith('on')) {
                 const handler = self.extractEventHandler(path, attrName);
                 if (handler) {
                   fileResult.event_handlers.push(handler);
@@ -336,6 +335,11 @@ class TypeScriptParser {
         },
       });
 
+      const components = new Set(fileResult.components.map(component => component.name));
+      for (const [info, path] of defaultExports) {
+        info.component = self.findComponent(path, components);
+      }
+
       return fileResult;
     } catch (error) {
       console.error(`Error parsing ${filePath}: ${error.message}`, { file: 'stderr' });
@@ -349,6 +353,88 @@ class TypeScriptParser {
         exports: [],
       };
     }
+  }
+
+  /**
+   * Parse source code as the kind of file that its extension says.
+   *
+   * In a .ts file `<T>x` is a type assertion, so JSX is off there. A file without imports
+   * and exports is a script. The two kinds of decorators exclude each other: only the old
+   * ones can stand on a parameter, only the new ones between `export` and `class`.
+   */
+  parseSource(filePath, sourceCode) {
+    const parseWith = decorators => babelParse(sourceCode, {
+      sourceType: 'unambiguous',
+      allowReturnOutsideFunction: true,
+      plugins: [
+        ...(/\.[mc]?ts$/.test(filePath) ? [] : ['jsx']),
+        'typescript',
+        decorators,
+        'decoratorAutoAccessors',
+        'deprecatedImportAssert',
+        'exportDefaultFrom',
+      ],
+    });
+
+    try {
+      return parseWith('decorators-legacy');
+    } catch (error) {
+      try {
+        return parseWith('decorators');
+      } catch {
+        throw error;
+      }
+    }
+  }
+
+  /**
+   * The outermost path that is the same component as the given function, with a type
+   * added to it or in calls such as `memo(...)`
+   */
+  skipComponentWrappers(path) {
+    let value = this.wrapType(path);
+    while (value.parentPath.isCallExpression() && value.listKey === 'arguments' &&
+           COMPONENT_WRAPPERS.has(this.getCalleeName(value.parent.callee))) {
+      value = this.wrapType(value.parentPath);
+    }
+    return value;
+  }
+
+  /**
+   * The name of the component of this file that an expression or declaration stands for,
+   * or null. The result of a call stands for a component among its arguments, as in
+   * `withUser(Page)`.
+   */
+  findComponent(path, components, seen = new Set()) {
+    path = this.unwrapType(path);
+
+    if (path.isIdentifier()) {
+      const { name } = path.node;
+      const binding = path.scope.getBinding(name);
+      if (!binding || binding.kind === 'module' || seen.has(binding)) return null;
+      seen.add(binding);
+      if (components.has(name)) return name;
+      return binding.path.isVariableDeclarator() && binding.path.node.init ?
+             this.findComponent(binding.path.get('init'), components, seen) : null;
+    }
+    if (path.isCallExpression()) {
+      for (const argument of path.get('arguments')) {
+        const name = this.findComponent(argument, components, seen);
+        if (name) return name;
+      }
+      return null;
+    }
+    if (!path.isFunction() && !path.isClass()) return null;
+    const name = path.isClass() ? this.className(path) : this.functionName(path);
+    return components.has(name) ? name : null;
+  }
+
+  /**
+   * The name a class is declared under, or null
+   */
+  className(path) {
+    return path.node.id?.name ??
+           (path.parent.type === 'ExportDefaultDeclaration' ? 'default' : null);
   }
 
   /**
@@ -429,7 +515,7 @@ class TypeScriptParser {
    * Extract class component information
    */
   extractClassComponent(path) {
-    const name = path.node.id?.name;
+    const name = this.className(path);
     if (!name) return null;
 
     // Check if it extends React.Component or Component
@@ -910,7 +996,7 @@ class TypeScriptParser {
       props: openingElement.attributes.map(attr => {
         if (attr.type === 'JSXAttribute') {
           return {
-            name: attr.name.name,
+            name: this.getJSXAttributeName(attr),
             value: attr.value ? this.getValueString(attr.value) : true,
           };
         }
@@ -933,7 +1019,8 @@ class TypeScriptParser {
       firstParam.properties.forEach(prop => {
         if (prop.type === 'ObjectProperty') {
           props.push({
-            name: prop.key.name,
+            name: prop.computed ? this.getSource(prop.key) :
+                  prop.key.name ?? String(prop.key.value),
             default: prop.value.type === 'AssignmentPattern' ?
                      this.getValueString(prop.value.right) : undefined,
           });
@@ -975,8 +1062,17 @@ class TypeScriptParser {
       return node.name;
     } else if (node.type === 'JSXMemberExpression') {
       return `${this.getJSXElementName(node.object)}.${node.property.name}`;
+    } else if (node.type === 'JSXNamespacedName') {
+      return `${node.namespace.name}:${node.name.name}`;
     }
     return null;
+  }
+
+  /**
+   * Get JSX attribute name, such as `onClick` or `xlink:href`
+   */
+  getJSXAttributeName(attribute) {
+    return this.getJSXElementName(attribute.name);
   }
 
   /**

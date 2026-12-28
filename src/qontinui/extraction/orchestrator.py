@@ -510,7 +510,7 @@ class ExtractionOrchestrator:
             Static analysis results
 
         Raises:
-            RuntimeError: If no analyzer is available
+            RuntimeError: If no analyzer is available, or the analysis fails
         """
         analyzer = self._get_static_analyzer(framework)
         if not analyzer:
@@ -665,12 +665,7 @@ class ExtractionOrchestrator:
                 )
             return result
         except Exception as e:
-            logger.error(f"Static analysis failed: {e}", exc_info=True)
-            # Return empty result with error
-            result = StaticAnalysisResult(framework=framework)
-            result.errors.append(str(e))
-            result.analysis_duration_ms = (time.time() - start_time) * 1000
-            return result
+            raise RuntimeError(f"Static analysis failed: {e}") from e
 
     async def _run_runtime_extraction(
         self, config: ExtractionConfig

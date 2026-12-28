@@ -15,6 +15,9 @@ from qontinui.extraction import (
     ExtractionTarget,
 )
 from qontinui.extraction.config import StaticConfig
+from qontinui.extraction.hybrid.base import HybridExtractionConfig, HybridExtractionResult
+from qontinui.extraction.hybrid.nextjs import NextJSExtractor
+from qontinui.extraction.hybrid.tauri_typescript import TauriTypeScriptExtractor
 from qontinui.extraction.models.static import (
     APICallDefinition,
     APICallType,
@@ -24,6 +27,7 @@ from qontinui.extraction.models.static import (
     StaticAnalysisResult,
 )
 from qontinui.extraction.static.nextjs import NextJSStaticAnalyzer
+from qontinui.extraction.static.react.route_analyzer import RouteAnalyzer
 
 PARSER_DIR = Path(typescript.__file__).parent
 
@@ -91,6 +95,7 @@ def test_app_router_routes(tmp_path: Path) -> None:
         ("/", "layout", False),
         ("/", "page", True),
         ("/about", "page", True),
+        ("/api/users", "route", False),
         ("/docs", "loading", False),
         ("/docs/[[...slug]]", "page", True),
         ("/users/[id]", "page", True),
@@ -204,14 +209,19 @@ def test_inline_server_actions(tmp_path: Path) -> None:
     ]
 
 
-def test_a_star_export_of_server_actions_is_not_supported(tmp_path: Path) -> None:
+def test_a_star_export_of_server_actions_is_a_warning(tmp_path: Path) -> None:
     files = {
         "app/page.tsx": "export default function Home() { return <p />; }\n",
         "app/actions.ts": "'use server';\nexport * from './more';\n",
+        "app/other.ts": "'use server';\nexport async function save() {}\n",
     }
 
-    with pytest.raises(NotImplementedError, match=r"actions\.ts:2: `export \* from './more'`"):
-        _analyze(tmp_path, files)
+    result = _analyze(tmp_path, files)
+
+    [warning] = result.warnings
+    assert warning.startswith(f"{tmp_path / 'app/actions.ts'} was not analyzed completely: ")
+    assert "actions.ts:2: `export * from './more'`" in warning
+    assert [a.metadata["name"] for a in _actions(result)] == ["save"]
 
 
 PAGES = {
@@ -286,6 +296,131 @@ def test_api_routes_can_be_left_out(tmp_path: Path) -> None:
     result = _analyze(tmp_path, PAGES, analyze_api_routes=False)
 
     assert [r.path for r in result.routes] == ["/[org]/posts/[...slug]", "/about", "/"]
+
+
+def test_route_handlers_are_api_routes(tmp_path: Path) -> None:
+    files = {
+        "app/api/users/[id]/route.ts": (
+            "export const dynamic = 'force-dynamic';\n"
+            "export async function GET() { return Response.json([]); }\n"
+            "export const POST = async () => {};\n"
+            "export { remove as DELETE } from './remove';\n"
+        ),
+        "app/feed/route.ts": "export * from './handler';\nexport function HEAD() {}\n",
+        "app/GET.tsx": "export function GET() { return <p />; }\n",
+    }
+    result = _analyze(tmp_path, files)
+
+    routes = {r.path: r for r in result.routes}
+    assert set(routes) == {"/api/users/[id]", "/feed"}
+    users = routes["/api/users/[id]"]
+    assert (users.route_type.value, users.is_page, users.component) == ("api", False, None)
+    assert users.metadata["methods"] == ["GET", "POST", "DELETE"]
+    assert [p.name for p in users.params] == ["id"]
+    # The file does not name what it exports
+    assert routes["/feed"].metadata["methods"] is None
+    # The functions are no components, but one of the same name elsewhere is
+    assert [(c.name, c.file_path.name) for c in result.components] == [("GET", "GET.tsx")]
+
+    assert _analyze(tmp_path, files, analyze_api_routes=False).routes == []
+
+
+def test_slots_and_intercepting_routes_are_no_pages(tmp_path: Path) -> None:
+    page = "export default function View() { return <p />; }\n"
+    folders = {
+        "@modal/login": ("/login", ["modal"], None),
+        "feed/(.)photo/[id]": ("/feed/photo/[id]", [], "/feed/photo/[id]"),
+        "feed/@modal/(.)photo": ("/feed/photo", ["modal"], "/feed/photo"),
+        "feed/(group)/(..)photo": ("/photo", [], "/photo"),
+        "a/b/c/(..)(..)photo": ("/a/photo", [], "/a/photo"),
+        "a/b/c/(...)photo": ("/photo", [], "/photo"),
+        "a/(.)[user]": ("/a/[user]", [], "/a/[user]"),
+        "photo": ("/photo", [], None),
+    }
+    result = _analyze(tmp_path, {f"app/{folder}/page.tsx": page for folder in folders})
+
+    found = {
+        r.file_path.parent.relative_to(tmp_path / "app").as_posix(): (
+            r.path,
+            r.metadata["slots"],
+            r.metadata["intercepts"],
+        )
+        for r in result.routes
+    }
+    assert found == folders
+    assert [r.file_path.parent.name for r in result.routes if r.is_page] == ["photo"]
+    assert [h.route_path for h in result.state_hints] == ["/photo"]
+    [user] = [r for r in result.routes if r.path == "/a/[user]"]
+    assert [p.name for p in user.params] == ["user"]
+
+
+def test_every_route_has_an_id_of_its_own(tmp_path: Path) -> None:
+    layout = "export default function Layout({ children }) { return children; }\n"
+    page = "export default function Page() { return <p />; }\n"
+    result = _analyze(
+        tmp_path,
+        {
+            "app/(a)/layout.tsx": layout,
+            "app/(b)/layout.tsx": layout,
+            "app/x_y/page.tsx": page,
+            "app/x/y/page.tsx": page,
+            "pages/p_q.tsx": page,
+            "pages/p/q.tsx": page,
+        },
+    )
+
+    assert len(result.routes) == 6
+    assert len({r.id for r in result.routes}) == 6
+
+
+def test_pages_router_files_that_are_no_pages(tmp_path: Path) -> None:
+    result = _analyze(
+        tmp_path,
+        {
+            "pages/api.ts": "export default function handler(req, res) {}\n",
+            "pages/types.d.ts": "export interface A { b: string }\n",
+            "pages/apiary.tsx": "export default function Apiary() { return <p />; }\n",
+        },
+    )
+
+    assert [(r.path, r.route_type.value) for r in result.routes] == [
+        ("/api", "api"),
+        ("/apiary", "page"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "source, name",
+    [
+        ("function Page() { return <p />; }\nexport default memo(Page);", "Page"),
+        ("function Page() { return <p />; }\nexport { Page as default };", "Page"),
+        ("const Page = () => <p />;\nexport default Page satisfies NextPage;", "Page"),
+        ("const Page = () => <p />;\nexport default connect(state)(withUser(Page));", "Page"),
+        ("const Page = () => <p />;\nconst Fast = memo(Page);\nexport default Fast;", "Page"),
+        ("const Page = (() => <p />) satisfies NextPage;\nexport default Page;", "Page"),
+        ("export default memo(function Page() { return <p />; });", "Page"),
+        ("const Page = React.memo(() => <p />);\nexport { Page as default };", "Page"),
+        ("export default forwardRef((props, ref) => <p ref={ref} />);", "default"),
+        (
+            "export default class extends React.Component { render() { return <p />; } }",
+            "default",
+        ),
+        ("export { default } from './view';", None),
+        ("import View from './view';\nexport default memo(View);", None),
+        ("const total = useMemo(() => 1);\nexport default total;", None),
+    ],
+)
+def test_the_component_of_a_page(tmp_path: Path, source: str, name: str | None) -> None:
+    result = _analyze(tmp_path, {"app/page.tsx": source, "pages/old.tsx": source})
+
+    assert result.warnings == []
+    components = {r.path: r.component for r in result.routes}
+    app, pages = tmp_path / "app/page.tsx", tmp_path / "pages/old.tsx"
+    assert components == {
+        "/": name and f"{app}:{name}",
+        "/old": name and f"{pages}:{name}",
+    }
+    assert set(components.values()) - {None} <= {c.id for c in result.components}
 
 
 def test_both_routers_side_by_side(tmp_path: Path) -> None:
@@ -382,6 +517,96 @@ def test_a_file_with_a_syntax_error_is_named(tmp_path: Path) -> None:
     assert broken.metadata["is_server_component"] is None
 
 
+@pytest.mark.parametrize(
+    "name, source",
+    [
+        ("prop.tsx", "function Btn({ 'aria-label': label, 5: b, [key]: c }) { return <p />; }"),
+        ("members.tsx", "class A extends Component { 'aria-x' = 1; 'on-y'() {} 4() {} #z() {} }"),
+        ("attribute.tsx", "const A = () => <svg:rect xlink:href='#a' on:click={go()} />;"),
+        ("assertion.ts", "const a = <string>(window as any).x; const f = <T>(x: T) => x;"),
+        ("assertion.mts", "export const a = <string>(window as any).x;"),
+        ("exports.ts", "export { default } from './a'; export { b as 'c-d', e as default } from 'f';"),
+        ("enums.ts", "export enum A { B = 'b', 'c-d' = 'e' } export declare const enum F { G }"),
+        ("legacy.ts", "@A() export class B { @C() d: string; constructor(@E(F) private g: H) {} }"),
+        ("decorators.ts", "export @a class B { @c accessor d = 1; }"),
+        ("attributes.ts", "import a from './a.json' assert { type: 'json' };"),
+        ("script.js", "function a() {} function a() {} if (b) return; module.exports = 010;"),
+    ],
+)
+def test_a_file_is_not_lost_to_its_syntax(tmp_path: Path, name: str, source: str) -> None:
+    file = tmp_path / name
+    file.write_text(source + "\nfunction Shown() { return <p />; }\n" * name.endswith("x"))
+
+    result = typescript.create_parser().parse_files_sync([file])
+
+    assert result.errors == []
+    [parsed] = result.files.values()
+    if name.endswith("x"):
+        assert "Shown" in {component.name for component in parsed.components}
+
+
+def test_names_that_are_strings(tmp_path: Path) -> None:
+    file = tmp_path / "a.tsx"
+    file.write_text(
+        "function Btn({ 'aria-label': label, id = 1, 5: five, [key]: other }) {\n"
+        "  return <svg:rect xlink:href='#a' on:click={go()} />;\n}\n"
+    )
+
+    parsed = typescript.create_parser().parse_file_sync(str(file))
+
+    [button] = parsed.components
+    assert [prop.name for prop in button.props] == ["aria-label", "id", "5", "key"]
+    [rect] = parsed.jsx_elements
+    assert (rect.name, [prop["name"] for prop in rect.props]) == (
+        "svg:rect",
+        ["xlink:href", "on:click"],
+    )
+    assert [handler.name for handler in parsed.event_handlers] == ["go"]
+
+
+def test_parser_output_that_cannot_be_used_costs_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    convert = typescript.TypeScriptParser._convert_to_dataclasses
+
+    def without_a_name(self: typescript.TypeScriptParser, data: dict) -> typescript.ParseResult:
+        for path, file in data["files"].items():
+            if path.endswith("loading.tsx"):
+                file["components"][0]["props"] = [{"default": "1"}]
+        return convert(self, data)
+
+    monkeypatch.setattr(
+        typescript.TypeScriptParser, "_convert_to_dataclasses", without_a_name
+    )
+    result = _analyze(tmp_path, APP)
+
+    [warning] = result.warnings
+    assert warning.startswith(f"{tmp_path / 'app/docs/loading.tsx'} was not parsed: ")
+    assert "'name'" in warning
+    names = {c.name for c in result.components}
+    assert "Home" in names and "Loading" not in names
+
+
+def test_an_analyzer_that_fails_costs_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extract = RouteAnalyzer.extract_navigation_links
+
+    def fail(self: RouteAnalyzer, parse_result: object, file_path: Path) -> None:
+        extract(self, parse_result, file_path)
+        if file_path.name == "loading.tsx":
+            raise KeyError("target")
+
+    monkeypatch.setattr(RouteAnalyzer, "extract_navigation_links", fail)
+    result = _analyze(tmp_path, APP)
+
+    assert result.warnings == [
+        f"{tmp_path / 'app/docs/loading.tsx'} was not analyzed completely: KeyError: 'target'"
+    ]
+    names = {c.name for c in result.components}
+    assert "Home" in names and "Loading" not in names
+
+
 def test_a_parser_that_cannot_run_is_an_error(tmp_path: Path) -> None:
     _write(tmp_path, APP)
     analyzer = NextJSStaticAnalyzer()
@@ -389,6 +614,43 @@ def test_a_parser_that_cannot_run_is_an_error(tmp_path: Path) -> None:
 
     with pytest.raises(OSError):
         asyncio.run(analyzer.analyze(StaticConfig(source_root=tmp_path)))
+
+
+@pytest.mark.parametrize("mode", [ExtractionMode.STATIC_ONLY, ExtractionMode.WHITE_BOX])
+def test_an_analysis_that_fails_is_no_empty_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: ExtractionMode
+) -> None:
+    async def fail(*_: object) -> StaticAnalysisResult:
+        raise OSError("no node")
+
+    monkeypatch.setattr(NextJSStaticAnalyzer, "analyze", fail)
+    _write(tmp_path, {**APP, "package.json": '{"dependencies": {"next": "15"}}'})
+    target = ExtractionTarget(project_path=tmp_path, url="http://localhost:1")
+
+    with pytest.raises(RuntimeError, match="Static analysis failed: no node"):
+        asyncio.run(ExtractionOrchestrator().extract(ExtractionConfig(target=target, mode=mode)))
+
+
+@pytest.mark.parametrize("extractor", [NextJSExtractor, TauriTypeScriptExtractor])
+def test_a_hybrid_extraction_names_what_the_analysis_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extractor: type
+) -> None:
+    _write(tmp_path, {"src/a.tsx": "const A = () => <p />;\n", "src/b.tsx": "export ("})
+    config = HybridExtractionConfig(project_path=tmp_path)
+    result = HybridExtractionResult(extraction_id="1", tech_stack="any")
+
+    data = asyncio.run(extractor()._run_static_analysis(config, result))
+    assert [c["name"] for c in data["components"]] == ["A"]
+    [warning] = result.warnings
+    assert "b.tsx: " in warning
+    assert result.errors == []
+
+    async def fail(*_: object, **__: object) -> None:
+        raise OSError("no node")
+
+    monkeypatch.setattr(typescript.TypeScriptParser, "parse_directory", fail)
+    asyncio.run(extractor()._run_static_analysis(config, result))
+    assert result.errors == ["Static analysis failed: no node"]
 
 
 def test_the_orchestrator_gives_a_state_per_page(tmp_path: Path) -> None:

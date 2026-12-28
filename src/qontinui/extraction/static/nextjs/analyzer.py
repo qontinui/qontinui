@@ -17,7 +17,12 @@ from qontinui.extraction.models.static import RouteType
 from qontinui.extraction.static.models import StaticConfig
 from qontinui.extraction.static.react.analyzer import ReactStaticAnalyzer
 
-from .app_router import extract_app_routes, extract_server_actions, extract_server_components
+from .app_router import (
+    HTTP_METHODS,
+    extract_app_routes,
+    extract_server_actions,
+    extract_server_components,
+)
 from .hooks import (
     extract_use_params,
     extract_use_pathname,
@@ -50,12 +55,24 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
         pages_dir = router_root / "pages"
         parsed = self._parse_results
 
-        routes = extract_app_routes(app_dir, parsed) + extract_pages_routes(pages_dir, parsed)
+        app_routes = extract_app_routes(app_dir, parsed)
+        routes = app_routes + extract_pages_routes(pages_dir, parsed)
         if not config.analyze_api_routes:
             routes = [route for route in routes if route.route_type != RouteType.API]
         self.route_analyzer.routes = routes
 
         components = self.component_analyzer.components
+        # The functions of a route handler are named as components are, but are none
+        handlers = {
+            route.file_path
+            for route in app_routes
+            if route.route_type == RouteType.API
+        }
+        components[:] = [
+            c
+            for c in components
+            if c.file_path not in handlers or c.name not in HTTP_METHODS
+        ]
         if config.analyze_server_components:
             server_components = {
                 component.id: component for component in extract_server_components(app_dir, parsed)
@@ -66,17 +83,20 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
         for component in components:
             component.route_path = page_paths.get(component.id)
 
-        self.route_analyzer.api_calls += [
-            *extract_server_actions(parsed),
-            *extract_get_server_side_props(pages_dir, parsed),
-            *extract_get_static_props(pages_dir, parsed),
-        ]
-        self.state_analyzer.state_variables += [
-            *extract_use_router(parsed),
-            *extract_use_search_params(parsed),
-            *extract_use_pathname(parsed),
-            *extract_use_params(parsed),
-        ]
+        for file_path, result in parsed.items():
+            with self._only_this_file(file_path):
+                file = {file_path: result}
+                self.route_analyzer.api_calls += [
+                    *extract_server_actions(file),
+                    *extract_get_server_side_props(pages_dir, file),
+                    *extract_get_static_props(pages_dir, file),
+                ]
+                self.state_analyzer.state_variables += [
+                    *extract_use_router(file),
+                    *extract_use_search_params(file),
+                    *extract_use_pathname(file),
+                    *extract_use_params(file),
+                ]
 
     @classmethod
     def supports_framework(cls, framework: FrameworkType) -> bool:

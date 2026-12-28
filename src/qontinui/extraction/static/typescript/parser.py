@@ -152,6 +152,8 @@ class ExportInfo:
     # None when the file does not show a function: another kind of value, one from
     # another module, or the result of a call
     function: FunctionInfo | None = None
+    # The component of this file that a default export stands for, also as `memo(Page)`
+    component: str | None = None
 
 
 @dataclass
@@ -467,148 +469,158 @@ class TypeScriptParser:
         errors = []
 
         for file_path, file_data in result_data.get("files", {}).items():
-            # Check for file-level errors
-            if "error" in file_data and file_data["error"]:
-                errors.append(f"{file_path}: {file_data['error']}")
-
-            # Convert components
-            components = [
-                ComponentInfo(
-                    name=c["name"],
-                    type=c["type"],
-                    line=c["line"],
-                    props=[PropInfo(**p) for p in c.get("props", [])],
-                    children=c.get("children", []),
-                    returns_jsx=c.get("returns_jsx", True),
-                    extends=c.get("extends"),
+            try:
+                result = self._to_file_result(file_data)
+            except (AttributeError, KeyError, TypeError) as e:
+                # The file costs only itself, and its error says why
+                result = FileParseResult(
+                    error=f"unusable parser output: {type(e).__name__}: {e}"
                 )
-                for c in file_data.get("components", [])
-            ]
-
-            # Convert state variables
-            state_variables = [
-                StateVariableInfo(
-                    name=s.get("name"),
-                    hook=s["hook"],
-                    line=s["line"],
-                    initial_value=s.get("initial_value"),
-                    type=s.get("type", "unknown"),
-                    setter=s.get("setter"),
-                )
-                for s in file_data.get("state_variables", [])
-            ]
-
-            # Convert conditional renders
-            conditional_renders = [
-                ConditionalRenderInfo(
-                    condition=c["condition"],
-                    line=c["line"],
-                    pattern=c["pattern"],
-                    renders=c.get("renders", []),
-                    renders_true=c.get("renders_true", []),
-                    renders_false=c.get("renders_false", []),
-                )
-                for c in file_data.get("conditional_renders", [])
-            ]
-
-            # Convert event handlers
-            event_handlers = [
-                EventHandlerInfo(
-                    event=h["event"],
-                    line=h["line"],
-                    name=h.get("name"),
-                    state_changes=h.get("state_changes", []),
-                )
-                for h in file_data.get("event_handlers", [])
-            ]
-
-            # Convert imports
-            imports = [
-                ImportInfo(
-                    source=i["source"],
-                    specifiers=i["specifiers"],
-                    line=i["line"],
-                )
-                for i in file_data.get("imports", [])
-            ]
-
-            # Convert exports
-            exports = [
-                ExportInfo(
-                    type=e["type"],
-                    name=e["name"],
-                    line=e["line"],
-                    source=e.get("source"),
-                    is_type=e.get("is_type", False),
-                    function=(
-                        self._to_function_info(e["function"])
-                        if e.get("function")
-                        else None
-                    ),
-                )
-                for e in file_data.get("exports", [])
-            ]
-
-            # Convert JSX elements
-            jsx_elements = [
-                JSXElementInfo(
-                    name=j["name"],
-                    line=j["line"],
-                    props=j.get("props", []),
-                    self_closing=j.get("self_closing", False),
-                )
-                for j in file_data.get("jsx_elements", [])
-            ]
-
-            # Convert navigation links
-            navigation_links = [
-                NavigationLinkInfo(
-                    type=n["type"],
-                    target=n["target"],
-                    line=n["line"],
-                    component=n.get("component"),
-                )
-                for n in file_data.get("navigation_links", [])
-            ]
-
-            directive_functions = [
-                DirectiveFunctionInfo(
-                    name=f["name"],
-                    directives=f["directives"],
-                    function=self._to_function_info(f),
-                )
-                for f in file_data.get("directive_functions", [])
-            ]
-
-            hook_calls = [
-                HookCallInfo(
-                    hook=h["hook"],
-                    source=h["source"],
-                    line=h["line"],
-                    component=h["component"],
-                    name=h["name"],
-                    properties=[HookPropertyInfo(**p) for p in h["properties"]],
-                    uses=[HookUseInfo(**u) for u in h["uses"]],
-                )
-                for h in file_data.get("hook_calls", [])
-            ]
-
-            files[file_path] = FileParseResult(
-                components=components,
-                state_variables=state_variables,
-                conditional_renders=conditional_renders,
-                event_handlers=event_handlers,
-                imports=imports,
-                exports=exports,
-                jsx_elements=jsx_elements,
-                navigation_links=navigation_links,
-                directives=file_data.get("directives", []),
-                directive_functions=directive_functions,
-                hook_calls=hook_calls,
-                error=file_data.get("error"),
-            )
+            if result.error:
+                errors.append(f"{file_path}: {result.error}")
+            files[file_path] = result
 
         return ParseResult(files=files, errors=errors)
+
+    def _to_file_result(self, file_data: dict[str, Any]) -> FileParseResult:
+        """Convert what the parser found in one file."""
+        # Convert components
+        components = [
+            ComponentInfo(
+                name=c["name"],
+                type=c["type"],
+                line=c["line"],
+                props=[PropInfo(**p) for p in c.get("props", [])],
+                children=c.get("children", []),
+                returns_jsx=c.get("returns_jsx", True),
+                extends=c.get("extends"),
+            )
+            for c in file_data.get("components", [])
+        ]
+
+        # Convert state variables
+        state_variables = [
+            StateVariableInfo(
+                name=s.get("name"),
+                hook=s["hook"],
+                line=s["line"],
+                initial_value=s.get("initial_value"),
+                type=s.get("type", "unknown"),
+                setter=s.get("setter"),
+            )
+            for s in file_data.get("state_variables", [])
+        ]
+
+        # Convert conditional renders
+        conditional_renders = [
+            ConditionalRenderInfo(
+                condition=c["condition"],
+                line=c["line"],
+                pattern=c["pattern"],
+                renders=c.get("renders", []),
+                renders_true=c.get("renders_true", []),
+                renders_false=c.get("renders_false", []),
+            )
+            for c in file_data.get("conditional_renders", [])
+        ]
+
+        # Convert event handlers
+        event_handlers = [
+            EventHandlerInfo(
+                event=h["event"],
+                line=h["line"],
+                name=h.get("name"),
+                state_changes=h.get("state_changes", []),
+            )
+            for h in file_data.get("event_handlers", [])
+        ]
+
+        # Convert imports
+        imports = [
+            ImportInfo(
+                source=i["source"],
+                specifiers=i["specifiers"],
+                line=i["line"],
+            )
+            for i in file_data.get("imports", [])
+        ]
+
+        # Convert exports
+        exports = [
+            ExportInfo(
+                type=e["type"],
+                name=e["name"],
+                line=e["line"],
+                source=e.get("source"),
+                component=e.get("component"),
+                is_type=e.get("is_type", False),
+                function=(
+                    self._to_function_info(e["function"])
+                    if e.get("function")
+                    else None
+                ),
+            )
+            for e in file_data.get("exports", [])
+        ]
+
+        # Convert JSX elements
+        jsx_elements = [
+            JSXElementInfo(
+                name=j["name"],
+                line=j["line"],
+                props=j.get("props", []),
+                self_closing=j.get("self_closing", False),
+            )
+            for j in file_data.get("jsx_elements", [])
+        ]
+
+        # Convert navigation links
+        navigation_links = [
+            NavigationLinkInfo(
+                type=n["type"],
+                target=n["target"],
+                line=n["line"],
+                component=n.get("component"),
+            )
+            for n in file_data.get("navigation_links", [])
+        ]
+
+        directive_functions = [
+            DirectiveFunctionInfo(
+                name=f["name"],
+                directives=f["directives"],
+                function=self._to_function_info(f),
+            )
+            for f in file_data.get("directive_functions", [])
+        ]
+
+        hook_calls = [
+            HookCallInfo(
+                hook=h["hook"],
+                source=h["source"],
+                line=h["line"],
+                component=h["component"],
+                name=h["name"],
+                properties=[HookPropertyInfo(**p) for p in h["properties"]],
+                uses=[HookUseInfo(**u) for u in h["uses"]],
+            )
+            for h in file_data.get("hook_calls", [])
+        ]
+
+        return FileParseResult(
+            components=components,
+            state_variables=state_variables,
+            conditional_renders=conditional_renders,
+            event_handlers=event_handlers,
+            imports=imports,
+            exports=exports,
+            jsx_elements=jsx_elements,
+            navigation_links=navigation_links,
+            directives=file_data.get("directives", []),
+            directive_functions=directive_functions,
+            hook_calls=hook_calls,
+            error=file_data.get("error"),
+        )
 
     @staticmethod
     def _to_function_info(data: dict[str, Any]) -> FunctionInfo:

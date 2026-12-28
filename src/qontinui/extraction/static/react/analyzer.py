@@ -8,7 +8,10 @@ Supports: React, Next.js, Remix, Tauri (React), Electron (React)
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from qontinui.extraction.config import FrameworkType
 from qontinui.extraction.static.base import StaticAnalyzer
@@ -85,7 +88,8 @@ class ReactStaticAnalyzer(StaticAnalyzer):
 
         Returns:
             StaticAnalysisResult containing all extracted information. A file with a
-            syntax error is left out and named in its warnings.
+            syntax error is left out. Of a file with something that an analyzer cannot
+            use, what depends on it is left out. The warnings name both kinds of files.
 
         Raises:
             RuntimeError: If the parser itself cannot run
@@ -134,12 +138,11 @@ class ReactStaticAnalyzer(StaticAnalyzer):
             for file_path in batch_files:
                 parse_result = batch_result.files[str(file_path.resolve())]
                 if parse_result.error:
-                    warning = f"{file_path} was not parsed: {parse_result.error}"
-                    logger.warning(warning)
-                    self._warnings.append(warning)
+                    self._warn(f"{file_path} was not parsed: {parse_result.error}")
                     continue
-                self._parse_results[file_path] = parse_result
-                self._process_parse_result(parse_result, file_path)
+                with self._only_this_file(file_path):
+                    self._process_parse_result(parse_result, file_path)
+                    self._parse_results[file_path] = parse_result
 
         self._add_framework_results(config)
 
@@ -199,6 +202,37 @@ class ReactStaticAnalyzer(StaticAnalyzer):
             transition_hints=transition_hints,
             warnings=self._warnings,
         )
+
+    def _warn(self, warning: str) -> None:
+        logger.warning(warning)
+        self._warnings.append(warning)
+
+    @contextmanager
+    def _only_this_file(self, file_path: Path) -> Iterator[None]:
+        """
+        Turn an error into a warning that names the file, and take back what the file
+        has added to the results.
+        """
+        results: list[list[Any]] = [
+            self.component_analyzer.components,
+            self.state_analyzer.state_variables,
+            self.state_analyzer.visibility_states,
+            self.event_analyzer.conditional_renders,
+            self.event_analyzer.event_handlers,
+            self.route_analyzer.routes,
+            self.route_analyzer.api_calls,
+            self.route_analyzer.navigation_links,
+        ]
+        lengths = [len(found) for found in results]
+        try:
+            yield
+        except Exception as error:
+            for found, length in zip(results, lengths, strict=True):
+                del found[length:]
+            logger.debug(f"Analysis of {file_path} failed", exc_info=True)
+            self._warn(
+                f"{file_path} was not analyzed completely: {type(error).__name__}: {error}"
+            )
 
     def _add_framework_results(self, config: StaticConfig) -> None:  # noqa: B027
         """Add what a framework on top of React says about the parsed files."""

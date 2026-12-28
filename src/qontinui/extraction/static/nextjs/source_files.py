@@ -18,8 +18,10 @@ _DYNAMIC_SEGMENT = re.compile(
 
 
 def source_files(directory: Path) -> Iterator[Path]:
-    """Give the source files under a directory in a stable order."""
+    """Give the source files under a directory in a stable order, without .d.ts files."""
     for path in sorted(directory.rglob("*")):
+        if path.name.endswith(".d.ts"):
+            continue
         if path.suffix in _EXTENSIONS and path.is_file():
             yield path
 
@@ -47,10 +49,9 @@ def default_component_id(file_path: Path, parse_results: dict[Path, FileParseRes
     result = parse_results.get(file_path)
     if result is None:
         return None
-    defined = {component.name for component in result.components}
     for export in result.exports:
-        if export.type == "default" and export.name in defined:
-            return f"{file_path}:{export.name}"
+        if export.type == "default" and export.component:
+            return f"{file_path}:{export.component}"
     return None
 
 

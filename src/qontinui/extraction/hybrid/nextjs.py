@@ -181,7 +181,7 @@ class NextJSExtractor(TechStackExtractor):
         try:
             # Phase 1: Static Analysis
             logger.info("Phase 1: Running static analysis...")
-            static_data = await self._run_static_analysis(config)
+            static_data = await self._run_static_analysis(config, result)
 
             # Phase 2: Start dev server
             logger.info("Phase 2: Starting dev server...")
@@ -220,9 +220,14 @@ class NextJSExtractor(TechStackExtractor):
         return result
 
     async def _run_static_analysis(
-        self, config: HybridExtractionConfig
+        self, config: HybridExtractionConfig, result: HybridExtractionResult
     ) -> dict[str, Any]:
-        """Run static analysis on TypeScript files."""
+        """
+        Run static analysis on TypeScript files.
+
+        The runtime part goes on without it, so a failure is added to the errors of the
+        result, and a file that was not parsed to its warnings.
+        """
         from ..static.typescript.parser import TypeScriptParser
 
         static_data: dict[str, Any] = {
@@ -250,6 +255,8 @@ class NextJSExtractor(TechStackExtractor):
                         "*.spec.*",
                     ],
                 )
+
+                result.warnings.extend(parse_result.errors)
 
                 # Aggregate results from all files
                 for file_path, file_result in parse_result.files.items():
@@ -332,8 +339,8 @@ class NextJSExtractor(TechStackExtractor):
                 )
 
         except Exception as e:
-            logger.warning(f"Static analysis error: {e}")
-            # Continue with empty static data
+            logger.error(f"Static analysis failed: {e}", exc_info=True)
+            result.errors.append(f"Static analysis failed: {e}")
 
         return static_data
 

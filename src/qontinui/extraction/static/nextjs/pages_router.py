@@ -53,7 +53,7 @@ def extract_pages_routes(
         route_path = _pages_file_to_route(file_path, pages_dir)
         routes.append(
             RouteDefinition(
-                id=f"pages_{route_path.replace('/', '_')}",
+                id=f"pages:{file_path.relative_to(pages_dir).as_posix()}",
                 path=route_path,
                 file_path=file_path,
                 route_type=RouteType.API if is_api else RouteType.PAGE,
@@ -154,8 +154,8 @@ def _data_functions(
 
 
 def _is_api_route(file_path: Path, pages_dir: Path) -> bool:
-    """Whether a file is in the pages/api/ directory."""
-    return file_path.relative_to(pages_dir).parts[0] == "api"
+    """Whether a file is in the pages/api/ directory, or is pages/api.ts itself."""
+    return _pages_file_to_route(file_path, pages_dir).split("/")[1] == "api"
 
 
 def _pages_file_to_route(file_path: Path, pages_dir: Path) -> str:
