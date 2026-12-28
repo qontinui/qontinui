@@ -69,6 +69,10 @@ def _add_to_other_package(definitions: dict[str, Any]) -> None:
     definitions["Workflow"]["$defs"]["Gone"] = {"x-from-qontinui-schemas": True}
 
 
+def _add_exported_name(definitions: dict[str, Any]) -> None:
+    definitions["Gone"] = {"x-from-qontinui-schemas": True}
+
+
 @pytest.mark.parametrize(
     "change, code, message",
     [
@@ -82,6 +86,8 @@ def _add_to_other_package(definitions: dict[str, Any]) -> None:
         (_delete("Workflow", "$defs", "Action", "properties", "type"), 1, "is not current"),
         (_delete("AccessibilityTarget", "properties", "searchOptions"), 1, "is not current"),
         (_delete("AccessibilityTarget", "description"), 1, "is not current"),
+        # A name that this repository exports no more, though its class is of the other
+        (_add_exported_name, 1, "is not current"),
     ],
 )
 def test_only_a_difference_of_this_repository_fails_the_check(

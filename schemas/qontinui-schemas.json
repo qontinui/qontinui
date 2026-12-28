@@ -776,7 +776,7 @@
           "type": "string"
         }
       },
-      "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+      "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
       "properties": {
         "type": {
           "const": "accessibility",
@@ -1838,7 +1838,7 @@
     "ClickActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -4148,7 +4148,7 @@
     "DragActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -5881,7 +5881,7 @@
     "ExistsActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -7430,7 +7430,7 @@
     "FindActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -10090,7 +10090,7 @@
     "HighlightActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -12563,7 +12563,7 @@
     "LoopActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -14142,7 +14142,7 @@
     "LoopCollection": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -15869,7 +15869,7 @@
     "MouseDownActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -17222,7 +17222,7 @@
     "MouseMoveActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -18566,7 +18566,7 @@
     "MouseUpActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -20655,7 +20655,7 @@
     "ScrollActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -22611,7 +22611,7 @@
     "SetVariableActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -24381,7 +24381,7 @@
     "SortActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -27447,7 +27447,7 @@
     "TargetConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -29874,7 +29874,7 @@
     "TypeActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -31303,7 +31303,7 @@
     "ValueSource": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -32648,7 +32648,7 @@
     "VanishActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -34040,7 +34040,7 @@
     "VerificationConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",
@@ -35441,7 +35441,7 @@
     "WaitActionConfig": {
       "$defs": {
         "AccessibilityTarget": {
-          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the\nHAL configuration decides which accessibility backend is read.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
+          "description": "Target the elements an accessibility tree lists under a ref, role or name.\n\nNaming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise\nthe HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is\nneeded when several tabs are open. A target with a ``ref`` or with ``captureFirst``\noff must name the same browser and tab as the one whose tree it looks in.\n\nAttributes:\n    search_options: How long to wait for the element, by timeout and\n        polling, how many matches to keep, by maxMatches, and how many to\n        click, by maxMatchesToActOn. The other options have no effect.",
           "properties": {
             "type": {
               "const": "accessibility",

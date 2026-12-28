@@ -93,9 +93,15 @@ def own_definitions(definitions: dict[str, Any]) -> dict[str, Any]:
 
 
 def own_text(text: str) -> str:
-    """Get the text of a schema file without what comes from the other package."""
+    """
+    Get the text of a schema file without what comes from the other package.
+
+    Which names have a definition is up to this repository, so all of them count.
+    """
     document = json.loads(text)
-    return json.dumps({**document, "definitions": own_definitions(document["definitions"])})
+    definitions = document["definitions"]
+    own = {"names": list(definitions), "definitions": own_definitions(definitions)}
+    return json.dumps({**document, **own})
 
 
 def export_schemas() -> dict[str, Any]:
