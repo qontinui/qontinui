@@ -320,8 +320,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         """
         self._config = config or AccessibilityConfig()
         self._page_url = page_url
-        # What the last connection was asked for, and the id of its tab
-        self._last_tab: tuple[tuple[str | int | None, str, int], str] | None = None
+        # What the last connection was asked for, or None for a tab_id that was set, and
+        # the id of its tab
+        self._last_tab: tuple[tuple[str | int | None, str, int] | None, str] | None = None
         # Whether connect() may choose again when that tab was closed
         self.may_replace_tab = False
         # How the last tree was read, the names of the DOM nodes in it, and the elements
@@ -342,6 +343,19 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         # Map ref -> DOM node for bounds retrieval and interaction
         self._ref_to_backend_node_id: dict[str, DomNode] = {}
         self._persistence_dir = Path.home() / ".qontinui" / "cdp_refs"
+
+    @property
+    def tab_id(self) -> str | None:
+        """The browser's id of the tab that was connected to last.
+
+        Set before connect(), as to the id that another capture chose, it makes connect()
+        go to that tab as if this capture had used it before. disconnect() forgets it.
+        """
+        return self._last_tab[1] if self._last_tab else None
+
+    @tab_id.setter
+    def tab_id(self, tab_id: str | None) -> None:
+        self._last_tab = None if tab_id is None else (None, tab_id)
 
     async def connect(
         self,
@@ -393,7 +407,7 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
             target = self._page_url
         asked = (target, host, port)
         known_id = None
-        if self._last_tab and self._last_tab[0] == asked:
+        if self._last_tab and self._last_tab[0] in (None, asked):
             known_id = self._last_tab[1]
 
         try:

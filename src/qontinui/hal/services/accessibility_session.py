@@ -29,6 +29,7 @@ from qontinui_schemas.accessibility import (
 )
 
 from ..interfaces.accessibility_capture import ConnectionLostError
+from .chosen_tabs import ChosenTabs
 
 if TYPE_CHECKING:
     from ...config.models.targets import AccessibilityTarget
@@ -162,9 +163,6 @@ class _Source:
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     captures: int = 0
     was_connected: bool = False
-    # The target without an address whose action found its tab closed. The next action
-    # may choose again
-    closed_for: AccessibilityTarget | None = None
 
     @property
     def snapshot_id(self) -> str:
@@ -197,7 +195,14 @@ class AccessibilitySession:
     Nothing starts until an element is looked for.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, tabs: ChosenTabs | None = None) -> None:
+        """Initialize the session.
+
+        Args:
+            tabs: The browser tabs that are in use, which the session follows and adds
+                to. Captures outside the session stay in the same tabs through it
+        """
+        self.tabs = ChosenTabs() if tabs is None else tabs
         self._sources: dict[_SourceKey, _Source] = {}
         # Whether the backend chosen last reads a page, kept when it is dropped
         self._in_page: dict[_SourceKey, bool] = {}
@@ -449,7 +454,7 @@ class AccessibilitySession:
                 await self._connect(source, config, target, vanishing)
             except Exception:
                 # The next attempt may choose another backend, for "auto". A page that
-                # was connected to stays meant, and its capture knows the tab
+                # was connected to stays meant
                 if not (source.in_page and source.was_connected):
                     del self._sources[key]
                     await _leave(capture)
@@ -488,12 +493,20 @@ class AccessibilitySession:
 
         capture = source.capture
         self._initialise_uia(capture)
-        if isinstance(capture, CDPAccessibilityCapture):
+        browser = capture if isinstance(capture, CDPAccessibilityCapture) else None
+        wish = (
+            config.accessibility_cdp_host,
+            config.accessibility_cdp_port,
+            config.accessibility_cdp_page_url,
+        )
+        known_id = self.tabs.get(*wish)
+        if browser:
+            browser.tab_id = known_id
             # Every action validates its target into an object of its own, which its
             # repeated attempts share. For VANISH another tab would prove nothing
-            is_next = source.closed_for is not None and source.closed_for is not target
+            is_next = self.tabs.may_replace(known_id, target)
             is_named = config.accessibility_cdp_page_url is not None
-            capture.may_replace_tab = not vanishing and (is_named or is_next)
+            browser.may_replace_tab = not vanishing and (is_named or is_next)
         try:
             is_connected = await capture.connect(
                 host=config.accessibility_cdp_host, port=config.accessibility_cdp_port
@@ -501,15 +514,17 @@ class AccessibilitySession:
         except NoMatchingTabError as e:
             raise TreeUnsettledError(str(e)) from e  # the tab may be opening
         except ClosedTabError:
-            if not vanishing:
-                source.closed_for = target
+            if known_id and not vanishing:
+                self.tabs.note_closed(known_id, target)
             raise
         if not is_connected:
             raise RuntimeError(
                 f"Could not connect to accessibility backend "
                 f"'{capture.get_backend_name()}'"
             )
-        source.was_connected, source.closed_for = True, None
+        source.was_connected = True
+        if browser and browser.tab_id:
+            self.tabs.set(*wish, browser.tab_id)
 
     def _initialise_uia(self, capture: IAccessibilityCapture) -> None:
         if (

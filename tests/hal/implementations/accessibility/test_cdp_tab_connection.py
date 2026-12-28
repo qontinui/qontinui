@@ -45,6 +45,32 @@ async def test_another_wish_does_not_come_back_to_the_last_tab(browser: RealBrow
     await capture.disconnect()
 
 
+async def test_a_capture_goes_to_the_tab_that_another_one_chose(browser: RealBrowser):
+    [shop] = browser.show(shop="")
+    first, second = CDPAccessibilityCapture(), CDPAccessibilityCapture()
+    assert await first.connect(port=browser.port)
+    assert first.tab_id == shop
+    browser.pages["/bank"] = ""
+    browser.open("/bank")
+    second.tab_id = first.tab_id
+    # The host as it was not written before
+    assert await second.connect(host="127.0.0.1", port=browser.port)
+    assert second.tab_id == shop
+
+    browser.close(shop)
+    await second.disconnect()
+    assert second.tab_id is None
+    second.tab_id = shop
+    with pytest.raises(ClosedTabError):
+        await second.connect(port=browser.port)
+    assert second.tab_id == shop
+    second.may_replace_tab = True
+    assert await second.connect(port=browser.port)
+    assert second.tab_id != shop
+    await first.disconnect()
+    await second.disconnect()
+
+
 async def test_an_unclear_choice_leaves_no_session_open(
     browser: RealBrowser, monkeypatch: pytest.MonkeyPatch
 ):

@@ -26,6 +26,8 @@ from qontinui.hal import initialization
 from qontinui.hal.config import HALConfig
 from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
 from qontinui.hal.implementations.accessibility.rust_backend import RustBackendCapture
+from qontinui.hal.services.accessibility_session import AccessibilitySession
+from qontinui.hal.services.chosen_tabs import ChosenTabs
 from qontinui.mock.mock_mode_manager import MockModeManager
 from tests.real_browser import RealBrowser
 
@@ -263,6 +265,47 @@ def test_without_an_address_the_action_after_the_one_that_failed_chooses_again(
     browser.close(bank)
     assert CLOSED in str(run.error("FIND", "Shop"))
     assert run.finds("Shop")
+
+
+def test_a_session_and_a_capture_outside_it_use_one_tab(run: Run, browser: RealBrowser):
+    tabs = ChosenTabs()
+    run.executor.context.accessibility = AccessibilitySession(tabs)
+    [shop] = browser.show(shop=SHOP)
+    # Chosen outside the session, which goes there although several tabs are open now
+    tabs.set("127.0.0.1", browser.port, None, shop)
+    browser.pages["/bank"] = BANK
+    bank = browser.open("/bank")
+    assert run.finds("Shop")
+    # Chosen by the session, for a capture outside it
+    assert run.finds("Bank", "/bank")
+    assert tabs.get("LOCALHOST", browser.port, "/bank") == bank
+    assert tabs.get("other.test", browser.port, "/bank") is None
+
+    # Whoever finds the tab closed, the next action chooses again. VANISH does not
+    browser.close(shop)
+    assert CLOSED in str(run.error("FIND", "Bank"))
+    assert tabs.may_replace(shop, object())
+    assert run.finds("Bank")
+    assert tabs.get("localhost", browser.port, None) == bank
+    browser.open("/shop")
+    browser.close(bank)
+    tabs.note_closed(bank, object())
+    assert CLOSED in str(run.error("VANISH", "Bank", maxWaitTime=300))
+    assert run.finds("Shop")
+
+
+def test_a_new_session_does_not_go_to_another_tab_within_one_action(
+    run: Run, browser: RealBrowser
+):
+    tabs = ChosenTabs()
+    run.executor.context.accessibility = AccessibilitySession(tabs)
+    [shop] = browser.show(shop=SHOP)
+    tabs.set("localhost", browser.port, None, shop)
+    replace_tab(browser, shop)
+    target = {"type": "accessibility", "cdpPort": browser.port, "name": "Bank"}
+    action = Action(id="a", type="FIND", config={"target": target}, execution={"retryCount": 2})
+    assert CLOSED in str(asyncio.run(run.executor.run_action(action)).error)
+    assert run.finds("Bank")
 
 
 @pytest.mark.parametrize("is_reused", [False, True])
