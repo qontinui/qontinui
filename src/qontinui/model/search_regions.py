@@ -168,8 +168,12 @@ class SearchRegions:
             fixed: Whether the pattern has a fixed location
 
         Returns:
-            List of regions to search
+            List of regions to search, empty for the whole screen
+
+        Raises:
+            VisualSearchError: If a region is linked to an image and not placed yet
         """
+        self._require_placed()
         if not fixed:
             return list(self.regions)
 
@@ -193,7 +197,6 @@ class SearchRegions:
         """
         import random
 
-        self._require_placed()
         region_list = self.get_regions(fixed)
         if not region_list:
             return Region()  # Full screen default

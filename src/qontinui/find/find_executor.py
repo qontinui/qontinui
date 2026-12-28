@@ -204,6 +204,8 @@ class FindExecutor:
             RuntimeError: If screenshot capture or matching fails
             ImageProcessingError: If the pattern cannot be matched at all, for
                 example a single colour or larger than the search region
+            VisualSearchError: If a search region is linked to an image and not
+                placed yet
         """
         if pattern is None:
             raise ValueError("pattern cannot be None")

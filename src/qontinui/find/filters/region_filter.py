@@ -42,6 +42,7 @@ class RegionFilter(MatchFilter):
 
         Raises:
             ValueError: If search_region is None or invalid
+            VisualSearchError: If a region is linked to an image and not placed yet
         """
         if search_region is None:
             raise ValueError("search_region cannot be None")
