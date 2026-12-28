@@ -59,8 +59,9 @@ class OmniParserSettings(BaseSettings):
         description="HuggingFace model ID or local path for the YOLO detection model.",
     )
     caption_model: str = Field(
-        default="microsoft/Florence-2-base",
-        description="HuggingFace model ID or local path for the Florence-2 captioning model.",
+        default="florence-community/Florence-2-base",
+        description="HuggingFace model ID or local path for the Florence-2 captioning model, "
+        "in the format built into transformers. microsoft/Florence-2-* is not in that format.",
     )
 
     # Detection parameters

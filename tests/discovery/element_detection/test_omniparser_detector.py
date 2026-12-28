@@ -184,7 +184,7 @@ class Loaded:
             "ultralytics": SimpleNamespace(YOLO=self.yolo_class),
             "torch": self.torch,
             "transformers": SimpleNamespace(
-                AutoProcessor=self.processors, AutoModelForCausalLM=self.models
+                AutoProcessor=self.processors, AutoModelForImageTextToText=self.models
             ),
         }.items():
             monkeypatch.setitem(sys.modules, name, module)
@@ -222,12 +222,8 @@ class TestEnsureLoaded:
         assert loaded.yolo.to.call_args_list == ([call("cuda")] if gpu else [])
         [ocr] = loaded.ocr_class.call_args_list
         assert ocr.args[0].ocr_gpu_enabled is gpu
-        loaded.processors.from_pretrained.assert_called_once_with(
-            "captions", trust_remote_code=True
-        )
-        loaded.models.from_pretrained.assert_called_once_with(
-            "captions", torch_dtype=dtype, trust_remote_code=True
-        )
+        loaded.processors.from_pretrained.assert_called_once_with("captions")
+        loaded.models.from_pretrained.assert_called_once_with("captions", dtype=dtype)
         loaded.models.from_pretrained.return_value.to.assert_called_once_with(device)
         loaded.caption_model.eval.assert_called_once_with()
         assert detector._yolo_model is loaded.yolo
