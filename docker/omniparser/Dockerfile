@@ -51,6 +51,9 @@ RUN python -c "from transformers import AutoProcessor, AutoModelForCausalLM; \
 # EasyOCR models (~100MB)
 RUN python -c "import easyocr; easyocr.Reader(['en'], gpu=False, verbose=False)"
 
+# The base ships setuptools 81; 84.1.0 fixes GHSA-h35f-9h28-mq5c and GHSA-xmj3-9gf7-h52w.
+RUN pip install --no-cache-dir --break-system-packages "setuptools>=84.1.0"
+
 COPY server.py .
 
 # Default the server to the pre-downloaded weights path. Overridable via

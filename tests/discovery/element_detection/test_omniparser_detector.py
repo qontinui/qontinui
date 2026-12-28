@@ -647,3 +647,44 @@ class TestOmniParserSettings:
             settings = OmniParserSettings()
             assert settings.enabled is True
             assert settings.device == "cpu"
+
+
+class TestCaptioningOnAHalfPrecisionModel:
+    """On a GPU the caption model is float16, and the processor returns float32 pixels."""
+
+    def test_the_pixels_are_converted_to_the_model_dtype(self):
+        torch = pytest.importorskip("torch")
+        from PIL import Image
+
+        class Inputs(dict):
+            def to(self, device):
+                return self
+
+        class Processor:
+            def __call__(self, **kwargs):
+                return Inputs(
+                    input_ids=torch.zeros((1, 2), dtype=torch.long),
+                    pixel_values=torch.zeros((1, 3, 4, 4), dtype=torch.float32),
+                )
+
+            def batch_decode(self, ids, skip_special_tokens):
+                return ["a gear icon"]
+
+        class Model:
+            dtype = torch.float16
+
+            def generate(self, *, input_ids, pixel_values, **kwargs):
+                if pixel_values.dtype != self.dtype:
+                    raise RuntimeError(f"got {pixel_values.dtype}")
+                return input_ids
+
+        detector = OmniParserDetector(OmniParserSettings(device="cpu"))
+        detector._caption_processor = Processor()
+        detector._caption_model = Model()
+
+        captions, errors = detector._run_captioning(
+            Image.new("RGB", (20, 20)), [(0.0, 0.0, 10.0, 10.0, 0.9, 0.0)], [0], {}
+        )
+
+        assert errors == {}
+        assert captions == {0: "a gear icon"}
