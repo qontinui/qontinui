@@ -49,7 +49,10 @@ from qontinui.hal import initialization
 from qontinui.hal.config import HALConfig
 from qontinui.hal.implementations.accessibility import uia_capture
 from qontinui.hal.implementations.accessibility.rust_backend import RustBackendCapture
-from qontinui.hal.interfaces.accessibility_capture import IAccessibilityCapture
+from qontinui.hal.interfaces.accessibility_capture import (
+    ConnectionLostError,
+    IAccessibilityCapture,
+)
 from qontinui.json_executor.json_runner import JSONRunner
 from qontinui.json_executor.state_executor import StateExecutor
 from qontinui.mock.mock_mode_manager import MockModeManager
@@ -849,6 +852,17 @@ class TestClick:
         rig.desktop.lose_connection()
         assert rig.run("CLICK", target=LAST)
         assert rig.desktop.log == []
+        assert rig.input.moves == [(100, 50)]
+
+    def test_a_connection_lost_during_the_click_falls_back_to_the_mouse(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
+    ):
+        async def lost(ref: str) -> bool:
+            raise ConnectionLostError("The runner no longer has the connection")
+
+        rig.run("FIND", target=on_desktop(name="OK"))
+        monkeypatch.setattr(rig.desktop, "click_by_ref", lost)
+        assert rig.run("CLICK", target=LAST)
         assert rig.input.moves == [(100, 50)]
 
     def test_an_element_that_is_gone_is_not_clicked(
