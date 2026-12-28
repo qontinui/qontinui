@@ -24,7 +24,7 @@ from qontinui.actions import Actions
 from qontinui.actions.action_result import ActionResult, ActionResultBuilder
 from qontinui.actions.basic.find import Find, PatternFindOptionsBuilder
 from qontinui.actions.composite.drag import DragOptionsBuilder
-from qontinui.actions.find import FindAction, FindOptions
+from qontinui.actions.find import FindAction, FindOptions, undecided
 from qontinui.actions.find.find_options_builder import (
     CascadeContext,
     CascadedRegions,
@@ -32,6 +32,7 @@ from qontinui.actions.find.find_options_builder import (
 )
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
 from qontinui.actions.find.state_image_find import find_state_images
+from qontinui.actions.find.where_to_search import where_to_search
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.config import Action, ImageTarget, get_typed_config
 from qontinui.config.framework_settings import FrameworkSettings
@@ -40,15 +41,18 @@ from qontinui.config_exceptions import NavigationConfigurationError
 from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find import Find as FluentFind
+from qontinui.find import FindImage
 from qontinui.hal import config as hal_config
 from qontinui.hal.config import HALConfig
 from qontinui.hal.factory import HALFactory
 from qontinui.json_executor.config_parser import State as ConfigState
+from qontinui.linked_regions import UnplacedRegionError
 from qontinui.mock import MockModeManager
 from qontinui.model.element import Image, Location, Pattern, Region
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
-from qontinui.navigation_visibility import VisualSearchError
+from qontinui.navigation_visibility import ImageSearcher, VisualSearchError
+from qontinui.wrappers.find_wrapper import FindWrapper
 from qontinui.wrappers.mouse import Mouse
 
 from .test_search_region_applied_once import ICON, OTHER_ICON, FakeScreen, _noise
@@ -612,11 +616,13 @@ def searched(monkeypatch) -> list[str]:
     names: list[str] = []
     find = FindAction.find
 
-    async def recorded(self: FindAction, pattern: Any, options: Any) -> Any:
+    async def recorded(
+        self: FindAction, pattern: Any, options: Any, *limit: int
+    ) -> Any:
         names.extend(
             p.name for p in (pattern if isinstance(pattern, list) else [pattern])
         )
-        return await find(self, pattern, options)
+        return await find(self, pattern, options, *limit)
 
     monkeypatch.setattr(FindAction, "find", recorded)
     return names
@@ -659,6 +665,8 @@ async def _library_finds(picture: Any = None) -> list[tuple[bool, str]]:
     if picture is None:
         result = await Actions().find(pattern)
         outcomes.append((result.success, result.output_text))
+        looked = await FindWrapper().find(pattern)
+        outcomes.append((looked.found, (looked.debug_data or {}).get("error", "")))
     options = FindOptions(similarity=0.8, image=picture)
     [found] = await find_state_images(FindAction(), [state_image], options)
     outcomes.append((found.found, (found.debug_data or {}).get("error", "")))
@@ -669,10 +677,10 @@ async def _library_finds(picture: Any = None) -> list[tuple[bool, str]]:
 async def test_the_finds_of_the_library_follow_the_linked_image(draw, pointer, more):
     load(button(link(), *more), panel())
     put(draw(COPY), (-700, 300))
-    assert await _library_finds() == [(True, "")] * 3
+    assert await _library_finds() == [(True, "")] * 4
 
     put(draw(COPY), (-700, 300), icon=False)
-    assert await _library_finds() == [(False, "")] * 3
+    assert await _library_finds() == [(False, "")] * 4
 
     draw(COPY)
     for found, why in await _library_finds():
@@ -1113,3 +1121,370 @@ async def test_a_copy_outside_the_region_is_not_acted_on(draw, pointer, as_patte
         assert not result.success
         assert "not in its search regions" in result.output_text
     assert pointer == []
+
+
+@pytest.fixture
+def redraw(draw):
+    """Change what is on the one screen, which a find that is used again keeps."""
+    screen = draw()
+
+    def redraw(*icons: tuple[int, int]) -> FakeScreen:
+        screen.desktop = FakeScreen(icons, MONITORS).desktop
+        return screen
+
+    return redraw
+
+
+def _loaded(state_image_id: str = "button") -> Pattern:
+    state_image = registry.get_state_image(state_image_id)
+    assert state_image is not None
+    return state_image.get_pattern()
+
+
+WRAPPER_FINDS = ("find", "find_all", "wait_for", "exists", "find_patterns")
+EVERY_WRAPPER_FIND = pytest.mark.parametrize("method", WRAPPER_FINDS)
+
+
+async def wrapper_finds(method: str, **options: Any) -> bool | str:
+    """Whether a method of the FindWrapper finds the button, or why it cannot tell."""
+    target: Any = [_loaded()] if method == "find_patterns" else _loaded()
+    if method == "wait_for":
+        options["timeout"] = 0.01
+    try:
+        result = await getattr(FindWrapper(), method)(target, **options)
+    except VisualSearchError as e:
+        assert method in ("find_all", "wait_for", "exists")
+        assert isinstance(e, UnplacedRegionError) is ("no place" in str(e))
+        return str(e)
+    if method == "find_patterns":
+        [result] = result
+    if method in ("find", "find_patterns"):
+        return result.found or (result.debug_data or {}).get("error") or False
+    return bool(result)
+
+
+@EVERY_WRAPPER_FIND
+@pytest.mark.parametrize("region", [box(AROUND), link()], ids=["fixed", "linked"])
+async def test_the_find_wrapper_searches_the_images_own_regions(
+    draw, pointer, method, region
+):
+    load(button(region), panel())
+    put(draw(COPY), (550, 500), icon=False)
+    assert await wrapper_finds(method) is False
+    put(draw(COPY), (550, 500))
+    assert await wrapper_finds(method) is True
+
+    load(button())
+    draw(COPY)
+    assert await wrapper_finds(method) is True
+
+
+async def test_the_find_wrapper_finds_all_in_the_images_own_regions(draw, pointer):
+    load(button(link()), panel())
+    put(draw(COPY), (-700, 300))
+    [match] = await FindWrapper().find_all(_loaded())
+    assert (match.x, match.y) == (150, 350)  # The desktop starts at (-800, 0)
+
+
+@EVERY_WRAPPER_FIND
+async def test_a_region_given_to_the_find_wrapper_wins(draw, pointer, searched, method):
+    load(button(link(), box(AROUND)), panel())
+    put(draw(COPY), (550, 500))
+    around_copy = Region(800, 800, 200, 100)
+    assert await wrapper_finds(method, search_region=around_copy) is True
+    nowhere = Region(*ELSEWHERE)
+    assert await wrapper_finds(method, search_region=nowhere) is False
+    assert "icon" in searched
+    assert "panel" not in searched
+
+
+@EVERY_WRAPPER_FIND
+async def test_the_find_wrapper_says_why_it_cannot_tell(draw, pointer, caplog, method):
+    for more in ((), (box(ELSEWHERE),)):
+        load(button(link(), *more), panel())
+        draw(COPY)
+        why = await wrapper_finds(method)
+        assert isinstance(why, str) and "linked to image 'panel'" in why
+
+    load(button(link(), box(AROUND)), panel())
+    draw(COPY, ON_PRIMARY)
+    caplog.clear()
+    assert await wrapper_finds(method) is True
+    if method == "find_all":
+        assert "linked to image 'panel'" in caplog.text
+
+
+@EVERY_WRAPPER_FIND
+async def test_the_find_wrapper_follows_the_shared_rules(draw, pointer, method):
+    draw(ON_PRIMARY)
+    load(button(link("button")))
+    why = await wrapper_finds(method)
+    assert isinstance(why, str) and "'button' -> 'button'" in why
+
+    load(button(box(AROUND), monitors=[LEFT]))
+    assert await wrapper_finds(method) is False
+    draw(ON_LEFT)
+    assert await wrapper_finds(method) is True
+
+
+@pytest.mark.parametrize("method", ["find_all", "wait_for", "exists"])
+async def test_a_failed_capture_is_not_an_absent_image(draw, no_display, method):
+    load(button())
+    why = await wrapper_finds(method)
+    assert isinstance(why, str) and "no display" in why
+
+
+@pytest.fixture
+def between_looks(monkeypatch):
+    """Run a function in each pause of a wait, on a clock that only the pauses move."""
+    now = 0.0
+
+    def between_looks(change: Callable[[], Any]) -> None:
+        async def pause(seconds: float) -> None:
+            nonlocal now
+            now += seconds
+            change()
+
+        clock = SimpleNamespace(monotonic=lambda: now)
+        monkeypatch.setattr(undecided, "time", clock)
+        monkeypatch.setattr(undecided, "asyncio", SimpleNamespace(sleep=pause))
+
+    return between_looks
+
+
+@pytest.mark.parametrize("before", ["absent", "elsewhere"])
+async def test_a_wait_follows_the_linked_image(redraw, pointer, between_looks, before):
+    load(button(link()), panel())
+    screen = redraw(COPY)
+    if before == "elsewhere":
+        put(screen, (550, 500), icon=False)
+    between_looks(lambda: put(redraw(COPY), (-700, 300)))
+    match = await FindWrapper().wait_for(_loaded(), timeout=60)
+    assert match is not None and (match.x, match.y) == (150, 350)
+
+
+async def test_a_wait_ends_with_what_the_last_look_showed(
+    redraw, pointer, between_looks
+):
+    load(button(link()), panel())
+    wrapper = FindWrapper()
+    redraw(COPY)
+    looks = []
+    between_looks(lambda: looks.append(1))
+    with pytest.raises(UnplacedRegionError, match="linked to image 'panel'"):
+        await wrapper.wait_for(_loaded(), timeout=1.2)
+    assert len(looks) == 3
+
+    between_looks(lambda: put(redraw(COPY), (550, 500), icon=False))
+    assert await wrapper.wait_for(_loaded(), timeout=0.5) is None
+
+    put(redraw(COPY), (550, 500))
+    assert await wrapper.wait_for(_loaded(), timeout=0) is not None
+
+
+@pytest.mark.parametrize("max_concurrent", [15, 1])
+async def test_the_find_wrapper_finds_patterns_with_different_regions(
+    draw, pointer, max_concurrent
+):
+    batches: list[list[str]] = []
+
+    class Recorder(FindAction):
+        async def find(self, pattern: Any, *args: Any) -> Any:
+            patterns = pattern if isinstance(pattern, list) else [pattern]
+            batches.append([p.name for p in patterns])
+            return await super().find(pattern, *args)
+
+    def image(name: str, picture: str, *regions: dict) -> dict:
+        pattern = {"imageId": picture}
+        return {**button(*regions, patterns=[pattern]), "id": name, "name": name}
+
+    load(
+        image("anywhere", "icon"),
+        image("linked", "icon", link()),
+        image("fixed", "icon", box(AROUND)),
+        image("lost", "icon", link("pending")),
+        image("linked-too", "other", link()),
+        image("anywhere-too", "other"),
+        panel(link("frame")),
+        frame(),
+    )
+    screen = draw(COPY)
+    screen.draw(400, 200, FRAME)
+    put(screen, (450, 230))
+    names = ("anywhere", "linked", "fixed", "lost", "linked-too", "anywhere-too")
+    wrapper = FindWrapper()
+    wrapper._find_action = Recorder()
+    results = await wrapper.find_patterns(
+        [_loaded(name) for name in names], max_concurrent=max_concurrent
+    )
+
+    assert [r.found for r in results] == [True, True, False, False, False, False]
+    assert [r.pattern_name for r in results] == ["icon"] * 4 + ["other"] * 2
+    errors = [(r.debug_data or {}).get("error") for r in results]
+    assert "linked to image 'pending'" in errors.pop(3)
+    assert errors == [None] * 5
+    # Those with the same regions together, and each linked image once
+    assert sorted(batches[:2]) == [["frame"], ["panel"]]
+    assert batches[2:] == [["icon", "other"], ["icon", "other"], ["icon"]]
+
+
+async def test_the_find_wrapper_refuses_a_limit_that_would_wait_for_ever(draw, pointer):
+    draw()
+    load(button(link()), panel())
+    for patterns in ([_loaded()], []):
+        with pytest.raises(ValueError, match="max_concurrent"):
+            await FindWrapper().find_patterns(patterns, max_concurrent=0)
+    assert await FindWrapper().find_patterns([]) == []
+
+
+async def test_a_find_leaves_the_links_of_the_pattern(draw, pointer):
+    load(button(link()), panel())
+    put(draw(), (550, 500))
+    pattern = _loaded()
+    searcher = ImageSearcher()
+    for _ in range(2):
+        where = await where_to_search(CascadeContext(pattern=pattern), searcher)
+        assert where.regions is not None and where.regions.regions
+    assert (await Actions().find(pattern)).success
+    assert await FluentFind(pattern).exists()
+    assert await FindWrapper().exists(pattern)
+    assert pattern.search_regions.unplaced_links == ["panel"]
+
+
+# What each shortcut of the fluent finds says about an image that is not there
+FLUENT_SHORTCUTS: dict[str, tuple[Callable[[FindImage], Any], Any]] = {
+    "find": (lambda f: f.find(), None),
+    "find_all_matches": (lambda f: _listed(f.find_all_matches()), []),
+    "exists": (lambda f: f.exists(), False),
+    "wait_until_exists": (lambda f: f.wait_until_exists(0.01), None),
+    "wait_until_vanishes": (lambda f: f.wait_until_vanishes(0.01), True),
+    "best_match": (lambda f: f.best_match(), None),
+    "all_matches": (lambda f: _listed(f.all_matches()), []),
+    "count_matches": (lambda f: f.count_matches(), 0),
+    "highlight_matches": (lambda f: _nothing(f.highlight_matches()), None),
+    "click_best": (lambda f: f.click_best(), False),
+    "click_all": (lambda f: f.click_all(), 0),
+    "wait_and_click": (lambda f: f.wait_and_click(0.01), False),
+}
+
+
+async def _listed(matches: Any) -> list:
+    return list(await matches)
+
+
+async def _nothing(done: Any) -> None:
+    await done
+
+
+@pytest.mark.parametrize("shortcut", FLUENT_SHORTCUTS)
+async def test_the_fluent_finds_do_not_call_an_undecided_image_absent(
+    redraw, pointer, shortcut
+):
+    ask, absent = FLUENT_SHORTCUTS[shortcut]
+    load(button(link()), panel())
+    find = FindImage()
+    find.pattern(_loaded())
+    redraw(COPY)
+    with pytest.raises(UnplacedRegionError, match="linked to image 'panel'"):
+        await ask(find)
+    assert pointer == []
+
+    put(redraw(COPY), (550, 500), icon=False)
+    assert await ask(find) == absent
+    assert pointer == []
+
+
+async def test_the_fluent_finds_say_that_a_capture_failed(draw, no_display):
+    load(button())
+    find = FluentFind(_loaded())
+    for ask in (find.exists, find.wait_until_vanishes):
+        with pytest.raises(VisualSearchError, match="no display") as raised:
+            await (ask(0.01) if ask == find.wait_until_vanishes else ask())
+        assert not isinstance(raised.value, UnplacedRegionError)
+
+
+@pytest.mark.parametrize(
+    "unusable",
+    [box((5000, 0, 200, 200), "u"), box((0, 0, 10, 10), "u")],
+    ids=["off-the-screen", "too-small"],
+)
+async def test_a_region_that_cannot_be_searched_is_skipped_if_another_can(
+    redraw, pointer, unusable
+):
+    load(button(unusable, box(AROUND)))
+    find = FluentFind(_loaded())
+    redraw(COPY)
+    assert await wrapper_finds("exists") is False
+    assert (await Actions().wait_vanish(_loaded(), timeout=0)).success
+    assert await find.exists() is False
+    assert await find.wait_until_vanishes(0) is True
+    assert await FindImage().pattern(_loaded()).count_matches() == 0
+    redraw(ON_PRIMARY)
+    assert await wrapper_finds("exists") is True
+    assert await find.exists() is True
+
+    load(button(unusable, {**unusable, "id": "v", "y": 5}))
+    assert isinstance(await wrapper_finds("exists"), str)
+    with pytest.raises(VisualSearchError):
+        await FluentFind(_loaded()).exists()
+
+
+async def test_a_find_that_looks_again_keeps_its_settings(redraw, pointer, monkeypatch):
+    """The icons appear after the regions were searched one by one."""
+    unusable = box((5000, 0, 200, 200), "u")
+    load(button(unusable, box((0, 0, 1000, 900))))
+    redraw()
+    find = FindAction.find
+
+    async def late(self: FindAction, pattern: Any, options: Any) -> Any:
+        if len(options.search_regions) == 2:
+            redraw((600, 550), (100, 100), (300, 300))
+        return await find(self, pattern, options)
+
+    monkeypatch.setattr(FindAction, "find", late)
+    finder = FindImage()
+    finder.pattern(_loaded()).max_matches(2).sort_by("position")
+    matches = await finder.all_matches()
+    assert [match.y for match in matches] == [110, 310]  # their centres
+    assert matches.limit_reached
+
+
+async def test_a_wait_takes_no_look_after_its_time(redraw, pointer, monkeypatch):
+    load(button())
+    redraw()
+    looks = []
+    now = 0.0
+
+    async def slow_find(self: FluentFind) -> None:
+        nonlocal now
+        looks.append(now)
+        now += 3
+
+    monkeypatch.setattr(undecided, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(FluentFind, "find", slow_find)
+    assert await FluentFind(_loaded()).wait_until_exists(1) is None
+    assert looks == [0.0]
+
+
+async def test_the_fluent_waits_look_at_least_once(redraw, pointer):
+    load(button(link()), panel())
+    find = FluentFind(_loaded())
+    put(redraw(COPY), (550, 500))
+    assert await find.wait_until_exists(0) is not None
+    assert await find.wait_until_vanishes(0) is False
+    put(redraw(COPY), (550, 500), icon=False)
+    assert await find.wait_until_exists(0) is None
+    assert await find.wait_until_vanishes(0) is True
+
+
+async def test_a_fluent_wait_goes_on_while_it_cannot_tell(
+    redraw, pointer, between_looks
+):
+    load(button(link()), panel())
+    redraw(COPY)
+    between_looks(lambda: put(redraw(COPY), (550, 500), icon=False))
+    assert await FluentFind(_loaded()).wait_until_vanishes(60) is True
+
+    redraw(COPY)
+    between_looks(lambda: put(redraw(COPY), (550, 500)))
+    assert await FluentFind(_loaded()).wait_until_exists(60) is not None

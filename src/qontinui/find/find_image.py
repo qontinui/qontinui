@@ -219,8 +219,11 @@ class FindImage(Find):
 
         Returns:
             Best match or None
+
+        Raises:
+            VisualSearchError: As find()
         """
-        results = await self.execute()
+        results = await self._decided()
         return results.best_match
 
     async def all_matches(self) -> list[Match]:
@@ -229,8 +232,11 @@ class FindImage(Find):
         Returns:
             List of all matches, a MatchList with limit_reached set if the
             search stopped at a limit
+
+        Raises:
+            VisualSearchError: As find()
         """
-        results = await self.find_all(True).execute()
+        results = await self.find_all(True)._decided()
         return MatchList(results.matches, results.limit_reached)
 
     async def count_matches(self) -> int:
@@ -239,8 +245,11 @@ class FindImage(Find):
         Returns:
             Number of matches found. Only the result of execute() says whether
             the search stopped at a limit (FindResults.limit_reached).
+
+        Raises:
+            VisualSearchError: As find()
         """
-        results = await self.find_all(True).execute()
+        results = await self.find_all(True)._decided()
         return results.count
 
     def _find_options(self) -> NewFindOptions:
@@ -262,8 +271,11 @@ class FindImage(Find):
 
         Returns:
             Self for chaining
+
+        Raises:
+            VisualSearchError: As find()
         """
-        results = await self.execute()
+        results = await self._decided()
         for match in results.matches:
             match.highlight(duration)
         return self
@@ -273,6 +285,9 @@ class FindImage(Find):
 
         Returns:
             True if clicked successfully
+
+        Raises:
+            VisualSearchError: As find()
         """
         match = await self.best_match()
         if match:
@@ -285,6 +300,9 @@ class FindImage(Find):
 
         Returns:
             Number of successful clicks
+
+        Raises:
+            VisualSearchError: As find()
         """
         matches = await self.all_matches()
         successful = 0
@@ -302,6 +320,9 @@ class FindImage(Find):
 
         Returns:
             True if found and clicked
+
+        Raises:
+            VisualSearchError: As wait_until_exists()
         """
         match = await self.wait_until_exists(timeout)
         if match:

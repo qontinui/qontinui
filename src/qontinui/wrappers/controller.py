@@ -52,7 +52,7 @@ class ExecutionModeController:
 
         # Access wrappers
         screenshot = controller.capture.capture()
-        matches = controller.find.find_all(pattern)
+        matches = await controller.find.find_all(pattern)
         controller.mouse.click(100, 200)
         controller.keyboard.type_text("Hello")
         controller.time.wait(1.0)
@@ -101,7 +101,7 @@ class ExecutionModeController:
 
         Example:
             controller = ExecutionModeController.get_instance()
-            controller.find.find_all(pattern)
+            await controller.find.find_all(pattern)
         """
         if cls._instance is None:
             cls._instance = ExecutionModeController()
@@ -129,11 +129,13 @@ class ExecutionModeController:
         """Get FindWrapper instance.
 
         Returns:
-            FindWrapper for pattern finding operations
+            FindWrapper for pattern finding operations. It searches the regions a
+            pattern is configured with, and its methods that cannot return why a
+            search did not run raise a VisualSearchError
 
         Example:
             controller = ExecutionModeController.get_instance()
-            matches = controller.find.find_all(button_pattern)
+            matches = await controller.find.find_all(button_pattern)
         """
         if self._find is None:
             self._find = FindWrapper()
@@ -406,6 +408,6 @@ def get_controller() -> ExecutionModeController:
         from qontinui.wrappers.controller import get_controller
 
         controller = get_controller()
-        controller.find.find_all(pattern)
+        await controller.find.find_all(pattern)
     """
     return ExecutionModeController.get_instance()
