@@ -14,6 +14,9 @@ Security:
 
     Not guaranteed:
         - The template, and the variables it expands, are not checked.
+        - A placeholder that stands where a program name is expected
+          ({prompt} x, env {prompt}, exec {prompt}) lets the value choose the
+          program.
         - A program or builtin that takes code (sh -c, python -c, eval, ssh)
           gets the value as code.
         - bash runs code hidden in a value that is used as a number, an array
@@ -29,7 +32,8 @@ Security:
     With shell=False, put a Windows path in the template inside quotes, or its
     backslashes are removed.
 
-    Recommendation: use shell=False. It carries any text unchanged.
+    Recommendation: use shell=False. It carries any text except control
+    characters unchanged.
 """
 
 import asyncio
@@ -53,16 +57,15 @@ _SHELL_WARNING = (
     "Using shell=True with CustomCommandProvider. The command template is run "
     "as shell code, so it must come from a trusted source. Placeholder values "
     "cannot start a command, but some are refused. "
-    "Consider using shell=False, which carries any text unchanged."
+    "Consider using shell=False, which carries any text except control "
+    "characters unchanged."
 )
 
 # Pattern to detect potentially dangerous characters in placeholder values
 # Control characters (except tab, newline, carriage return) could be used for injection
 _DANGEROUS_CHARS_PATTERN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
-_PLACEHOLDER_PATTERN = re.compile(
-    r"\{(prompt|working_directory|results_directory|timeout)\}"
-)
+_PLACEHOLDER_PATTERN = re.compile(r"\{(prompt|working_directory|results_directory|timeout)\}")
 
 # What cmd.exe acts on, also inside double quotes: % and ! expand variables, "
 # ends the quotes, and a line break ends the command
@@ -74,12 +77,15 @@ _CMD_UNQUOTED_CHARS = "(),;="
 # rules for quotes that _posix_shell_command follows, or it is read as a number,
 # which bash evaluates as code
 _POSIX_MARKER = re.compile(r"`|\$\(|\$\[|\$\{(?!\w+\})")
-_POSIX_UNQUOTED_MARKER = re.compile(r"<<|\$'|\(\(|\[\[(?=\s)|(?<![^\s;&|()<>])#")
+_POSIX_UNQUOTED_MARKER = re.compile(r"<<|\$'|\(\(|\[\[(?=\s)")
+# A # here starts a comment
+_POSIX_COMMENT = re.compile(r"(?<![^\s;&|()<>])#")
 
-# A placeholder here would complete the name of a variable for cmd.exe
-_CMD_VARIABLE_START = re.compile(r"[%!]\w*$")
-# A placeholder here is an array subscript, which bash reads as a number
-_POSIX_SUBSCRIPT_START = re.compile(r"\[[^\]\s]*$")
+# A placeholder after this is part of the name of a variable for cmd.exe, if the
+# same character follows it
+_CMD_VARIABLE_START = re.compile(r"([%!])[^%!\s\"\\/:]*$")
+# A placeholder after this is in an array subscript, which bash reads as a number
+_POSIX_SUBSCRIPT_START = re.compile(r"(?:\w|=\([^)]*)\[[^\]]*$")
 
 
 def _validate_placeholder_value(name: str, value: str) -> None:
@@ -105,8 +111,17 @@ def _refuse_characters(name: str, value: str, characters: str, advice: str) -> N
     if found:
         listed = " ".join(repr(char) for char in found)
         raise ValueError(
-            f"Placeholder {{{name}}} contains {listed}, which cmd.exe would act on. "
-            f"{advice}"
+            f"Placeholder {{{name}}} contains {listed}, which cmd.exe would act on. {advice}"
+        )
+
+
+def _refuse_variable_name(template: str, match: re.Match[str]) -> None:
+    """Raise ValueError if the value would name a variable for cmd.exe."""
+    start = _CMD_VARIABLE_START.search(template[: match.start()])
+    if start and start[1] in template[match.end() :]:
+        raise ValueError(
+            f"Placeholder {match[0]} stands between two {start[1]}, so its value "
+            "could choose a variable for cmd.exe to expand."
         )
 
 
@@ -128,8 +143,9 @@ def _windows_shell_command(template: str, values: dict[str, str]) -> str:
     for match in _PLACEHOLDER_PATTERN.finditer(template):
         name = match[1]
         value = values[name]
+        _refuse_variable_name(template, match)
         _refuse_characters(
-            name, value, _CMD_SPECIAL_CHARS, "Use shell=False, which carries any text."
+            name, value, _CMD_SPECIAL_CHARS, "Use shell=False, which has no such limit."
         )
 
         literal = template[position : match.start()]
@@ -147,11 +163,6 @@ def _windows_shell_command(template: str, values: dict[str, str]) -> str:
         position = match.end()
         closes = template.startswith('"', position)
 
-        if _CMD_VARIABLE_START.search(literal):
-            raise ValueError(
-                f"Placeholder {match[0]} follows % or !, so its value could choose "
-                "a variable for cmd.exe to expand."
-            )
         if quoted:
             command += value
             if closes:
@@ -171,9 +182,7 @@ def _trailing_backslashes(text: str) -> str:
     return text[len(text.rstrip("\\")) :]
 
 
-def _posix_shell_command(
-    template: str, values: dict[str, str]
-) -> tuple[str, dict[str, str]]:
+def _posix_shell_command(template: str, values: dict[str, str]) -> tuple[str, dict[str, str]]:
     """Put references to the values into a command for /bin/sh.
 
     The values travel in environment variables. The shell does not parse the
@@ -188,29 +197,32 @@ def _posix_shell_command(
     """
     command = ""
     variables: dict[str, str] = {}
-    quote = ""
+    quote = ""  # The open quote, or # in a comment
+    quote_start = 0
     marker = ""
+    dollar = False  # Whether an unescaped $ comes directly before
     position = 0
     while position < len(template):
         char = template[position]
         match = _PLACEHOLDER_PATTERN.match(template, position)
         if match:
-            if marker:
+            if marker or quote == "#":
                 raise ValueError(
-                    f"Placeholder {match[0]} comes after {marker} in the shell "
+                    f"Placeholder {match[0]} comes after {marker or quote} in the shell "
                     "command. If it is used as text, assign it to a shell variable "
                     f'first, as in p={match[0]}; tool "$(filter "$p")". '
                     "If it is used as a number, use shell=False."
                 )
-            if not quote and _POSIX_SUBSCRIPT_START.search(template[:position]):
+            outside = template[: quote_start if quote else position]
+            if _POSIX_SUBSCRIPT_START.search(outside):
                 raise ValueError(
-                    f"Placeholder {match[0]} is an array subscript, which bash would "
-                    "evaluate. Use shell=False."
+                    f"Placeholder {match[0]} looks like an array subscript, which "
+                    "bash would evaluate. If it is text, put the whole argument "
+                    "inside double quotes. If not, use shell=False."
                 )
-            if quote != "'" and template[position - 1 : position] == "$":
+            if dollar:
                 raise ValueError(
-                    f"Placeholder {match[0]} directly follows $. "
-                    f"Write {match[0]}, not ${match[0]}."
+                    f"Placeholder {match[0]} directly follows $. Write {match[0]}, not ${match[0]}."
                 )
             variable = f"QONTINUI_PLACEHOLDER_{match[1].upper()}"
             variables[variable] = values[match[1]]
@@ -224,8 +236,9 @@ def _posix_shell_command(
             continue
 
         length = 1
-        if quote == "'":
-            if char == "'":
+        dollar = False
+        if quote in ("'", "#"):
+            if char == ("'" if quote == "'" else "\n"):
                 quote = ""
         elif char == "\\":
             if _PLACEHOLDER_PATTERN.match(template, position + 1):
@@ -234,25 +247,59 @@ def _posix_shell_command(
                     "command. Remove the backslash."
                 )
             length = 2
+        elif not quote and _POSIX_COMMENT.match(template, position):
+            quote = "#"
+            quote_start = position
+        elif template.startswith("$$", position):
+            length = 2
         else:
             found = _POSIX_MARKER.match(template, position)
             if not found and not quote:
                 found = _POSIX_UNQUOTED_MARKER.match(template, position)
             if found:
                 marker = marker or found[0]
-            if char == '"':
-                quote = "" if quote else char
-            elif char == "'" and not quote:
+            dollar = char == "$"
+            if char == quote:
+                quote = ""
+            elif char in "'\"" and not quote:
                 quote = char
+                quote_start = position
         command += template[position : position + length]
         position += length
     return command, variables
 
 
-def _runs_in_cmd(program: str) -> bool:
-    """Whether Windows runs the program through cmd.exe."""
-    name = ntpath.basename(program).rstrip(". ").lower()
-    return name in ("cmd", "cmd.exe") or name.endswith((".bat", ".cmd"))
+def _check_cmd_arguments(
+    templates: list[str], arguments: list[str], values: dict[str, str]
+) -> None:
+    """Refuse what cmd.exe would act on in the arguments of a program it runs.
+
+    Windows starts a batch file through cmd.exe, which does not know the \\" that
+    subprocess writes. subprocess puts quotes only around an argument that is
+    empty or holds a space or a tab, and cmd /c may remove them again.
+
+    Raises:
+        ValueError: If a value or the template cannot be made safe
+    """
+    program = ntpath.basename(arguments[0]).rstrip(". ").lower()
+    is_cmd = program in ("cmd", "cmd.exe")
+    if not is_cmd and not program.endswith((".bat", ".cmd")):
+        return
+    advice = "Name the program that the batch file or cmd starts instead."
+    if any('"' in template for template in templates) and any(
+        _PLACEHOLDER_PATTERN.search(template) for template in templates
+    ):
+        raise ValueError(
+            "An argument for a batch file or cmd contains a double quote, which "
+            f"cmd.exe would count as the end of a quoted value. {advice}"
+        )
+    for template, argument in zip(templates, arguments, strict=True):
+        refused = _CMD_SPECIAL_CHARS
+        if is_cmd or not re.search(r"[ \t]", argument):
+            refused += _CMD_UNQUOTED_CHARS
+        for match in _PLACEHOLDER_PATTERN.finditer(template):
+            _refuse_variable_name(template, match)
+            _refuse_characters(match[1], values[match[1]], refused, advice)
 
 
 class CustomCommandProvider(AIProvider):
@@ -287,13 +334,15 @@ class CustomCommandProvider(AIProvider):
         No placeholder value can start a command. The template itself is
         trusted. See the module docstring for what is not guaranteed.
 
-        shell=False passes every value unchanged as one argument, except to a
-        batch file on Windows. With shell=True:
+        Control characters are always refused. shell=False passes every other
+        value unchanged as one argument, except to cmd or a batch file on
+        Windows. With shell=True:
         - On Windows, a value with one of " % ! ^ & | < > or a line break is
           refused.
-        - On POSIX, every value is accepted, but a placeholder may not come
-          after a command substitution, a here-document, a comment or
-          arithmetic. Assign it to a shell variable first:
+        - On POSIX, every other value is accepted, but a placeholder may not
+          stand in a comment, or anywhere after a command substitution, a
+          here-document or here-string, ${x:-y}, $'...', arithmetic or [[.
+          Assign it to a shell variable first:
           p={prompt}; tool "$(filter "$p")"
     """
 
@@ -351,32 +400,38 @@ class CustomCommandProvider(AIProvider):
         result = AnalysisResult(success=False, provider=self.name)
 
         try:
-            logger.info("Executing custom AI command")
+            command, env = self._build_command(request)
+        except ValueError as e:
+            result.error = f"Command validation failed: {e}"
+            logger.error(result.error)
+            return result
 
-            if self._shell:
-                cmd, env = self._build_shell_command(request)
-                logger.debug(f"Command: {cmd}")
+        try:
+            logger.info("Executing custom AI command")
+            logger.debug(f"Command: {command}")
+
+            if isinstance(command, str):
                 # Start the shell explicitly; see shell_command_line for how
                 # cmd.exe gets its command
                 if sys.platform == "win32":
-                    shell_cmd = shell_command_line("cmd.exe", "/c", cmd)
+                    shell_cmd = shell_command_line("cmd.exe", "/c", command)
                 else:
-                    shell_cmd = shell_command_line("/bin/sh", "-c", cmd)
+                    shell_cmd = shell_command_line("/bin/sh", "-c", command)
                 proc = subprocess.run(
                     shell_cmd,
                     capture_output=True,
                     text=True,
+                    errors="replace",
                     timeout=request.timeout_seconds,
                     cwd=request.working_directory,
                     env=env,
                 )
             else:
-                cmd_args = self._build_arguments(request)
-                logger.debug(f"Command: {cmd_args}")
                 proc = subprocess.run(
-                    cmd_args,
+                    command,
                     capture_output=True,
                     text=True,
+                    errors="replace",
                     timeout=request.timeout_seconds,
                     cwd=request.working_directory,
                 )
@@ -391,18 +446,11 @@ class CustomCommandProvider(AIProvider):
                 result.success = True
                 logger.info("Custom AI command completed successfully")
             else:
-                result.error = (
-                    proc.stderr or f"Command exited with code {proc.returncode}"
-                )
+                result.error = proc.stderr or f"Command exited with code {proc.returncode}"
                 logger.error(f"Custom AI command failed: {result.error}")
 
         except subprocess.TimeoutExpired:
             result.error = f"Command timed out after {request.timeout_seconds} seconds"
-            logger.error(result.error)
-
-        except ValueError as e:
-            # Validation errors (e.g., dangerous characters)
-            result.error = f"Command validation failed: {e}"
             logger.error(result.error)
 
         except Exception as e:
@@ -421,14 +469,20 @@ class CustomCommandProvider(AIProvider):
             Lines of output from the command
         """
         try:
+            command, env = self._build_command(request)
+        except ValueError as e:
+            yield f"\n[ERROR: Command validation failed: {e}]\n"
+            logger.error(f"Command validation failed: {e}")
+            return
+
+        try:
             logger.info("Starting streaming custom AI command")
 
-            if self._shell:
-                cmd, env = self._build_shell_command(request)
+            if isinstance(command, str):
                 # The system's shell. Its command cannot be an argument of
                 # create_subprocess_exec, which escapes quotes unlike cmd.exe
                 process = await asyncio.create_subprocess_shell(
-                    cmd,
+                    command,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT if self._capture_stderr else None,
                     cwd=request.working_directory,
@@ -436,9 +490,8 @@ class CustomCommandProvider(AIProvider):
                 )
             else:
                 # Direct execution
-                cmd_args = self._build_arguments(request)
                 process = await asyncio.create_subprocess_exec(
-                    *cmd_args,
+                    *command,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT if self._capture_stderr else None,
                     cwd=request.working_directory,
@@ -457,10 +510,6 @@ class CustomCommandProvider(AIProvider):
         except TimeoutError:
             yield f"\n[ERROR: Command timed out after {request.timeout_seconds}s]\n"
             logger.error("Streaming command timed out")
-
-        except ValueError as e:
-            yield f"\n[ERROR: Command validation failed: {e}]\n"
-            logger.error(f"Command validation failed: {e}")
 
         except Exception as e:
             yield f"\n[ERROR: {e}]\n"
@@ -482,9 +531,22 @@ class CustomCommandProvider(AIProvider):
             _validate_placeholder_value(f"{{{name}}}", value)
         return values
 
-    def _build_shell_command(
+    def _build_command(
         self, request: AnalysisRequest
-    ) -> tuple[str, dict[str, str] | None]:
+    ) -> tuple[str | list[str], dict[str, str] | None]:
+        """Build the text for the system's shell, or the arguments without one.
+
+        Returns:
+            Tuple of (command, environment or None to inherit it)
+
+        Raises:
+            ValueError: If the command cannot be built safely
+        """
+        if self._shell:
+            return self._build_shell_command(request)
+        return self._build_arguments(request), None
+
+    def _build_shell_command(self, request: AnalysisRequest) -> tuple[str, dict[str, str] | None]:
         """Build the command text for the system's shell.
 
         Returns:
@@ -513,36 +575,9 @@ class CustomCommandProvider(AIProvider):
             _PLACEHOLDER_PATTERN.sub(lambda match: values[match[1]], template)
             for template in templates
         ]
-        if sys.platform == "win32" and arguments and _runs_in_cmd(arguments[0]):
-            self._check_batch_arguments(templates, arguments, values)
+        if sys.platform == "win32" and arguments:
+            _check_cmd_arguments(templates, arguments, values)
         return arguments
-
-    @staticmethod
-    def _check_batch_arguments(
-        templates: list[str], arguments: list[str], values: dict[str, str]
-    ) -> None:
-        """Refuse what cmd.exe would act on in the arguments of a batch file.
-
-        Windows starts a batch file through cmd.exe, which does not know the
-        \\" that subprocess writes. subprocess puts quotes only around an
-        argument that is empty or holds a space or a tab.
-
-        Raises:
-            ValueError: If a value or the template cannot be made safe
-        """
-        advice = "Name the program that the batch file starts instead."
-        for template, argument in zip(templates, arguments, strict=True):
-            names = _PLACEHOLDER_PATTERN.findall(template)
-            if '"' in template and _PLACEHOLDER_PATTERN.search("".join(templates)):
-                raise ValueError(
-                    "An argument for a batch file contains a double quote, which "
-                    f"cmd.exe would count as the end of a quoted value. {advice}"
-                )
-            refused = _CMD_SPECIAL_CHARS
-            if not re.search(r"[ \t]", argument):
-                refused += _CMD_UNQUOTED_CHARS
-            for name in names:
-                _refuse_characters(name, values[name], refused, advice)
 
 
 class CustomScriptProvider(CustomCommandProvider):
