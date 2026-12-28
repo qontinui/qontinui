@@ -223,7 +223,8 @@ class AccessibilitySession:
         """Find the elements a target selects among those that are shown.
 
         Args:
-            target: Target configuration
+            target: Target configuration. One object stands for one action: its looks
+                and attempts share it, and with it their browser tab
             vanishing: The caller waits for the element to disappear, so an
                 earlier snapshot cannot answer
 
@@ -449,9 +450,12 @@ class AccessibilitySession:
         options = AccessibilityCaptureOptions(include_screenshot=False)
         # Another client may have pointed a shared connection at a single window
         was_connected = capture.is_connected() and not capture.is_shared
-        if was_connected:
-            self._note_first_tab(target, getattr(capture, "tab_id", None))
+        tab_id = getattr(capture, "tab_id", None)
+        # Another action may have moved the connection to another tab since
+        if was_connected and self._first_tab(config, target, vanishing) in (None, tab_id):
+            self._note_first_tab(target, tab_id)
         else:
+            was_connected = False
             try:
                 await self._connect(source, config, target, vanishing)
             except Exception:
@@ -499,12 +503,8 @@ class AccessibilitySession:
         key = _source_key(config)
         first_id = known_id = None
         if browser:
-            # An address tells which tab takes the place of a closed one. Without one an
-            # action stays in its first tab, whatever another session chose meanwhile.
-            # So does VANISH, for which another tab would prove nothing
-            may_move = config.accessibility_cdp_page_url is not None and not vanishing
-            if not may_move:
-                first_id = self._first_tabs.get(id(target))
+            may_move = _may_move(config, vanishing)
+            first_id = self._first_tab(config, target, vanishing)
             browser.tab_id = known_id = first_id or self.tabs.get(key)
             is_next = first_id is None and self.tabs.was_closed(key)
             browser.may_replace_tab = may_move or (is_next and not vanishing)
@@ -529,6 +529,12 @@ class AccessibilitySession:
         if browser and browser.tab_id:
             self._note_first_tab(target, browser.tab_id)
             self.tabs.set(key, browser.tab_id)
+
+    def _first_tab(
+        self, config: HALConfig, target: AccessibilityTarget, vanishing: bool
+    ) -> str | None:
+        """Get the tab that an action has to stay in, or None."""
+        return None if _may_move(config, vanishing) else self._first_tabs.get(id(target))
 
     def _note_first_tab(self, target: AccessibilityTarget, tab_id: str | None) -> None:
         if tab_id and id(target) not in self._first_tabs:
@@ -756,6 +762,15 @@ def _capture_config(target: AccessibilityTarget) -> HALConfig:
     if target.cdp_page_url is not None:
         changes["accessibility_cdp_page_url"] = target.cdp_page_url
     return dataclasses.replace(config, **changes)
+
+
+def _may_move(config: HALConfig, vanishing: bool) -> bool:
+    """Tell whether an action may go on in another tab when its first one is closed.
+
+    An address tells which tab takes its place. Without one the action stays, whatever
+    other actions chose meanwhile. So does VANISH, for which another tab proves nothing.
+    """
+    return config.accessibility_cdp_page_url is not None and not vanishing
 
 
 def _source_key(config: HALConfig) -> TabKey:
