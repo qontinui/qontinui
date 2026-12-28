@@ -58,6 +58,15 @@ class Run:
     def finds(self, name: str, page: str | None = None, **target: Any) -> bool:
         return self.error("FIND", name, page, target=target) is None
 
+    def close(self, tab: str) -> None:
+        """Close a tab, and wait until the session has noticed that."""
+        self.browser.close(tab)
+        session = self.executor.context.accessibility
+        captures: list[Any] = [s.capture for s in session._sources.values()] if session else []
+        for capture in captures:
+            if capture.tab_id == tab:
+                self.browser.wait_until(lambda c=capture: not c.is_connected())
+
     def lose_connections(self) -> None:
         session = self.executor.context.accessibility
         assert session is not None and session._loop is not None
@@ -235,11 +244,11 @@ def test_a_lost_connection_comes_back_to_the_same_tab(
 CLOSED = "The browser tab that was used is closed. Open tabs:"
 
 
-def replace_tab(browser: RealBrowser, tab: str) -> None:
+def replace_tab(run: Run, tab: str) -> None:
     """Have another tab in place of the one that shows the shop."""
-    browser.pages["/bank"] = BANK
-    browser.open("/bank")
-    browser.close(tab)
+    run.browser.pages["/bank"] = BANK
+    run.browser.open("/bank")
+    run.close(tab)
 
 
 def test_without_an_address_the_action_after_the_one_that_failed_chooses_again(
@@ -247,7 +256,7 @@ def test_without_an_address_the_action_after_the_one_that_failed_chooses_again(
 ):
     [shop] = browser.show(shop=SHOP)
     assert run.finds("Shop")
-    replace_tab(browser, shop)
+    replace_tab(run, shop)
     waited: list[float] = []
     clock = run.executor.context.time
     run.executor.context.time = SimpleNamespace(  # type: ignore[assignment]
@@ -262,7 +271,7 @@ def test_without_an_address_the_action_after_the_one_that_failed_chooses_again(
     shop = browser.open("/shop")
     assert run.finds("Bank")
     [bank] = browser.tabs().keys() - {shop}
-    browser.close(bank)
+    run.close(bank)
     assert CLOSED in str(run.error("FIND", "Shop"))
     assert run.finds("Shop")
 
@@ -282,13 +291,13 @@ def test_a_session_and_a_capture_outside_it_use_one_tab(run: Run, browser: RealB
     assert tabs.get("other.test", browser.port, "/bank") is None
 
     # Whoever finds the tab closed, the next action chooses again. VANISH does not
-    browser.close(shop)
+    run.close(shop)
     assert CLOSED in str(run.error("FIND", "Bank"))
     assert tabs.may_replace(shop, object())
     assert run.finds("Bank")
     assert tabs.get("localhost", browser.port, None) == bank
     browser.open("/shop")
-    browser.close(bank)
+    run.close(bank)
     tabs.note_closed(bank, object())
     assert CLOSED in str(run.error("VANISH", "Bank", maxWaitTime=300))
     assert run.finds("Shop")
@@ -301,7 +310,7 @@ def test_a_new_session_does_not_go_to_another_tab_within_one_action(
     run.executor.context.accessibility = AccessibilitySession(tabs)
     [shop] = browser.show(shop=SHOP)
     tabs.set("localhost", browser.port, None, shop)
-    replace_tab(browser, shop)
+    replace_tab(run, shop)
     target = {"type": "accessibility", "cdpPort": browser.port, "name": "Bank"}
     action = Action(id="a", type="FIND", config={"target": target}, execution={"retryCount": 2})
     assert CLOSED in str(asyncio.run(run.executor.run_action(action)).error)
@@ -314,7 +323,7 @@ def test_a_repeated_attempt_does_not_go_to_another_tab_but_the_next_action_does(
 ):
     [shop] = browser.show(shop=SHOP)
     assert run.finds("Shop")
-    replace_tab(browser, shop)
+    replace_tab(run, shop)
     target: Any = {"type": "accessibility", "cdpPort": browser.port, "name": "Bank"}
     if is_reused:
         target = AccessibilityTarget.model_validate(target)
@@ -343,7 +352,7 @@ def test_nothing_has_vanished_because_its_tab_was_closed(
 ):
     [shop] = browser.show(shop=SHOP)
     assert run.finds("Shop", page)
-    replace_tab(browser, shop)
+    replace_tab(run, shop)
 
     def vanish() -> str | None:
         return run.error("VANISH", "Shop", page, maxWaitTime=300)
@@ -366,7 +375,7 @@ def test_nothing_has_vanished_because_its_tab_was_closed(
 def test_nothing_has_vanished_from_a_popup_that_nobody_has_read(run: Run, browser: RealBrowser):
     _shop, popup = browser.show(shop=SHOP, pop="<button>Confirm</button>")
     assert run.finds("Confirm", "/pop")
-    browser.close(popup)
+    run.close(popup)
     browser.pages["/pop"] = "<button>Later</button>"
     browser.open("/pop")
     for _ in range(2):
@@ -392,7 +401,7 @@ def test_nothing_has_vanished_from_a_tab_that_closed_before_it_was_read(
     monkeypatch.setattr(CDPAccessibilityCapture, "capture_tree", refuse_first)
     error = run.error("VANISH", "Shop", page, maxWaitTime=0)
     assert "being replaced" in str(error) and refused == [True]
-    replace_tab(browser, shop)
+    replace_tab(run, shop)
     session = run.executor.context.accessibility
     assert session is not None
     browser.wait_until(lambda: not any(s.capture.is_connected() for s in session._sources.values()))
@@ -405,7 +414,7 @@ def test_find_waits_for_the_tab_to_open(run: Run, browser: RealBrowser, was_used
     shop, _bank = browser.show(shop=SHOP, bank=BANK)
     if was_used:
         assert run.finds("Shop", "/shop")
-    browser.close(shop)
+    run.close(shop)
     opening = threading.Timer(1.5, browser.open, ["/shop"])
     opening.start()
     assert run.error("FIND", "Shop", "/shop", **WAIT) is None
