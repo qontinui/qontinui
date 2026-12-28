@@ -899,7 +899,19 @@
         }
       },
       "title": "AccessibilityTarget",
-      "type": "object"
+      "type": "object",
+      "x-from-qontinui-schemas": [
+        "captureFirst",
+        "cdpHost",
+        "cdpPageUrl",
+        "cdpPort",
+        "isInteractive",
+        "name",
+        "nameContains",
+        "ref",
+        "role",
+        "type"
+      ]
     },
     "Action": {
       "$defs": {
@@ -1825,7 +1837,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -4123,7 +4147,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -5844,7 +5880,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -7381,7 +7429,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -10029,7 +10089,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -12490,7 +12562,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -14057,7 +14141,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -15772,7 +15868,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -17113,7 +17221,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -18445,7 +18565,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -20522,7 +20654,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -22466,7 +22610,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -24224,7 +24380,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -27278,7 +27446,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -29693,7 +29873,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -31110,7 +31302,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -32443,7 +32647,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -33823,7 +34039,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -35212,7 +35440,19 @@
             }
           },
           "title": "AccessibilityTarget",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureFirst",
+            "cdpHost",
+            "cdpPageUrl",
+            "cdpPort",
+            "isInteractive",
+            "name",
+            "nameContains",
+            "ref",
+            "role",
+            "type"
+          ]
         },
         "AllResultsTarget": {
           "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. Useful for actions that can\nhandle multiple targets simultaneously, such as HIGHLIGHT which can\ndraw boxes around all found matches.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To highlight all matches from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }\n\nNote:\n    Not all action types support multiple targets. Actions that don't\n    support multiple targets (like CLICK) will typically use the first\n    match when receiving AllResultsTarget.",
@@ -36671,7 +36911,8 @@
             }
           },
           "title": "ActionDefaults",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "AllActionsPassCriteria": {
           "description": "All actions must pass.",
@@ -36696,7 +36937,8 @@
             }
           },
           "title": "AllActionsPassCriteria",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "BaseActionSettings": {
           "description": "Base settings that apply to all actions.",
@@ -36856,7 +37098,8 @@
             }
           },
           "title": "CheckpointDefinition",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "CheckpointPassedCriteria": {
           "description": "Specific checkpoint(s) must pass.",
@@ -36908,7 +37151,8 @@
             }
           },
           "title": "CheckpointPassedCriteria",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "Connection": {
           "description": "Connection from one action to another in graph format.",
@@ -36984,7 +37228,8 @@
             "customExpression"
           ],
           "title": "CustomCriteria",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "ExecutionSettings": {
           "description": "Execution control settings of one action.\n\nAttributes:\n    continue_on_error: Whether the run goes on after this action failed. It\n        wins over the failure strategy of the configuration; error connections\n        of the action win over both. The action has failed either way.",
@@ -37117,7 +37362,8 @@
             }
           },
           "title": "GlobalExpectations",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "LogLevel": {
           "description": "Logging levels.",
@@ -37319,7 +37565,8 @@
             "maxFailures"
           ],
           "title": "MaxFailuresCriteria",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "MinMatchesCriteria": {
           "description": "Minimum number of pattern matches required.",
@@ -37351,7 +37598,8 @@
             "minMatches"
           ],
           "title": "MinMatchesCriteria",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "NoDuplicateMatchesAssertion": {
           "description": "Assertion that pattern should not match more than once.",
@@ -37419,7 +37667,8 @@
             "pattern"
           ],
           "title": "NoDuplicateMatchesAssertion",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "RepetitionOptions": {
           "description": "Repetition configuration for actions.",
@@ -37509,7 +37758,8 @@
             "requiredStates"
           ],
           "title": "RequiredStatesCriteria",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "ScreenRegion": {
           "description": "Rectangular screen region for OCR operations.",
@@ -37538,7 +37788,8 @@
             "height"
           ],
           "title": "ScreenRegion",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "TextAbsentAssertion": {
           "description": "Assertion that text must be absent.",
@@ -37606,7 +37857,8 @@
             "pattern"
           ],
           "title": "TextAbsentAssertion",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "TextCountAssertion": {
           "description": "Assertion that checks exact or bounded count of matches.",
@@ -37710,7 +37962,8 @@
             "pattern"
           ],
           "title": "TextCountAssertion",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "TextInRegionAssertion": {
           "description": "Assertion that text must appear in a specific screen region.",
@@ -37782,7 +38035,8 @@
             "region"
           ],
           "title": "TextInRegionAssertion",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "TextPresentAssertion": {
           "description": "Assertion that text must be present.",
@@ -37850,7 +38104,8 @@
             "pattern"
           ],
           "title": "TextPresentAssertion",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": true
         },
         "Variables": {
           "description": "The variables a workflow starts with.\n\nScopes, of which the first wins if several define a variable:\n    - local: Of one run of this workflow. Workflows that call it, or that it\n      calls, do not see them.\n    - process, global_vars: Shared by all workflows of a run. A called workflow\n      sets those here only if nothing has set them before.",
@@ -37967,7 +38222,13 @@
             }
           },
           "title": "WorkflowExpectations",
-          "type": "object"
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "actionDefaults",
+            "checkpoints",
+            "global",
+            "successCriteria"
+          ]
         },
         "WorkflowMetadata": {
           "description": "Metadata about the workflow.",

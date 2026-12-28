@@ -2,8 +2,10 @@
 
 import importlib.util
 import json
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -42,6 +44,62 @@ def test_a_name_without_a_schema_stops_the_export(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(models, "__all__", [*models.__all__, "NoSuchModel"])
     with pytest.raises(AttributeError, match="NoSuchModel"):
         script.export_schemas()
+
+
+def test_what_comes_from_the_other_package_is_marked():
+    exported = script.export_schemas()
+    target = exported["AccessibilityTarget"]
+    assert "cdpHost" in target["x-from-qontinui-schemas"]
+    assert "searchOptions" not in target["x-from-qontinui-schemas"]
+    workflow = exported["Workflow"]["$defs"]
+    assert workflow["TextPresentAssertion"]["x-from-qontinui-schemas"] is True
+    assert "x-from-qontinui-schemas" not in workflow["Action"]
+
+
+def _delete(*path: str) -> Callable[[dict[str, Any]], None]:
+    def change(definitions: dict[str, Any]) -> None:
+        for key in path[:-1]:
+            definitions = definitions[key]
+        del definitions[path[-1]]
+
+    return change
+
+
+def _add_to_other_package(definitions: dict[str, Any]) -> None:
+    definitions["Workflow"]["$defs"]["Gone"] = {"x-from-qontinui-schemas": True}
+
+
+@pytest.mark.parametrize(
+    "change, code, message",
+    [
+        # Of the other package: a class, a property of it, one that a class here inherits
+        (_delete("Workflow", "$defs", "TextPresentAssertion"), 0, "Notice: "),
+        (_delete("Workflow", "$defs", "ScreenRegion", "properties", "x"), 0, "Notice: "),
+        (_delete("AccessibilityTarget", "properties", "cdpHost"), 0, "Notice: "),
+        (_add_to_other_package, 0, "Notice: "),
+        # Of this repository, also in a class that inherits from the other package
+        (_delete("Workflow", "$defs", "Action"), 1, "is not current"),
+        (_delete("Workflow", "$defs", "Action", "properties", "type"), 1, "is not current"),
+        (_delete("AccessibilityTarget", "properties", "searchOptions"), 1, "is not current"),
+        (_delete("AccessibilityTarget", "description"), 1, "is not current"),
+    ],
+)
+def test_only_a_difference_of_this_repository_fails_the_check(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    change: Callable[[dict[str, Any]], None],
+    code: int,
+    message: str,
+):
+    file = tmp_path / "schemas.json"
+    script.main([], file)
+    document = json.loads(file.read_text(encoding="utf-8"))
+    change(document["definitions"])
+    file.write_text(json.dumps(document), encoding="utf-8")
+    capsys.readouterr()
+    assert script.main(["--check"], file) == code
+    printed = capsys.readouterr()
+    assert message in (printed.err if code else printed.out)
 
 
 def test_the_check_fails_until_the_file_is_written_again(

@@ -97,8 +97,10 @@ poetry run python scripts/export_schemas.py
 ```
 
 With `--check` the script writes nothing and fails if the file is not current. CI runs that.
-Some of the models come from the `qontinui-schemas` package, so a change there can make the
-file stale too.
+
+Some of the definitions come from the `qontinui-schemas` package. `x-from-qontinui-schemas`
+marks them: it is `true`, or lists the properties that a model inherits. A change in that
+package can make the file stale too, but the check only prints a notice of it.
 
 ## Schema Structure
 
