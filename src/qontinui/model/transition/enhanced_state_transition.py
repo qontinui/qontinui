@@ -292,10 +292,16 @@ class TaskSequenceStateTransition(StateTransition):
             context: Transition execution context
 
         Returns:
-            A failed TransitionResult that names the workflows
+            A failed TransitionResult that names the workflows, or a refused one if
+            there is no active state to leave from
         """
-        self.record_failure()
         result = TransitionResult(successful=False)
+        if not self.can_execute(context):
+            result.refused = True
+            result.add_error(f"Transition '{self.name}' has no active state to leave from")
+            return result
+
+        self.record_failure()
         result.add_error(
             f"Transition '{self.name}' was not performed: its workflows "
             f"{self.workflow_ids} run through EnhancedTransitionExecutor"
@@ -399,21 +405,19 @@ class CodeStateTransition(StateTransition):
 
         Returns:
             True if transition can be executed
+
+        Raises:
+            Exception: What the condition raises; execute() reports it as a failure
         """
         from qontinui.execution.coroutine_runner import resolve_awaitable
 
-        try:
-            # Check context-aware condition first
-            if self.condition_with_context:
-                return bool(resolve_awaitable(self.condition_with_context(context)))
+        # Check context-aware condition first
+        if self.condition_with_context:
+            return bool(resolve_awaitable(self.condition_with_context(context)))
 
-            # Check simple condition
-            if self.condition:
-                return bool(resolve_awaitable(self.condition()))
+        # Check simple condition
+        if self.condition:
+            return bool(resolve_awaitable(self.condition()))
 
-            # No condition means always executable
-            return True
-
-        except (RuntimeError, ValueError, TypeError):
-            # Condition check failed, transition cannot be executed
-            return False
+        # No condition means always executable
+        return True

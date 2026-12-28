@@ -307,6 +307,31 @@ class TestCondition:
         assert active == ({2} if opened else {1})
         assert (transition.times_successful, transition.times_failed) == (int(opened), 0)
 
+    def test_the_whole_is_refused_and_no_error_is_logged(self, caplog):
+        with caplog.at_level("WARNING"):
+            result, _active = _run(self._transition([], False), from_state=1)
+        assert (result.successful, result.refused) == (False, True)
+        assert caplog.records == []
+
+    @pytest.mark.parametrize("error", [TypeError, ValueError, RuntimeError, KeyError])
+    def test_one_that_raises_is_a_logged_failure(self, error, caplog):
+        def condition():
+            raise error("logo")
+
+        transition = CodeStateTransition(name="open", activate={2}, condition=condition)
+        result, active = _run(transition, from_state=1)
+
+        assert (result.successful, result.refused) == (False, False)
+        assert error.__name__ in result.errors[0]
+        assert active == {1}
+        assert (transition.times_successful, transition.times_failed) == (0, 1)
+        assert "Transition 'open' raised an error" in caplog.messages
+
+    def test_a_failed_action_is_not_a_refusal(self):
+        transition = CodeStateTransition(name="open", activate={2}, action=lambda: False)
+        result, _active = _run(transition, from_state=1)
+        assert (result.successful, result.refused) == (False, False)
+
     @pytest.mark.parametrize(("met", "successes"), [(True, 1), (False, 0)])
     def test_by_a_container(self, met, successes):
         asked = []

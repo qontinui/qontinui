@@ -40,3 +40,15 @@ def test_the_executor_leaves_the_active_states_alone():
 
     assert not result.successful
     assert active.get_active_states() == {1}
+
+
+def test_without_an_active_state_it_is_refused_and_no_failure():
+    transition = _transition()
+
+    result = transition.execute(
+        TransitionContext(current_states=set(), target_states={2}, exit_states={1})
+    )
+
+    assert (result.successful, result.refused) == (False, True)
+    assert result.errors == ["Transition 'open settings' has no active state to leave from"]
+    assert (transition.times_successful, transition.times_failed) == (0, 0)

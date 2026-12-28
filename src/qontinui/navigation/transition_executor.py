@@ -68,7 +68,8 @@ class TransitionExecutor:
         5. Update state visibility and memory
 
         A failed outgoing or incoming transition fails the whole, and the active
-        states are then what they were before.
+        states are then what they were before. If the conditions of the outgoing one
+        are not met, the whole is refused.
 
         Args:
             transition: The transition to execute
@@ -104,8 +105,12 @@ class TransitionExecutor:
 
             if not outgoing_result.successful:
                 overall_result.successful = False
+                overall_result.refused = outgoing_result.refused
                 overall_result.errors.extend(outgoing_result.errors)
-                logger.error(f"Outgoing transition failed: {outgoing_result.errors}")
+                if outgoing_result.refused:
+                    logger.info(f"Outgoing transition refused: {outgoing_result.errors}")
+                else:
+                    logger.error(f"Outgoing transition failed: {outgoing_result.errors}")
                 return overall_result
 
             # Phase 2: Activate all target states
