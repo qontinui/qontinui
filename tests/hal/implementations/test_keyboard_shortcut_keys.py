@@ -1,7 +1,5 @@
 """Shortcut characters that pynput would send as a Windows Unicode packet."""
 
-from contextlib import contextmanager
-
 import pytest
 from pynput.keyboard import Key, KeyCode
 
@@ -11,6 +9,8 @@ from qontinui.exceptions import InputControlError
 from qontinui.hal.implementations import keyboard_operations as module
 from qontinui.primitives import KeyDown, TypeText
 from qontinui.primitives import keyboard as primitives
+
+from ...fake_keyboard import held_modifiers
 
 #: VkKeyScanW answers on a US layout: (shift state << 8) | virtual key
 US_LAYOUT = {"a": 0x41, "=": 0xBB, "+": 0x1BB}
@@ -22,9 +22,8 @@ class FakeKeyboard:
         self.held: set[object] = set()
 
     @property
-    @contextmanager
     def modifiers(self):
-        yield {k for k in self.held if k in (Key.ctrl, Key.alt, Key.cmd, Key.shift)}
+        return held_modifiers(self.held)
 
     def press(self, key: object) -> None:
         self.held.add(key)

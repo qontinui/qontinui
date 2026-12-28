@@ -6,32 +6,26 @@ with real input sequences and no interference between components.
 
 import threading
 import time
-from contextlib import nullcontext
 from unittest.mock import Mock
 
 import pytest
 from pynput import keyboard, mouse
-from pynput.keyboard import _NORMAL_MODIFIERS
 
 from qontinui.exceptions import InputControlError
 from qontinui.hal.implementations.keyboard_operations import KeyboardOperations
 from qontinui.hal.implementations.mouse_operations import MouseOperations
 from qontinui.hal.interfaces.input_controller import Key, MouseButton, MousePosition
 
+from ..fake_keyboard import held_modifiers
+
 
 def fake_keyboard() -> Mock:
     """pynput's keyboard controller, which knows the modifiers that it holds down."""
     held: set[object] = set()
-
-    def modifiers(_: Mock) -> nullcontext[set[keyboard.Key]]:
-        # Like pynput: Key.ctrl for either Ctrl key, and nothing for other keys
-        values = {key.value for key in held if isinstance(key, keyboard.Key)}
-        return nullcontext({_NORMAL_MODIFIERS[v] for v in values if v in _NORMAL_MODIFIERS})
-
     fake = Mock(spec=keyboard.Controller)
     fake.press.side_effect = held.add
     fake.release.side_effect = held.discard
-    type(fake).modifiers = property(modifiers)
+    type(fake).modifiers = property(lambda _: held_modifiers(held))
     return fake
 
 
