@@ -12,9 +12,10 @@ from ...model.element import Pattern
 from ...model.state.state_image import StateImage
 from .find_action import FindAction
 from .find_options import FindOptions
-from .find_options_builder import CascadeContext, cascade_search_regions
+from .find_options_builder import CascadeContext, CascadedRegions
 from .find_result import FindResult
 from .matches import Matches
+from .where_to_search import group_by_regions, where_to_search
 
 if TYPE_CHECKING:
     from ...navigation_visibility import ImageSearcher
@@ -69,16 +70,29 @@ async def _find_state_image(
     searcher: ImageSearcher,
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
-    if not options.search_regions:
-        patterns = [
-            pattern
-            for pattern in patterns
-            if await _place_links(pattern, options, searcher, errors)
-        ]
     options = replace(options, any_match=True)
+    groups = [(patterns, options)] if patterns else []
+    if not options.search_regions:
+        places: list[tuple[Pattern, CascadedRegions]] = []
+        for pattern in patterns:
+            where = await where_to_search(
+                CascadeContext(
+                    pattern=pattern,
+                    state_image=state_image,
+                    monitor_index=options.monitor_index,
+                ),
+                searcher,
+            )
+            errors += where.causes
+            if where.regions is not None:
+                places.append((pattern, where.regions))
+        groups = [
+            (group, regions.apply_to(options))
+            for group, regions in group_by_regions(places)
+        ]
     results: list[FindResult] = []
     duration_ms = 0.0
-    for group, group_options in _by_search_regions(patterns, state_image, options):
+    for group, group_options in groups:
         found = await find_action.find(group, group_options)
         results += found
         duration_ms += max((result.duration_ms for result in found), default=0.0)
@@ -109,43 +123,3 @@ async def _find_state_image(
         debug_data={"error": "; ".join(errors)} if errors and not matches else None,
         limit_reached=any(result.limit_reached for result in results),
     )
-
-
-async def _place_links(
-    pattern: Pattern, options: FindOptions, searcher: ImageSearcher, errors: list[str]
-) -> bool:
-    """Give the pattern's linked search regions their place, and say whether there
-    is anywhere to search for it. The reasons for missing regions go to errors."""
-    if not pattern.search_regions.unplaced_links:
-        return True
-    placed = await searcher.place(
-        pattern.search_regions, pattern, options.monitor_index
-    )
-    errors += placed.causes
-    pattern.search_regions = placed.regions
-    return not placed.regions.is_empty()
-
-
-def _by_search_regions(
-    patterns: list[Pattern], state_image: StateImage, options: FindOptions
-) -> list[tuple[list[Pattern], FindOptions]]:
-    """Group the patterns that are searched in the same regions, in order."""
-    if options.search_regions:
-        return [(patterns, options)] if patterns else []
-
-    groups: list[tuple[list[Pattern], FindOptions]] = []
-    for pattern in patterns:
-        regions = cascade_search_regions(
-            CascadeContext(pattern=pattern, state_image=state_image)
-        )
-        own_options = regions.apply_to(options)
-        for group, group_options in groups:
-            if (
-                group_options.search_regions == own_options.search_regions
-                and group_options.search_regions_monitor == regions.monitor_index
-            ):
-                group.append(pattern)
-                break
-        else:
-            groups.append(([pattern], own_options))
-    return groups

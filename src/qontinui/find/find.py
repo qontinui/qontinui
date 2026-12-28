@@ -14,11 +14,9 @@ from typing import Any
 
 from ..actions.find import FindAction
 from ..actions.find import FindOptions as NewFindOptions
-from ..actions.find.find_options_builder import (
-    CascadeContext,
-    CascadedRegions,
-    cascade_search_regions,
-)
+from ..actions.find.find_options_builder import CascadeContext, CascadedRegions
+from ..actions.find.undecided import look_until, undecided_search
+from ..actions.find.where_to_search import WhereToSearch, where_to_search
 from ..config.framework_settings import FrameworkSettings
 from ..model.element import Image, Pattern, Region
 from ..model.match import Match as ModelMatch
@@ -207,20 +205,74 @@ class Find:
             FindResults with matches. If a search could not run, metadata["errors"]
             says why.
         """
+        results, _ = await self._search()
+        return results
+
+    async def _decided(self) -> FindResults:
+        """Execute the find, for a caller that has no room to say why nothing was found.
+
+        Raises:
+            VisualSearchError: If nothing was found and a search could not run, an
+                UnplacedRegionError if a search region had no place
+        """
+        results, where = await self._search()
+        errors = results.metadata.get("errors")
+        if not self._target or not errors or results.found:
+            return results
+        if where.regions and len(where.regions.regions) > 1 and not where.unplaced:
+            # The regions were searched one by one. A find of them all skips one that
+            # is not on the screen or is too small, like every other find
+            together = await self._find_action.find(
+                self._target, where.regions.apply_to(self._find_options())
+            )
+            error = (together.debug_data or {}).get("error")
+            if together.found or not error:
+                found = self._convert_matches(together.matches.to_list())
+                matches, limit_reached = self._arrange(
+                    MatchList(found, together.limit_reached)
+                )
+                return replace(
+                    results, matches=matches, limit_reached=limit_reached, metadata={}
+                )
+            errors = [error]
+        raise undecided_search(
+            self._target.name, errors, region_left_out=bool(where.unplaced)
+        )
+
+    async def _search(self) -> tuple[FindResults, WhereToSearch]:
+        """Execute the find, and say where it searched."""
         if not self._target:
-            return FindResults.empty()
+            return FindResults.empty(), WhereToSearch(None)
 
         start_time = time.time()
 
         # Create Matches collection
-        where, errors = await self._where_to_search(self._target)
+        where = await self._where_to_search(self._target)
+        errors = where.causes
         found: list[Match] = []
         sources: dict[int, Region] = {}
-        if where is not None:
+        if where.regions is not None:
             found, sources, failures = await self._search_regions_for(
-                self._target, self._find_options(), where
+                self._target, self._find_options(), where.regions
             )
             errors += failures
+        matches, limit_reached = self._arrange(found)
+        duration = time.time() - start_time
+
+        results = FindResults(
+            matches=matches,
+            pattern=self._target,
+            search_region=self._region_of(matches, sources, where.regions),
+            duration=duration,
+            screenshot=self._screenshot,
+            limit_reached=limit_reached,
+            metadata={"errors": errors} if errors else {},
+        )
+        return results, where
+
+    def _arrange(self, found: list[Match]) -> tuple[Matches, bool]:
+        """Sort the matches and keep as many as were asked for. Also says whether there
+        are more."""
         matches = Matches(found)
         limit_reached = is_cut_short(found)
 
@@ -240,18 +292,7 @@ class Find:
         elif self._max_matches < matches.size():
             matches = Matches(matches.to_list()[: self._max_matches])
             limit_reached = True
-
-        duration = time.time() - start_time
-
-        return FindResults(
-            matches=matches,
-            pattern=self._target,
-            search_region=self._region_of(matches, sources, where),
-            duration=duration,
-            screenshot=self._screenshot,
-            limit_reached=limit_reached,
-            metadata={"errors": errors} if errors else {},
-        )
+        return matches, limit_reached
 
     def _find_options(self) -> NewFindOptions:
         """Get the options of the find, without a search region."""
@@ -303,30 +344,17 @@ class Find:
 
         return merge_areas(per_region, options.find_all), sources, errors
 
-    async def _where_to_search(
-        self, target: Pattern
-    ) -> tuple[CascadedRegions | None, list[str]]:
-        """Get the search regions of this find, else those of the pattern, and why
-        others cannot be searched. None if that leaves nowhere to search."""
-        if isinstance(self._search_region, Region):
-            return CascadedRegions([self._search_region]), []
-        stored = self._search_region
-        if stored is None or stored.is_empty():
-            stored = target.search_regions
-        if not stored.unplaced_links:
-            if stored is target.search_regions:
-                return cascade_search_regions(CascadeContext(pattern=target)), []
-            return CascadedRegions.stored(stored), []
-
-        from ..navigation_visibility import ImageSearcher
-
-        searcher = ImageSearcher(
-            picture=self._screenshot, find_action=self._find_action
+    async def _where_to_search(self, target: Pattern) -> WhereToSearch:
+        """Get the search regions of this find, else those of the pattern."""
+        own = self._search_region
+        if isinstance(own, Region):
+            return WhereToSearch(CascadedRegions([own]))
+        return await where_to_search(
+            CascadeContext(pattern=target),
+            instead=None if own is None or own.is_empty() else own,
+            find_action=self._find_action,
+            picture=self._screenshot,
         )
-        placed = await searcher.place(stored, target)
-        if placed.regions.is_empty():
-            return None, placed.causes
-        return CascadedRegions.stored(placed.regions), placed.causes
 
     @staticmethod
     def _region_of(
@@ -365,9 +393,13 @@ class Find:
         """Find first/best match.
 
         Returns:
-            First match or None
+            First match, or None if the pattern is not there
+
+        Raises:
+            VisualSearchError: If nothing was found and a search could not run, an
+                UnplacedRegionError if a search region had no place
         """
-        results = await self.find_all(False).execute()
+        results = await self.find_all(False)._decided()
         return results.first_match
 
     async def find_all_matches(self) -> Matches:
@@ -376,61 +408,61 @@ class Find:
         Returns:
             Matches collection. Only the result of execute() says whether the
             search stopped at a limit (FindResults.limit_reached).
+
+        Raises:
+            VisualSearchError: As find()
         """
-        results = await self.find_all(True).execute()
+        results = await self.find_all(True)._decided()
         return results.matches
 
     async def exists(self) -> bool:
         """Check if pattern exists.
 
         Returns:
-            True if pattern is found
+            True if pattern is found, False if it is not there
+
+        Raises:
+            VisualSearchError: As find()
         """
         match = await self.find()
         return match is not None and match.exists()
 
     async def wait_until_exists(self, timeout: float = 10.0) -> Match | None:
-        """Wait until pattern appears.
+        """Wait until pattern appears. Looks at least once.
 
         Args:
             timeout: Maximum wait time in seconds
 
         Returns:
             Match when found or None if timeout
+
+        Raises:
+            VisualSearchError: As find(), if that is so for the last look
         """
-        import asyncio
 
-        start_time = time.time()
-        check_interval = 0.5
-
-        while time.time() - start_time < timeout:
+        async def look() -> Match | None:
             match = await self.find()
-            if match and match.exists():
-                return match
-            await asyncio.sleep(check_interval)
+            return match if match and match.exists() else None
 
-        return None
+        return await look_until(look, timeout)
 
     async def wait_until_vanishes(self, timeout: float = 10.0) -> bool:
-        """Wait until pattern disappears.
+        """Wait until pattern disappears. Looks at least once.
 
         Args:
             timeout: Maximum wait time in seconds
 
         Returns:
             True if pattern vanished, False if timeout
+
+        Raises:
+            VisualSearchError: As find(), if that is so for the last look
         """
-        import asyncio
 
-        start_time = time.time()
-        check_interval = 0.5
+        async def look() -> bool:
+            return not await self.exists()
 
-        while time.time() - start_time < timeout:
-            if not await self.exists():
-                return True
-            await asyncio.sleep(check_interval)
-
-        return False
+        return await look_until(look, timeout)
 
     def __str__(self) -> str:
         """String representation."""

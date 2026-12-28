@@ -16,11 +16,8 @@ from .action_result import ActionResult, ActionResultBuilder
 from .basic.click.click_options import ClickOptionsBuilder
 from .basic.mouse.mouse_press_options import MouseButton, MousePressOptions
 from .find import FindAction, FindOptions
-from .find.find_options_builder import (
-    CascadeContext,
-    CascadedRegions,
-    cascade_search_regions,
-)
+from .find.find_options_builder import CascadeContext, CascadedRegions
+from .find.where_to_search import WhereToSearch, where_to_search
 from .object_collection import ObjectCollection, ObjectCollectionBuilder
 
 POLL_SECONDS = 0.5
@@ -51,21 +48,17 @@ class Actions:
         Returns:
             ActionResult with matches, or with the reason if the search could not run
         """
-        causes: list[str] = []
-        if region is None and target.search_regions.unplaced_links:
-            from ..navigation_visibility import ImageSearcher
-
-            placed = await ImageSearcher(find_action=self.find_action).place(
-                target.search_regions, target
-            )
-            causes = placed.causes
-            if placed.regions.is_empty():
-                builder = ActionResultBuilder().with_success(False)
-                return builder.with_output_text("; ".join(causes)).build()
-            regions = CascadedRegions.stored(placed.regions)
+        if region is not None:
+            where = WhereToSearch(CascadedRegions([region]))
         else:
-            regions = cascade_search_regions(CascadeContext(pattern=target), region)
-        options = regions.apply_to(FindOptions(find_all=False))
+            where = await where_to_search(
+                CascadeContext(pattern=target), find_action=self.find_action
+            )
+        causes = where.causes
+        if where.regions is None:
+            builder = ActionResultBuilder().with_success(False)
+            return builder.with_output_text("; ".join(causes)).build()
+        options = where.regions.apply_to(FindOptions(find_all=False))
         found = await self.find_action.find(target, options)
 
         builder = ActionResultBuilder().with_success(found.found)
