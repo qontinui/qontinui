@@ -138,7 +138,7 @@ class TestTypeChecking:
                 [sys.executable, "-m", "mypy", "--version"],
                 capture_output=True,
                 text=True,
-                timeout=5,
+                timeout=_MYPY_TIMEOUT_SECONDS,
             )
             mypy_available = result.returncode == 0
         except (subprocess.SubprocessError, FileNotFoundError):

@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -506,7 +507,10 @@ def test_a_failed_action_is_tried_again_as_often_as_the_file_says(
 
 
 def shell(action_id: str, path: Path) -> Spec:
-    config = {"command": f"echo >> {path}; exit 3", "failOnError": True}
+    # A script, because sh and cmd.exe separate commands differently
+    script = path.with_suffix(".py")
+    script.write_text(f"print(file=open({str(path)!r}, 'a'))\nraise SystemExit(3)\n")
+    config = {"command": f'"{sys.executable}" "{script}"', "failOnError": True}
     return {"id": action_id, "type": "SHELL", "config": config}
 
 
@@ -625,6 +629,17 @@ def test_no_action_starts_after_a_stop_or_the_time_limit_in_a_pause(
     [failure] = summary["errors"]
     assert failure["action_id"] == "b"
     assert "not started" in failure["error"]
+
+
+def test_cleanup_removes_the_images_that_a_run_read(run: Run):
+    runner = run(action("FIND", target=BUTTON_TARGET))
+    assert runner.config is not None and runner.config.image_directory is not None
+    directory = Path(runner.config.image_directory)
+    assert list(directory.iterdir())
+
+    runner.cleanup()
+
+    assert not directory.exists()
 
 
 def test_headless_holds_until_the_configuration_is_gone(run: Run):

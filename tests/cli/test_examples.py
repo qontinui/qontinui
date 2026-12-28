@@ -1,8 +1,8 @@
 """Every example configuration loads, and its workflows succeed in mock mode."""
 
 import json
+import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -110,7 +110,20 @@ def browser_scripts() -> list[Any]:
     return [pytest.param(script, id=name) for script, name in scripts.items()]
 
 
-@pytest.mark.skipif(not (shutil.which("bash") and shutil.which("ps")), reason="needs bash and ps")
+def has_what_the_scripts_call() -> bool:
+    """bash, and a ps that takes their options. The ps of Git for Windows does not."""
+    calls = [
+        ["ps", "-ww", "-o", "args=", "-p", str(os.getpid())],
+        ["bash", "-c", "ps -ww -o args= -p $$"],
+    ]
+    try:
+        answers = (subprocess.run(call, capture_output=True, timeout=20) for call in calls)
+        return all(a.returncode == 0 and a.stdout.strip() for a in answers)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@pytest.mark.skipif(not has_what_the_scripts_call(), reason="needs bash and a ps with -ww and -o")
 @pytest.mark.parametrize("script", browser_scripts())
 def test_an_example_closes_only_the_browser_that_it_opened(
     script: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
