@@ -612,6 +612,41 @@ def get_transition_count() -> int:
     return cast(int, statistics["successful"])
 
 
+def watch_active_states() -> Callable[[], set[str]]:
+    """Begin to note which states are active.
+
+    Returns:
+        A function that names the states that were active at some time since: also those
+        that a path to another state only passed through
+    """
+    from qontinui.multistate_integration.enhanced_transition_executor import (
+        ExecutionPhase,
+    )
+
+    memory, service, navigator = _state_memory, _state_service, _navigator
+    if not (memory and service and navigator):
+        return set
+    # Being seen on the screen counts as a visit, but not being led to by a transition
+    visits = {state.id: state.times_visited for state in service.get_all_states()}
+    before = set(memory.active_states)
+    history = navigator.transition_executor.execution_history
+    transitions_before = len(history)
+
+    def reached() -> set[str]:
+        ids = before | memory.active_states
+        for run in history[transitions_before:]:
+            ids |= run.previous_states
+            if run.phase == ExecutionPhase.COMPLETE:
+                ids |= run.activated_states or set()
+        return {
+            state.name
+            for state in service.get_all_states()
+            if state.id in ids or state.times_visited > visits.get(state.id, 0)
+        }
+
+    return reached
+
+
 def is_state_active(state_name: str) -> bool:
     """Check if a state is currently active.
 

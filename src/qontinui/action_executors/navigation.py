@@ -10,6 +10,7 @@ from typing import Any
 
 from ..config.schema import Action, GoToStateActionConfig, RunWorkflowActionConfig
 from ..exceptions import ActionExecutionError, StateNotFoundException
+from ..execution.execution_state import ExecutionState
 from ..execution.failure_rules import FailureRules, active_rules
 from ..execution.graph_traverser import GraphTraverser
 from .base import ActionExecutorBase, ActionOutcome, failure_reason
@@ -352,7 +353,8 @@ class NavigationActionExecutor(ActionExecutorBase):
             arguments: Local variables to pass to the workflow
 
         Returns:
-            Whether every action that ran succeeded, else the first failure
+            Whether the run succeeded, as ExecutionState.conclude() decides, else
+            the success criterion that it did not meet and the first failure
         """
         logger.info(
             f"Executing workflow '{workflow.name}' (run {run_num}/{total_runs})"
@@ -373,27 +375,40 @@ class NavigationActionExecutor(ActionExecutorBase):
         failures: list[str] = []
         tolerated: list[dict[str, str]] = []
         executed_count = 0
+        state = ExecutionState(workflow)
 
         async def run_nested(nested_action: Action) -> ActionOutcome:
             nonlocal executed_count
             outcome = await self.context.run_action(nested_action)
             executed_count += outcome.started
             tolerated.extend(outcome.tolerated)
-            if not outcome.success:
-                failures.append(
-                    f"action '{nested_action.id}' failed: {_reason_of(outcome)}"
-                )
+            state.note_children(outcome)
+            if outcome.success:
+                state.mark_completed(nested_action.id, {"success": True})
+            else:
+                reason = _reason_of(outcome)
+                state.mark_failed(nested_action.id, reason)
+                failures.append(f"action '{nested_action.id}' failed: {reason}")
             return outcome
 
         try:
             traverser = GraphTraverser(workflow)
             is_valid, errors = traverser.validate_workflow()
             if is_valid:
-                with self.context.inside_workflow(workflow, arguments):
+                with (
+                    self.context.inside_workflow(workflow, arguments),
+                    state.observing(self.context),
+                ):
                     # A task of its own, so that the stack does not grow with each call
-                    await asyncio.create_task(
+                    state.ended_early = not await asyncio.create_task(
                         traverser.walk(run_nested, self.context.config)
                     )
+                state.conclude()
+                tolerated.extend(state.tolerated_errors)
+                if state.succeeded:
+                    failures.clear()
+                elif state.unmet_criterion:
+                    failures[:1] = ["; ".join([state.unmet_criterion, *failures[:1]])]
             else:
                 failures.append(f"it is not valid: {'; '.join(errors)}")
         except Exception as e:

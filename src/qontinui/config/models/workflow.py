@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, RootModel, model_validator
 
 from .action import Action
 from .base_types import WorkflowVisibility
+from .expectations import WorkflowExpectations
 from .nesting import refuse_child_cycles
 
 
@@ -151,6 +152,10 @@ class Workflow(BaseModel):
         None,
         alias="initialStateIds",
         description="Initial active states when workflow starts. Required for Main category workflows for model-based GUI automation.",
+    )
+    expectations: WorkflowExpectations | None = Field(
+        None,
+        description="What a run must do to succeed. Without a success criterion every action that runs must succeed.",
     )
 
     model_config = {"populate_by_name": True}

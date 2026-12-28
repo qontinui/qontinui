@@ -18,6 +18,7 @@ from ..config_exceptions import NavigationConfigurationError
 from ..execution.graph_executor import GraphExecutor
 from ..execution.hooks import ExecutionHook
 from ..execution.run_gate import RunGate
+from ..execution.success_criteria import refusals
 from ..monitor.monitor_manager import MonitorManager
 from ..scheduling import SchedulerExecutor
 from .config_parser import ConfigParser, QontinuiConfig, read_config_file
@@ -162,6 +163,7 @@ class JSONRunner:
             if config.execution_settings.headless:
                 self._leave_headless_mode = use_headless_mode()
             self._navigation.load(config, data)
+            self._refuse_unchecked_expectations()
             self._warn_of_unusable_actions()
             self.reset()
             loaded = True
@@ -310,6 +312,21 @@ class JSONRunner:
         states = self.config.states if self.config else []
         return names | {state.id for state in states if state.name in names}
 
+    def _refuse_unchecked_expectations(self) -> None:
+        """Refuse the configuration if a workflow expects what no run could check.
+
+        Raises:
+            ValueError: Names every such expectation and its workflow
+        """
+        assert self.config is not None
+        state_names = {state.name for state in self.config.states}
+        if problems := [
+            f"workflow '{workflow.name}': {problem}"
+            for workflow in self.config.workflow_map.values()
+            for problem in refusals(workflow, state_names)
+        ]:
+            raise ValueError("; ".join(problems))
+
     def _warn_of_unusable_actions(self) -> None:
         """Name the actions that are bound to fail, before any workflow runs."""
         assert self.config is not None
@@ -378,7 +395,10 @@ class JSONRunner:
         timeout: float | None = None,
         stop: threading.Event | None = None,
     ) -> bool:
-        """Run a workflow, and tell whether every action that ran succeeded.
+        """Run a workflow, and tell whether it succeeded.
+
+        It did if every action that ran succeeded or, if the workflow has a success
+        criterion, if the run went on to its end and met that.
 
         Args:
             process_id: ID of the workflow/process to execute.
@@ -388,9 +408,10 @@ class JSONRunner:
             stop: Ends the run before its next action when set, as request_stop does
 
         Returns:
-            False if an action failed, also when an error connection or the failure
-            strategy let the run go on, and if the workflow could not run, because
-            another one is running for example, or request_stop ended it
+            False if it did not succeed. Without a success criterion any failed action
+            has that effect, also when an error connection or the failure strategy let
+            the run go on. False too if the workflow could not run, because another one
+            is running for example, or request_stop ended it
         """
         try:
             with self._running(stop) as stop:
@@ -414,6 +435,8 @@ class JSONRunner:
         # Note: Don't cleanup here - temp images need to persist across multiple runs
         # Cleanup happens when new config is loaded or runner is destroyed
 
+        if summary["unmet_criterion"]:
+            print(f"The workflow failed: {summary['unmet_criterion']}")
         for failure in summary["errors"]:
             print(f"Action {failure['action_id']} failed: {failure['error']}")
         for failure in summary["tolerated_errors"]:

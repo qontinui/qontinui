@@ -5,13 +5,13 @@ of graph-format workflows using the GraphTraverser.
 """
 
 import logging
-import time
 from typing import TYPE_CHECKING, Any, Union
 
 from ..action_executors.base import ActionOutcome
 from ..config import Action, Workflow
 from ..exceptions import ActionExecutionError
 from .coroutine_runner import run_coroutine_sync
+from .execution_state import ExecutionState
 from .graph_traverser import GraphTraverser, TraversalState
 
 if TYPE_CHECKING:
@@ -23,108 +23,6 @@ WorkflowType = Union[Workflow, "SchemaWorkflow"]
 ActionType = Union[Action, "SchemaAction"]
 
 logger = logging.getLogger(__name__)
-
-
-class ExecutionState:
-    """Tracks state during workflow execution."""
-
-    def __init__(self, workflow: WorkflowType) -> None:
-        """Initialize execution state.
-
-        Args:
-            workflow: The workflow being executed (local or schema type)
-        """
-        self.workflow = workflow
-        self.action_states: dict[str, TraversalState] = {}
-        self.action_results: dict[str, dict[str, Any]] = {}
-        self.execution_order: list[str] = []
-        self.errors: list[dict[str, Any]] = []
-        self.tolerated_errors: list[dict[str, str]] = []
-        self.start_time: float | None = None
-        self.end_time: float | None = None
-
-        # Those that a control-flow action runs are part of it, and not counted
-        children = GraphTraverser(workflow).find_control_flow_children()
-        for action in workflow.actions:
-            if action.id not in children:
-                self.action_states[action.id] = TraversalState.PENDING
-
-    def mark_executing(self, action_id: str):
-        """Mark action as currently executing."""
-        self.action_states[action_id] = TraversalState.EXECUTING
-        logger.debug(f"Action '{action_id}' state: EXECUTING")
-
-    def mark_completed(self, action_id: str, result: dict[str, Any]):
-        """Mark action as completed."""
-        self.action_states[action_id] = TraversalState.COMPLETED
-        self.action_results[action_id] = result
-        self.execution_order.append(action_id)
-        logger.debug(
-            f"Action '{action_id}' state: COMPLETED (success={result.get('success', False)})"
-        )
-
-    def mark_failed(self, action_id: str, error: Any):
-        """Mark action as failed."""
-        self.action_states[action_id] = TraversalState.FAILED
-        self.execution_order.append(action_id)
-        self.errors.append(
-            {
-                "action_id": action_id,
-                "error": str(error) or type(error).__name__,
-                "timestamp": time.time(),
-            }
-        )
-        logger.error(f"Action '{action_id}' state: FAILED - {error}")
-
-    def mark_skipped(self, action_id: str, reason: str):
-        """Mark action as skipped."""
-        self.action_states[action_id] = TraversalState.SKIPPED
-        logger.debug(f"Action '{action_id}' state: SKIPPED - {reason}")
-
-    def is_pending(self, action_id: str) -> bool:
-        """Check if action is pending."""
-        return self.action_states.get(action_id) == TraversalState.PENDING
-
-    def is_completed(self, action_id: str) -> bool:
-        """Check if action is completed."""
-        return self.action_states.get(action_id) == TraversalState.COMPLETED
-
-    def get_elapsed_time(self) -> float:
-        """Get elapsed execution time in seconds."""
-        if self.start_time is None:
-            return 0.0
-        end = self.end_time if self.end_time else time.time()
-        return end - self.start_time
-
-    def get_summary(self) -> dict[str, Any]:
-        """Get execution summary."""
-        completed = sum(
-            1 for s in self.action_states.values() if s == TraversalState.COMPLETED
-        )
-        failed = sum(
-            1 for s in self.action_states.values() if s == TraversalState.FAILED
-        )
-        skipped = sum(
-            1 for s in self.action_states.values() if s == TraversalState.SKIPPED
-        )
-        pending = sum(
-            1 for s in self.action_states.values() if s == TraversalState.PENDING
-        )
-
-        return {
-            "workflow_id": self.workflow.id,
-            "workflow_name": self.workflow.name,
-            "total_actions": len(self.action_states),
-            "completed": completed,
-            "failed": failed,
-            "skipped": skipped,
-            "pending": pending,
-            "execution_order": self.execution_order,
-            "elapsed_time": self.get_elapsed_time(),
-            "success": not self.errors,
-            "errors": self.errors,
-            "tolerated_errors": self.tolerated_errors,
-        }
 
 
 class GraphExecutor:
@@ -199,13 +97,17 @@ class GraphExecutor:
         4. Returns final execution context
 
         Returns:
-            Dictionary with "success", which no failed action allows, "context" (the
-            variables at the end), "summary" and "results". The summary lists in
-            "errors" the actions that failed, and in "tolerated_errors" failures
-            inside one that did not make it fail.
+            Dictionary with "success", "context" (the variables at the end), "summary"
+            and "results". The summary lists in "errors" the actions that failed, and
+            in "tolerated_errors" failures inside one that did not make it fail.
+
+            Without a success criterion the run succeeded if "errors" is empty. With
+            one it did if it met the criterion, and what failed is listed as tolerated.
+            Otherwise "unmet_criterion" says why it did not; else that is None.
 
         Raises:
-            ValueError: If workflow validation fails
+            ValueError: If workflow validation fails, also because the workflow has
+                an expectation that cannot be checked
             RuntimeError: If execution encounters critical errors
         """
         logger.info(f"Starting execution of workflow '{self.workflow.name}'")
@@ -218,33 +120,33 @@ class GraphExecutor:
             raise ValueError(error_msg)
 
         # Step 2: Initialize execution state
-        self.execution_state = ExecutionState(self.workflow)
-        self.execution_state.start_time = time.time()
+        state = self.execution_state = ExecutionState(self.workflow)
 
         # Step 3: Execute workflow
         try:
             config = getattr(self.action_executor, "config", None)
-            run_coroutine_sync(self.traverser.walk(self._run_action, config))
+            with state.observing(getattr(self.action_executor, "context", None)):
+                state.ended_early = not run_coroutine_sync(
+                    self.traverser.walk(self._run_action, config)
+                )
         except Exception as e:
             logger.error(f"Workflow execution failed: {e}", exc_info=True)
-            self.execution_state.end_time = time.time()
             raise
 
         # Step 4: Finalize execution
-        self.execution_state.end_time = time.time()
-        self._mark_unreached_skipped(self.execution_state)
+        state.conclude()
 
         logger.info(
-            f"Workflow execution completed in {self.execution_state.get_elapsed_time():.2f}s - "
-            f"{len(self.execution_state.execution_order)} actions executed"
+            f"Workflow execution completed in {state.get_elapsed_time():.2f}s - "
+            f"{len(state.execution_order)} actions executed"
         )
 
         # Return results
         return {
-            "success": not self.execution_state.errors,
+            "success": state.succeeded,
             "context": self._variables(),
-            "summary": self.execution_state.get_summary(),
-            "results": self.execution_state.action_results,
+            "summary": state.get_summary(),
+            "results": state.action_results,
         }
 
     def _variables(self) -> dict[str, Any]:
@@ -274,6 +176,7 @@ class GraphExecutor:
         except Exception as e:
             outcome = ActionOutcome(success=False, error=e)
         state.tolerated_errors.extend(outcome.tolerated)
+        state.note_children(outcome)
 
         if not outcome.success:
             error = outcome.error or ActionExecutionError(
@@ -303,11 +206,6 @@ class GraphExecutor:
                 getattr(hook, event)(*args)
             except Exception as e:
                 logger.warning(f"Hook {type(hook).__name__}.{event} failed: {e}")
-
-    def _mark_unreached_skipped(self, state: ExecutionState) -> None:
-        for action in self.workflow.actions:
-            if state.is_pending(action.id):
-                state.mark_skipped(action.id, "not reached")
 
     def get_execution_progress(self) -> dict[str, Any]:
         """Get current execution progress.

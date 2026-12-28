@@ -312,6 +312,8 @@ def run(
             click.echo(f"  tolerated: {failure['action_id']}: {failure['error']}")
         if not summary["success"]:
             click.echo(f"Workflow completed with {summary['failed']} failures")
+            if summary["unmet_criterion"]:
+                click.echo(f"  {summary['unmet_criterion']}")
             for failure in summary["errors"]:
                 click.echo(f"  {failure['action_id']}: {failure['error']}")
             sys.exit(EXIT_EXECUTION_FAILED)
@@ -393,6 +395,8 @@ def test(
                     success = summary["success"]
                     tolerated = summary["tolerated_errors"]
                     errors = [f["error"] for f in summary["errors"]]
+                    if summary["unmet_criterion"]:
+                        errors.insert(0, summary["unmet_criterion"])
                     if time.time() - wf_start >= timeout:
                         success = False
                         errors.insert(0, f"timed out after {timeout}s")
@@ -537,12 +541,17 @@ def integration_test(
             "state_transitions": transition_count,
             "active_states": active_states,
             "tolerated_errors": exec_summary["tolerated_errors"],
+            "unmet_criterion": exec_summary["unmet_criterion"],
             "insights": [],
         }
 
         reasons = []
         if expect_success and not summary["success"]:
-            reasons.append("Workflow execution failed (--expect-success was set)")
+            why = summary["unmet_criterion"]
+            reasons.append(
+                "Workflow execution failed (--expect-success was set)"
+                + (f": {why}" if why else "")
+            )
         if expect_states is not None:
             named = [s.strip() for s in expect_states.split(",") if s.strip()]
             expected = sorted({state_names.get(s, s) for s in named})

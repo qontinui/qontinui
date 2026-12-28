@@ -134,6 +134,10 @@ Actions that `connections` does not order run in the order of the list. See
 a transition, and [ci-templates/examples](ci-templates/examples) for states that are
 recognised by images.
 
+A workflow succeeds if every action that ran did. With a success criterion under
+`expectations.success_criteria` it succeeds if its run goes on to the end and meets that
+instead: see [examples/success_criteria.json](examples/success_criteria.json).
+
 ### Command Line
 
 ```bash

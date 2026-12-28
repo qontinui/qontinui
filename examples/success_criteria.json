@@ -1,0 +1,71 @@
+{
+  "version": "2.0.0",
+  "metadata": {
+    "name": "Success Criterion",
+    "description": "A workflow that succeeds if it reaches a state, although an optional step fails",
+    "created": "2026-01-01T00:00:00Z",
+    "modified": "2026-01-01T00:00:00Z"
+  },
+  "states": [
+    {"id": "start", "name": "Start", "position": {"x": 100, "y": 100}, "isInitial": true, "stateImages": []},
+    {"id": "done", "name": "Done", "position": {"x": 350, "y": 100}, "stateImages": []}
+  ],
+  "transitions": [
+    {
+      "id": "start-to-done",
+      "type": "OutgoingTransition",
+      "fromState": "start",
+      "toState": "done",
+      "workflows": ["click-point"]
+    }
+  ],
+  "workflows": [
+    {
+      "id": "reach-done",
+      "name": "Reach Done",
+      "category": "Main",
+      "version": "1.0.0",
+      "actions": [
+        {
+          "id": "optional",
+          "type": "SET_VARIABLE",
+          "name": "Fails, because there is no such variable",
+          "config": {
+            "variableName": "copy",
+            "valueSource": {"type": "expression", "expression": "missing + 1"}
+          },
+          "execution": {"continueOnError": true}
+        },
+        {
+          "id": "go",
+          "type": "GO_TO_STATE",
+          "name": "Go to done",
+          "config": {"stateIds": ["done"]}
+        }
+      ],
+      "connections": {
+        "optional": {"main": [[{"action": "go", "type": "main", "index": 0}]]}
+      },
+      "expectations": {
+        "success_criteria": {
+          "type": "required_states",
+          "required_states": ["Done"],
+          "description": "The dialog was completed"
+        }
+      }
+    },
+    {
+      "id": "click-point",
+      "name": "Click a point",
+      "version": "1.0.0",
+      "actions": [
+        {
+          "id": "click",
+          "type": "CLICK",
+          "config": {"target": {"type": "coordinates", "coordinates": {"x": 500, "y": 300}}}
+        }
+      ],
+      "connections": {}
+    }
+  ]
+}

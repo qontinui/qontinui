@@ -14,6 +14,7 @@ from ..config import Workflow
 from ..config.models.nesting import child_ids
 from .connection_resolver import LOOP_EXIT, ConnectionResolver
 from .failure_rules import FailureRules, active_rules
+from .success_criteria import refusals
 
 if TYPE_CHECKING:
     from qontinui_schemas.config.models.workflow import Workflow as SchemaWorkflow
@@ -117,7 +118,7 @@ class GraphTraverser:
         self,
         run_action: Callable[[Any], Awaitable["ActionOutcome"]],
         config: Any = None,
-    ) -> None:
+    ) -> bool:
         """Run the workflow's actions in connection order.
 
         An action that succeeded is followed by its "main" and "success" connections
@@ -135,6 +136,9 @@ class GraphTraverser:
         Args:
             run_action: Runs one action and tells how it ended
             config: Configuration that sets the failure strategy; "stop" without one
+
+        Returns:
+            Whether the run went on to its end. False if a failure or a stop ended it
         """
         children = self.find_control_flow_children()
         start_ids = [i for i in self.find_entry_points() if i not in children]
@@ -145,9 +149,12 @@ class GraphTraverser:
         try:
             reached = set(children)
             unrun = set(children)
-            if await self._walk_from(start_ids, reached, unrun, rules, run_action):
-                cycle_starts = self._find_cycle_starts(children | led_to)
-                await self._walk_from(cycle_starts, reached, unrun, rules, run_action)
+            if not await self._walk_from(start_ids, reached, unrun, rules, run_action):
+                return False
+            cycle_starts = self._find_cycle_starts(children | led_to)
+            return await self._walk_from(
+                cycle_starts, reached, unrun, rules, run_action
+            )
         finally:
             active_rules.reset(token)
 
@@ -323,6 +330,7 @@ class GraphTraverser:
         - At least one action
         - All referenced actions exist
         - The body output of a loop leads to actions of the loop
+        - A run can check everything that the workflow is expected to do
 
         An unconnected action is valid: it is an entry point or belongs to a
         control-flow action. So is a cycle, because each action runs at most once.
@@ -350,6 +358,8 @@ class GraphTraverser:
                                 f"Connection from '{source_id}' references non-existent "
                                 f"action '{connection.action}'"
                             )
+
+        errors.extend(refusals(self.workflow))
 
         is_valid = len(errors) == 0
         if is_valid:

@@ -1,592 +1,252 @@
-"""Tests for success criteria evaluation.
+"""What each success criterion asks of a run, and which ones are refused."""
 
-This module tests the success criteria system including:
-- All supported criteria types
-- Statistics computation
-- Custom expression evaluation
-- Workflow result generation
-"""
+from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
-from qontinui.config import Action, Connections, Workflow
-from qontinui.execution import (
-    SuccessCriteria,
-    SuccessCriteriaEvaluator,
-    SuccessCriteriaType,
-    WorkflowResult,
-    evaluate_workflow_success,
-)
-from qontinui.execution.graph_executor import ExecutionState
+from qontinui.action_executors.base import ActionOutcome, ChildRun
+from qontinui.config import Workflow
+from qontinui.execution.execution_state import ExecutionState
+from qontinui.execution.graph_traverser import GraphTraverser
+from qontinui.execution.success_criteria import refusals, unmet_criterion
 
-
-@pytest.fixture
-def sample_workflow():
-    """Create a sample workflow for testing."""
-    return Workflow(
-        id="test_workflow",
-        name="Test Workflow",
-        version="1.0.0",
-        format="graph",
-        actions=[
-            Action(
-                id="action1",
-                type="FIND",
-                name="Find buttons",
-                config={"target": {"type": "image"}},
-            ),
-            Action(
-                id="action2",
-                type="CLICK",
-                name="Click button",
-                config={"target": {"type": "image"}},
-            ),
-            Action(
-                id="checkpoint1",
-                type="FIND",
-                name="Login checkpoint",
-                config={"target": {"type": "image"}},
-            ),
-        ],
-        connections=Connections(root={}),
-    )
+Spec = dict[str, Any]
 
 
-@pytest.fixture
-def execution_state_all_pass(sample_workflow):
-    """Create execution state where all actions pass."""
-    state = ExecutionState(sample_workflow)
-    state.start_time = 0.0
-    state.end_time = 1.0
-
-    # Mark all actions as completed
-    state.mark_completed(
-        "action1", {"success": True, "matches": [{"x": 0, "y": 0}], "match_count": 3}
-    )
-    state.mark_completed(
-        "action2", {"success": True, "matches": [{"x": 0, "y": 0}], "match_count": 2}
-    )
-    state.mark_completed(
-        "checkpoint1",
-        {"success": True, "matches": [{"x": 0, "y": 0}], "match_count": 1},
-    )
-
-    return state
-
-
-@pytest.fixture
-def execution_state_with_failures(sample_workflow):
-    """Create execution state with some failures."""
-    state = ExecutionState(sample_workflow)
-    state.start_time = 0.0
-    state.end_time = 1.0
-
-    state.mark_completed(
-        "action1", {"success": True, "matches": [{"x": 0, "y": 0}], "match_count": 3}
-    )
-    state.mark_failed("action2", "Button not found")
-    state.mark_completed(
-        "checkpoint1",
-        {"success": True, "matches": [{"x": 0, "y": 0}], "match_count": 1},
-    )
-
-    return state
-
-
-@pytest.fixture
-def execution_state_checkpoint_failed(sample_workflow):
-    """Create execution state where checkpoint fails."""
-    state = ExecutionState(sample_workflow)
-    state.start_time = 0.0
-    state.end_time = 1.0
-
-    state.mark_completed(
-        "action1", {"success": True, "matches": [{"x": 0, "y": 0}], "match_count": 3}
-    )
-    state.mark_completed(
-        "action2", {"success": True, "matches": [{"x": 0, "y": 0}], "match_count": 2}
-    )
-    state.mark_failed("checkpoint1", "Login failed")
-
-    return state
-
-
-@pytest.fixture
-def execution_state_with_states(sample_workflow):
-    """Create execution state with states reached."""
-    state = ExecutionState(sample_workflow)
-    state.start_time = 0.0
-    state.end_time = 1.0
-
-    state.mark_completed(
-        "action1",
+def workflow(expectations: Spec | None = None, **names: str) -> Workflow:
+    """A workflow with these actions, by ID."""
+    actions = [{"id": i, "name": name, "type": "WAIT", "config": {}} for i, name in names.items()]
+    return Workflow.model_validate(
         {
-            "success": True,
-            "matches": [{"x": 0, "y": 0}],
-            "match_count": 3,
-            "active_states": ["logged_in"],
+            "id": "wf",
+            "name": "wf",
+            "version": "1.0.0",
+            "actions": actions or [{"id": "a", "name": "Log in", "type": "WAIT", "config": {}}],
+            "connections": {},
+            "expectations": expectations,
+        }
+    )
+
+
+def expecting(criterion: Spec, **names: str) -> Workflow:
+    return workflow({"success_criteria": criterion}, **names)
+
+
+def custom(expression: str) -> Spec:
+    return {"type": "custom", "custom_expression": expression}
+
+
+def unmet(criterion: Spec, passed: str = "", failed: str = "", **seen: Any) -> str | None:
+    """Judge a run in which "a", "b" and "c" passed, failed or did not run."""
+    ran = expecting(criterion, a="Log in", b="Save", c="Save")
+    assert ran.expectations and ran.expectations.success_criteria
+    state = ExecutionState(ran)
+    for action_id in passed.split():
+        state.mark_completed(action_id, {})
+    for action_id in failed.split():
+        state.mark_failed(action_id, "boom")
+    for name, value in seen.items():
+        setattr(state, name, value)
+    return unmet_criterion(ran.expectations.success_criteria, state)
+
+
+# Evaluation
+
+MET: list[tuple[Spec, Spec]] = [
+    ({"type": "all_actions_pass"}, {"passed": "a b"}),
+    ({"type": "min_matches", "min_matches": 3}, {"match_count": 3}),
+    ({"type": "min_matches", "minMatches": 3}, {"match_count": 4}),
+    ({"type": "min_matches", "min_matches": 0}, {}),
+    ({"type": "max_failures", "max_failures": 1}, {"passed": "a", "failed": "b"}),
+    ({"type": "checkpoint_passed", "checkpoint_name": "Log in"}, {"passed": "a", "failed": "b"}),
+    ({"type": "checkpoint_passed", "checkpoints": ["Log in", "Save"]}, {"passed": "a b c"}),
+    ({"type": "required_states", "required_states": ["Home"]}, {"states_reached": {"Home", "x"}}),
+    (custom("len(matches) > 5 and failures == 0"), {"match_count": 6}),
+    (custom("match_count >= 1 and failed_actions <= 1"), {"match_count": 1, "failed": "a"}),
+    (
+        custom("'Home' in states and 'Log in' in checkpoints"),
+        {"states_reached": {"Home"}, "passed": "a"},
+    ),
+    (custom("successful_actions / failed_actions > 1"), {"passed": "a b", "failed": "c"}),
+]
+
+
+@pytest.mark.parametrize("criterion, run", MET)
+def test_a_criterion_is_met(criterion: Spec, run: Spec):
+    assert unmet(criterion, **run) is None
+
+
+UNMET: list[tuple[Spec, Spec, str]] = [
+    ({"type": "all_actions_pass"}, {"passed": "a", "failed": "b"}, "1 of 3 actions failed"),
+    (
+        {"type": "min_matches", "min_matches": 3},
+        {"match_count": 2},
+        "2 matches were found, and 3 are needed",
+    ),
+    ({"type": "max_failures", "max_failures": 1}, {"failed": "a b"}, "2 actions failed, and 1 may"),
+    (
+        {"type": "checkpoint_passed", "checkpoint_name": "Log in", "checkpoints": ["Save"]},
+        {"passed": "b", "failed": "c"},
+        "checkpoint 'Log in' did not run; checkpoint 'Save' failed",
+    ),
+    (
+        {"type": "required_states", "required_states": ["Home", "Done"]},
+        {"states_reached": {"Home"}},
+        "not reached: Done (reached: Home)",
+    ),
+    (
+        custom("len(matches) > 5"),
+        {"match_count": 5},
+        "'len(matches) > 5' with len(matches) = 5 is False",
+    ),
+    (custom("match_count"), {"match_count": 5}, "is 5, which is neither True nor False"),
+    (custom("1 / failures > 0"), {}, "failed: ZeroDivisionError"),
+]
+
+
+@pytest.mark.parametrize("criterion, run, reason", UNMET)
+def test_an_unmet_criterion_is_named_with_the_reason(criterion: Spec, run: Spec, reason: str):
+    message = unmet(criterion, **run)
+    assert message is not None
+    assert message.startswith(f"success criterion '{criterion['type']}' is not met: ")
+    assert reason in message
+
+
+def test_the_description_is_part_of_the_reason():
+    criterion = {"type": "min_matches", "min_matches": 1, "description": "all buttons"}
+    message = unmet(criterion)
+    assert message and "'min_matches' (all buttons) is not met" in message
+
+
+def test_a_run_that_ended_early_meets_no_criterion():
+    criterion = {"type": "max_failures", "max_failures": 1}
+    message = unmet(criterion, failed="a", ended_early=True)
+    assert message and "'max_failures' is not met: the run ended before" in message
+
+
+@pytest.mark.parametrize("succeeded", [True, False])
+def test_a_checkpoint_can_be_inside_a_control_flow_action(succeeded: bool):
+    state = ExecutionState(workflow(a="Loop", b="Save"))
+    save = ChildRun(ActionOutcome(success=succeeded), goes_on=True)
+    branch = ChildRun(ActionOutcome(success=True, children={"b": save}), goes_on=True)
+    state.note_children(ActionOutcome(success=True, children={"if": branch}))
+    assert state.named_actions() == (({"Save"}, set()) if succeeded else (set(), {"Save"}))
+
+
+# Refusals
+
+REFUSED: list[tuple[Spec, str]] = [
+    (
+        {"global": {"no_console_errors": True}},
+        "expectations.global.no_console_errors is not supported",
+    ),
+    (
+        {"global": {"noNetworkErrors": True}},
+        "expectations.global.no_network_errors is not supported",
+    ),
+    (
+        {"global": {"max_action_duration_ms": 5}},
+        "expectations.global.max_action_duration_ms is not",
+    ),
+    ({"global": {"max_total_duration_ms": 5}}, "expectations.global.max_total_duration_ms is not"),
+    (
+        {"global": {"allow_partial_matches": False}},
+        "expectations.global.allow_partial_matches is not",
+    ),
+    (
+        {"global": {"min_confidence_threshold": 0.8}},
+        "expectations.global.min_confidence_threshold is",
+    ),
+    ({"action_defaults": {"max_retries": 2}}, "expectations.action_defaults.max_retries is not"),
+    ({"checkpoints": {"login": {}}}, "expectations.checkpoints.login is not supported"),
+    (
+        {"success_criteria": {"type": "min_matches", "min_matches": -1}},
+        "'min_matches' cannot be checked",
+    ),
+    (
+        {"success_criteria": {"type": "max_failures", "max_failures": -1}},
+        "'max_failures' cannot be checked",
+    ),
+    ({"success_criteria": {"type": "checkpoint_passed"}}, "it names no checkpoint"),
+    (
+        {"success_criteria": {"type": "checkpoint_passed", "checkpoint_name": "login"}},
+        "'checkpoint_passed' cannot be checked: the workflow has no action with the name 'login'",
+    ),
+    ({"success_criteria": {"type": "required_states", "required_states": []}}, "it names no state"),
+    (
+        {"success_criteria": {"type": "required_states", "required_states": ["Gone"]}},
+        "'required_states' cannot be checked: there is no state with the name 'Gone'",
+    ),
+    (
+        {"success_criteria": custom("is this one?")},
+        "'custom' cannot be checked: 'is this one?': it is no",
+    ),
+    ({"success_criteria": custom("score > 1")}, "it uses score, but there is only"),
+    ({"success_criteria": custom("len > 1")}, "it uses len, but there is only"),
+    ({"success_criteria": custom("matches > 5")}, "not supported between"),
+    (
+        {"success_criteria": custom("__import__('os').getcwd() == 1")},
+        "it uses Call, which is not allowed",
+    ),
+    ({"success_criteria": custom("states.pop() == 1")}, "it uses Call, which is not allowed"),
+]
+
+
+@pytest.mark.parametrize("expectations, reason", REFUSED)
+def test_what_no_run_could_check_is_refused_by_name(expectations: Spec, reason: str):
+    [problem] = refusals(workflow(expectations), {"Home"})
+    assert reason in problem
+
+
+ASKS_FOR_NOTHING: list[Spec | None] = [
+    None,
+    {},
+    {
+        "global": {
+            "no_console_errors": False,
+            "no_network_errors": False,
+            "allow_partial_matches": True,
         },
-    )
-    state.mark_completed(
-        "action2",
-        {
-            "success": True,
-            "matches": [{"x": 0, "y": 0}],
-            "match_count": 2,
-            "states_reached": ["dashboard", "loaded"],
-        },
-    )
-    state.mark_completed(
-        "checkpoint1",
-        {"success": True, "matches": [{"x": 0, "y": 0}], "match_count": 1},
-    )
-
-    return state
-
-
-class TestSuccessCriteriaEvaluator:
-    """Tests for SuccessCriteriaEvaluator."""
-
-    def test_all_actions_pass_success(self, execution_state_all_pass):
-        """Test ALL_ACTIONS_PASS criteria with all passing."""
-        criteria = SuccessCriteria(criteria_type=SuccessCriteriaType.ALL_ACTIONS_PASS)
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is True
-        assert "3 actions passed" in explanation
-
-    def test_all_actions_pass_failure(self, execution_state_with_failures):
-        """Test ALL_ACTIONS_PASS criteria with failures."""
-        criteria = SuccessCriteria(criteria_type=SuccessCriteriaType.ALL_ACTIONS_PASS)
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(
-            criteria, execution_state_with_failures
-        )
-
-        assert success is False
-        assert "1 of 3 actions failed" in explanation
-
-    def test_min_matches_success(self, execution_state_all_pass):
-        """Test MIN_MATCHES criteria with sufficient matches."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.MIN_MATCHES,
-            min_matches=5,
-            description="Need at least 5 matches",
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is True
-        assert "6 matches" in explanation
-        assert "required: 5" in explanation
-
-    def test_min_matches_failure(self, execution_state_all_pass):
-        """Test MIN_MATCHES criteria with insufficient matches."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.MIN_MATCHES, min_matches=10
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is False
-        assert "Only found 6 matches" in explanation
-        assert "needed 10" in explanation
-
-    def test_min_matches_missing_parameter(self, execution_state_all_pass):
-        """Test MIN_MATCHES criteria without min_matches parameter."""
-        criteria = SuccessCriteria(criteria_type=SuccessCriteriaType.MIN_MATCHES)
-        evaluator = SuccessCriteriaEvaluator()
-
-        with pytest.raises(ValueError, match="requires min_matches parameter"):
-            evaluator.evaluate(criteria, execution_state_all_pass)
-
-    def test_max_failures_success(self, execution_state_with_failures):
-        """Test MAX_FAILURES criteria with acceptable failures."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.MAX_FAILURES,
-            max_failures=1,
-            description="Allow 1 failure",
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(
-            criteria, execution_state_with_failures
-        )
-
-        assert success is True
-        assert "1 failures" in explanation
-        assert "allowed: 1" in explanation
-
-    def test_max_failures_exceeded(self, execution_state_with_failures):
-        """Test MAX_FAILURES criteria with too many failures."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.MAX_FAILURES, max_failures=0
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(
-            criteria, execution_state_with_failures
-        )
-
-        assert success is False
-        assert "1 failures exceeds limit of 0" in explanation
-
-    def test_checkpoint_passed(self, execution_state_all_pass):
-        """Test CHECKPOINT_PASSED criteria with passing checkpoint."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.CHECKPOINT_PASSED,
-            checkpoint_name="Login checkpoint",
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is True
-        assert "Checkpoint 'Login checkpoint' passed" in explanation
-
-    def test_checkpoint_failed(self, execution_state_checkpoint_failed):
-        """Test CHECKPOINT_PASSED criteria with failing checkpoint."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.CHECKPOINT_PASSED,
-            checkpoint_name="Login checkpoint",
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(
-            criteria, execution_state_checkpoint_failed
-        )
-
-        assert success is False
-        assert "Checkpoint 'Login checkpoint' failed" in explanation
-
-    def test_checkpoint_not_executed(self, execution_state_all_pass):
-        """Test CHECKPOINT_PASSED criteria with non-existent checkpoint."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.CHECKPOINT_PASSED,
-            checkpoint_name="Nonexistent checkpoint",
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is False
-        assert "was not executed" in explanation
-
-    def test_required_states_success(self, execution_state_with_states):
-        """Test REQUIRED_STATES criteria with all states reached."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.REQUIRED_STATES,
-            required_states=("logged_in", "dashboard"),
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_with_states)
-
-        assert success is True
-        assert "All required states reached" in explanation
-
-    def test_required_states_missing(self, execution_state_with_states):
-        """Test REQUIRED_STATES criteria with missing states."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.REQUIRED_STATES,
-            required_states=("logged_in", "dashboard", "admin_panel"),
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_with_states)
-
-        assert success is False
-        assert "Missing required states" in explanation
-        assert "admin_panel" in explanation
-
-    def test_custom_condition_success(self, execution_state_all_pass):
-        """Test CUSTOM criteria with successful condition."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.CUSTOM,
-            custom_condition="match_count >= 5 and failed_actions == 0",
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is True
-        assert "evaluated to True" in explanation
-
-    def test_custom_condition_failure(self, execution_state_with_failures):
-        """Test CUSTOM criteria with failing condition."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.CUSTOM,
-            custom_condition="failed_actions == 0",
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(
-            criteria, execution_state_with_failures
-        )
-
-        assert success is False
-        assert "evaluated to False" in explanation
-
-    def test_custom_condition_complex(self, execution_state_all_pass):
-        """Test CUSTOM criteria with complex condition."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.CUSTOM,
-            custom_condition=(
-                "match_count > 3 and "
-                "successful_actions >= total_actions - 1 and "
-                "failed_actions <= 1"
-            ),
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is True
-
-    def test_custom_condition_invalid_syntax(self, execution_state_all_pass):
-        """Test CUSTOM criteria with invalid syntax."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.CUSTOM,
-            custom_condition="invalid syntax here!",
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is False
-        assert "Invalid custom condition syntax" in explanation
-
-    def test_custom_condition_unsafe_operation(self, execution_state_all_pass):
-        """Test CUSTOM criteria with unsafe operation."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.CUSTOM,
-            custom_condition="__import__('os').system('ls')",
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is False
-        assert "Unsafe operation" in explanation
-
-    def test_custom_condition_non_boolean(self, execution_state_all_pass):
-        """Test CUSTOM criteria returning non-boolean."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.CUSTOM, custom_condition="match_count"
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        success, explanation = evaluator.evaluate(criteria, execution_state_all_pass)
-
-        assert success is False
-        assert "non-boolean" in explanation
-
-
-class TestWorkflowResult:
-    """Tests for WorkflowResult creation."""
-
-    def test_create_workflow_result_all_pass(self, execution_state_all_pass):
-        """Test creating workflow result for all-pass scenario."""
-        criteria = SuccessCriteria(criteria_type=SuccessCriteriaType.ALL_ACTIONS_PASS)
-        evaluator = SuccessCriteriaEvaluator()
-
-        result = evaluator.create_workflow_result(criteria, execution_state_all_pass)
-
-        assert isinstance(result, WorkflowResult)
-        assert result.workflow_name == "Test Workflow"
-        assert result.success is True
-        assert result.total_actions == 3
-        assert result.successful_actions == 3
-        assert result.failed_actions == 0
-        assert result.skipped_actions == 0
-        assert result.total_matches == 6
-        assert result.duration_ms == 1000  # 1 second
-
-    def test_create_workflow_result_with_failures(self, execution_state_with_failures):
-        """Test creating workflow result with failures."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.MAX_FAILURES, max_failures=1
-        )
-        evaluator = SuccessCriteriaEvaluator()
-
-        result = evaluator.create_workflow_result(
-            criteria, execution_state_with_failures
-        )
-
-        assert result.success is True
-        assert result.total_actions == 3
-        assert result.successful_actions == 2
-        assert result.failed_actions == 1
-        assert result.total_matches == 4
-        assert result.error is not None
-        assert "Button not found" in result.error
-
-    def test_create_workflow_result_default_criteria(self, execution_state_all_pass):
-        """Test creating workflow result with default criteria."""
-        evaluator = SuccessCriteriaEvaluator()
-
-        result = evaluator.create_workflow_result(None, execution_state_all_pass)
-
-        assert result.success is True
-        assert result.success_criteria is not None
-        assert (
-            result.success_criteria.criteria_type
-            == SuccessCriteriaType.ALL_ACTIONS_PASS
-        )
-
-    def test_workflow_result_str(self, execution_state_all_pass):
-        """Test WorkflowResult string representation."""
-        evaluator = SuccessCriteriaEvaluator()
-        result = evaluator.create_workflow_result(None, execution_state_all_pass)
-
-        result_str = str(result)
-
-        assert "Test Workflow" in result_str
-        assert "SUCCESS" in result_str
-        assert "3/3 successful" in result_str
-        assert "6" in result_str  # match count
-
-    def test_workflow_result_checkpoints(self, execution_state_all_pass):
-        """Test WorkflowResult checkpoint tracking."""
-        evaluator = SuccessCriteriaEvaluator()
-        result = evaluator.create_workflow_result(None, execution_state_all_pass)
-
-        assert "Login checkpoint" in result.checkpoints_passed
-        assert len(result.checkpoints_failed) == 0
-
-    def test_workflow_result_states(self, execution_state_with_states):
-        """Test WorkflowResult state tracking."""
-        evaluator = SuccessCriteriaEvaluator()
-        result = evaluator.create_workflow_result(None, execution_state_with_states)
-
-        assert "logged_in" in result.states_reached
-        assert "dashboard" in result.states_reached
-        assert "loaded" in result.states_reached
-
-
-class TestConvenienceFunction:
-    """Tests for evaluate_workflow_success convenience function."""
-
-    def test_evaluate_workflow_success_default(self, execution_state_all_pass):
-        """Test convenience function with default criteria."""
-        result = evaluate_workflow_success(execution_state_all_pass)
-
-        assert isinstance(result, WorkflowResult)
-        assert result.success is True
-
-    def test_evaluate_workflow_success_custom_criteria(self, execution_state_all_pass):
-        """Test convenience function with custom criteria."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.MIN_MATCHES, min_matches=5
-        )
-
-        result = evaluate_workflow_success(execution_state_all_pass, criteria)
-
-        assert result.success is True
-        assert "6 matches" in result.criteria_evaluation
-
-
-class TestEdgeCases:
-    """Tests for edge cases and error handling."""
-
-    def test_empty_workflow(self):
-        """Test evaluation with empty workflow."""
-        workflow = Workflow(
-            id="empty",
-            name="Empty Workflow",
-            version="1.0.0",
-            format="graph",
-            actions=[],
-            connections=Connections(root={}),
-        )
-
-        state = ExecutionState(workflow)
-        state.start_time = 0.0
-        state.end_time = 0.1
-
-        result = evaluate_workflow_success(state)
-
-        assert result.success is True
-        assert result.total_actions == 0
-        assert result.total_matches == 0
-
-    def test_no_matches_found(self, sample_workflow):
-        """Test evaluation when no matches are found."""
-        state = ExecutionState(sample_workflow)
-        state.start_time = 0.0
-        state.end_time = 1.0
-
-        state.mark_completed("action1", {"success": True, "matches": []})
-        state.mark_completed("action2", {"success": True, "matches": []})
-        state.mark_completed("checkpoint1", {"success": True, "matches": []})
-
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.MIN_MATCHES, min_matches=1
-        )
-
-        result = evaluate_workflow_success(state, criteria)
-
-        assert result.success is False
-        assert result.total_matches == 0
-
-    def test_mixed_result_formats(self, sample_workflow):
-        """Test handling of different result formats."""
-        state = ExecutionState(sample_workflow)
-        state.start_time = 0.0
-        state.end_time = 1.0
-
-        # Different formats for matches
-        state.mark_completed("action1", {"success": True, "match_count": 3})
-        state.mark_completed(
-            "action2", {"success": True, "matches": [{"x": 0}, {"x": 1}]}
-        )
-        state.mark_completed("checkpoint1", {"success": True})
-
-        result = evaluate_workflow_success(state)
-
-        assert result.total_matches == 5  # 3 + 2 + 0
-
-    def test_skipped_actions(self, sample_workflow):
-        """Test evaluation with skipped actions."""
-        state = ExecutionState(sample_workflow)
-        state.start_time = 0.0
-        state.end_time = 1.0
-
-        state.mark_completed("action1", {"success": True, "match_count": 3})
-        state.mark_skipped("action2", "Condition not met")
-        state.mark_completed("checkpoint1", {"success": True, "match_count": 1})
-
-        result = evaluate_workflow_success(state)
-
-        assert result.total_actions == 3
-        assert result.successful_actions == 2
-        assert result.skipped_actions == 1
-        assert result.success is True
-
-
-class TestImmutability:
-    """Tests for immutability of result objects."""
-
-    def test_success_criteria_immutable(self):
-        """Test that SuccessCriteria is immutable."""
-        criteria = SuccessCriteria(
-            criteria_type=SuccessCriteriaType.MIN_MATCHES, min_matches=5
-        )
-
-        with pytest.raises(AttributeError):
-            criteria.min_matches = 10  # type: ignore[misc]
-
-    def test_workflow_result_immutable(self, execution_state_all_pass):
-        """Test that WorkflowResult is immutable."""
-        result = evaluate_workflow_success(execution_state_all_pass)
-
-        with pytest.raises(AttributeError):
-            result.success = False  # type: ignore[misc]
-
-        with pytest.raises(AttributeError):
-            result.total_matches = 100  # type: ignore[misc]
+        "checkpoints": {},
+        "action_defaults": {"max_retries": 0, "retry_delay_ms": 500},
+    },
+]
+
+
+@pytest.mark.parametrize("expectations", ASKS_FOR_NOTHING)
+def test_what_asks_for_nothing_is_not_refused(expectations: Spec | None):
+    assert refusals(workflow(expectations), set()) == []
+
+
+def test_the_structure_of_a_workflow_covers_its_expectations():
+    refused = workflow({"global": {"no_console_errors": True}})
+    is_valid, errors = GraphTraverser(refused).validate_workflow()
+    assert not is_valid
+    assert errors == ["expectations.global.no_console_errors is not supported"]
+
+
+MALFORMED: list[tuple[Spec, str]] = [
+    (
+        {"success_criteria": {"type": "min_score", "min": 1}},
+        "no success criterion of the type 'min_score'",
+    ),
+    ({"success_criteria": {"min_matches": 1}}, "no success criterion of the type None"),
+    ({"success_criteria": {"type": "min_matches"}}, "Field required"),
+    (
+        {"success_criteria": {"type": "min_matches", "min_matches": 1, "max_matches": 2}},
+        "success criterion 'min_matches' has unknown settings: max_matches",
+    ),
+    ({"succes_criteria": {}}, "expectations has unknown settings: succes_criteria"),
+    ({"global": {"no_errors": True}}, "expectations.global has unknown settings: no_errors"),
+    (
+        {"action_defaults": {"retries": 1}},
+        "expectations.action_defaults has unknown settings: retries",
+    ),
+]
+
+
+@pytest.mark.parametrize("expectations, reason", MALFORMED)
+def test_a_setting_that_is_not_known_is_refused(expectations: Spec, reason: str):
+    with pytest.raises(ValidationError, match=reason):
+        workflow(expectations)
