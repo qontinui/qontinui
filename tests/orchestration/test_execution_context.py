@@ -2,7 +2,7 @@
 
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,6 +12,7 @@ src_path = Path(__file__).parent.parent.parent / "src"
 sys.path.insert(0, str(src_path))
 
 # Import directly from module to avoid cv2 dependency
+from qontinui.orchestration import execution_context  # noqa: E402
 from qontinui.orchestration.execution_context import (  # noqa: E402
     ActionState,
     ExecutionContext,
@@ -109,11 +110,10 @@ class TestActionState:
     def test_duration_calculation(self):
         """Test duration calculation."""
         state = ActionState(action_index=0, action_name="test")
-        state.start_time = time.time()
-        time.sleep(0.1)
-        state.end_time = time.time()
+        state.start_time = 1000.0
+        state.end_time = 1000.5
 
-        assert 0.08 < state.duration < 0.15
+        assert state.duration == 0.5
 
     def test_duration_not_completed(self):
         """Test duration when not completed."""
@@ -313,6 +313,40 @@ class TestExecutionContext:
         context.complete_workflow()
         assert context.statistics.end_time is not None
         assert context.statistics.duration_seconds > 0
+
+    @pytest.mark.parametrize("step", [0, -3600], ids=["stands still", "is set back"])
+    def test_durations_do_not_depend_on_the_time_of_day(self, monkeypatch, step):
+        """The time of day moves by `step` seconds while the workflow runs."""
+        noon = datetime(2026, 1, 1, 12)
+        elapsed = iter([10.0, 11.0, 13.5, 14.0])
+        seconds = iter([1000.0, 1000.0 + step])
+        times = iter([noon, noon + timedelta(seconds=step)])
+        monkeypatch.setattr(
+            execution_context.time, "perf_counter", lambda: next(elapsed)
+        )
+        monkeypatch.setattr(execution_context.time, "time", lambda: next(seconds))
+        monkeypatch.setattr(execution_context, "utc_now", lambda: next(times))
+
+        context = ExecutionContext()
+        context.start_workflow()
+        state = context.start_action(0, "action")
+        context.complete_action(state, success=True)
+        context.complete_workflow()
+
+        assert state.duration == 2.5
+        assert context.statistics.duration_seconds == 4.0
+        assert context.statistics.start_time == noon
+
+    def test_what_never_started_took_no_time(self):
+        """Test completing an action and a workflow without starting them."""
+        context = ExecutionContext()
+        state = ActionState(action_index=0, action_name="action")
+
+        context.complete_action(state, success=True)
+        context.complete_workflow()
+
+        assert state.duration == 0.0
+        assert context.statistics.duration_seconds == 0.0
 
     def test_metadata_operations(self):
         """Test metadata get/set."""
