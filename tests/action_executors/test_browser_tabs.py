@@ -11,6 +11,8 @@ import dataclasses
 import logging
 import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,9 +29,9 @@ from qontinui.hal.config import HALConfig
 from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
 from qontinui.hal.implementations.accessibility.rust_backend import RustBackendCapture
 from qontinui.hal.services.accessibility_session import AccessibilitySession
-from qontinui.hal.services.chosen_tabs import ChosenTabs
+from qontinui.hal.services.chosen_tabs import ChosenTabs, TabKey
 from qontinui.mock.mock_mode_manager import MockModeManager
-from tests.real_browser import RealBrowser
+from tests.real_browser import RealBrowser, real_browser
 
 SHOP = "<button>Shop</button>"
 BANK = "<button>Bank</button>"
@@ -61,10 +63,15 @@ class Run:
     def close(self, tab: str) -> None:
         """Close a tab, and wait until the session has noticed that."""
         self.browser.close(tab)
+        self.notice_closed()
+
+    def notice_closed(self) -> None:
+        """Wait until the session has noticed which of its tabs are closed."""
+        tabs = self.browser.tabs()
         session = self.executor.context.accessibility
         captures: list[Any] = [s.capture for s in session._sources.values()] if session else []
         for capture in captures:
-            if capture.tab_id == tab:
+            if capture.tab_id not in tabs:
                 self.browser.wait_until(lambda c=capture: not c.is_connected())
 
     def lose_connections(self) -> None:
@@ -276,45 +283,147 @@ def test_without_an_address_the_action_after_the_one_that_failed_chooses_again(
     assert run.finds("Shop")
 
 
+def key(browser: RealBrowser, page: str | None = None, host: str = "localhost") -> TabKey:
+    return "cdp", host, browser.port, page
+
+
 def test_a_session_and_a_capture_outside_it_use_one_tab(run: Run, browser: RealBrowser):
     tabs = ChosenTabs()
     run.executor.context.accessibility = AccessibilitySession(tabs)
     [shop] = browser.show(shop=SHOP)
     # Chosen outside the session, which goes there although several tabs are open now
-    tabs.set("127.0.0.1", browser.port, None, shop)
+    tabs.set(key(browser), shop)
     browser.pages["/bank"] = BANK
     bank = browser.open("/bank")
     assert run.finds("Shop")
     # Chosen by the session, for a capture outside it
     assert run.finds("Bank", "/bank")
-    assert tabs.get("LOCALHOST", browser.port, "/bank") == bank
-    assert tabs.get("other.test", browser.port, "/bank") is None
+    assert tabs.get(key(browser, "/bank")) == bank
 
     # Whoever finds the tab closed, the next action chooses again. VANISH does not
     run.close(shop)
     assert CLOSED in str(run.error("FIND", "Bank"))
-    assert tabs.may_replace(shop, object())
+    assert tabs.was_closed(key(browser))
     assert run.finds("Bank")
-    assert tabs.get("localhost", browser.port, None) == bank
+    assert tabs.get(key(browser)) == bank and not tabs.was_closed(key(browser))
     browser.open("/shop")
     run.close(bank)
-    tabs.note_closed(bank, object())
+    # Of a tab that is not in use any more
+    tabs.note_closed(key(browser), shop)
+    assert CLOSED in str(run.error("FIND", "Shop"))
     assert CLOSED in str(run.error("VANISH", "Bank", maxWaitTime=300))
     assert run.finds("Shop")
 
 
-def test_a_new_session_does_not_go_to_another_tab_within_one_action(
-    run: Run, browser: RealBrowser
-):
+@pytest.fixture
+def two_runs(run: Run, browser: RealBrowser) -> Iterator[tuple[Run, Run]]:
+    """Two executors, each with a session of its own, that share the tabs in use."""
+    other = Run(browser)
     tabs = ChosenTabs()
-    run.executor.context.accessibility = AccessibilitySession(tabs)
+    for each in (run, other):
+        each.executor.context.accessibility = AccessibilitySession(tabs)
+    yield run, other
+    other.executor.close()
+
+
+def meanwhile(run: Run, work: Any) -> list[float]:
+    """Do this while an action first waits, on a thread that has no event loop."""
+    waited: list[float] = []
+
+    def wait(seconds: float, *_: Any) -> bool:
+        waited.append(seconds)
+        if len(waited) == 1:
+            with ThreadPoolExecutor() as pool:
+                pool.submit(work).result()
+        return True
+
+    clock = SimpleNamespace(wait=wait, now=run.executor.context.time.now)
+    run.executor.context.time = run.executor.time_wrapper = clock  # type: ignore[assignment]
+    return waited
+
+
+@pytest.mark.parametrize("page", [None, "127.0.0.1"])
+def test_nothing_has_vanished_because_another_session_chose_a_new_tab(
+    two_runs: tuple[Run, Run], browser: RealBrowser, page: str | None
+):
+    run, other = two_runs
     [shop] = browser.show(shop=SHOP)
-    tabs.set("localhost", browser.port, None, shop)
-    replace_tab(run, shop)
+
+    def choose_again() -> None:
+        replace_tab(run, shop)
+        if page is None:
+            assert CLOSED in str(other.error("FIND", "Bank"))
+        assert other.finds("Bank", page)
+
+    waited = meanwhile(run, choose_again)
+    assert CLOSED in str(run.error("VANISH", "Shop", page, maxWaitTime=60_000))
+    assert waited
+    # The next one looks in the tab that is in use by then
+    assert run.error("VANISH", "Shop", page) is None
+
+
+@pytest.mark.parametrize("closes", ["before", "between"])
+def test_retries_stay_in_their_tab_when_another_session_chose_a_new_one(
+    two_runs: tuple[Run, Run], browser: RealBrowser, closes: str
+):
+    """``closes``: the tab closes before the action, or after its first attempt."""
+    run, other = two_runs
+    [shop] = browser.show(shop=SHOP)
+    assert run.finds("Shop") and other.finds("Shop")
+    if closes == "before":
+        replace_tab(run, shop)
+
+    def choose_again() -> None:
+        if closes == "between":
+            replace_tab(run, shop)
+            assert CLOSED in str(other.error("FIND", "Bank"))
+        assert other.finds("Bank")
+
+    waited = meanwhile(run, choose_again)
     target = {"type": "accessibility", "cdpPort": browser.port, "name": "Bank"}
-    action = Action(id="a", type="FIND", config={"target": target}, execution={"retryCount": 2})
+    action = Action(id="a", type="CLICK", config={"target": target}, execution={"retryCount": 2})
     assert CLOSED in str(asyncio.run(run.executor.run_action(action)).error)
+    assert waited
     assert run.finds("Bank")
+
+
+def test_browsers_on_one_port_of_two_addresses_are_kept_apart(
+    run: Run, browser: RealBrowser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Chromium listens on [::1] when the port is in use on 127.0.0.1."""
+    first, second = {"cdpHost": "127.0.0.1"}, {"cdpHost": "[::1]"}
+    with real_browser(tmp_path) as at_ipv6:
+        get = aiohttp.ClientSession.get
+
+        def reach(session: aiohttp.ClientSession, url: str, **options: Any) -> Any:
+            there = f"http://[::1]:{browser.port}/"
+            return get(session, url.replace(there, f"http://127.0.0.1:{at_ipv6.port}/"), **options)
+
+        monkeypatch.setattr(aiohttp.ClientSession, "get", reach)
+        browser.show(shop=SHOP)
+        at_ipv6.show(bank=BANK)
+        assert run.finds("Shop", **first)
+        assert run.finds("Bank", **second)
+        # Each has a second tab now, and is connected to again
+        browser.pages["/other"] = at_ipv6.pages["/other"] = "<button>Other</button>"
+        browser.open("/other")
+        at_ipv6.open("/other")
+        run.lose_connections()
+        assert run.finds("Shop", **first)
+        assert run.finds("Bank", **second)
+        for name, host in (("Shop", first), ("Bank", second)):
+            assert "still there" in str(run.error("VANISH", name, target=host, maxWaitTime=0))
+
+
+def test_a_closed_tab_is_given_up_for_each_way_to_write_the_host(run: Run, browser: RealBrowser):
+    [shop] = browser.show(shop=SHOP)
+    hosts: list[dict[str, Any]] = [{"cdpHost": "localhost"}, {"cdpHost": "127.0.0.1"}]
+    assert all(run.finds("Shop", **host) for host in hosts)
+    replace_tab(run, shop)
+    for host in hosts:
+        assert CLOSED in str(run.error("FIND", "Bank", target=host))
+    assert run.finds("Bank", **hosts[1])
+    assert CLOSED in str(run.error("VANISH", "Shop", target=hosts[0], maxWaitTime=300))
 
 
 @pytest.mark.parametrize("is_reused", [False, True])
@@ -341,6 +450,7 @@ def test_a_popup_can_open_again_under_its_address(
         assert run.error("CLICK", "Pay", "/shop") is None
         assert run.error("CLICK", "Confirm", "/pop", target=WAIT) is None
         browser.wait_until(lambda: len(browser.tabs()) == 1)
+        run.notice_closed()
     warnings = [r.getMessage() for r in caplog.records if "is closed" in r.getMessage()]
     address = browser.url("/pop?…")
     assert warnings == [f"The browser tab that was used is closed; going on in {address}"] * 2

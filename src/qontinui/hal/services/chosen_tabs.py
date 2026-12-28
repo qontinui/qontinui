@@ -1,41 +1,38 @@
 """Which browser tabs a run has chosen."""
 
+# The backend, and the host, port and tab address for a browser page
+TabKey = tuple[str, str, int, str | None]
+
 
 class ChosenTabs:
     """The browser tabs that a run uses, for all captures that belong to it.
 
-    A choice is kept for each host, port and wanted address. The names of this computer
-    are one host.
+    A choice is kept for each backend, host, port and wanted address. The host counts as
+    it is written, so localhost and 127.0.0.1 are two browsers here even when they are
+    one: a second browser on the same port can listen on another address of the computer.
     """
 
     def __init__(self) -> None:
-        self._ids: dict[tuple[str, int, str | None], str] = {}
-        # The id of a closed tab -> the action that found it closed
-        self._found_closed_by: dict[str, object] = {}
+        self._ids: dict[TabKey, str] = {}
+        self._closed: set[TabKey] = set()
 
-    def get(self, host: str, port: int, wanted: str | None) -> str | None:
+    def get(self, key: TabKey) -> str | None:
         """Get the id of the tab in use, for the tab_id of a capture."""
-        return self._ids.get((_one_name(host), port, wanted))
+        return self._ids.get(key)
 
-    def set(self, host: str, port: int, wanted: str | None, tab_id: str) -> None:
+    def set(self, key: TabKey, tab_id: str) -> None:
         """Keep the tab that a capture connected to."""
-        self._ids[_one_name(host), port, wanted] = tab_id
+        self._ids[key] = tab_id
+        self._closed.discard(key)
 
-    def note_closed(self, tab_id: str, action: object) -> None:
-        """Record that an action failed because its tab was closed.
+    def note_closed(self, key: TabKey, tab_id: str) -> None:
+        """Record that an action failed because this tab was closed.
 
-        Args:
-            tab_id: The id of the closed tab
-            action: Any object that stands for the action and for no other
+        Without effect when another one has been chosen since.
         """
-        self._found_closed_by[tab_id] = action
+        if self._ids.get(key) == tab_id:
+            self._closed.add(key)
 
-    def may_replace(self, tab_id: str | None, action: object) -> bool:
-        """Tell whether an action before this one already failed because of the closed tab."""
-        found_by = self._found_closed_by.get(tab_id) if tab_id else None
-        return found_by is not None and found_by is not action
-
-
-def _one_name(host: str) -> str:
-    name = host.lower()
-    return "localhost" if name in ("127.0.0.1", "::1", "[::1]") else name
+    def was_closed(self, key: TabKey) -> bool:
+        """Tell whether an action already failed because the tab in use was closed."""
+        return key in self._closed

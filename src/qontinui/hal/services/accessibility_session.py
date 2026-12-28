@@ -29,7 +29,7 @@ from qontinui_schemas.accessibility import (
 )
 
 from ..interfaces.accessibility_capture import ConnectionLostError
-from .chosen_tabs import ChosenTabs
+from .chosen_tabs import ChosenTabs, TabKey
 
 if TYPE_CHECKING:
     from ...config.models.targets import AccessibilityTarget
@@ -39,9 +39,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
-
-# The backend, and the host, port and tab address for a browser page
-_SourceKey = tuple[str, str, int, str | None]
 
 _CLOSE_TIMEOUT_S = 5.0
 _TIMEOUT_S = 60.0
@@ -203,9 +200,12 @@ class AccessibilitySession:
                 to. Captures outside the session stay in the same tabs through it
         """
         self.tabs = ChosenTabs() if tabs is None else tabs
-        self._sources: dict[_SourceKey, _Source] = {}
+        # The tab an action looked in first, by the id of its target. Every action
+        # validates its target into an object of its own, which its attempts share
+        self._first_tabs: dict[int, str] = {}
+        self._sources: dict[TabKey, _Source] = {}
         # Whether the backend chosen last reads a page, kept when it is dropped
-        self._in_page: dict[_SourceKey, bool] = {}
+        self._in_page: dict[TabKey, bool] = {}
         self._start_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -449,7 +449,9 @@ class AccessibilitySession:
         options = AccessibilityCaptureOptions(include_screenshot=False)
         # Another client may have pointed a shared connection at a single window
         was_connected = capture.is_connected() and not capture.is_shared
-        if not was_connected:
+        if was_connected:
+            self._note_first_tab(target, getattr(capture, "tab_id", None))
+        else:
             try:
                 await self._connect(source, config, target, vanishing)
             except Exception:
@@ -494,19 +496,20 @@ class AccessibilitySession:
         capture = source.capture
         self._initialise_uia(capture)
         browser = capture if isinstance(capture, CDPAccessibilityCapture) else None
-        wish = (
-            config.accessibility_cdp_host,
-            config.accessibility_cdp_port,
-            config.accessibility_cdp_page_url,
-        )
-        known_id = self.tabs.get(*wish)
+        key = _source_key(config)
+        first_id = known_id = None
         if browser:
-            browser.tab_id = known_id
-            # Every action validates its target into an object of its own, which its
-            # repeated attempts share. For VANISH another tab would prove nothing
-            is_next = self.tabs.may_replace(known_id, target)
-            is_named = config.accessibility_cdp_page_url is not None
-            browser.may_replace_tab = not vanishing and (is_named or is_next)
+            # An address tells which tab takes the place of a closed one. Without one an
+            # action stays in its first tab, whatever another session chose meanwhile.
+            # So does VANISH, for which another tab would prove nothing
+            may_move = config.accessibility_cdp_page_url is not None and not vanishing
+            if not may_move:
+                first_id = self._first_tabs.get(id(target))
+            browser.tab_id = known_id = first_id or self.tabs.get(key)
+            is_next = first_id is None and self.tabs.was_closed(key)
+            browser.may_replace_tab = may_move or (is_next and not vanishing)
+            if not browser.may_replace_tab:
+                self._note_first_tab(target, known_id)
         try:
             is_connected = await capture.connect(
                 host=config.accessibility_cdp_host, port=config.accessibility_cdp_port
@@ -515,7 +518,7 @@ class AccessibilitySession:
             raise TreeUnsettledError(str(e)) from e  # the tab may be opening
         except ClosedTabError:
             if known_id and not vanishing:
-                self.tabs.note_closed(known_id, target)
+                self.tabs.note_closed(key, known_id)
             raise
         if not is_connected:
             raise RuntimeError(
@@ -524,7 +527,13 @@ class AccessibilitySession:
             )
         source.was_connected = True
         if browser and browser.tab_id:
-            self.tabs.set(*wish, browser.tab_id)
+            self._note_first_tab(target, browser.tab_id)
+            self.tabs.set(key, browser.tab_id)
+
+    def _note_first_tab(self, target: AccessibilityTarget, tab_id: str | None) -> None:
+        if tab_id and id(target) not in self._first_tabs:
+            self._first_tabs[id(target)] = tab_id
+            weakref.finalize(target, self._first_tabs.pop, id(target), None)
 
     def _initialise_uia(self, capture: IAccessibilityCapture) -> None:
         if (
@@ -693,7 +702,7 @@ def _shut_down(
     thread: threading.Thread,
     lock: asyncio.Lock,
     operations: set[Future[Any]],
-    sources: dict[_SourceKey, _Source],
+    sources: dict[TabKey, _Source],
     uia_initializers: list[Any],
 ) -> None:
     async def disconnect_all() -> None:
@@ -749,7 +758,7 @@ def _capture_config(target: AccessibilityTarget) -> HALConfig:
     return dataclasses.replace(config, **changes)
 
 
-def _source_key(config: HALConfig) -> _SourceKey:
+def _source_key(config: HALConfig) -> TabKey:
     return (
         config.accessibility_backend.lower(),
         config.accessibility_cdp_host,

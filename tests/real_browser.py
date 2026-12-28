@@ -105,6 +105,8 @@ def real_browser(profile: Path) -> Iterator[RealBrowser]:
             assert is_starting, f"No browser: {errors.read_text(errors='replace')[-2000:]}"
             time.sleep(0.1)
         browser = RealBrowser(int(chosen.read_text().splitlines()[0]), web)
+        # It answers before it has opened its first tab, which show() has to close
+        browser.wait_until(browser.tabs)
         yield browser
     finally:
         web.shutdown()
