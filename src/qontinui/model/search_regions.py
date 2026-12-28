@@ -174,11 +174,8 @@ class SearchRegions:
             VisualSearchError: If a region is linked to an image and not placed yet
         """
         self._require_placed()
-        if not fixed:
-            return list(self.regions)
-
-        # Only return fixed region if it's been explicitly set
-        if self.fixed_region is not None:
+        # A fixed region wins over links, which are never placed beside one
+        if self.fixed_region is not None and (fixed or self.linked_images):
             return [self.fixed_region]
 
         return list(self.regions)
