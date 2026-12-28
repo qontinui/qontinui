@@ -280,33 +280,25 @@ The discovery module is undergoing a major migration and refactoring from the Ja
 ### Planned
 - ⏳ State construction system
 - ⏳ Experimental features integration
-- ⏳ ML model integration (SAM, YOLO)
+- ⏳ ML model integration (SAM)
 - ⏳ Performance optimizations
 
 ## Configuration
 
-Discovery system configuration:
+Discovery has no section in a configuration file. `StateDiscoveryFacade` takes its settings as
+a `DiscoveryConfig`, whose docstring lists them:
 
 ```python
-# config.yaml
-discovery:
-  element_detection:
-    methods: ['template', 'feature', 'ocr']
-    confidence_threshold: 0.7
+from qontinui.discovery import DiscoveryConfig, StateDiscoveryFacade
 
-  region_analysis:
-    min_region_size: 100
-    segmentation_method: 'edge'
-
-  state_detection:
-    matching_algorithm: 'signature'
-    stability_frames: 3
-    confidence_threshold: 0.8
-
-  experimental:
-    enable_sam: false
-    enable_yolo: false
+facade = StateDiscoveryFacade(DiscoveryConfig(stability_threshold=0.95, min_screenshots=3))
 ```
+
+The analyzers of `element_detection` and `region_analysis` take theirs as a dictionary, and
+`get_default_parameters()` returns the defaults.
+
+OmniParser, which includes a YOLO model, runs with `algorithm=DiscoveryAlgorithm.OMNIPARSER`, or
+beside the combined algorithm with `enable_omniparser=True`. Nothing in this module uses SAM.
 
 ## Performance Considerations
 
@@ -322,11 +314,11 @@ Each submodule includes comprehensive tests:
 
 ```bash
 # Run all discovery tests
-pytest tests/qontinui/discovery/
+pytest tests/discovery/
 
 # Run specific module tests
-pytest tests/qontinui/discovery/test_element_detection.py
-pytest tests/qontinui/discovery/test_state_detection.py
+pytest tests/discovery/element_detection/
+pytest tests/discovery/state_detection/
 ```
 
 ## Contributing
