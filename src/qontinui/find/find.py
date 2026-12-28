@@ -124,7 +124,8 @@ class Find:
         """Set search region (fluent). It wins over the regions of the pattern.
 
         Args:
-            region: Region to search within
+            region: Region to search within. One that is linked to a StateImage of
+                the loaded configuration is where that one is found
 
         Returns:
             Self for chaining
@@ -212,9 +213,14 @@ class Find:
         start_time = time.time()
 
         # Create Matches collection
-        found, sources, errors = await self._search_regions_for(
-            self._target, self._find_options()
-        )
+        where, errors = await self._where_to_search(self._target)
+        found: list[Match] = []
+        sources: dict[int, Region] = {}
+        if where is not None:
+            found, sources, failures = await self._search_regions_for(
+                self._target, self._find_options(), where
+            )
+            errors += failures
         matches = Matches(found)
         limit_reached = is_cut_short(found)
 
@@ -240,7 +246,7 @@ class Find:
         return FindResults(
             matches=matches,
             pattern=self._target,
-            search_region=self._region_of(matches, sources),
+            search_region=self._region_of(matches, sources, where),
             duration=duration,
             screenshot=self._screenshot,
             limit_reached=limit_reached,
@@ -257,13 +263,14 @@ class Find:
         )
 
     async def _search_regions_for(
-        self, target: Pattern, options: NewFindOptions
+        self, target: Pattern, options: NewFindOptions, where: CascadedRegions
     ) -> tuple[list[Match], dict[int, Region], list[str]]:
         """Run the find once for each search region and merge the matches.
 
         Args:
             target: Pattern to search for
             options: Find options without a search region
+            where: The search regions
 
         Returns:
             Tuple of (matches from all regions, search region that each came
@@ -273,7 +280,6 @@ class Find:
             both found appears once. A mock find has no screen to search, so it
             runs once, in the first region.
         """
-        where = self._where_to_search(target)
         regions = where.regions
         options = where.apply_to(options)
         if options.image is None and FrameworkSettings.get_instance().core.mock:
@@ -297,16 +303,34 @@ class Find:
 
         return merge_areas(per_region, options.find_all), sources, errors
 
-    def _where_to_search(self, target: Pattern) -> CascadedRegions:
-        """Get the search regions of this find, else those of the pattern."""
+    async def _where_to_search(
+        self, target: Pattern
+    ) -> tuple[CascadedRegions | None, list[str]]:
+        """Get the search regions of this find, else those of the pattern, and why
+        others cannot be searched. None if that leaves nowhere to search."""
         if isinstance(self._search_region, Region):
-            return CascadedRegions([self._search_region])
-        if self._search_region is None or self._search_region.is_empty():
-            return cascade_search_regions(CascadeContext(pattern=target))
-        return CascadedRegions.stored(self._search_region)
+            return CascadedRegions([self._search_region]), []
+        stored = self._search_region
+        if stored is None or stored.is_empty():
+            stored = target.search_regions
+        if not stored.unplaced_links:
+            if stored is target.search_regions:
+                return cascade_search_regions(CascadeContext(pattern=target)), []
+            return CascadedRegions.stored(stored), []
 
+        from ..navigation_visibility import ImageSearcher
+
+        searcher = ImageSearcher(
+            picture=self._screenshot, find_action=self._find_action
+        )
+        placed = await searcher.place(stored, target)
+        if placed.regions.is_empty():
+            return None, placed.causes
+        return CascadedRegions.stored(placed.regions), placed.causes
+
+    @staticmethod
     def _region_of(
-        self, matches: Matches, sources: dict[int, Region]
+        matches: Matches, sources: dict[int, Region], where: CascadedRegions | None
     ) -> Region | None:
         """Get the search region to report with the results.
 
@@ -316,14 +340,13 @@ class Find:
         Args:
             matches: Matches as they will be returned
             sources: Search region each match came from, keyed by its id()
+            where: The search regions, None if there was nowhere to search
 
         Returns:
             The region the first match came from, else the first search region,
             or None if there is none
         """
-        assert self._target is not None
-        regions = self._where_to_search(self._target).regions
-        default = regions[0] if regions else None
+        default = where.regions[0] if where and where.regions else None
         first = matches.first
         return default if first is None else sources.get(id(first), default)
 

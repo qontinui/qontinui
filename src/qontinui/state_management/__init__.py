@@ -21,7 +21,6 @@ except ImportError:
     StateMachineBuilder = None  # type: ignore
     build_state_machine_from_extraction = None  # type: ignore
 from .manager import QontinuiStateManager
-from .search_region_dependency_initializer import SearchRegionDependencyInitializer
 from .state_automator import StateAutomator
 from .state_detector import StateDetector
 from .state_id_resolver import StateIdResolver
@@ -46,7 +45,6 @@ __all__ = [
     "StateDetector",
     "StateIdResolver",
     "StateVisibilityManager",
-    "SearchRegionDependencyInitializer",
     "QontinuiStateManager",
     "StateAutomator",
     # Model classes (if available)

@@ -16,7 +16,11 @@ from .action_result import ActionResult, ActionResultBuilder
 from .basic.click.click_options import ClickOptionsBuilder
 from .basic.mouse.mouse_press_options import MouseButton, MousePressOptions
 from .find import FindAction, FindOptions
-from .find.find_options_builder import CascadeContext, cascade_search_regions
+from .find.find_options_builder import (
+    CascadeContext,
+    CascadedRegions,
+    cascade_search_regions,
+)
 from .object_collection import ObjectCollection, ObjectCollectionBuilder
 
 POLL_SECONDS = 0.5
@@ -40,12 +44,27 @@ class Actions:
 
         Args:
             target: Pattern to find
-            region: Region to search instead of those the pattern is configured with
+            region: Region to search instead of those the pattern is configured with.
+                One of those that is linked to a StateImage of the loaded
+                configuration is where that one is found
 
         Returns:
             ActionResult with matches, or with the reason if the search could not run
         """
-        regions = cascade_search_regions(CascadeContext(pattern=target), region)
+        causes: list[str] = []
+        if region is None and target.search_regions.unplaced_links:
+            from ..navigation_visibility import ImageSearcher
+
+            placed = await ImageSearcher(find_action=self.find_action).place(
+                target.search_regions, target
+            )
+            causes = placed.causes
+            if placed.regions.is_empty():
+                builder = ActionResultBuilder().with_success(False)
+                return builder.with_output_text("; ".join(causes)).build()
+            regions = CascadedRegions.stored(placed.regions)
+        else:
+            regions = cascade_search_regions(CascadeContext(pattern=target), region)
         options = regions.apply_to(FindOptions(find_all=False))
         found = await self.find_action.find(target, options)
 
@@ -53,7 +72,9 @@ class Actions:
         for match in found.matches:
             builder.add_match(Match(match_object=match))
         if found.debug_data and found.debug_data.get("error"):
-            builder.with_output_text(found.debug_data["error"])
+            causes.append(found.debug_data["error"])
+        if causes and not found.found:
+            builder.with_output_text("; ".join(causes))
         return builder.build()
 
     async def click(self, target: Any, button: str = "left") -> ActionResult:

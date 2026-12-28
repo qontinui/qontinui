@@ -7,6 +7,7 @@ dynamic and fixed location patterns.
 from dataclasses import dataclass, field
 from typing import Optional
 
+from ..vision_exceptions import VisualSearchError
 from .element.region import Region
 
 
@@ -27,6 +28,8 @@ class SearchRegions:
         regions: List of regions to search within
         fixed_region: The fixed region for patterns that always appear in the same location
         monitor_index: The monitor all these regions are relative to
+        linked_images: The StateImages whose places are search regions as well
+        linked_from: The StateImage the links belong to
     """
 
     regions: list[Region] = field(default_factory=list)
@@ -41,6 +44,13 @@ class SearchRegions:
     """The 0-based monitor whose top-left the regions are relative to, or None if
     they are in absolute screen coordinates."""
 
+    linked_images: list[str] = field(default_factory=list)
+    """IDs of StateImages: wherever each of them is found is a region to search too.
+    LinkedImages.place() turns them into regions just before a search."""
+
+    linked_from: str | None = None
+    """ID of the StateImage these regions are configured for, if it has links."""
+
     def __init__(self, other: Optional["SearchRegions | list[Region]"] = None) -> None:
         """Initialize search regions.
 
@@ -48,12 +58,16 @@ class SearchRegions:
             other: Another SearchRegions instance to copy from, or a list of Regions to use
         """
         self.monitor_index = None
+        self.linked_images = []
+        self.linked_from = None
         if other:
             if isinstance(other, list):
                 self.regions = [r for r in other if r is not None]
                 self.fixed_region = None
             elif isinstance(other, SearchRegions):
                 self.monitor_index = other.monitor_index
+                self.linked_images = list(other.linked_images)
+                self.linked_from = other.linked_from
                 self.regions = [
                     Region(x=r.x, y=r.y, width=r.width, height=r.height)
                     for r in other.regions
@@ -122,13 +136,26 @@ class SearchRegions:
         return self.add_search_regions(region)
 
     def set_regions(self, regions: list[Region]) -> None:
-        """Set the search regions.
+        """Set the search regions. They replace links to other images too.
 
         Args:
             regions: List of regions to use for searching. None entries are
                 dropped, as in add_search_regions.
         """
         self.regions = [r for r in regions if r is not None]
+        self.linked_images = []
+
+    @property
+    def unplaced_links(self) -> list[str]:
+        """The linked images to find before a search. A fixed region wins over them."""
+        return [] if self.fixed_region is not None else self.linked_images
+
+    def _require_placed(self) -> None:
+        if self.unplaced_links:
+            raise VisualSearchError(
+                "The search regions linked to "
+                f"{', '.join(repr(i) for i in self.unplaced_links)} have no place yet"
+            )
 
     def get_regions(self, fixed: bool) -> list[Region]:
         """Get the search regions based on whether the pattern has a fixed location.
@@ -160,9 +187,13 @@ class SearchRegions:
 
         Returns:
             A search region
+
+        Raises:
+            VisualSearchError: If a region is linked to an image and not placed yet
         """
         import random
 
+        self._require_placed()
         region_list = self.get_regions(fixed)
         if not region_list:
             return Region()  # Full screen default
@@ -173,28 +204,37 @@ class SearchRegions:
 
         Returns:
             List of search regions (never empty)
+
+        Raises:
+            VisualSearchError: If a region is linked to an image and not placed yet
         """
+        self._require_placed()
         if self.fixed_region is not None:
             return [self.fixed_region]
         regions = [region for region in self.regions if region is not None]
         return regions or [Region()]  # Full screen default
 
     def clear(self) -> "SearchRegions":
-        """Clear all search regions.
+        """Clear all search regions, and the links to other images.
 
         Returns:
             This instance for method chaining
         """
         self.regions.clear()
+        self.linked_images.clear()
         return self
 
     def is_empty(self) -> bool:
         """Check if there are no search regions defined.
 
         Returns:
-            True if no regions are defined, False otherwise
+            True if no regions are defined, and none is linked to an image
         """
-        return self.fixed_region is None and all(r is None for r in self.regions)
+        return (
+            self.fixed_region is None
+            and not self.linked_images
+            and all(r is None for r in self.regions)
+        )
 
     def is_defined(self, fixed: bool) -> bool:
         """Check if regions are defined based on whether pattern has fixed position.

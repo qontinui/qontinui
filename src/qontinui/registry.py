@@ -65,10 +65,12 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .model.element import Image, Position
+    from .model.state.state_image import StateImage
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +95,8 @@ _location_registry: dict[str, dict[str, Any]] = (
 _state_image_patterns_registry: dict[str, list[str]] = (
     {}
 )  # Stores {state_image_id: [pattern_image_id1, pattern_image_id2, ...]}
+# The StateImages of the loaded configuration, by their configured IDs
+_state_image_registry: dict[str, StateImage] = {}
 
 
 def register_image(
@@ -384,7 +388,8 @@ def unregister_workflows(workflows: dict[str, Any]) -> None:
 
 
 def clear_all() -> None:
-    """Clear all registries (images, workflows, regions, locations, state image patterns).
+    """Clear all registries (images, workflows, regions, locations, state image patterns,
+    StateImages).
 
     This is primarily useful for testing to ensure clean state between tests.
     Should NOT be called during normal operation.
@@ -399,6 +404,7 @@ def clear_all() -> None:
     clear_regions()
     clear_locations()
     clear_state_image_patterns()
+    _state_image_registry.clear()
     logger.debug("Cleared all registries")
 
 
@@ -663,6 +669,30 @@ def register_state_image_patterns(
     logger.debug(
         f"Registered StateImage patterns: {state_image_id} -> {pattern_image_ids}"
     )
+
+
+def register_state_images(state_images: Mapping[str, StateImage]) -> None:
+    """Register the StateImages of a loaded configuration by their configured IDs.
+
+    A search region of another image that is linked to one of them is looked up here
+    when it is searched, because it may be in a state that is loaded later.
+    """
+    _state_image_registry.update(state_images)
+
+
+def get_state_image(state_image_id: str) -> StateImage | None:
+    """Get a StateImage of the loaded configuration, None if there is none."""
+    return _state_image_registry.get(state_image_id)
+
+
+def unregister_state_images(state_images: Mapping[str, StateImage]) -> None:
+    """Remove the given StateImages, where the registry still holds that object.
+
+    An ID that has since been registered again is kept.
+    """
+    for state_image_id, state_image in state_images.items():
+        if _state_image_registry.get(state_image_id) is state_image:
+            del _state_image_registry[state_image_id]
 
 
 def get_state_image_pattern_ids(state_image_id: str) -> list[str] | None:

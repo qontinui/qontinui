@@ -7,6 +7,7 @@ action targets, the FIND_STATE action and the navigation state loader.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from . import registry
@@ -75,48 +76,82 @@ def configured_search_regions(
 ) -> SearchRegions:
     """Find the regions one image of a StateImage is configured to be searched in.
 
-    The pattern's regions win over those of its StateImage. If the winning
-    ones include a region that is linked to another image, none of them limits
-    the search: a linked region's position is only the last one that was seen.
-    A region without an area is ignored.
+    The pattern's regions win over those of its StateImage. A region without an
+    area is ignored, unless it is linked to another StateImage: such a region is
+    wherever that one is found, and its own place and size mean nothing. Only the
+    link is returned, because nothing can be found when a project is loaded.
 
     Args:
         state_image: Configured StateImage the image belongs to
         pattern: The pattern that names the image, or None if none does
 
     Returns:
-        The regions, empty for the whole screen. They are relative to the first
-        monitor of the StateImage, or absolute if it selects no single one.
+        The regions and links, empty for the whole screen. The regions are relative
+        to the first monitor of the StateImage, or absolute if it selects no single
+        one. LinkedImages.place() gives the links a place.
     """
     name = state_image.id or state_image.name
     boxes = _extracted_boxes(state_image)
-    chosen: list[SearchRegion] = []
-    for level in (pattern, state_image):
-        regions = level.search_regions if level is not None else []
-        regions = [r for r in regions if r.id not in boxes]
-        chosen = [r for r in regions if r.reference_image_id or _has_area(r)]
-        if len(chosen) < len(regions):
-            logger.warning(f"Ignoring the search regions of '{name}' without an area")
-        if chosen:
-            break
-
-    if len(boxes) > 0:
+    chosen, without_area = _winning_regions(state_image, pattern, boxes)
+    if without_area:
+        logger.warning(f"Ignoring the search regions of '{name}' without an area")
+    if boxes:
         logger.info(
             f"Not limiting '{name}' to the page boxes written by extraction: "
             f"{', '.join(sorted(boxes))}"
         )
-    if any(r.reference_image_id for r in chosen):
-        logger.warning(
-            f"Searching the whole screen for '{name}': its search regions are "
-            "linked to another image, which is not supported"
-        )
-        return SearchRegions()
     if not chosen:
         return SearchRegions()
 
-    limits = SearchRegions([Region(r.x, r.y, r.width, r.height) for r in chosen])
+    limits = SearchRegions(
+        [
+            Region(r.x, r.y, r.width, r.height)
+            for r in chosen
+            if not r.reference_image_id
+        ]
+    )
     limits.monitor_index = first_monitor(state_image.monitors)
+    limits.linked_images = _links(chosen)
+    limits.linked_from = state_image.id or None
     return limits
+
+
+def linked_state_images(state_image: StateImage) -> list[str]:
+    """Get the IDs of the StateImages that search regions of this one are linked to.
+
+    Only the regions that win for one of its images count.
+    """
+    registered = registry.get_state_image_pattern_ids(state_image.id) or []
+    patterns: list[Pattern | None] = list(state_image.patterns)
+    if not patterns or set(registered) - {p.image_id for p in state_image.patterns}:
+        patterns.append(None)  # An image that no pattern names
+    boxes = _extracted_boxes(state_image)
+    return _links(
+        region
+        for pattern in patterns
+        for region in _winning_regions(state_image, pattern, boxes)[0]
+    )
+
+
+def _links(regions: Iterable[SearchRegion]) -> list[str]:
+    linked = (r.reference_image_id for r in regions if r.reference_image_id)
+    return list(dict.fromkeys(linked))
+
+
+def _winning_regions(
+    state_image: StateImage, pattern: Pattern | None, boxes: set[str]
+) -> tuple[list[SearchRegion], bool]:
+    """The regions of the pattern, else of the StateImage, without the page boxes,
+    and whether one without an area was left out."""
+    without_area = False
+    for level in (pattern, state_image):
+        regions = level.search_regions if level is not None else []
+        regions = [r for r in regions if r.id not in boxes]
+        usable = [r for r in regions if r.reference_image_id or _has_area(r)]
+        without_area = without_area or len(usable) < len(regions)
+        if usable:
+            return usable, without_area
+    return [], without_area
 
 
 def _has_area(region: SearchRegion) -> bool:

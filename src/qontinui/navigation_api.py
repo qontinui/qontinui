@@ -22,8 +22,6 @@ import contextvars
 import logging
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
-from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, cast
 
 from qontinui import registry
@@ -31,7 +29,6 @@ from qontinui.config_exceptions import NavigationConfigurationError
 
 if TYPE_CHECKING:
     from qontinui.json_executor.config_parser import RecognitionSettings
-    from qontinui.model.element import Image, Pattern
     from qontinui.model.state.state import State
     from qontinui.model.state.state_image import StateImage
     from qontinui.model.state.state_service import StateService
@@ -53,6 +50,7 @@ _workflow_executor: Any | None = None
 _initialized = False
 # Workflows the current configuration's load added to the registry
 _loaded_workflows: dict[str, Any] = {}
+_loaded_state_images: dict[str, StateImage] = {}
 
 
 def load_configuration(config_dict: dict[str, Any]) -> bool:
@@ -91,7 +89,7 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
         >>> navigation_api.open_state("Target State")
     """
     global _navigator, _state_memory, _state_service, _initialized
-    global _loaded_workflows, _recognition
+    global _loaded_workflows, _loaded_state_images, _recognition
 
     logger.info("Loading qontinui configuration...")
 
@@ -99,11 +97,15 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
     # this one cannot reference the previous one's workflows
     _drop_configuration()
 
-    # Loading registers inline workflows; a failed load takes them out again
+    # Loading registers inline workflows and StateImages; a failed load takes them
+    # out again
     workflows_before = registry.snapshot_workflows()
 
     try:
-        from qontinui.config.state_loader import load_states_from_config
+        from qontinui.config.state_loader import (
+            load_states_from_config,
+            state_images_by_id,
+        )
         from qontinui.config.transition_loader import load_transitions_from_config
         from qontinui.json_executor.config_parser import RecognitionSettings
         from qontinui.model.state.state_service import StateService
@@ -117,6 +119,7 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
 
         # Load both, so one failed load reports every bad entry
         errors = load_states_from_config(config_dict, state_service)
+        _loaded_state_images = state_images_by_id(state_service)
         errors += load_transitions_from_config(config_dict, state_service)
         if errors:
             raise NavigationConfigurationError(errors)
@@ -158,10 +161,12 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
 
     except NavigationConfigurationError as e:
         registry.restore_workflows(workflows_before)
+        _forget_state_images()
         logger.error(f"Failed to load configuration: {e}")
         raise
     except Exception as e:
         registry.restore_workflows(workflows_before)
+        _forget_state_images()
         logger.error(f"Failed to load configuration: {e}", exc_info=True)
         raise NavigationConfigurationError([f"{type(e).__name__}: {e}"]) from e
 
@@ -436,10 +441,9 @@ async def _search_states(
     A state with images of its own is identified by those only. A state with
     only shared images is identified by them if `shared`, else not searched.
     """
-    from qontinui.model.state.state_image import image_name
     from qontinui.navigation_visibility import (
-        ImageSearch,
         find_visible_states,
+        runtime_image_searches,
         unregistered_image_search,
     )
 
@@ -454,16 +458,10 @@ async def _search_states(
         else:
             images = []
         searches[cast(int, state.id)] = [
-            ImageSearch(
-                label=f"state '{state.name}' image '{state_image.name}' ({image_name(image)})",
-                patterns=partial(_patterns_of, state_image, image),
-                state_image=state_image,
-                monitors=state_image.monitors,
-                image_id=image_id,
-            )
+            search
             for state_image in images
-            for image, image_id in zip_longest(
-                state_image.variations, state_image.image_ids
+            for search in runtime_image_searches(
+                f"state '{state.name}' image '{state_image.name}'", state_image
             )
         ] + [
             unregistered_image_search(f"state '{state.name}' image {image}")
@@ -472,10 +470,6 @@ async def _search_states(
     return await find_visible_states(
         searches, monitor_index=monitor_index, recognition=_recognition
     )
-
-
-def _patterns_of(state_image: StateImage, image: Image | Pattern) -> list[Pattern]:
-    return [state_image.to_pattern(image)]
 
 
 def _navigate(targets: list[State], visibility: Visibility[int]) -> bool:
@@ -583,6 +577,14 @@ def _drop_configuration() -> None:
     _set_mock_screen_source(None)
     registry.unregister_workflows(_loaded_workflows)
     _loaded_workflows = {}
+    _forget_state_images()
+
+
+def _forget_state_images() -> None:
+    global _loaded_state_images
+
+    registry.unregister_state_images(_loaded_state_images)
+    _loaded_state_images = {}
 
 
 def reset_for_tests() -> None:

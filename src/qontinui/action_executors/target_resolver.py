@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import registry
@@ -35,6 +36,7 @@ from ..config import (
 from ..configured_search import (
     configured_search_regions,
     first_monitor,
+    linked_state_images,
     monitor_to_search,
     state_image_monitors,
 )
@@ -42,6 +44,12 @@ from ..exceptions import PermanentSearchError, VisualSearchError
 from ..find.filters import NMSFilter
 from ..find.match import Match as FindMatch
 from ..hal.services.accessibility_session import TreeUnsettledError
+from ..linked_regions import (
+    LinkedImages,
+    UnplacedRegionError,
+    captured_area,
+    on_screen,
+)
 from ..model.element import Location, Pattern, Position, Region
 from ..model.match import Match as ModelMatch
 from ..model.match import MatchMetadata
@@ -471,6 +479,7 @@ class TargetResolver:
         target: ImageTarget,
         owner_state_name: str | None = None,
         find_all: bool | None = None,
+        linked_images: LinkedImages | None = None,
     ) -> ActionResult | None:
         """Resolve ImageTarget with full options cascade.
 
@@ -486,6 +495,8 @@ class TargetResolver:
             owner_state_name: Name of the state the images identify, if any
             find_all: Whether an image search returns every match. None leaves it to
                 the target's search options
+            linked_images: Finds the images that search regions are linked to, if this
+                is part of a search that has begun to look for them
 
         Returns:
             ActionResult with found matches, by the strategy of the search options: those
@@ -497,7 +508,8 @@ class TargetResolver:
         Raises:
             ValueError: If no image has a file to search for
             VisualSearchError: If the target was not found and an image could not be
-                searched for, so whether the target is on screen is unknown
+                searched for, so whether the target is on screen is unknown. An
+                UnplacedRegionError if that was in a region linked to another image
         """
         logger.debug("_resolve_image_target() called")
 
@@ -543,7 +555,19 @@ class TargetResolver:
         logger.debug(f"  Strategy {strategy} with {len(patterns)} patterns")
         action = FindAction()
         found: list[ActionResult] = []
+        unplaced = False
+        linked_images = linked_images or self._linked_images()
+        own_regions = search_options is not None and search_options.search_regions
         for pattern, monitor, image_id in patterns:
+            if pattern.search_regions.unplaced_links and not own_regions:
+                placed = await linked_images.place(
+                    pattern.search_regions, pattern, partial(captured_area, monitor)
+                )
+                unplaced = unplaced or bool(placed.unplaced)
+                errors += [f"image '{pattern.name}': {c}" for c in placed.causes]
+                if placed.regions.is_empty():
+                    continue
+                pattern.search_regions = placed.regions
             ctx = CascadeContext(
                 search_options=search_options,
                 pattern=pattern,
@@ -596,11 +620,46 @@ class TargetResolver:
             # Only BEST can have several candidates
             return max(candidates, key=lambda result: result.matches[0].score)
         if errors:
-            raise VisualSearchError(
+            error_type = UnplacedRegionError if unplaced else VisualSearchError
+            raise error_type(
                 f"Could not tell whether {image_ids} is on screen: {'; '.join(errors)}"
             )
         logger.debug("  No match, or fewer than minMatches")
         return None
+
+    def _linked_images(self) -> LinkedImages:
+        """Get what finds the images that search regions are linked to, for one look."""
+
+        def links_of(image_id: str) -> list[str] | None:
+            configured = self._configured_state_image(image_id)
+            return None if configured is None else linked_state_images(configured)
+
+        async def find(image_id: str) -> Region | None:
+            found = await self._find_linked_image(image_id, False, linked_images)
+            if found is None:
+                return None
+            region = found.matches[0].region
+            if region is None:
+                raise VisualSearchError("found no region")
+            return on_screen(region, found.monitor_index)
+
+        linked_images = LinkedImages(links_of, find)
+        return linked_images
+
+    async def _find_linked_image(
+        self,
+        image_id: str,
+        find_all: bool | None,
+        linked_images: LinkedImages | None = None,
+    ) -> ActionResult | None:
+        """Find an image that something is linked to, by its own configuration."""
+        state, _ = self._state_and_image(image_id)
+        return await self._resolve_image_target(
+            ImageTarget(image_ids=[image_id]),
+            owner_state_name=state.name if state else None,
+            find_all=find_all,
+            linked_images=linked_images,
+        )
 
     @staticmethod
     def _merged(results: list[ActionResult]) -> ActionResult:
@@ -841,13 +900,8 @@ class TargetResolver:
             VisualSearchError: If the image could not be searched for
         """
         image_id = data["reference_image_id"]
-        state, _ = self._state_and_image(image_id)
         try:
-            found = await self._resolve_image_target(
-                ImageTarget(image_ids=[image_id]),
-                owner_state_name=state.name if state else None,
-                find_all=find_all,
-            )
+            found = await self._find_linked_image(image_id, find_all)
         except ValueError as e:
             raise ValueError(f"{item} is linked to image '{image_id}': {e}") from e
         if found is None:
