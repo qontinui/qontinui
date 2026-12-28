@@ -54,7 +54,9 @@ def tesseract(monkeypatch):
         }
 
     fake = SimpleNamespace(
-        image_to_data=image_to_data, Output=SimpleNamespace(DICT="dict")
+        image_to_data=image_to_data,
+        Output=SimpleNamespace(DICT="dict"),
+        TesseractNotFoundError=type("TesseractNotFoundError", (OSError,), {}),
     )
     monkeypatch.setitem(sys.modules, "pytesseract", fake)
     return calls

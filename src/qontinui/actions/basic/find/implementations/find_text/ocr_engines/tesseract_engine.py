@@ -116,6 +116,12 @@ class TesseractEngine(BaseOCREngine):
                 output_type=pytesseract.Output.DICT,
             )
         except pytesseract.TesseractNotFoundError as e:
+            # pytesseract raises this for every OSError of its first start of the
+            # program, for example for lack of memory
+            if not isinstance(e.__context__, FileNotFoundError):
+                raise OCRError(
+                    f"Tesseract could not be started: {e.__context__ or e}"
+                ) from e
             raise OCRUnavailableError(
                 f"Tesseract is not available ({e}). Install the tesseract program"
             ) from e

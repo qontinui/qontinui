@@ -82,7 +82,9 @@ class Engines:
             } | dict.fromkeys(("left", "top", "block_num", "par_num", "line_num"), places)
 
         return SimpleNamespace(
-            image_to_data=image_to_data, Output=SimpleNamespace(DICT="dict")
+            image_to_data=image_to_data,
+            Output=SimpleNamespace(DICT="dict"),
+            TesseractNotFoundError=type("TesseractNotFoundError", (OSError,), {}),
         )
 
 
