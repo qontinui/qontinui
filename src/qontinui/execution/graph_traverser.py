@@ -138,7 +138,9 @@ class GraphTraverser:
             config: Configuration that sets the failure strategy; "stop" without one
 
         Returns:
-            Whether the run went on to its end. False if a failure or a stop ended it
+            Whether the run came to its end. False if it was stopped or its time was up,
+            or if a failure ended it while other actions were still to come. What a
+            control-flow action leaves undone when it fails is part of its failure
         """
         children = self.find_control_flow_children()
         start_ids = [i for i in self.find_entry_points() if i not in children]
@@ -149,12 +151,13 @@ class GraphTraverser:
         try:
             reached = set(children)
             unrun = set(children)
-            if not await self._walk_from(start_ids, reached, unrun, rules, run_action):
-                return False
             cycle_starts = self._find_cycle_starts(children | led_to)
-            return await self._walk_from(
-                cycle_starts, reached, unrun, rules, run_action
-            )
+            for starts, later in ((start_ids, cycle_starts), (cycle_starts, [])):
+                if not await self._walk_from(
+                    starts, later, reached, unrun, rules, run_action
+                ):
+                    return False
+            return True
         finally:
             active_rules.reset(token)
 
@@ -200,6 +203,7 @@ class GraphTraverser:
     async def _walk_from(
         self,
         start_ids: list[str],
+        later: list[str],
         reached: set[str],
         unrun: set[str],
         rules: FailureRules,
@@ -209,13 +213,15 @@ class GraphTraverser:
 
         Args:
             start_ids: Where to start
+            later: Where the next walk starts
             reached: Actions that are no step any more
             unrun: Children that their parents have not run
             rules: Whether the run goes on after a failure
             run_action: Runs one action and tells how it ended
 
         Returns:
-            Whether the run goes on
+            Whether nothing was cut off. False if the run was stopped, or if it does not
+            go on after a failure although there is more to do, here or later
         """
         queue = deque(start_ids)
         while queue:
@@ -229,12 +235,28 @@ class GraphTraverser:
 
             action = self.action_map[action_id]
             outcome = await run_action(action)
+            unrun -= _children_run(outcome)
             if not outcome.success and not rules.goes_on_after(action, outcome):
                 logger.info(f"The run ends after action '{action_id}' failed")
-                return False
-            unrun -= _children_run(outcome)
+                waiting = [*queue, *self._followers(action_id, outcome), *later]
+                return not (outcome.halted or self._any_to_run(waiting, reached, unrun))
             queue.extend(self._followers(action_id, outcome))
         return True
+
+    def _any_to_run(
+        self, action_ids: list[str], reached: set[str], unrun: set[str]
+    ) -> bool:
+        """Whether a walk from these actions would run any."""
+        queue = deque(action_ids)
+        left_out = set(unrun)
+        while queue:
+            action_id = queue.popleft()
+            if action_id in left_out:
+                left_out.remove(action_id)
+                queue.extend(self._next_steps(action_id))
+            if action_id not in reached:
+                return True
+        return False
 
     def _next_steps(self, action_id: str) -> list[str]:
         """The actions that come after one however it ended, or if it did not run."""

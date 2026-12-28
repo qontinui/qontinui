@@ -135,7 +135,7 @@ a transition, and [ci-templates/examples](ci-templates/examples) for states that
 recognised by images.
 
 A workflow succeeds if every action that ran did. With a success criterion under
-`expectations.success_criteria` it succeeds if its run goes on to the end and meets that
+`expectations.success_criteria` it succeeds if its run comes to its end and meets that
 instead: see [examples/success_criteria.json](examples/success_criteria.json).
 
 ### Command Line

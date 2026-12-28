@@ -915,6 +915,119 @@
     },
     "Action": {
       "$defs": {
+        "ActionExpectations": {
+          "description": "The expectations of one action.\n\nIts checkpoint name is one that the success criterion of the workflow can ask for, as\nit can for the name of the action. Every name can be in snake_case or in camelCase. A\nsetting that this model does not know is refused, because nothing would check it.",
+          "properties": {
+            "isTerminalOnFailure": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Isterminalonfailure"
+            },
+            "captureCheckpointOnFailure": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Capturecheckpointonfailure"
+            },
+            "captureCheckpointAfter": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Capturecheckpointafter"
+            },
+            "checkpointName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Checkpointname"
+            },
+            "maxRetries": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Maxretries"
+            },
+            "retryDelayMs": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Retrydelayms"
+            },
+            "maxDurationMs": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Maxdurationms"
+            },
+            "expectedStateAfter": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Expectedstateafter"
+            }
+          },
+          "title": "ActionExpectations",
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureCheckpointAfter",
+            "captureCheckpointOnFailure",
+            "checkpointName",
+            "expectedStateAfter",
+            "isTerminalOnFailure",
+            "maxDurationMs",
+            "maxRetries",
+            "retryDelayMs"
+          ]
+        },
         "BaseActionSettings": {
           "description": "Base settings that apply to all actions.",
           "properties": {
@@ -1324,6 +1437,17 @@
           ],
           "default": null,
           "title": "Position"
+        },
+        "expectations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActionExpectations"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -36836,6 +36960,17 @@
               ],
               "default": null,
               "title": "Position"
+            },
+            "expectations": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ActionExpectations"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             }
           },
           "required": [
@@ -36913,6 +37048,119 @@
           "title": "ActionDefaults",
           "type": "object",
           "x-from-qontinui-schemas": true
+        },
+        "ActionExpectations": {
+          "description": "The expectations of one action.\n\nIts checkpoint name is one that the success criterion of the workflow can ask for, as\nit can for the name of the action. Every name can be in snake_case or in camelCase. A\nsetting that this model does not know is refused, because nothing would check it.",
+          "properties": {
+            "isTerminalOnFailure": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Isterminalonfailure"
+            },
+            "captureCheckpointOnFailure": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Capturecheckpointonfailure"
+            },
+            "captureCheckpointAfter": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Capturecheckpointafter"
+            },
+            "checkpointName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Checkpointname"
+            },
+            "maxRetries": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Maxretries"
+            },
+            "retryDelayMs": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Retrydelayms"
+            },
+            "maxDurationMs": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Maxdurationms"
+            },
+            "expectedStateAfter": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Expectedstateafter"
+            }
+          },
+          "title": "ActionExpectations",
+          "type": "object",
+          "x-from-qontinui-schemas": [
+            "captureCheckpointAfter",
+            "captureCheckpointOnFailure",
+            "checkpointName",
+            "expectedStateAfter",
+            "isTerminalOnFailure",
+            "maxDurationMs",
+            "maxRetries",
+            "retryDelayMs"
+          ]
         },
         "AllActionsPassCriteria": {
           "description": "All actions must pass.",

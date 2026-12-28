@@ -1,5 +1,6 @@
 """A run succeeds if it meets the success criterion of its workflow, however it is run."""
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -7,7 +8,10 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from qontinui.action_executors.base import ActionOutcome
 from qontinui.cli.main import main
+from qontinui.config import Workflow
+from qontinui.execution.graph_traverser import GraphTraverser
 
 from ..action_executors.test_text_targets import Screen, screen
 from ..cli.test_cli_execution import FakeInput, mouse
@@ -95,6 +99,60 @@ def test_a_failure_that_ends_the_run_is_not_made_up_for(load: Load, ran: list[st
     assert "b" not in ran
     assert outcome(summary) == (False, ["a"], [])
     assert "'max_failures' is not met: the run ended before" in summary["unmet_criterion"]
+
+
+TRUE = {"type": "expression", "expression": "True"}
+CHOOSES = {"i": if_(TRUE, "x", "y"), "a": fails(), "x": ok(), "y": ok()}
+
+THE_LAST_ONE_FAILS = {
+    "a step": (workflow("wf", {("a", "main"): "b"}, a=ok(), b=fails()), "b"),
+    "one that leads back": (
+        workflow("wf", {("a", "main"): "b", ("b", "main"): "a"}, a=ok(), b=fails()),
+        "b",
+    ),
+    "a child": (workflow("wf", i=if_(TRUE, "x", ""), x=fails()), "i"),
+    "one before a child that did not run": (
+        workflow("wf", {("i", "main"): "a", ("a", "main"): "y"}, **CHOOSES),
+        "a",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", THE_LAST_ONE_FAILS)
+def test_the_failure_of_the_last_action_ends_no_run_early(load: Load, name: str):
+    spec, failed = THE_LAST_ONE_FAILS[name]
+    summary = summary_of(load(expecting(spec, type="max_failures", max_failures=1)))
+    assert summary["unmet_criterion"] is None
+    assert outcome(summary) == (True, [], [failed])
+
+
+MORE_TO_COME = {
+    "in the queue": workflow("wf", a=fails(), b=ok()),
+    "in a cycle": workflow(
+        "wf", {("b", "main"): "c", ("c", "main"): "b"}, a=fails(), b=ok(), c=ok()
+    ),
+    "behind a child that did not run": workflow(
+        "wf",
+        {("i", "main"): "a", ("a", "main"): "y", ("y", "main"): "z"},
+        **CHOOSES,
+        z=ok(),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", MORE_TO_COME)
+def test_a_failure_with_more_to_come_ends_the_run_early(load: Load, name: str):
+    summary = summary_of(load(expecting(MORE_TO_COME[name], type="max_failures", max_failures=1)))
+    assert outcome(summary) == (False, ["a"], [])
+    assert "'max_failures' is not met: the run ended before" in summary["unmet_criterion"]
+
+
+def test_a_stop_in_the_last_action_ends_the_run_early():
+    async def stopped(_: Any) -> ActionOutcome:
+        return ActionOutcome(success=False, halted=True)
+
+    walked = GraphTraverser(Workflow.model_validate(workflow("wf", a=ok()))).walk(stopped)
+    assert asyncio.run(walked) is False
 
 
 def test_a_stop_is_not_made_up_for(load: Load):
@@ -200,8 +258,7 @@ def test_a_state_of_the_run_before_does_not_count(load: Load):
 
 
 def test_a_checkpoint_in_a_branch_counts(load: Load):
-    true = {"type": "expression", "expression": "True"}
-    spec = workflow("wf", i=if_(true, "c", ""), c=ok(name="Saved"))
+    spec = workflow("wf", i=if_(TRUE, "c", ""), c=ok(expectations={"checkpoint_name": "Saved"}))
     criterion = {"type": "checkpoint_passed", "checkpoint_name": "Saved"}
     assert summary_of(load(expecting(spec, **criterion)))["success"]
 
@@ -284,6 +341,33 @@ def test_a_criterion_that_cannot_be_checked_is_refused_before_anything_runs(
     assert "'Gone'" in out
     assert runner.config is None
     assert runner.run("wf") is False
+
+
+@pytest.mark.parametrize("where", ["called", "inline"])
+def test_an_expectation_of_an_action_is_refused_before_anything_runs(
+    load: Load, capsys: pytest.CaptureFixture[str], where: str
+):
+    refused = workflow(where, a=ok(expectations={"max_retries": 2}))
+    wf = workflow("wf", c=call(where))
+    if where == "inline":
+        del refused["connections"]
+        runner = load(wf, transitions=[inline(refused)], loads=False)
+    else:
+        runner = load(wf, refused, loads=False)
+
+    out = capsys.readouterr().out
+    assert f"workflow '{where}': action 'a': expectations.max_retries is not supported" in out
+    assert runner.config is None
+
+
+def test_an_expression_that_needs_too_much_memory_is_refused(
+    load: Load, capsys: pytest.CaptureFixture[str]
+):
+    expression = "'a' * 99999999999999 == 'b'"
+    load(
+        expecting(workflow("wf", a=ok()), type="custom", custom_expression=expression), loads=False
+    )
+    assert "success criterion 'custom' cannot be checked" in capsys.readouterr().out
 
 
 def test_an_unknown_criterion_is_refused(load: Load, capsys: pytest.CaptureFixture[str]):

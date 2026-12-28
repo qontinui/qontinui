@@ -9,7 +9,7 @@ import ast
 import logging
 from collections.abc import Callable, Collection
 from types import CodeType
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from qontinui_schemas.config.models.expectations import (
     AllActionsPassCriteria,
@@ -26,33 +26,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_SAFE_NODES = (
-    ast.Expression,
-    ast.BoolOp,
-    ast.Compare,
-    ast.BinOp,
-    ast.UnaryOp,
-    ast.Constant,
-    ast.Name,
-    ast.Load,
-    ast.And,
-    ast.Or,
-    ast.Not,
-    ast.USub,
-    ast.Eq,
-    ast.NotEq,
-    ast.Lt,
-    ast.LtE,
-    ast.Gt,
-    ast.GtE,
-    ast.In,
-    ast.NotIn,
-    ast.Add,
-    ast.Sub,
-    ast.Mult,
-    ast.Div,
-    ast.Mod,
-)
+_MAX_EXPRESSION_LENGTH = 1000
+
+_NUMBER, _BOOL, _TEXT, _NAMES, _ANYTHING = "number", "bool", "text", "names", "anything"
+_NUMERIC = {_NUMBER, _BOOL}
 
 
 def _expression_values(state: "ExecutionState | None") -> dict[str, Any]:
@@ -76,7 +53,7 @@ def _expression_values(state: "ExecutionState | None") -> dict[str, Any]:
         "skipped_actions": skipped,
         "match_count": matches,
         # Only their number is known, so an expression can only ask for their len()
-        "matches": (None,) * matches,
+        "matches": range(matches),
         "states_reached": states,
         "states": states,
         "checkpoints_passed": checkpoints[0],
@@ -85,44 +62,118 @@ def _expression_values(state: "ExecutionState | None") -> dict[str, Any]:
     }
 
 
-def _is_len_call(node: ast.AST) -> bool:
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "len"
-        and len(node.args) == 1
-        and not node.keywords
-    )
+class _ExpressionCheck:
+    """Finds out what an expression gives, and refuses one that could do harm.
+
+    An expression can compare and combine numbers, texts and sets of names. Only numbers
+    can be calculated with, so no value of an expression can grow large.
+    """
+
+    def __init__(self) -> None:
+        self.names: set[str] = set()
+        """Names of the values that the expression reads."""
+
+    def kind_of(self, node: ast.AST) -> str:
+        """What kind of value a part of the expression gives.
+
+        Raises:
+            ValueError: If it does what is not allowed, reads a value that there is not,
+                or could only fail
+        """
+        match node:
+            case ast.Constant(value=bool()):
+                return _BOOL
+            case ast.Constant(value=int() | float()):
+                return _NUMBER
+            case ast.Constant(value=str()):
+                return _TEXT
+            case ast.Name(id="matches"):
+                raise ValueError("only the number of the matches is known: use len(matches)")
+            case ast.Name(id=name):
+                return self._read(name)
+            case ast.Call(func=ast.Name(id="len"), args=[ast.Name(id="matches")], keywords=[]):
+                self._read("matches")
+                return _NUMBER
+            case ast.Call(func=ast.Name(id="len"), args=[counted], keywords=[]):
+                if self.kind_of(counted) not in (_TEXT, _NAMES):
+                    raise ValueError(f"{ast.unparse(counted)} has no len()")
+                return _NUMBER
+            case ast.UnaryOp(op=ast.Not(), operand=operand):
+                self.kind_of(operand)
+                return _BOOL
+            case ast.UnaryOp(op=ast.USub(), operand=operand):
+                return self._calculated(operand)
+            case ast.BinOp(op=ast.Add() | ast.Sub() | ast.Mult() | ast.Div() | ast.Mod()):
+                return self._calculated(node.left, node.right)
+            case ast.BoolOp(values=values):
+                kinds = {self.kind_of(value) for value in values}
+                if kinds == _NUMERIC:
+                    return _NUMBER
+                return kinds.pop() if len(kinds) == 1 else _ANYTHING
+            case ast.Compare(left=left, ops=ops, comparators=comparators):
+                kinds_in_order = [self.kind_of(part) for part in (left, *comparators)]
+                for op, *pair in zip(ops, kinds_in_order, kinds_in_order[1:], strict=False):
+                    self._refuse_senseless(op, *pair)
+                return _BOOL
+        used = node.op if isinstance(node, ast.BinOp | ast.UnaryOp) else node
+        raise ValueError(f"it uses {type(used).__name__}, which is not allowed")
+
+    def _read(self, name: str) -> str:
+        known = _expression_values(None)
+        if name not in known:
+            raise ValueError(f"it uses {name}, but there is only {', '.join(known)}")
+        self.names.add(name)
+        return _NAMES if isinstance(known[name], set) else _NUMBER
+
+    def _calculated(self, *operands: ast.expr) -> str:
+        for operand in operands:
+            if self.kind_of(operand) not in _NUMERIC:
+                raise ValueError(f"{ast.unparse(operand)} is no number to calculate with")
+        return _NUMBER
+
+    @staticmethod
+    def _refuse_senseless(op: ast.cmpop, left: str, right: str) -> None:
+        if isinstance(op, ast.Eq | ast.NotEq):
+            return
+        if isinstance(op, ast.In | ast.NotIn):
+            if left != _TEXT or right not in (_TEXT, _NAMES):
+                raise ValueError(f"it asks whether {left} is in {right}")
+        elif isinstance(op, ast.Is | ast.IsNot):
+            raise ValueError(f"it uses {type(op).__name__}, which is not allowed")
+        elif {left, right} - _NUMERIC and (left != right or left == _ANYTHING):
+            raise ValueError(f"it compares the size of {left} and {right}")
 
 
-def _compiled(expression: str) -> tuple[CodeType, list[str]]:
-    """Compile a custom expression that can do no harm.
+def _compiled(expression: str) -> tuple[CodeType, set[str]]:
+    """Compile a custom expression that can do no harm and gives True or False.
 
     Returns:
         The code, and the names of the values it reads
 
     Raises:
-        ValueError: If it is no expression, does what is not allowed, or reads a value
-            that there is not
+        ValueError: If it is no such expression
     """
+    if len(expression) > _MAX_EXPRESSION_LENGTH:
+        raise ValueError(
+            f"it is {len(expression)} characters long, and {_MAX_EXPRESSION_LENGTH} are allowed"
+        )
     try:
         parsed = ast.parse(expression.strip(), mode="eval")
-    except (SyntaxError, ValueError) as e:
+        check = _ExpressionCheck()
+        if check.kind_of(parsed.body) != _BOOL:
+            raise ValueError("it must give True or False, as a comparison does")
+        return compile(parsed, "<custom_expression>", "eval"), check.names
+    except SyntaxError as e:
         raise ValueError(f"it is no Python expression: {e}") from e
-    nodes = list(ast.walk(parsed))
-    functions = {id(cast(ast.Call, n).func) for n in nodes if _is_len_call(n)}
-    for node in nodes:
-        if not isinstance(node, _SAFE_NODES) and not _is_len_call(node):
-            raise ValueError(f"it uses {type(node).__name__}, which is not allowed")
-    known = _expression_values(None)
-    names = sorted({n.id for n in nodes if isinstance(n, ast.Name) and id(n) not in functions})
-    if unknown := [name for name in names if name not in known]:
-        raise ValueError(f"it uses {', '.join(unknown)}, but there is only {', '.join(known)}")
-    return compile(parsed, "<custom_expression>", "eval"), names
+    except (RecursionError, MemoryError) as e:
+        raise ValueError("it is nested too deeply") from e
 
 
-def _value_of(code: CodeType, values: dict[str, Any]) -> Any:
-    return eval(code, {"__builtins__": {}, "len": len}, values)
+def names_of(action: Any) -> set[str]:
+    """The names by which a success criterion can ask for an action."""
+    # The model of qontinui_schemas has no expectations
+    expectations = getattr(action, "expectations", None)
+    return {action.name, expectations and expectations.checkpoint_name} - {None, ""}
 
 
 def _checkpoint_names(criterion: CheckpointPassedCriteria) -> list[str]:
@@ -195,32 +246,30 @@ class SuccessCriteriaEvaluator:
 
     @staticmethod
     def _custom(criterion: CustomCriteria, state: "ExecutionState") -> tuple[bool, str]:
-        code, names = _compiled(criterion.custom_expression)
-        values = _expression_values(state)
-        shown = {
-            name: sorted(value) if isinstance(value, set) else value
-            for name, value in values.items()
-            if name in names and name != "matches"
-        }
-        if "matches" in names:
-            shown["len(matches)"] = state.match_count
-        which = f"'{criterion.custom_expression}' with " + ", ".join(
-            f"{name} = {value}" for name, value in shown.items()
-        )
+        which = f"'{criterion.custom_expression}'"
         try:
-            result = _value_of(code, values)
+            code, names = _compiled(criterion.custom_expression)
+            values = _expression_values(state)
+            shown = {
+                name: sorted(value) if isinstance(value, set) else value
+                for name, value in values.items()
+                if name in names and name != "matches"
+            }
+            if "matches" in names:
+                shown["len(matches)"] = state.match_count
+            if shown:
+                which += " with " + ", ".join(f"{name} = {value}" for name, value in shown.items())
+            result: bool = eval(code, {"__builtins__": {}, "len": len}, values)
         except Exception as e:
             return False, f"{which} failed: {type(e).__name__}: {e}"
-        if not isinstance(result, bool):
-            return False, f"{which} is {result!r}, which is neither True nor False"
         return result, f"{which} is {result}"
 
 
 def unmet_criterion(criterion: SuccessCriteria, state: "ExecutionState") -> str | None:
     """Why a run did not meet a success criterion.
 
-    A run that a failure or a stop ended early does not meet any, because what it would
-    still have done is unknown.
+    A run that ended early does not meet any, because what it would still have done is
+    unknown.
 
     Args:
         criterion: Success criterion that refusals() has nothing against
@@ -231,7 +280,7 @@ def unmet_criterion(criterion: SuccessCriteria, state: "ExecutionState") -> str 
     """
     met, reason = SuccessCriteriaEvaluator().evaluate(criterion, state)
     if met and state.ended_early:
-        met, reason = False, "the run ended before all of its actions had their turn"
+        met, reason = False, "the run ended before all of it was done"
     logger.info(f"Success criterion '{criterion.type}' met: {met} ({reason})")
     if met:
         return None
@@ -240,7 +289,7 @@ def unmet_criterion(criterion: SuccessCriteria, state: "ExecutionState") -> str 
 
 
 def refusals(workflow: Any, state_names: Collection[str] | None = None) -> list[str]:
-    """Name the expectations of a workflow that no run of it could check.
+    """Name the expectations of a workflow and its actions that no run could check.
 
     Args:
         workflow: The workflow
@@ -249,9 +298,11 @@ def refusals(workflow: Any, state_names: Collection[str] | None = None) -> list[
     Returns:
         One sentence for each expectation that is refused
     """
+    problems = [problem for action in workflow.actions for problem in _action_problems(action)]
+    # The model of qontinui_schemas has no expectations
     expectations = getattr(workflow, "expectations", None)
     if expectations is None:
-        return []
+        return problems
 
     asked: list[str] = []
     if limits := expectations.global_:
@@ -270,7 +321,7 @@ def refusals(workflow: Any, state_names: Collection[str] | None = None) -> list[
             if getattr(defaults, name) and name != "retry_delay_ms"
         ]
     asked += [f"checkpoints.{name}" for name in expectations.checkpoints or {}]
-    problems = [f"expectations.{name} is not supported" for name in asked]
+    problems += [f"expectations.{name} is not supported" for name in asked]
 
     if (criterion := expectations.success_criteria) is not None:
         problems += [
@@ -278,6 +329,39 @@ def refusals(workflow: Any, state_names: Collection[str] | None = None) -> list[
             for reason in _criterion_problems(criterion, workflow, state_names)
         ]
     return problems
+
+
+_INSTEAD = {
+    "is_terminal_on_failure": "continueOnError: false in the execution settings of the action",
+    "max_retries": "retryCount in the execution settings of the action",
+    "capture_checkpoint_after": "checkpoint_name alone, which makes the action a checkpoint",
+}
+"""What the library has for an expectation of an action that it does not support."""
+
+
+def _action_problems(action: Any) -> list[str]:
+    # The model of qontinui_schemas has no expectations
+    expectations = getattr(action, "expectations", None)
+    if expectations is None:
+        return []
+    asked = [
+        name
+        for name in type(expectations).model_fields
+        # A delay between retries asks for nothing without retries
+        if name not in ("checkpoint_name", "retry_delay_ms")
+        and (value := getattr(expectations, name)) is not None
+        # The editor leaves these when nothing is asked for; no duration at all is a limit
+        and (value or name == "max_duration_ms")
+    ]
+    return [
+        f"action '{action.id}': expectations.{name} is not supported"
+        + (f"; use {_INSTEAD[name]}" if name in _INSTEAD else "")
+        for name in asked
+    ]
+
+
+def _shortened(expression: str) -> str:
+    return expression if len(expression) <= 100 else expression[:100] + "..."
 
 
 def _criterion_problems(
@@ -291,9 +375,9 @@ def _criterion_problems(
         names = _checkpoint_names(criterion)
         if not names:
             return ["it names no checkpoint"]
-        actions = {action.name for action in workflow.actions}
+        actions = {name for action in workflow.actions for name in names_of(action)}
         return [
-            f"the workflow has no action with the name '{name}'"
+            f"the workflow has no action with the name or the checkpoint name '{name}'"
             for name in names
             if name not in actions
         ]
@@ -309,10 +393,7 @@ def _criterion_problems(
         ]
     if isinstance(criterion, CustomCriteria):
         try:
-            code, _ = _compiled(criterion.custom_expression)
-            _value_of(code, _expression_values(None))
-        except (ValueError, TypeError) as e:
-            return [f"'{criterion.custom_expression}': {e}"]
-        except ArithmeticError:
-            return []  # Such as a division by a number that is zero before the run
+            _compiled(criterion.custom_expression)
+        except ValueError as e:
+            return [f"'{_shortened(criterion.custom_expression)}': {e}"]
     return []

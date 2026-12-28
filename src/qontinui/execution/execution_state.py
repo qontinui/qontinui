@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Union
 from .. import navigation_api
 from ..config import Workflow
 from .graph_traverser import GraphTraverser, TraversalState
-from .success_criteria import unmet_criterion
+from .success_criteria import names_of, unmet_criterion
 
 if TYPE_CHECKING:
     from qontinui_schemas.config.models.workflow import Workflow as SchemaWorkflow
@@ -45,7 +45,7 @@ class ExecutionState:
         self.states_reached: set[str] = set()
         """Names of the states that were active at some time of the run."""
         self.ended_early = False
-        """Whether a failure or a stop ended the run."""
+        """Whether a stop, or a failure with more actions still to come, ended the run."""
         self.unmet_criterion: str | None = None
         """Why the run did not meet the success criterion of the workflow, if so."""
         self._children_passed: dict[str, bool] = {}
@@ -95,7 +95,9 @@ class ExecutionState:
             self.note_children(run.outcome)
 
     def named_actions(self) -> tuple[set[str], set[str]]:
-        """The names of the actions that ran.
+        """The names of the actions that ran, which are also those of checkpoints.
+
+        An action has its own name and the checkpoint name of its expectations.
 
         Returns:
             Those that succeeded, and those that failed. A name that several actions
@@ -108,9 +110,14 @@ class ExecutionState:
             if state in (TraversalState.COMPLETED, TraversalState.FAILED)
         }
         ended.update(self._children_passed)
-        ran = [(a.name, ended[a.id]) for a in self.workflow.actions if a.id in ended]
-        failed = {name for name, passed in ran if name and not passed}
-        return {name for name, _ in ran if name} - failed, failed
+        ran = [
+            (name, ended[action.id])
+            for action in self.workflow.actions
+            if action.id in ended
+            for name in names_of(action)
+        ]
+        failed = {name for name, passed in ran if not passed}
+        return {name for name, _ in ran} - failed, failed
 
     @contextmanager
     def observing(self, context: Any) -> Iterator[None]:

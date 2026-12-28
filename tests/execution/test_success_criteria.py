@@ -14,15 +14,18 @@ from qontinui.execution.success_criteria import refusals, unmet_criterion
 Spec = dict[str, Any]
 
 
-def workflow(expectations: Spec | None = None, **names: str) -> Workflow:
-    """A workflow with these actions, by ID."""
+def workflow(
+    expectations: Spec | None = None, action: Spec | None = None, **names: str
+) -> Workflow:
+    """A workflow with these actions, by ID, or with one that has these expectations."""
+    log_in = {"id": "a", "name": "Log in", "type": "WAIT", "config": {}, "expectations": action}
     actions = [{"id": i, "name": name, "type": "WAIT", "config": {}} for i, name in names.items()]
     return Workflow.model_validate(
         {
             "id": "wf",
             "name": "wf",
             "version": "1.0.0",
-            "actions": actions or [{"id": "a", "name": "Log in", "type": "WAIT", "config": {}}],
+            "actions": actions or [log_in],
             "connections": {},
             "expectations": expectations,
         }
@@ -69,6 +72,12 @@ MET: list[tuple[Spec, Spec]] = [
         {"states_reached": {"Home"}, "passed": "a"},
     ),
     (custom("successful_actions / failed_actions > 1"), {"passed": "a b", "failed": "c"}),
+    (custom("not (failures or skipped_actions) and 1 < total_actions < 4"), {"passed": "a b c"}),
+    (custom("(failures or 1) * 2 % 3 == 2 and -failures <= 0"), {}),
+    (custom("(match_count > 1) + (failures == 0) >= 1"), {"match_count": 9}),
+    (custom("len(states) == 1 and states != checkpoints"), {"states_reached": {"Home"}}),
+    (custom("len(matches) == 1000000000000000"), {"match_count": 10**15}),
+    (custom("True"), {}),
 ]
 
 
@@ -100,7 +109,6 @@ UNMET: list[tuple[Spec, Spec, str]] = [
         {"match_count": 5},
         "'len(matches) > 5' with len(matches) = 5 is False",
     ),
-    (custom("match_count"), {"match_count": 5}, "is 5, which is neither True nor False"),
     (custom("1 / failures > 0"), {}, "failed: ZeroDivisionError"),
 ]
 
@@ -171,7 +179,8 @@ REFUSED: list[tuple[Spec, str]] = [
     ({"success_criteria": {"type": "checkpoint_passed"}}, "it names no checkpoint"),
     (
         {"success_criteria": {"type": "checkpoint_passed", "checkpoint_name": "login"}},
-        "'checkpoint_passed' cannot be checked: the workflow has no action with the name 'login'",
+        "'checkpoint_passed' cannot be checked: the workflow has no action with the name or the "
+        "checkpoint name 'login'",
     ),
     ({"success_criteria": {"type": "required_states", "required_states": []}}, "it names no state"),
     (
@@ -184,7 +193,26 @@ REFUSED: list[tuple[Spec, str]] = [
     ),
     ({"success_criteria": custom("score > 1")}, "it uses score, but there is only"),
     ({"success_criteria": custom("len > 1")}, "it uses len, but there is only"),
-    ({"success_criteria": custom("matches > 5")}, "not supported between"),
+    ({"success_criteria": custom("matches > 5")}, "use len(matches)"),
+    ({"success_criteria": custom("states > 5")}, "it compares the size of names and number"),
+    # Not hidden by what is not evaluated before the run
+    ({"success_criteria": custom("failures > 0 and states > 5")}, "it compares the size of"),
+    ({"success_criteria": custom("1 in states")}, "it asks whether number is in names"),
+    ({"success_criteria": custom("len(failures) > 1")}, "failures has no len()"),
+    ({"success_criteria": custom("states is None")}, "is not allowed"),
+    ({"success_criteria": custom("2 ** 9 > 1")}, "it uses Pow, which is not allowed"),
+    # Would need more memory than there is
+    ({"success_criteria": custom("'a' * 99999999999999 == 'b'")}, "'a' is no number"),
+    ({"success_criteria": custom("'%999999999d' % failures == 'b'")}, "is no number to calculate"),
+    ({"success_criteria": custom("matches * 9999999999 == 1")}, "use len(matches)"),
+    ({"success_criteria": custom("not " * 200 + "x")}, "it uses x, but"),
+    ({"success_criteria": custom("-" * 990 + "1 == 1")}, "it is nested too deeply"),
+    ({"success_criteria": custom("-" * 100_000 + "1 == 1")}, "long, and 1000 are allowed"),
+    # Can never be True or False
+    ({"success_criteria": custom("len(matches)")}, "it must give True or False"),
+    ({"success_criteria": custom("failures")}, "it must give True or False"),
+    ({"success_criteria": custom("'Home'")}, "it must give True or False"),
+    ({"success_criteria": custom("states and failures == 0")}, "it must give True or False"),
     (
         {"success_criteria": custom("__import__('os').getcwd() == 1")},
         "it uses Call, which is not allowed",
@@ -197,6 +225,80 @@ REFUSED: list[tuple[Spec, str]] = [
 def test_what_no_run_could_check_is_refused_by_name(expectations: Spec, reason: str):
     [problem] = refusals(workflow(expectations), {"Home"})
     assert reason in problem
+
+
+REFUSED_OF_AN_ACTION: list[tuple[Spec, str]] = [
+    (
+        {"is_terminal_on_failure": True},
+        "is_terminal_on_failure is not supported; "
+        "use continueOnError: false in the execution settings of the action",
+    ),
+    (
+        {"maxRetries": 2, "retryDelayMs": 100},
+        "max_retries is not supported; use retryCount in the execution settings of the action",
+    ),
+    (
+        {"capture_checkpoint_after": True, "checkpoint_name": "Saved"},
+        "capture_checkpoint_after is not supported; "
+        "use checkpoint_name alone, which makes the action a checkpoint",
+    ),
+    ({"capture_checkpoint_on_failure": True}, "capture_checkpoint_on_failure is not supported"),
+    ({"max_duration_ms": 0}, "max_duration_ms is not supported"),
+    ({"expected_state_after": "Home"}, "expected_state_after is not supported"),
+]
+
+
+@pytest.mark.parametrize("expectations, reason", REFUSED_OF_AN_ACTION)
+@pytest.mark.parametrize("of_workflow", [None, {}])
+def test_what_an_action_cannot_be_held_to_is_refused_by_name(
+    expectations: Spec, reason: str, of_workflow: Spec | None
+):
+    problems = refusals(workflow(of_workflow, expectations), {"Home"})
+    assert problems == [f"action 'a': expectations.{reason}"]
+
+
+ASKS_NOTHING_OF_AN_ACTION: list[Spec | None] = [
+    None,
+    {},
+    {
+        "is_terminal_on_failure": False,
+        "capture_checkpoint_on_failure": False,
+        "capture_checkpoint_after": False,
+        "checkpoint_name": "",
+        "max_retries": 0,
+        "retry_delay_ms": 500,
+        "max_duration_ms": None,
+        "expected_state_after": "",
+    },
+]
+
+
+@pytest.mark.parametrize("expectations", ASKS_NOTHING_OF_AN_ACTION)
+def test_what_asks_nothing_of_an_action_is_not_refused(expectations: Spec | None):
+    assert refusals(workflow(None, expectations), set()) == []
+
+
+def test_an_unknown_expectation_of_an_action_is_refused():
+    with pytest.raises(ValidationError, match="expectations has unknown settings: retries"):
+        workflow(None, {"retries": 1})
+
+
+@pytest.mark.parametrize("name", ["Log in", "Logged in"])
+@pytest.mark.parametrize("key", ["checkpoint_name", "checkpointName"])
+def test_an_action_is_a_checkpoint_by_both_of_its_names(key: str, name: str):
+    criterion = {"type": "checkpoint_passed", "checkpoint_name": name}
+    ran = workflow({"success_criteria": criterion}, {key: "Logged in"})
+    assert refusals(ran) == []
+    assert ran.expectations and ran.expectations.success_criteria
+
+    state = ExecutionState(ran)
+    state.mark_completed("a", {})
+    assert unmet_criterion(ran.expectations.success_criteria, state) is None
+
+    state = ExecutionState(ran)
+    state.mark_failed("a", "boom")
+    message = unmet_criterion(ran.expectations.success_criteria, state)
+    assert message and f"checkpoint '{name}' failed" in message
 
 
 ASKS_FOR_NOTHING: list[Spec | None] = [

@@ -29,6 +29,7 @@ from .data_operations import (
     StringOperationActionConfig,
 )
 from .execution import BaseActionSettings, ExecutionSettings
+from .expectations import ActionExpectations
 from .find_actions import (
     ExistsActionConfig,
     FindActionConfig,
@@ -79,6 +80,7 @@ class Action(BaseModel):
     base: BaseActionSettings | None = None
     execution: ExecutionSettings | None = None
     position: tuple[int, int] | None = None  # Optional: only for graph format
+    expectations: ActionExpectations | None = None
 
     @model_validator(mode="before")
     @classmethod
