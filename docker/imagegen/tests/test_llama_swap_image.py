@@ -104,6 +104,15 @@ def test_runtime_lock_holds_the_transitive_advisory_floors():
     assert _version(reqs, "opentelemetry-api") >= (1, 45, 2)
 
 
+@pytest.mark.parametrize("lock", [LOCK, RUNTIME_LOCK], ids=["aria", "imagegen"])
+def test_the_torch_venv_locks_hold_the_torch_and_setuptools_fixes(lock: Path):
+    """torch 2.13.0 fixes GHSA-rrmf-rvhw-rf47; setuptools 84.1.0 fixes GHSA-xmj3-9gf7-h52w (and
+    83.0.0 GHSA-h35f-9h28-mq5c). torch caps setuptools below them again on the cu128 index."""
+    reqs = _lock_requirements(lock)
+    assert _version(reqs, "torch") >= (2, 13, 0)
+    assert _version(reqs, "setuptools") >= (84, 1, 0)
+
+
 def test_aria_backend_files_are_copied():
     """serve.py imports aria_inputs and reads aria_config.json beside it, so the image carries
     all three."""

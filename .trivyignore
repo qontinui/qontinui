@@ -6,8 +6,7 @@
 # docker/aria-ui/requirements-aria.txt (the Aria-UI backend venv),
 # docker/llama-swap/requirements-vllm.txt (the vLLM backend venv) and
 # docker/paddleocr/requirements-paddleocr.txt (the PaddleOCR backend venv, whose only advisory
-# is the pillow one below); the setuptools and torch entries below also
-# apply to those locks. Trivy's pip analyzer matches only files named
+# is the pillow one below). Trivy's pip analyzer matches only files named
 # requirements.txt, so the `security` job reads those locks through
 # TRIVY_FILE_PATTERNS='pip:requirements-[a-z0-9-]+\.txt'; pass the same --file-patterns to a
 # local scan. No entry covers transformers, on purpose: CVE-2026-145808 has a fix (5.25.0), so it
@@ -25,17 +24,13 @@
 # opentelemetry-api (plan 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-and-date-
 # the-rest, Phase 1).
 
-# setuptools: torch 2.11.0+cu128 requires setuptools<82, and the cu128 index
-# serves no newer torch; vLLM 0.34.0 requires setuptools<81.0.0 on Python >3.11 (the vLLM
-# lock resolves 80.10.2). The fixes are in 83.0.0 and 84.1.0.
+# setuptools: only docker/llama-swap/requirements-vllm.txt needs these two entries. vLLM 0.34.0
+# requires setuptools<81.0.0 on Python >3.11, so its lock resolves 80.10.2; the fixes are in
+# 83.0.0 and 84.1.0. Every other lock holds 84.1.0 or later since the move off the cu128 index
+# (plan 2026-12-26-move-every-torch-consumer-off-the-cu128-index, Phase 2), but these entries
+# apply repo-wide, so a regression elsewhere shows up only in Dependabot and the lock tests.
 CVE-2026-59890 exp:2027-02-01
 GHSA-xmj3-9gf7-h52w exp:2027-02-01
-
-# torch: fixed in 2.13.0. The pytorch-cu128 index ends at 2.11.0; 2.13.0 or later is on the
-# cu126, cu129, cu130 and cu132 indexes, so the cap is our choice of the cu128 line, not a
-# missing release. Phase 5 of plan 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-and-
-# date-the-rest plans the move off it.
-CVE-2025-3000 exp:2027-02-01
 
 # pillow: 13.0.0 is the newest release and is affected; no fixed release exists. The defect is a
 # crash in ImageMath integer division and modulo, and that code is not reached: no file under

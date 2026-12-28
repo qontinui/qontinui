@@ -1,4 +1,5 @@
-FROM pytorch/pytorch:2.11.0-cuda13.0-cudnn9-runtime
+# torch 2.13.0 or later is needed for GHSA-rrmf-rvhw-rf47; no scanner reads this image.
+FROM pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime@sha256:924707fa828f821c9a82d987b405675df6369eee5ce368aece6757b025ffcde5
 
 WORKDIR /app
 
@@ -8,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Python dependencies — pinned to recent majors with Blackwell (sm_120)
-# kernel support via the base image's CUDA 13.0 runtime.
+# kernel support via the base image's CUDA 13.2 runtime.
 # --break-system-packages: base image is Python 3.12 with PEP 668
 # externally-managed — safe to override inside a container.
 RUN pip install --no-cache-dir --break-system-packages \

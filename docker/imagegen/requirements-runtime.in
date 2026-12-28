@@ -7,14 +7,14 @@
 #   uv pip compile requirements-runtime.in --python-version 3.12 \
 #     --python-platform x86_64-manylinux_2_28 --generate-hashes \
 #     --index-strategy unsafe-best-match \
-#     --extra-index-url https://download.pytorch.org/whl/cu128 --emit-index-url \
+#     --extra-index-url https://download.pytorch.org/whl/cu132 --emit-index-url \
 #     -o requirements-runtime.txt
 diffusers==0.43.0
 transformers==5.25.1
 accelerate==1.15.0
 safetensors==0.8.0
-torch==2.11.0+cu128
-torchvision==0.26.0+cu128
+torch==2.15.0+cu132
+torchvision==0.29.2+cu132
 timm==1.0.30
 kornia==0.8.2
 einops==0.8.2
@@ -35,11 +35,13 @@ numpy
 # Advisory floors on packages the runtime only gets transitively. uv keeps the existing
 # lock's pins when it regenerates, so a fixed release reaches requirements-runtime.txt only
 # through a floor here: certifi (GHSA-6q48-6c7w-9gw2, fixed in 2026.10.18), filelock
-# (fixed in 4.3.0) and opentelemetry-api (GHSA-mf5v-w3w3-f6cg, fixed in 1.45.2; fastapi
-# pulls it in).
+# (fixed in 4.3.0), opentelemetry-api (GHSA-mf5v-w3w3-f6cg, fixed in 1.45.2; fastapi
+# pulls it in) and setuptools (GHSA-h35f-9h28-mq5c and GHSA-xmj3-9gf7-h52w, the last fixed
+# in 84.1.0; torch pulls it in).
 certifi>=2026.10.18
 filelock>=4.3.0
 opentelemetry-api>=1.45.2
+setuptools>=84.1.0
 # The IANA zone database for the bulk window's clock (zoneinfo); the CUDA base image
 # does not install the distro tzdata package.
 tzdata

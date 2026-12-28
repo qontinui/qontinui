@@ -72,22 +72,22 @@ uiautomation = { version = "^2.0.29", markers = "sys_platform == 'win32'" }  # W
 # `pip install qontinui[ml]` when absent.
 transformers = { version = "^5.25", optional = true }  # floor: GHSA-p9cj-vqc4-6qf6; brings tokenizers in
 # torch / torchvision are declared per platform:
-#  - linux / win32: the PyTorch cu128 wheel index, so we get Blackwell (sm_120)
-#    CUDA kernels on RTX 5090 (default PyPI wheels are built against older CUDA
-#    and fall back to CPU on Blackwell). That index has no macOS wheels.
-#  - macOS arm64: plain PyPI, the same 2.11.x / 0.26.x line.
+#  - linux / win32: the PyTorch CUDA 13.2 wheel index, so we get Blackwell (sm_120)
+#    CUDA kernels on RTX 5090 on both platforms (PyPI's Windows wheels are CPU-only).
+#    It needs an NVIDIA driver of branch 580 or newer. That index has no macOS wheels.
+#  - macOS arm64: plain PyPI, the same 2.15.x / 0.29.x line. Needs macOS 14 or newer.
 #  - macOS x86_64: no entry, so no torch/torchvision is installed (and the
 #    torch-carrier packages below carry a marker excluding that platform, or the
 #    resolver would pull a generic torch back in through them). PyPI ships no
-#    x86_64 macOS wheel for torch 2.11 / torchvision 0.26; torch-dependent code
+#    x86_64 macOS wheel for torch 2.15 / torchvision 0.29; torch-dependent code
 #    must degrade there (see the lazy imports behind the `ml` extra).
 torch = [
-    { version = "^2.2", source = "pytorch-cu128", markers = "sys_platform == 'linux' or sys_platform == 'win32'", optional = true },
-    { version = "~2.11.0", markers = "sys_platform == 'darwin' and platform_machine == 'arm64'", optional = true },
+    { version = "~2.15.0", source = "pytorch-cuda", markers = "sys_platform == 'linux' or sys_platform == 'win32'", optional = true },
+    { version = "~2.15.0", markers = "sys_platform == 'darwin' and platform_machine == 'arm64'", optional = true },
 ]
 torchvision = [
-    { version = ">=0.26", source = "pytorch-cu128", markers = "sys_platform == 'linux' or sys_platform == 'win32'", optional = true },
-    { version = ">=0.26,<0.27", markers = "sys_platform == 'darwin' and platform_machine == 'arm64'", optional = true },
+    { version = "~0.29.2", source = "pytorch-cuda", markers = "sys_platform == 'linux' or sys_platform == 'win32'", optional = true },
+    { version = "~0.29.2", markers = "sys_platform == 'darwin' and platform_machine == 'arm64'", optional = true },
 ]
 # SAM3: Install manually with the commands in src/qontinui/_sam3.py, which keep numpy 2.
 # (The sam3 package at that commit asks for numpy<2, so it cannot be a dependency here)
@@ -99,7 +99,8 @@ easyocr = { version = "^1.7", markers = "sys_platform != 'darwin' or platform_ma
 sentence-transformers = { version = "^5.6", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }  # floor: CVE-2026-68770
 
 # Optional: UI-TARS quantization support (for local inference on consumer GPUs)
-bitsandbytes = { version = "^0.45", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }
+# Each release ships one native library per CUDA version; 0.50.0 is the first with CUDA 13.2.
+bitsandbytes = { version = ">=0.50.2", markers = "sys_platform != 'darwin' or platform_machine == 'arm64'", optional = true }
 
 # Optional: PaddleOCR as alternative OCR engine for OmniParser
 paddleocr = { version = ">=3.0", optional = true }
@@ -174,9 +175,8 @@ respx = "^0.22"
 # here is installed by default or becomes a runtime requirement of qontinui. Every
 # group is resolved into poetry.lock, so the floors still bind the locked versions.
 # Floors only, no upper bounds: an upper bound here would be the next cap that
-# holds an advisory back. Not floorable here: setuptools (torch 2.11 requires
-# <82, and the torch line this lock resolves, 2.11.x, requires it). accelerate is a direct
-# dependency, so its floor (^1.15, for CVE-2026-69112) sits on its own line above.
+# holds an advisory back. accelerate is a direct dependency, so its floor (^1.15, for
+# CVE-2026-69112) sits on its own line above.
 [tool.poetry.group.security-floors]
 optional = true
 
@@ -194,11 +194,13 @@ httpx2 = ">=2.18.1"
 multidict = ">=6.9.1"
 ujson = ">=5.13.0"
 urllib3 = ">=2.8.0"
+# setuptools: GHSA-h35f-9h28-mq5c (fixed in 83.0.0), GHSA-xmj3-9gf7-h52w (fixed in 84.1.0).
+setuptools = ">=84.1.0"
 virtualenv = ">=21.14.9"  # filelock 4 needs virtualenv newer than 21.3.3 (that one caps filelock <4)
 
 [[tool.poetry.source]]
-name = "pytorch-cu128"
-url = "https://download.pytorch.org/whl/cu128"
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu132"
 priority = "explicit"
 
 [build-system]

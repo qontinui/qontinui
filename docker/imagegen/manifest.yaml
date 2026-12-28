@@ -1,5 +1,5 @@
 # Licence manifest for the local image provider -- decision record D2,
-# decision_record/image-generation-weights-are-permissively-licensed (a5ec7670) v3, in data.
+# decision_record/image-generation-weights-are-permissively-licensed (a5ec7670) v4, in data.
 #
 # Every component the provider loads carries its SPDX licence beside its pinned sha256s;
 # docker/imagegen/tests/test_manifest.py refuses a non-admitted licence (a component's, a
@@ -11,7 +11,7 @@
 # Every fact below was read on 2026-10-13 from the source it names: Hugging Face's tree API
 # at the pinned revision (lfs.oid / lfs.size for LFS files; small files downloaded, checked
 # against their git blob id, then hashed), GitHub at the pinned commit, PyPI's JSON API, the
-# PyTorch cu128 index, wheel members read by HTTP range, and crates.io for the exact crate
+# PyTorch index, wheel members read by HTTP range, and crates.io for the exact crate
 # versions of a lockfile. The entries added on 2026-10-17 -- flux-1-schnell (plan delta
 # 2026-10-17) and the facade runtime (plan Phase 10) -- were read the same way on that day;
 # each entry's licence_read_at and notes say how. On 2026-11-13 the facade venv moved to
@@ -20,7 +20,10 @@
 # their index sha256s, read and re-pinned, and their notes say what differs from the cp310
 # wheels. On 2026-12-26 diffusers and transformers moved to 0.43.0 and 5.25.1 (plan
 # 2026-12-26-qontinui-core-dependabot-alerts-fix-what-moves-and-date-the-rest, Phase 2) and
-# were read the same way at those versions. licence_read_at is the time the licence text in
+# were read the same way at those versions. On 2026-12-28 torch and torchvision moved to
+# 2.15.0 and 0.29.2 on the CUDA 13.2 index (plan
+# 2026-12-26-move-every-torch-consumer-off-the-cu128-index, Phase 2); their wheel members were
+# read from the wheels as installed. licence_read_at is the time the licence text in
 # licence_evidence was read (the last of them, where there are several); re-read it at every
 # upgrade (D2: a licence is a property of a version). To add or upgrade a component: read its
 # licence text the same way, then run `python -m qontinui_imagegen.manifest` from
@@ -38,7 +41,7 @@ schema_version: 1
 decision_record:
   name: image-generation-weights-are-permissively-licensed
   id: a5ec7670-843b-4556-ab52-7f5f7662ee09
-  version: 3
+  version: 4
 
 # The packaging the pinned wheels target: Phase 10's Docker arm (the llama-swap image on
 # Ubuntu 22.04, whose facade venv runs a uv-managed CPython 3.12 rather than the system
@@ -49,7 +52,7 @@ target:
   os: linux
   arch: x86_64
   python: "3.12"
-  cuda: "12.8"
+  cuda: "13.2"
 
 # The runtime contract the facade applies to every load (plan Phase 2 step 4, Phase 10).
 runtime:
@@ -91,36 +94,46 @@ platform:
   components:
     - name: NVIDIA GPU driver
       version: measured by Phase 0 item 2 (nvidia-smi on Windows, in WSL and in a container)
-    - name: NVIDIA CUDA runtime wheels that torch 2.11.0+cu128 requires on Linux
+    - name: NVIDIA CUDA runtime wheels that torch 2.15.0+cu132 requires on Linux
       version: >-
-        cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==12.8.1;
-        cuda-bindings>=12.9.4,<13; nvidia-cudnn-cu12==9.19.0.56; nvidia-cusparselt-cu12==0.7.1;
-        nvidia-nccl-cu12==2.28.9; nvidia-nvshmem-cu12==3.4.5
-      source: Requires-Dist of torch-2.11.0+cu128-cp312-cp312-manylinux_2_28_x86_64.whl, read 2026-11-13 (its METADATA is byte-identical to the cp310 wheel's, read 2026-10-13)
-    - name: "NVIDIA nvJPEG runtime that the torchvision 0.26.0+cu128 wheel bundles"
-      source: https://download-r2.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl
-      member: torchvision.libs/libnvjpeg.8dd2b5e6.so.12
-      sha256: b9aa5c285125216ebfb23e2844d30acffe5714c78b0b726b9bfedcb36c0eb40b
-      bytes: 7837264
+        cuda-toolkit[cublas,cudart,cufft,cufile,cupti,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.2.2;
+        cuda-bindings>=13.0.3,<14; nvidia-cudnn-cu13==9.26.0.51; nvidia-cusparselt-cu13==0.8.1;
+        nvidia-nccl-cu13==2.30.7; nvidia-nvshmem-cu13==3.7.2
+      source: Requires-Dist of torch-2.15.0+cu132-cp312-cp312-manylinux_2_28_x86_64.whl, read 2026-12-28
+    - name: "NVIDIA nvJPEG runtime that the torchvision 0.29.2+cu132 wheel bundles"
+      source: https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.2%2Bcu132-py3-none-manylinux_2_28_x86_64.whl
+      member: torchvision.libs/libnvjpeg.4a0b5c81.so.13
+      sha256: d896b5a18222eb79e5fa5a0b6c258392e4d2130c8f660e0369a6a4ca0e598695
+      bytes: 6051440
       licence: >-
-        NVIDIA CUDA EULA, as decision record a5ec7670 v3 classes NVIDIA runtime libraries
+        NVIDIA CUDA EULA, as decision record a5ec7670 classes NVIDIA runtime libraries
         bundled in wheels (the EULA text was not read here)
-    - name: "NVIDIA CUDA runtime (libcudart) that the torchvision 0.26.0+cu128 wheel bundles"
-      source: https://download-r2.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl
-      member: torchvision.libs/libcudart.e8e8b82a.so.12
-      sha256: c3a75b33af334a3486d197dbd1584a2985183ba4688d237a2be5f2f679329920
-      bytes: 728800
+    - name: "NVIDIA CUDA runtime (libcudart) that the torchvision 0.29.2+cu132 wheel bundles"
+      source: https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.2%2Bcu132-py3-none-manylinux_2_28_x86_64.whl
+      member: torchvision.libs/libcudart.3eda8113.so.13
+      sha256: 862020da24ec4db58470c8dfad08e8753b417c459c115326edf15e9f574c92e3
+      bytes: 773920
       licence: >-
-        NVIDIA CUDA EULA, as decision record a5ec7670 v3 classes NVIDIA runtime libraries
+        NVIDIA CUDA EULA, as decision record a5ec7670 classes NVIDIA runtime libraries
         bundled in wheels (the EULA text was not read here)
-    - name: "GCC OpenMP runtime (libgomp: GOMP_1.0 to GOMP_5.0 symbol versions, built by gcc 8.5.0 per its annobin notes) that the torch 2.11.0+cu128 wheel bundles"
-      source: https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl
+    - name: "GCC OpenMP runtime (libgomp: symbol versions up to GOMP_5.0) that the torch 2.15.0+cu132 wheel bundles"
+      source: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl
       member: torch/lib/libgomp.so.1
-      sha256: 59badd7c550c340a23d217c37232a4bac6e66a99f47aa273a0a0393bc7c68ddb
-      bytes: 254337
+      sha256: d6e0f1bdcc3d69a3747f7a431318beebdc23fb9b26c391cceb18b5caf0dc4fd3
+      bytes: 2115577
       licence: >-
         GPL-3.0-or-later WITH GCC-exception-3.1, the GCC runtime library class decision
-        record a5ec7670 v3 names; not admitted as a family
+        record a5ec7670 names (v2); not admitted as a family. The wheel ships no licence
+        text for it
+    - name: "GCC Fortran runtime (libgfortran: symbol versions up to GFORTRAN_8) that the torch 2.15.0+cu132 wheel bundles"
+      source: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl
+      member: torch/lib/libgfortran.so.5
+      sha256: 3a1072553b113d95e94eae818d2eeab647d7b3df80cf5b961c4c05fc433c302e
+      bytes: 4243513
+      licence: >-
+        GPL-3.0-or-later WITH GCC-exception-3.1, the GCC runtime library class decision
+        record a5ec7670 names (v4); not admitted as a family. The wheel ships no licence
+        text for it
 
 vendor_dir: vendor
 
@@ -877,137 +890,215 @@ components:
 
   - id: torch
     kind: library
-    source: {type: pypi, package: torch, version: "2.11.0+cu128", index: https://download.pytorch.org/whl/cu128, git: {repo: pytorch/pytorch, commit: 70d99e998b4955e0049d13a98d77ae1b14db1f45}}
-    spdx: BSD-3-Clause AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSL-1.0 AND MIT AND MIT-CMU
-    licence_url: https://github.com/pytorch/pytorch/blob/70d99e998b4955e0049d13a98d77ae1b14db1f45/LICENSE
+    source: {type: pypi, package: torch, version: "2.15.0+cu132", index: https://download.pytorch.org/whl/cu132, git: {repo: pytorch/pytorch, commit: d0f2af8b66b20da4baa50644c0cd3f887a2eae2e}}
+    spdx: BSD-3-Clause AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSL-1.0 AND ISC AND MIT AND MIT-CMU AND Zlib
+    licence_url: https://github.com/pytorch/pytorch/blob/d0f2af8b66b20da4baa50644c0cd3f887a2eae2e/LICENSE
     licence_evidence:
-      - {url: https://raw.githubusercontent.com/pytorch/pytorch/70d99e998b4955e0049d13a98d77ae1b14db1f45/LICENSE, sha256: bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43}
-      - {url: https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.11.0+cu128.dist-info/licenses/LICENSE", sha256: a0d7abc10248a062a2f309bf12981524973f2a61aadccf4c5099d96d8c388cf4}
-      - {url: https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.11.0+cu128.dist-info/licenses/NOTICE", sha256: c2cc7bf0caec7652c2b460a8a470bea1677f241e4ab8e431df34cf17f5a9fec0}
-    licence_read_at: "2026-11-13T03:04:30Z"
+      - {url: https://raw.githubusercontent.com/pytorch/pytorch/d0f2af8b66b20da4baa50644c0cd3f887a2eae2e/LICENSE, sha256: bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43}
+      - {url: https://raw.githubusercontent.com/pytorch/pytorch/d0f2af8b66b20da4baa50644c0cd3f887a2eae2e/NOTICE, sha256: c2cc7bf0caec7652c2b460a8a470bea1677f241e4ab8e431df34cf17f5a9fec0}
+      - {url: https://raw.githubusercontent.com/pytorch/pytorch/d0f2af8b66b20da4baa50644c0cd3f887a2eae2e/aten/src/ATen/native/cpu/UpSampleKernelAVXAntialias.h, sha256: d33f728c3a538d6f000332e65ede23a25cf889c0fc63edc7a59ca049fa8856d1}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/LICENSE", sha256: bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/FP16/LICENSE", sha256: 17e4f539024be2749ee729d1e2f01d24cef12ece8c9bf18e91a4349be29c80bf}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/FXdiv/LICENSE", sha256: 7cac00006125b1486a27e4801ed66357236e984c540bd323945ab7b66b078ec3}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/NNPACK/LICENSE", sha256: ab09e33621f513ebdd1ef685b324f39c1f6bee9221d15600bafd958322df1231}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/NVTX/LICENSE.txt", sha256: abdfd8a6738b27cd1504e091f77b682dbae928339f040b8a6f59a548245991a0}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/VulkanMemoryAllocator/LICENSE.txt", sha256: 8d70e4cf2a9941f6454da71cd60e38484dd3e34810c824760d550e982af6d97a}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/XNNPACK/LICENSE", sha256: 63f519e15726f4c4f830bd958f694c84fecb4e0a4cacc527d2696bb71ef95ada}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/aiter/3rdparty/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/aiter/LICENSE", sha256: 0baca809927cad448401b252ce3bae12687c2987597ad7088cf3423f872d5bcd}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/concurrentqueue/moodycamel/LICENSE.md", sha256: 22331571e5e3dbe4c79ad715e23127bdf3beabd75052c953ddabf191ef799e14}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cpp-httplib/LICENSE", sha256: 4b45cbe16d7b71b89ae6127e26e0d90a029198ca5e958ad8e3d0b8bbed364d8b}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cpuinfo/LICENSE", sha256: 8e7e60636c3aa0cb03571a1a841ce5697f9551ff92b3c426c2561613d15ade70}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cpuinfo/deps/clog/LICENSE", sha256: 68a14c3e79add023eecd83d611e73f05b8bf1d16852efeb7eb4033a96736da9e}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cudnn_frontend/LICENSE-MIT.txt", sha256: 6a1e5992580aadeeea1023b2594d415a87457a4af12162c4eb7e5e1168fd92af}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cudnn_frontend/LICENSE.txt", sha256: a58e7a5653d57f4907c73b6ed3bde05119cd9fb96a985bc944b4239a22d8f7ea}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cudnn_frontend/python/cudnn/moe_ep/_megamoe_backend/cutedsl_src/LICENSE.Apache-2.0", sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cutlass/LICENSE.txt", sha256: ad1513ca983da737a6843364ad19e8424a56d860736c2da773b8c5be527e1475}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/LICENSE", sha256: 12c2370ec32e78115dcd71ba22cdcb1297320fdc4ade81f798136d42357c58b8}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/asmjit/LICENSE.md", sha256: 8fc74133788bc8a7aa94168e9913a2d0b0e3f0a6064a0e72a0f1206d5ce9189e}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/cpuinfo/LICENSE", sha256: 8e7e60636c3aa0cb03571a1a841ce5697f9551ff92b3c426c2561613d15ade70}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/cpuinfo/deps/clog/LICENSE", sha256: 68a14c3e79add023eecd83d611e73f05b8bf1d16852efeb7eb4033a96736da9e}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/cutlass/LICENSE.txt", sha256: 80a7a18b73d41f64dd9ca881af35938f8de88b18c728703251f4c94d1299884d}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/LICENSE", sha256: 8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/csrc/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/csrc/cutlass/LICENSE.txt", sha256: 80a7a18b73d41f64dd9ca881af35938f8de88b18c728703251f4c94d1299884d}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/flash_attn/cute/LICENSE", sha256: 8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/third_party/aiter/3rdparty/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/third_party/aiter/LICENSE", sha256: 0baca809927cad448401b252ce3bae12687c2987597ad7088cf3423f872d5bcd}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flatbuffers/LICENSE", sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fmt/LICENSE", sha256: a65fcc5a1095fc33cc37e4fff69366e49d7e92f613558a2b95ed1b70e33758b4}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/gemmlowp/gemmlowp/LICENSE", sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/gloo/LICENSE", sha256: 2afbc572cf7f60888159bc2ca48ba58f8adec06682ae5de820d61449d1eeea81}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/gloo/gloo/transport/uv/LICENSE.uvw", sha256: ea786619b4d1b2ba0a188e923111122dfefea1d01c86e37f9e8c80bdbc3ea400}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/ideep/LICENSE", sha256: a26add03107a53a605a89711b9b7dbd4f5dd668ae193a912e01a879366a23b0e}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/ideep/mkl-dnn/LICENSE", sha256: e9fc874fc09801b9acf3411ba72394098473704d832d713404b6c4861a086318}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/ideep/mkl-dnn/third_party/ittnotify/LICENSE.BSD", sha256: 51e80f0261cdc1962e9b9a1c80f9aa6a7adf0b05f0f217caf59141f59b2ad1c1}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/ideep/mkl-dnn/third_party/opencl/LICENSE", sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/kineto/LICENSE", sha256: 6f3d59b9103e72e5c977eecf61b261c2e1546a9be2995847e3ee2d31021fd39b}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/kineto/libkineto/third_party/dynolog_headers/LICENSE", sha256: 52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/llvm-openmp/LICENSE.txt", sha256: 68395143f21a9aa29b8232168c71892af5ec4f1ae2529571cd250a71c9e37a03}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mimalloc/LICENSE", sha256: 82ade5d7d9b029044b5fbbc326207fc47c2d44ee4dd71e8a559c36d728217de9}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/miniz-3.0.2/LICENSE", sha256: 0115478d567121238cf6cc1c0c361926cf07a49d9e4c9e66da97fac6a01646b3}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mslk/LICENSE", sha256: 44519cbe722d7bf092cd7e0fa26558b9e3905b88fca4c0c278e2733a9f6b4cf9}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mslk/external/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mslk/external/cutlass/LICENSE.txt", sha256: 80a7a18b73d41f64dd9ca881af35938f8de88b18c728703251f4c94d1299884d}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mslk/mslk/attention/flash_attn/LICENSE", sha256: 8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/nlohmann/LICENSE.MIT", sha256: 46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/onnx/LICENSE", sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/perfetto/LICENSE", sha256: 9a682a56cffc9524dfa9b0b1c0dca9cb81a19e96d5bd0793aaf02c08a95ee7ca}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/pocketfft/LICENSE.md", sha256: a85ca13fdf90160b64a0698215868c13b74d835ad0a4e2ba44713b8c5058a056}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/protobuf/LICENSE", sha256: 6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/psimd/LICENSE", sha256: 984ce1e0b8ee89d234e28b960381f240e03a07a8031f35012f9c3256f56964e2}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/pthreadpool/LICENSE", sha256: 57814a606b4d0fb087d9a534919084b6c11b58a4174cb5a4aef200187780dc3a}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/pybind11/LICENSE", sha256: 83965b843b98f670d3a85bd041ed4b372c8ec50d7b4a5995a83ac697ba675dcb}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/sleef/LICENSE.txt", sha256: c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/tensorpipe/LICENSE.txt", sha256: f4dcef0d1f0520b414d5bfaeed8df02f188e4ec05c0a17bf1c18f25f6cc66245}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/tensorpipe/third_party/libnop/LICENSE", sha256: 876e8f7432440974ee5543a2aa1344370ef1f2f7949ad98a1f3899cf722d5631}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/tensorpipe/third_party/libuv/LICENSE", sha256: 16de0c32b265cb7d46a6d3bd614f259dd4d693a5e26b3407b04aae8d73041f0c}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torch-2.15.0+cu132.dist-info/licenses/third_party/tensorpipe/third_party/libuv/LICENSE-extra", sha256: 262c44bd2cdba037e6d2a82fba15f5800d292bc993a6f5d6b6ea487744d02836}
+    licence_read_at: "2026-12-28T02:00:24Z"
     notes: >-
-      Tag v2.11.0: the newest torch on the cu128 index (Blackwell sm_120) and the version
-      qontinui's [ml] extra already locks. METADATA declares only License: BSD-3-Clause, but
-      the wheel's dist-info/licenses/LICENSE lists the components it bundles in 66
-      Name/License rows: Apache-2.0 (11), Apache-2.0 with the LLVM exception (NVTX and its
-      docs/ and python/, 3), BSD-2-Clause (5), BSD-3-Clause (23, one of them
-      fbgemm_gpu/experimental/hstu, which is not built and whose text continues into an
-      NVIDIA proprietary notice: bundled.not_terms), BSL-1.0 (sleef, 1), MIT (21) and fmt's
-      MIT with an optional exception that only adds a permission (recorded as MIT, as
-      decision record a5ec7670 v3 directs); the 66th row, cpr's test directory, is in
-      bundled.not_terms too. The wheel's NOTICE adds a 'PILLOW-SIMD Software License'
-      section (NOTICE lines 420-456, the end of the file) for code derived from Pillow-SIMD,
-      and that code is compiled in: aten/src/ATen/native/cpu/UpSampleKernelAVXAntialias.h at
-      70d99e99 carries the notice and calls itself heavily inspired by PILLOW-SIMD's
-      Resample.c. NOTICE names the licence HPND, but its text has MIT-CMU's 'By obtaining,
-      using, and/or copying' preamble and lacks HPND's 'makes no representations' clause
-      (SPDX license-list-data texts at 31ba1a50e5397e00a304dbadc76531740e89ee48), and Pillow
-      12.3.0 declares the same text MIT-CMU (its PyPI License-Expression; its LICENSE at
-      bb1d8e8ab8d29048624d96e3ee53cecf7c13d13d differs only by an Oxford comma and the word
-      'associated'); so it is recorded as MIT-CMU (read 2026-10-13T11:50-11:52Z). The rows
-      for built code and that section are the spdx above, so BSL-1.0 is a term of 2.11.0
-      itself. The wheel also ships torch/lib/libgomp.so.1 (the GCC runtime: platform, above)
-      and needs NVIDIA's cu12 runtime wheels on Linux (platform). Re-pinned to the cp312
-      wheel on 2026-11-13 (the facade venv's CPython 3.12): its RECORD lists the same 11841
-      files as the cp310 wheel's (read by HTTP range), differing only in torch's own compiled
-      code (torch/_C, libtorch_cpu, libtorch_cuda, libtorch_nvshmem and libtorch_python) and
-      in WHEEL; its METADATA, both licence files and libgomp.so.1 are byte-identical to the
-      cp310 wheel's, so every reading above holds for it (cp312 members read
-      2026-11-13T03:04:30Z).
+      The commit is the one the wheel's torch/version.py names (git_version); tag v2.15.0 is
+      one commit later and differs only in pyproject.toml. The wheel's METADATA declares
+      License-Expression: Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND
+      BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib, and its dist-info ships 61 licence
+      files, PyTorch's own and 60 under third_party/, all listed below. Unlike the 2.11.0
+      wheel's single concatenated LICENSE, they hold neither cpr's GPL-3.0 test text nor
+      FBGEMM's hstu NVIDIA notice; one legacy text is left in bundled.not_terms. ISC is libuv's src/inet.c,
+      linked through tensorpipe (LICENSE-extra; uv_inet_ntop and uv_inet_pton are exported
+      from libtorch_cpu.so), and Zlib includes asmjit; ISC is admitted by decision record
+      a5ec7670 v4. MIT-CMU is added to what METADATA declares:
+      aten/src/ATen/native/cpu/UpSampleKernelAVXAntialias.h still carries the PIL notice and
+      calls itself heavily inspired by PILLOW-SIMD's Resample.c, and the repository's NOTICE
+      (which this wheel does not ship) still holds that licence text, unchanged since 2.11.0.
+      It names the licence HPND, but the text is the one Pillow declares as MIT-CMU. The wheel
+      also bundles torch/lib/libgomp.so.1 and torch/lib/libgfortran.so.5 (the GCC runtime:
+      platform, above; no library in the wheel lists libgfortran as NEEDED) and needs NVIDIA's CUDA 13 runtime wheels on Linux (platform).
     bundled:
       licence_files:
-        - {member: "torch-2.11.0+cu128.dist-info/licenses/LICENSE", sha256: a0d7abc10248a062a2f309bf12981524973f2a61aadccf4c5099d96d8c388cf4, bytes: 351341}
-        - {member: "torch-2.11.0+cu128.dist-info/licenses/NOTICE", sha256: c2cc7bf0caec7652c2b460a8a470bea1677f241e4ab8e431df34cf17f5a9fec0, bytes: 23632}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/LICENSE", sha256: bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43, bytes: 3464}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/FP16/LICENSE", sha256: 17e4f539024be2749ee729d1e2f01d24cef12ece8c9bf18e91a4349be29c80bf, bytes: 1157}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/FXdiv/LICENSE", sha256: 7cac00006125b1486a27e4801ed66357236e984c540bd323945ab7b66b078ec3, bytes: 1117}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/NNPACK/LICENSE", sha256: ab09e33621f513ebdd1ef685b324f39c1f6bee9221d15600bafd958322df1231, bytes: 1352}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/NVTX/LICENSE.txt", sha256: abdfd8a6738b27cd1504e091f77b682dbae928339f040b8a6f59a548245991a0, bytes: 12483}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/VulkanMemoryAllocator/LICENSE.txt", sha256: 8d70e4cf2a9941f6454da71cd60e38484dd3e34810c824760d550e982af6d97a, bytes: 1099}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/XNNPACK/LICENSE", sha256: 63f519e15726f4c4f830bd958f694c84fecb4e0a4cacc527d2696bb71ef95ada, bytes: 1560}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/aiter/3rdparty/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf, bytes: 1726}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/aiter/LICENSE", sha256: 0baca809927cad448401b252ce3bae12687c2987597ad7088cf3423f872d5bcd, bytes: 1100}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf, bytes: 1726}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/concurrentqueue/moodycamel/LICENSE.md", sha256: 22331571e5e3dbe4c79ad715e23127bdf3beabd75052c953ddabf191ef799e14, bytes: 3266}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cpp-httplib/LICENSE", sha256: 4b45cbe16d7b71b89ae6127e26e0d90a029198ca5e958ad8e3d0b8bbed364d8b, bytes: 1075}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cpuinfo/LICENSE", sha256: 8e7e60636c3aa0cb03571a1a841ce5697f9551ff92b3c426c2561613d15ade70, bytes: 1424}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cpuinfo/deps/clog/LICENSE", sha256: 68a14c3e79add023eecd83d611e73f05b8bf1d16852efeb7eb4033a96736da9e, bytes: 1384}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cudnn_frontend/LICENSE-MIT.txt", sha256: 6a1e5992580aadeeea1023b2594d415a87457a4af12162c4eb7e5e1168fd92af, bytes: 1116}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cudnn_frontend/LICENSE.txt", sha256: a58e7a5653d57f4907c73b6ed3bde05119cd9fb96a985bc944b4239a22d8f7ea, bytes: 11438}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cudnn_frontend/python/cudnn/moe_ep/_megamoe_backend/cutedsl_src/LICENSE.Apache-2.0", sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4, bytes: 11357}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/cutlass/LICENSE.txt", sha256: ad1513ca983da737a6843364ad19e8424a56d860736c2da773b8c5be527e1475, bytes: 1861}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/LICENSE", sha256: 12c2370ec32e78115dcd71ba22cdcb1297320fdc4ade81f798136d42357c58b8, bytes: 1535}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/asmjit/LICENSE.md", sha256: 8fc74133788bc8a7aa94168e9913a2d0b0e3f0a6064a0e72a0f1206d5ce9189e, bytes: 862}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf, bytes: 1726}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/cpuinfo/LICENSE", sha256: 8e7e60636c3aa0cb03571a1a841ce5697f9551ff92b3c426c2561613d15ade70, bytes: 1424}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/cpuinfo/deps/clog/LICENSE", sha256: 68a14c3e79add023eecd83d611e73f05b8bf1d16852efeb7eb4033a96736da9e, bytes: 1384}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fbgemm/external/cutlass/LICENSE.txt", sha256: 80a7a18b73d41f64dd9ca881af35938f8de88b18c728703251f4c94d1299884d, bytes: 1854}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/LICENSE", sha256: 8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73, bytes: 1558}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/csrc/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf, bytes: 1726}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/csrc/cutlass/LICENSE.txt", sha256: 80a7a18b73d41f64dd9ca881af35938f8de88b18c728703251f4c94d1299884d, bytes: 1854}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/flash_attn/cute/LICENSE", sha256: 8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73, bytes: 1558}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/third_party/aiter/3rdparty/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf, bytes: 1726}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flash-attention/third_party/aiter/LICENSE", sha256: 0baca809927cad448401b252ce3bae12687c2987597ad7088cf3423f872d5bcd, bytes: 1100}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/flatbuffers/LICENSE", sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30, bytes: 11358}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/fmt/LICENSE", sha256: a65fcc5a1095fc33cc37e4fff69366e49d7e92f613558a2b95ed1b70e33758b4, bytes: 1094}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/gemmlowp/gemmlowp/LICENSE", sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30, bytes: 11358}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/gloo/LICENSE", sha256: 2afbc572cf7f60888159bc2ca48ba58f8adec06682ae5de820d61449d1eeea81, bytes: 1525}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/gloo/gloo/transport/uv/LICENSE.uvw", sha256: ea786619b4d1b2ba0a188e923111122dfefea1d01c86e37f9e8c80bdbc3ea400, bytes: 1081}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/ideep/LICENSE", sha256: a26add03107a53a605a89711b9b7dbd4f5dd668ae193a912e01a879366a23b0e, bytes: 1062}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/ideep/mkl-dnn/LICENSE", sha256: e9fc874fc09801b9acf3411ba72394098473704d832d713404b6c4861a086318, bytes: 11607}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/ideep/mkl-dnn/third_party/ittnotify/LICENSE.BSD", sha256: 51e80f0261cdc1962e9b9a1c80f9aa6a7adf0b05f0f217caf59141f59b2ad1c1, bytes: 1503}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/ideep/mkl-dnn/third_party/opencl/LICENSE", sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30, bytes: 11358}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/kineto/LICENSE", sha256: 6f3d59b9103e72e5c977eecf61b261c2e1546a9be2995847e3ee2d31021fd39b, bytes: 1609}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/kineto/libkineto/third_party/dynolog_headers/LICENSE", sha256: 52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85, bytes: 1086}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/llvm-openmp/LICENSE.txt", sha256: 68395143f21a9aa29b8232168c71892af5ec4f1ae2529571cd250a71c9e37a03, bytes: 17003}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mimalloc/LICENSE", sha256: 82ade5d7d9b029044b5fbbc326207fc47c2d44ee4dd71e8a559c36d728217de9, bytes: 1096}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/miniz-3.0.2/LICENSE", sha256: 0115478d567121238cf6cc1c0c361926cf07a49d9e4c9e66da97fac6a01646b3, bytes: 1184}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mslk/LICENSE", sha256: 44519cbe722d7bf092cd7e0fa26558b9e3905b88fca4c0c278e2733a9f6b4cf9, bytes: 1533}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mslk/external/composable_kernel/LICENSE", sha256: 20f3b83dfda01bd18d285e0edbb9d044be6dde04cdf76a1ec18d9fc7127936bf, bytes: 1726}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mslk/external/cutlass/LICENSE.txt", sha256: 80a7a18b73d41f64dd9ca881af35938f8de88b18c728703251f4c94d1299884d, bytes: 1854}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/mslk/mslk/attention/flash_attn/LICENSE", sha256: 8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73, bytes: 1558}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/nlohmann/LICENSE.MIT", sha256: 46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603, bytes: 1076}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/onnx/LICENSE", sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30, bytes: 11358}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/perfetto/LICENSE", sha256: 9a682a56cffc9524dfa9b0b1c0dca9cb81a19e96d5bd0793aaf02c08a95ee7ca, bytes: 14990}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/pocketfft/LICENSE.md", sha256: a85ca13fdf90160b64a0698215868c13b74d835ad0a4e2ba44713b8c5058a056, bytes: 1498}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/protobuf/LICENSE", sha256: 6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d, bytes: 1732}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/psimd/LICENSE", sha256: 984ce1e0b8ee89d234e28b960381f240e03a07a8031f35012f9c3256f56964e2, bytes: 1162}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/pthreadpool/LICENSE", sha256: 57814a606b4d0fb087d9a534919084b6c11b58a4174cb5a4aef200187780dc3a, bytes: 1378}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/pybind11/LICENSE", sha256: 83965b843b98f670d3a85bd041ed4b372c8ec50d7b4a5995a83ac697ba675dcb, bytes: 1684}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/sleef/LICENSE.txt", sha256: c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566, bytes: 1338}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/tensorpipe/LICENSE.txt", sha256: f4dcef0d1f0520b414d5bfaeed8df02f188e4ec05c0a17bf1c18f25f6cc66245, bytes: 1535}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/tensorpipe/third_party/libnop/LICENSE", sha256: 876e8f7432440974ee5543a2aa1344370ef1f2f7949ad98a1f3899cf722d5631, bytes: 577}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/tensorpipe/third_party/libuv/LICENSE", sha256: 16de0c32b265cb7d46a6d3bd614f259dd4d693a5e26b3407b04aae8d73041f0c, bytes: 1079}
+        - {member: "torch-2.15.0+cu132.dist-info/licenses/third_party/tensorpipe/third_party/libuv/LICENSE-extra", sha256: 262c44bd2cdba037e6d2a82fba15f5800d292bc993a6f5d6b6ea487744d02836, bytes: 1603}
       not_terms:
         - text: >-
-            The text dist-info/licenses/LICENSE concatenates for
-            /pytorch/third_party/kineto/libkineto/third_party/dynolog/third_party/cpr/test/LICENSE
-            (its index row, 'Name: test', says MIT with exception): the GNU GPL version 3
-            text, headed 'This license applies to everything inside this directory and all
-            subdirectories'
-          licence: "GPL-3.0 text (version 3, 29 June 2007; -only or -or-later is not stated)"
+            The 'Legacy LLVM License' section of
+            dist-info/licenses/third_party/llvm-openmp/LICENSE.txt: the University of
+            Illinois/NCSA Open Source License
+          licence: "NCSA (not a licence D2 admits)"
           reason: >-
-            It covers cpr's test directory, and cpr is not built into the wheel at all:
-            cpr is a third-party submodule of dynolog, and the torch v2.11.0 build takes
-            from dynolog only dynolog/src/ipcfabric, an INTERFACE library of three headers
-            (libkineto/CMakeLists.txt lines 164-187 at kineto
-            7a731b6ae01cfc2b1fc75d83a91f84e682e43fd7, the submodule commit v2.11.0 pins;
-            dynolog/src/ipcfabric/CMakeLists.txt at
-            d2ffe0a4e3acace628db49974246b66fc3e85fb1; read 2026-10-13T09:18Z). Recorded as
-            read, not as a term (decision record a5ec7670 v3, How a licence is read).
-        - text: >-
-            The text dist-info/licenses/LICENSE concatenates for
-            /pytorch/third_party/fbgemm/fbgemm_gpu/experimental/hstu/LICENSE (its index
-            row, 'Name: hstu', says BSD-3-Clause): the BSD 3-Clause text, then an NVIDIA
-            notice, 'SPDX-License-Identifier: LicenseRef-NvidiaProprietary', under which
-            NVIDIA retains all rights and any use, reproduction or distribution without an
-            express licence agreement from NVIDIA is prohibited
-          licence: "LicenseRef-NvidiaProprietary (an NVIDIA proprietary notice; not a licence D2 admits)"
-          reason: >-
-            It covers FBGEMM's fbgemm_gpu/experimental/hstu sources, and fbgemm_gpu is not
-            built into the wheel: the torch v2.11.0 build reaches FBGEMM only through
-            add_subdirectory(third_party/fbgemm), with FBGEMM_BUILD_TESTS and
-            FBGEMM_BUILD_BENCHMARKS OFF (cmake/Dependencies.cmake lines 685-695 at
-            70d99e998b4955e0049d13a98d77ae1b14db1f45), and FBGEMM's root CMakeLists.txt at
-            c246916f9e3804eacc3c95058e51cce02ae00fff, the submodule commit v2.11.0 pins,
-            adds asmjit, cpuinfo and the optional test, bench and docs directories but no
-            fbgemm_gpu. PyTorch's licence audit manifest, added after v2.11.0
-            (tools/linter/license_audit_manifest.toml at main
-            754c741420ffdaa830290afe57b8b33ec4b586dd), lists the file among those 'not
-            shipped in wheels'. Read 2026-10-13T11:51Z. Recorded as read, not as a term
-            (decision record a5ec7670 v3, How a licence is read).
+            The file covers the libomp.dylib that macOS wheels bundle: it opens 'macOS wheels
+            comes bundled with libomp.dylib from LLVM project'. This Linux wheel bundles no
+            LLVM OpenMP library (its RECORD lists none, and its OpenMP runtime is GCC's
+            libgomp, under platform). PyTorch's tools/linter/license_audit_manifest.toml, at
+            this component's commit, lists the whole file as Apache-2.0 WITH LLVM-exception. Read 2026-12-28. Recorded as read, not as a
+            term (decision record a5ec7670, How a licence is read).
     files:
-      - {path: "torch-2.11.0+cu128-cp312-cp312-manylinux_2_28_x86_64.whl", sha256: d252cf975fb18c94a85336323ad425f473df56dab35a44b00399bd70c7a3b997, bytes: 820326880}
+      - {path: "torch-2.15.0+cu132-cp312-cp312-manylinux_2_28_x86_64.whl", sha256: 84936484ed0a2e55fc89f29c7e580be2eff4fb4c9c2c46c88849cf8062281f96, bytes: 539174602}
 
   - id: torchvision
     kind: library
-    source: {type: pypi, package: torchvision, version: "0.26.0+cu128", index: https://download.pytorch.org/whl/cu128, git: {repo: pytorch/vision, commit: 336d36e8db990a905498c73933e35231876e28bc}}
+    source: {type: pypi, package: torchvision, version: "0.29.2+cu132", index: https://download.pytorch.org/whl/cu132, git: {repo: pytorch/vision, commit: f12281517f1b2f6255904639b027c9436f3e5008}}
     spdx: BSD-3-Clause AND libpng-2.0 AND IJG AND Zlib
-    licence_url: https://github.com/pytorch/vision/blob/336d36e8db990a905498c73933e35231876e28bc/LICENSE
+    licence_url: https://github.com/pytorch/vision/blob/f12281517f1b2f6255904639b027c9436f3e5008/LICENSE
     licence_evidence:
-      - {url: https://raw.githubusercontent.com/pytorch/vision/336d36e8db990a905498c73933e35231876e28bc/LICENSE, sha256: 6502f676851cfe25f8af75531dfb32375b7325b73c37e7b43741fa422893e71d}
-      - {url: https://download-r2.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl, member: "torchvision-0.26.0+cu128.dist-info/LICENSE", sha256: 6502f676851cfe25f8af75531dfb32375b7325b73c37e7b43741fa422893e71d}
-    licence_read_at: "2026-11-13T03:04:30Z"
+      - {url: https://raw.githubusercontent.com/pytorch/vision/f12281517f1b2f6255904639b027c9436f3e5008/LICENSE, sha256: 6502f676851cfe25f8af75531dfb32375b7325b73c37e7b43741fa422893e71d}
+      - {url: https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.2%2Bcu132-py3-none-manylinux_2_28_x86_64.whl, member: "torchvision-0.29.2+cu132.dist-info/LICENSE", sha256: 6502f676851cfe25f8af75531dfb32375b7325b73c37e7b43741fa422893e71d}
+    licence_read_at: "2026-12-28T02:00:24Z"
     notes: >-
-      Tag v0.26.0, the release paired with torch 2.11.0 (its METADATA requires torch==2.11.0
-      and declares License: BSD; the LICENSE text read is the BSD 3-Clause License). Its
-      dist-info carries only that LICENSE, but auditwheel bundled seven native libraries
-      into torchvision.libs/ and none ships a licence file: the five under
-      bundled.native_libraries are named from the strings compiled into each, with the
-      licence each one ships under, and NVIDIA's libnvjpeg and libcudart are platform
-      (above). The spdx is the conjunction. Re-pinned to the cp312 wheel on 2026-11-13 (the
-      facade venv's CPython 3.12): its RECORD lists the same 195 files as the cp310 wheel's,
-      differing only in torchvision's own extension modules (torchvision/_C.so and
-      torchvision/image.so) and in WHEEL; its LICENSE and all seven torchvision.libs members
-      are byte-identical to the cp310 wheel's (cp312 members read 2026-11-13T03:04:30Z).
+      Tag v0.29.2, the release paired with torch 2.15.0 (its METADATA requires torch>=2.14.0; the
+      LICENSE text read is the BSD 3-Clause License, unchanged since 0.26.0). Its dist-info
+      carries only that LICENSE, but auditwheel bundled seven native libraries into
+      torchvision.libs/ and none ships a licence file: the five under bundled.native_libraries
+      are named from the strings compiled into each, with the licence each one ships under, and
+      NVIDIA's libnvjpeg and libcudart are platform (above). The spdx is the conjunction.
     bundled:
       licence_files:
-        - {member: "torchvision-0.26.0+cu128.dist-info/LICENSE", sha256: 6502f676851cfe25f8af75531dfb32375b7325b73c37e7b43741fa422893e71d, bytes: 1517}
+        - {member: "torchvision-0.29.2+cu132.dist-info/LICENSE", sha256: 6502f676851cfe25f8af75531dfb32375b7325b73c37e7b43741fa422893e71d, bytes: 1517}
       native_libraries:
-        - member: torchvision.libs/libpng16.60f56faa.so.16
-          sha256: e10cc4a427ecba126931032470aaf2df98b694fcb1bab196a8719bb83eb6cace
-          bytes: 292081
-          identity: "libpng 1.6.55 (embedded 'libpng version 1.6.55')"
+        - member: torchvision.libs/libpng16.86585de4.so.16
+          sha256: 5811dd1e9b1c7f1970cc19fba2462f65f75fd55021b4ede52e72cd674084702f
+          bytes: 288001
+          identity: "libpng 1.6.56 (embedded 'libpng version 1.6.56')"
           spdx: libpng-2.0
           licence_evidence:
-            - {url: https://raw.githubusercontent.com/pnggroup/libpng/c3e304954a9cfd154bc0dfbfea2b01cd61d6546d/LICENSE, sha256: bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526}
-        - member: torchvision.libs/libjpeg.b1a87dc0.so.8
-          sha256: e20d3ffa71d6f4eee6c6ff5b5cbcc5a4e484faa87a47ea77baf964e3a5df269f
-          bytes: 664504
-          identity: "libjpeg-turbo 2.0.x (embedded 'Copyright (C) 1991-2018 The libjpeg-turbo Project and many others' and the libjpeg API version '8d  15-Jan-2012'; the patch release is UNKNOWN)"
+            - {url: https://raw.githubusercontent.com/pnggroup/libpng/d5515b5b8be3901aac04e5bd8bd5c89f287bcd33/LICENSE, sha256: bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526}
+        - member: torchvision.libs/libjpeg.d33e0c76.so.8
+          sha256: 944920e943b2ef28a66c3c8196d33447689ffca791152f7b422c839f11616b47
+          bytes: 877472
+          identity: "libjpeg-turbo 3.1.3 (embedded version string and 'Copyright (C) 1991-2025 The libjpeg-turbo Project'; libjpeg API version 8d)"
           spdx: IJG AND BSD-3-Clause AND Zlib
           licence_evidence:
-            - {url: https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/574f3a772c96dc9db2c98ef24706feb3f6dbda9a/LICENSE.md, sha256: 8412238c5ad95965cf3c3197791e9dea8b5fae505d133449e33ee2fa754fe61e}
-            - {url: https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/574f3a772c96dc9db2c98ef24706feb3f6dbda9a/README.ijg, sha256: 82fece2bff2669c476495f0fe70096b154e8bc5b40916a64e99836d9a01c3110}
-        - member: torchvision.libs/libwebp.e20c0bc7.so.7
-          sha256: 53e606fe726388d7b0aca4287f59f31ebd67ccf3d869f50e4276b4b27c26abbc
+            - {url: https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/af9c1c268520a29adf98cad5138dafe612b3d318/LICENSE.md, sha256: 2189dc45a8fe96204069f8124caa53a148dfdc193f50f584c6ca7849a6072872}
+            - {url: https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/af9c1c268520a29adf98cad5138dafe612b3d318/README.ijg, sha256: 75815e3bf6484201a3c3d17a1bbf10f2e8e3237f84df10a2357ea896db2a81d6}
+        - member: torchvision.libs/libwebp.d0e018c7.so.7
+          sha256: a0293e274933ae7082bc23660e8b7307d3f9c53c537075b4655f28e7948aa347
           bytes: 790273
           identity: "libwebp 1.3.0 or later (its DT_NEEDED names the split-out libsharpyuv, which libwebp 1.3.0 introduced; the release is UNKNOWN)"
           spdx: BSD-3-Clause
           licence_evidence:
             - {url: https://raw.githubusercontent.com/webmproject/libwebp/b557776962a3dcc985d83bd4ed94e1e2e50d0fa2/COPYING, sha256: 5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf}
             - {url: https://raw.githubusercontent.com/webmproject/libwebp/b557776962a3dcc985d83bd4ed94e1e2e50d0fa2/PATENTS, sha256: cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c}
-        - member: torchvision.libs/libsharpyuv.691ead6e.so.0
+        - member: torchvision.libs/libsharpyuv.cfcb7faf.so.0
           sha256: ec3ccc1dcdac71f5c66515dc63d833c7ac411bdc45cd53b19b817c1d500b8cf5
           bytes: 46336
           identity: "libsharpyuv from libwebp 1.3.0 or later (the release is UNKNOWN)"
@@ -1015,15 +1106,15 @@ components:
           licence_evidence:
             - {url: https://raw.githubusercontent.com/webmproject/libwebp/b557776962a3dcc985d83bd4ed94e1e2e50d0fa2/COPYING, sha256: 5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf}
             - {url: https://raw.githubusercontent.com/webmproject/libwebp/b557776962a3dcc985d83bd4ed94e1e2e50d0fa2/PATENTS, sha256: cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c}
-        - member: torchvision.libs/libz.7dbeb23c.so.1
-          sha256: 96b55bbfb48f50af95da290c4cce33d0724e6565715bfc2e859de7d9efde3cbc
-          bytes: 108688
-          identity: "zlib 1.3.1 (embedded 'inflate 1.3.1 Copyright 1995-2024 Mark Adler')"
+        - member: torchvision.libs/libz.def23b81.so.1
+          sha256: 0900010993ecb9e3bf674459147f3433b5b001aeea94d5ba43b61c867e596cd1
+          bytes: 117416
+          identity: "zlib 1.3.2 (embedded version string)"
           spdx: Zlib
           licence_evidence:
-            - {url: https://raw.githubusercontent.com/madler/zlib/51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf/LICENSE, sha256: 845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243}
+            - {url: https://raw.githubusercontent.com/madler/zlib/da607da739fa6047df13e66a2af6b8bec7c2a498/LICENSE, sha256: e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2}
     files:
-      - {path: "torchvision-0.26.0+cu128-cp312-cp312-manylinux_2_28_x86_64.whl", sha256: ccf26b4b659cfce6f2208cb8326071d51c70219a34856dfdf468d1e19af52c0d, bytes: 8057226}
+      - {path: "torchvision-0.29.2+cu132-py3-none-manylinux_2_28_x86_64.whl", sha256: 9fd706c86025799e7dfec503513cd92f10081f3b99f1dd69994e2201406b8211, bytes: 7585553}
 
   - id: timm
     kind: library

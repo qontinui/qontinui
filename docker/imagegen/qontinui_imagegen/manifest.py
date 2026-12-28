@@ -1,10 +1,10 @@
 """Licence manifest, pinned hashes and recipes for the local image provider.
 
 ``docker/imagegen/manifest.yaml`` is decision record D2
-(``decision_record/image-generation-weights-are-permissively-licensed``, a5ec7670 **v3**)
+(``decision_record/image-generation-weights-are-permissively-licensed``, a5ec7670 **v4**)
 in data: every component the image provider loads -- weights, inference libraries,
 vendored model code -- carries its SPDX licence beside its pinned sha256s, so admission is
-checked by a test instead of remembered. This module mirrors the v3 record: its admitted
+checked by a test instead of remembered. This module mirrors the v4 record: its admitted
 licence ids, its single admitted ``WITH`` exception, its platform class and its rules for
 reading a licence (dist-info licence files AND bundled native libraries; statically linked
 crates from the lockfile at the pinned tag, else from that version's sdist cross-checked
@@ -82,12 +82,12 @@ RECIPES_DIR = IMAGEGEN_ROOT / "recipes"
 DECISION_RECORD_NAME = "image-generation-weights-are-permissively-licensed"
 DECISION_RECORD_ID = "a5ec7670-843b-4556-ab52-7f5f7662ee09"
 #: The version of the decision record this module mirrors.
-DECISION_RECORD_VERSION = 3
+DECISION_RECORD_VERSION = 4
 
-#: The licence ids decision record a5ec7670 v3 admits: v1's Apache-2.0, MIT and
-#: BSD-family ids (plan Phase 2 step 4) and the v2 amendment's ids for licences bundled
+#: The licence ids decision record a5ec7670 v4 admits: v1's Apache-2.0, MIT and
+#: BSD-family ids (plan Phase 2 step 4), the v2 amendment's ids for licences bundled
 #: inside admitted packages (BSL-1.0, Zlib, libpng-2.0 -- not the older ``Libpng`` -- and
-#: IJG). The v3 amendment admits no new licence.
+#: IJG) and v4's ISC (libuv's inet.c inside torch). The v3 amendment admits no new licence.
 #: Widening this set is an amendment to the record, never an edit to the manifest.
 ADMITTED_SPDX: frozenset[str] = frozenset(
     {
@@ -102,6 +102,7 @@ ADMITTED_SPDX: frozenset[str] = frozenset(
         "Zlib",
         "libpng-2.0",
         "IJG",
+        "ISC",
     }
 )
 

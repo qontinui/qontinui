@@ -2,8 +2,8 @@
 2026-10-13-image-generation-and-visual-judgment, Phase 2).
 
 Decision record D2 (decision_record/image-generation-weights-are-permissively-licensed,
-a5ec7670 v3) admits Apache-2.0, MIT and BSD-family licences, plus BSL-1.0, Zlib, libpng-2.0
-and IJG for code bundled inside admitted packages and ``Apache-2.0 WITH LLVM-exception`` as
+a5ec7670 v4) admits Apache-2.0, MIT and BSD-family licences, plus BSL-1.0, Zlib, libpng-2.0,
+IJG and ISC for code bundled inside admitted packages and ``Apache-2.0 WITH LLVM-exception`` as
 its only exception, reads a compiled wheel's statically linked crates from the lockfile at
 the pinned tag or else from that version's sdist cross-checked against the shipped binary,
 and requires each licence to sit beside its pinned hash, checked by a test. These tests check the real manifest and recipes, and prove the checker can fail:
@@ -183,9 +183,9 @@ def test_real_manifest_recipes_and_vendored_bytes_are_admitted() -> None:
     assert violations == [], explain(violations)
 
 
-def test_the_checker_mirrors_decision_record_v3(real_manifest: dict) -> None:
-    assert m.DECISION_RECORD_VERSION == 3
-    assert real_manifest["decision_record"]["version"] == 3
+def test_the_checker_mirrors_decision_record_v4(real_manifest: dict) -> None:
+    assert m.DECISION_RECORD_VERSION == 4
+    assert real_manifest["decision_record"]["version"] == 4
     assert m.CRATE_LIST_SOURCES == ("tag_lockfile", "sdist_lockfile", "unknown")
     assert m.SHIPPED_AGREES == {"embedded", "resolved"}
     assert m.SHIPPED_DISAGREES == {"embedded_mismatch", "unresolved"}
@@ -201,6 +201,7 @@ def test_the_checker_mirrors_decision_record_v3(real_manifest: dict) -> None:
         "Zlib",
         "libpng-2.0",
         "IJG",
+        "ISC",
     }
     assert m.ADMITTED_EXCEPTIONS == {"Apache-2.0": {"LLVM-exception"}}
 
@@ -234,16 +235,21 @@ def test_every_wheel_records_its_licence_files_and_bundled_libraries(real_manife
 def test_torch_and_torchvision_carry_what_their_wheels_bundle(real_manifest: dict) -> None:
     components = by_id(real_manifest)
     torch = components["torch"]
-    assert {"BSL-1.0", "MIT", "BSD-2-Clause", "MIT-CMU"} <= m._licence_ids(torch["spdx"])
+    assert {"BSL-1.0", "MIT", "BSD-2-Clause", "MIT-CMU", "ISC", "Zlib"} <= m._licence_ids(
+        torch["spdx"]
+    )
     assert "Apache-2.0 WITH LLVM-exception" in torch["spdx"]
-    assert [item["member"] for item in torch["bundled"]["licence_files"]] == [
-        "torch-2.11.0+cu128.dist-info/licenses/LICENSE",
-        "torch-2.11.0+cu128.dist-info/licenses/NOTICE",
-    ]
-    cpr_test, hstu = torch["bundled"]["not_terms"]
-    assert "cpr/test/LICENSE" in cpr_test["text"]
-    assert "fbgemm_gpu/experimental/hstu/LICENSE" in hstu["text"]
-    assert "LicenseRef-NvidiaProprietary" in hstu["licence"]
+    licences = "torch-2.15.0+cu132.dist-info/licenses/"
+    members = {item["member"] for item in torch["bundled"]["licence_files"]}
+    assert len(members) == len(torch["bundled"]["licence_files"]) == 61
+    assert all(member.startswith(licences) for member in members)
+    # the ISC and asmjit (Zlib) texts, and none of the two the 2.11.0 wheel had to explain away
+    assert f"{licences}third_party/tensorpipe/third_party/libuv/LICENSE-extra" in members
+    assert f"{licences}third_party/fbgemm/external/asmjit/LICENSE.md" in members
+    assert not [member for member in members if "/cpr/" in member or "/hstu/" in member]
+    (legacy_llvm,) = torch["bundled"]["not_terms"]
+    assert "third_party/llvm-openmp/LICENSE.txt" in legacy_llvm["text"]
+    assert "NCSA" in legacy_llvm["licence"] and "NCSA" not in m.ADMITTED_SPDX
 
     torchvision = components["torchvision"]
     bundled = {
@@ -265,13 +271,15 @@ def test_platform_libraries_a_wheel_bundles_are_pinned_outside_d2(real_manifest:
     assert platform["outside_d2_scope"] is True
     members = {item["member"]: item for item in platform["components"] if "member" in item}
     assert set(members) == {
-        "torchvision.libs/libnvjpeg.8dd2b5e6.so.12",
-        "torchvision.libs/libcudart.e8e8b82a.so.12",
+        "torchvision.libs/libnvjpeg.4a0b5c81.so.13",
+        "torchvision.libs/libcudart.3eda8113.so.13",
         "torch/lib/libgomp.so.1",
+        "torch/lib/libgfortran.so.5",
     }
     for item in members.values():
         assert HEX64.fullmatch(item["sha256"]) and item["bytes"] > 0, item["member"]
-    assert "GCC-exception-3.1" in members["torch/lib/libgomp.so.1"]["licence"]
+    for name in ("torch/lib/libgomp.so.1", "torch/lib/libgfortran.so.5"):
+        assert "GCC-exception-3.1" in members[name]["licence"], name
     assert "GPL-3.0-or-later" not in m.ADMITTED_SPDX
 
 

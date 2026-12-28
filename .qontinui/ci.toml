@@ -55,7 +55,7 @@
 #
 # 2. ci.yml's `tests-ml` job — everything in gap 1, plus "Install dependencies
 #    (with ml extra)", whose own comment states it "pulls torch/torchvision from
-#    the cu128 index (multi-GB CUDA wheels on a CPU-only runner)". Downloading
+#    the CUDA index (multi-GB CUDA wheels on a CPU-only runner)". Downloading
 #    multiple gigabytes of CUDA wheels onto a contributor's machine is not a
 #    cost this lane may impose silently, and the runner's disk guard
 #    (`min_free_disk_gb`) exists precisely because it cannot absorb it.
