@@ -164,6 +164,9 @@ class SearchRegions:
         - If a fixed region is defined, it is returned
         - Otherwise, all search regions are returned
 
+        A fixed region is also returned for a pattern that is not fixed if the
+        regions have links, since they are never placed beside a fixed region.
+
         Args:
             fixed: Whether the pattern has a fixed location
 
