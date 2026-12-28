@@ -21,6 +21,7 @@ from ..config.models.shell_actions import (
 )
 from ..config.schema import Action
 from ..exceptions import ActionExecutionError
+from ..util.shell_command import shell_command_line
 from .base import ActionExecutorBase
 from .registry import register_executor
 
@@ -159,7 +160,7 @@ class ShellActionExecutor(ActionExecutorBase):
         try:
             # Execute command
             result = subprocess.run(
-                self._command_line(shell_executable, shell_flag, command),
+                shell_command_line(shell_executable, shell_flag, command),
                 capture_output=True,
                 text=True,
                 timeout=timeout_seconds,
@@ -287,7 +288,7 @@ class ShellActionExecutor(ActionExecutorBase):
             # cmd.exe runs a file only after its flag, and otherwise waits for input
             command_line: str | list[str] = [shell_executable, script_path]
             if shell == "cmd":
-                command_line = self._command_line(
+                command_line = shell_command_line(
                     shell_executable, shell_flag, f'"{script_path}"'
                 )
 
@@ -396,18 +397,6 @@ class ShellActionExecutor(ActionExecutorBase):
         }
 
         return shell_map.get(shell, ("/bin/sh", "-c"))
-
-    @staticmethod
-    def _command_line(executable: str, flag: str, command: str) -> str | list[str]:
-        """What to start, so that the shell gets the command as it was written.
-
-        Windows joins a list into one line and puts a backslash before each quote.
-        cmd.exe does not know that notation: it takes the rest of its line as it
-        stands, and with /s removes only the outer quotes.
-        """
-        if executable == "cmd.exe" and platform.system() == "Windows":
-            return f'{executable} /s {flag} "{command}"'
-        return [executable, flag, command]
 
     def _get_script_extension(self, shell: str) -> str:
         """Get file extension for script based on shell.
