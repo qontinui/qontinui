@@ -41,6 +41,13 @@ else:
         force=True,
     )
 
+# transformers swaps model layers for kernels from the Hugging Face Hub when it loads a model
+# directly onto a GPU. That is on by default, most of them are requested by version number with
+# no commit hash, and on Windows they can stop a model from loading. Off for the whole process
+# unless the user set the variable: to keep kernels, set USE_HUB_KERNELS=1 before importing
+# qontinui. This does not cover loaders that pass trust_remote_code=True.
+os.environ.setdefault("USE_HUB_KERNELS", "0")
+
 # Discovery System
 # CRITICAL: Initialize DPI awareness BEFORE any other imports
 # This ensures physical resolution capture on Windows
