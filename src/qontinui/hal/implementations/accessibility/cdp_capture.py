@@ -349,7 +349,9 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         """The browser's id of the tab that was connected to last.
 
         Set before connect(), as to the id that another capture chose, it makes connect()
-        go to that tab as if this capture had used it before. disconnect() forgets it.
+        go to that tab as if this capture had used it before. It then overrules an
+        address, whatever that tab shows, but an index overrules it. Until connect() has
+        succeeded, this is an id that was only set. disconnect() forgets it.
         """
         return self._last_tab[1] if self._last_tab else None
 
