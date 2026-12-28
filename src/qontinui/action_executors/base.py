@@ -337,6 +337,15 @@ class ExecutionContext:
         """Record that a field of a browser page has the focus."""
         self.page_has_focus = True
 
+    def note_focus_in_page(self) -> None:
+        """Record that something in a browser page got the focus without this library.
+
+        What it is is not known here, so typing needs a target until something is
+        clicked. A FIND does not change that.
+        """
+        self.page_field, self.page_field_missed = None, False
+        self.page_field_clicked = self.page_has_focus = True
+
 
 class ActionExecutorBase(ABC):
     """Base class for all specialized action executors.

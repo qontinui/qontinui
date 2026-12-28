@@ -1352,6 +1352,30 @@ class TestBrowserPage:
         assert rig.run("TYPE", text="hi")
         assert page.log == [] and ("type", "hi") in [e[:2] for e in rig.input.log]
 
+    @pytest.mark.parametrize("first", ["FIND", "CLICK", "TYPE"])
+    def test_text_does_not_go_to_a_field_that_lost_the_focus_unseen(
+        self, rig: Rig, page: FakeCapture, first: str
+    ):
+        given = {"clickTarget": on_page(name="Email"), "text": "a"}
+        assert rig.run(first, **(given if first == "TYPE" else {"target": on_page(name="Email")}))
+        page.log.clear()
+        rig.executor.context.note_focus_in_page()
+        assert not rig.run("TYPE", text="s3cret")
+        assert rig.run("FIND", target=on_page(name="Email"))
+        assert not rig.run("TYPE", text="s3cret") and not rig.run("HOTKEY", hotkey="enter")
+        assert page.log == [] and rig.input.log == []
+        assert rig.run("TYPE", text="hi", clickTarget=on_page(name="Email"))
+        assert page.log
+
+    def test_text_does_not_go_to_the_field_before_the_element_clicked_last(
+        self, rig: Rig, page: FakeCapture
+    ):
+        assert rig.run("TYPE", text="a", clickTarget=on_page(name="Email"))
+        assert rig.run("CLICK", target=on_page(name="Send"))
+        page.log.clear()
+        assert not rig.run("TYPE", text="s3cret")
+        assert page.log == [] and rig.input.log == []
+
     @pytest.mark.parametrize("name, found", [("OK", True), ("Nowhere", False)])
     def test_a_later_find_replaces_a_page_field_never_clicked(
         self, rig: Rig, page: FakeCapture, name: str, found: bool
