@@ -42,8 +42,8 @@ class FindStrategy(Enum):
     to be accessed by any find operation type."""
 
     CUSTOM = auto()
-    """User-defined find strategy. Must be registered with FindStrategyRegistry
-    before use."""
+    """The strategy of a caller's own find options. Find returns every match, as
+    for ALL."""
 
     # Color-based strategies
     COLOR = auto()
