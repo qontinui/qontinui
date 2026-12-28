@@ -141,10 +141,18 @@ def test_a_transition_from_an_unknown_state_is_refused():
         @outgoing_transition(from_state=MenuState)
         def go(self): ...
 
+        @outgoing_transition(from_state=SettingsState)
+        def reload(self): ...
+
+    table = StateTransitionsJointTable()
     with pytest.raises(ExceptionGroup) as raised:
-        _process(SettingsState, ToSettings)
+        _process(SettingsState, ToSettings, table=table)
     [error] = raised.value.exceptions
     assert str(error) == "Transition 'ToSettings.go' names unknown states: Menu"
+
+    assert table.find_transition("Menu", "Settings") is None
+    assert table.get_registered_states() == {"Settings"}
+    assert table.find_transition("Settings", "Settings").name == "ToSettings.reload"
 
 
 def test_classes_that_cannot_be_constructed_are_reported_together():

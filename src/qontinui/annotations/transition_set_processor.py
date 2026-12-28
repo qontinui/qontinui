@@ -7,7 +7,7 @@ Ported from Brobot's TransitionSetProcessor.
 
 import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, cast
 
 from ..execution.coroutine_runner import resolve_awaitable
@@ -52,19 +52,24 @@ class TransitionSetProcessor:
         self.transition_service = transition_service
         self._transition_set_instances: dict[type, Any] = {}
 
-    def process_transition_sets(self, module: Any = None) -> int:
+    def process_transition_sets(
+        self, module: Any = None, state_ids: Mapping[str, int] | None = None
+    ) -> int:
         """Process all transition set annotations in the given module.
 
         Args:
             module: Module to scan for annotations. If None, scans
                    the entire application.
+            state_ids: ID of each registered state by its name, which the transitions
+                get. Without it they only name their states.
 
         Returns:
             Number of transitions registered
 
         Raises:
-            ExceptionGroup: If classes could not be constructed. It holds every error;
-                the transitions of all other classes are registered.
+            ExceptionGroup: If classes could not be constructed or, with state_ids,
+                transitions name unknown states. It holds every error; all other
+                transitions are registered.
         """
         errors: list[Exception] = []
         logger.info("=== TRANSITION SET PROCESSOR START ===")
@@ -139,6 +144,13 @@ class TransitionSetProcessor:
                     action=transition_function,
                 )
 
+                if state_ids is not None:
+                    try:
+                        code_transition.resolve_names(state_ids)
+                    except ValueError as e:
+                        errors.append(e)
+                        continue
+
                 # Create StateTransitions container for the source state
                 state_transitions = (
                     StateTransitions.builder()
@@ -157,7 +169,7 @@ class TransitionSetProcessor:
         )
 
         if errors:
-            raise ExceptionGroup("Transition sets could not be constructed", errors)
+            raise ExceptionGroup("Transition sets could not be registered", errors)
 
         return transition_count
 

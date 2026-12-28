@@ -92,12 +92,18 @@ class AnnotationProcessor:
         state_map = self._process_states(module, errors)
 
         # Process @transition_set annotations (with @outgoing_transition and @incoming_transition)
+        state_ids = {
+            state.name: state.id
+            for state in self.state_service.get_all_states()
+            if state.id is not None
+        }
         transition_count = 0
         try:
-            transition_count = self.transition_set_processor.process_transition_sets(module)
+            transition_count = self.transition_set_processor.process_transition_sets(
+                module, state_ids
+            )
         except ExceptionGroup as group:
             errors.extend(group.exceptions)
-        self._resolve_transition_names(errors)
         if errors:
             raise ExceptionGroup("Annotation processing failed", errors)
 
@@ -114,24 +120,6 @@ class AnnotationProcessor:
         logger.info("Created StatesRegisteredEvent")
 
         return event
-
-    def _resolve_transition_names(self, errors: list[Exception]) -> None:
-        """Give every transition the IDs of the states that it names.
-
-        Args:
-            errors: Receives the error of each transition that names an unknown state
-        """
-        state_ids = {
-            state.name: state.id
-            for state in self.state_service.get_all_states()
-            if state.id is not None
-        }
-        for transitions in self.joint_table.get_all_transitions().values():
-            for transition in transitions:
-                try:
-                    transition.resolve_names(state_ids)
-                except ValueError as e:
-                    errors.append(e)
 
     def _process_states(self, module: Any, errors: list[Exception]) -> dict[type, Any]:
         """Process all @state decorated classes.
