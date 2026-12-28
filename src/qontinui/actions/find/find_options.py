@@ -94,7 +94,6 @@ class FindOptions:
     """The monitor search_regions are relative to, where that is not decided by
     monitor_index: the regions a StateImage is configured with belong to its own
     monitor, whichever one is captured. It wins over search_regions_are_absolute."""
-    timeout: float = 0.0
     collect_debug: bool = False
     monitor_index: int | None = (
         None  # Target monitor for screenshot capture (None = all monitors)

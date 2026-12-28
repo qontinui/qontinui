@@ -41,7 +41,8 @@ from qontinui.config import (
     ImageTarget,
     SearchOptions,
     BaseActionSettings,
-    ExecutionSettings
+    ExecutionSettings,
+    get_typed_config
 )
 
 # Create a CLICK action
@@ -72,7 +73,7 @@ action = Action(
 
 # Get typed config
 typed_config = get_typed_config(action)
-print(f"Target: {typed_config.target.image_id}")
+print(f"Target: {typed_config.target.image_ids}")
 ```
 
 ### Validating Actions
@@ -298,7 +299,9 @@ Without a `timeout`, or with a timeout of 0, the screen is searched once, and
 found, the timeout has passed, `maxAttempts` searches were made or the run's
 deadline has passed. The last search starts when the timeout has passed, so the
 action can take as much longer as that search does. A stop of the run ends the wait
-at once. A `timeout` or `polling` that is out of range fails the action.
+at once, and so does a search that can never succeed: a text without an installed OCR
+engine fails after one look, and `execution.defaultRetryCount` does not repeat it. A
+`timeout` or `polling` that is out of range fails the action.
 
 FIND, the mouse actions (clicks, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, SCROLL, DRAG
 and HIGHLIGHT), the `clickTarget` of TYPE, the `target` of a SET_VARIABLE with the source
@@ -552,7 +555,7 @@ is read wherever an action or a condition looks for one.
     "config": {
         "condition": {
             "type": "image_exists",
-            "imageIds": ["logout-button"]
+            "imageId": "logout-button"
         },
         "thenActions": [
             "continue-workflow"
@@ -623,35 +626,29 @@ config = ClickActionConfig(
 )
 
 # Type errors caught immediately
-config.numberOfClicks = "invalid"  # ValidationError!
+ClickActionConfig(numberOfClicks="invalid")  # ValidationError!
 ```
 
 ## Field Name Conversion
 
-The schema supports both camelCase (TypeScript style) and snake_case (Python style) field names:
+A field can be given in camelCase (TypeScript style) or snake_case (Python style). The attribute
+is always in snake_case:
 
 ```python
-# Both work!
-action.base.pause_before_begin  # Python style
-action.base.pauseBeforeBegin     # TypeScript style (via alias)
+BaseActionSettings(pause_before_begin=500).pause_before_begin  # 500
+BaseActionSettings(pauseBeforeBegin=500).pause_before_begin    # 500
 ```
 
 ## Integration with Qontinui
 
-These models integrate seamlessly with the existing Qontinui framework:
+`JSONRunner` runs the actions of a configuration that the web app exported:
 
 ```python
-from qontinui.config import load_actions_from_file, get_typed_config
-from qontinui.action_executors import DelegatingActionExecutor
+from qontinui.json_executor import JSONRunner
 
-# Load actions
-actions = load_actions_from_file('workflow.json')
-
-# Execute actions
-executor = DelegatingActionExecutor()
-for action in actions:
-    typed_config = get_typed_config(action)
-    result = executor.execute(action.type, typed_config)
+runner = JSONRunner()
+if runner.load_configuration("project.json"):
+    succeeded = runner.run("workflow-id")
 ```
 
 ## API Reference

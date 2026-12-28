@@ -97,6 +97,10 @@ class VisualSearchError(QontinuiException):
     """The screen could not be searched, so what it shows is unknown."""
 
 
+class PermanentSearchError(VisualSearchError):
+    """The screen could not be searched, and looking again would not change that."""
+
+
 class OCRError(PerceptionException):
     """Raised when OCR operation fails."""
 
@@ -107,6 +111,10 @@ class OCRError(PerceptionException):
             error_code="OCR_FAILED",
             context={"reason": reason, **kwargs},
         )
+
+
+class OCRUnavailableError(OCRError):
+    """Raised when the OCR engine is not installed, so no later attempt can succeed."""
 
 
 class ImageProcessingError(PerceptionException):

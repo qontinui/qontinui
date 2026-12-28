@@ -195,6 +195,10 @@ class ExecutionContext:
     # and did not find it
     waited_in_vain: bool = field(default=False)
 
+    # Whether a search of the action under way failed in a way that looking again
+    # cannot change, such as without an OCR engine
+    search_failed_for_good: bool = field(default=False)
+
     # What warn_once() has logged
     warnings_given: set[str] = field(default_factory=set)
 

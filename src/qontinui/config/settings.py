@@ -15,9 +15,6 @@ class QontinuiSettings(BaseSettings):
     """Main configuration settings for Qontinui framework."""
 
     # Core settings
-    timeout: float = Field(
-        30.0, description="Default timeout in seconds for operations"
-    )
     retry_count: int = Field(3, description="Number of retries for failed operations")
     retry_delay: float = Field(1.0, description="Delay between retries in seconds")
     debug_mode: bool = Field(False, description="Enable debug logging and features")
@@ -102,7 +99,8 @@ class QontinuiSettings(BaseSettings):
         env_file = ".env"
         env_prefix = "QONTINUI_"
         case_sensitive = False
-        extra = "forbid"
+        # A setting that no longer exists must not make the others unreadable
+        extra = "ignore"
 
     def validate_weights(self) -> None:
         """Validate that semantic and deterministic weights sum to 1.0."""
@@ -150,7 +148,6 @@ class ProductionSettings(QontinuiSettings):
 class TestSettings(QontinuiSettings):
     """Test-specific settings."""
 
-    timeout: float = 5.0
     retry_count: int = 1
     mock_hardware: bool = True
     data_path: Path = Path("./test_data")

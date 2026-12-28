@@ -56,7 +56,6 @@ class Find:
         # Options storage for builder pattern
         self._min_similarity: float = 0.8
         self._search_region: SearchRegion | None = None
-        self._timeout: float = 0.0
         self._max_matches: int = 100
         self._find_all_mode: bool = False
         self._sort_by: str = "similarity"
@@ -136,18 +135,6 @@ class Find:
             self._search_region = Region(
                 region.x, region.y, region.width, region.height
             )
-        return self
-
-    def timeout(self, seconds: float) -> Find:
-        """Set timeout for find operation (fluent).
-
-        Args:
-            seconds: Timeout in seconds
-
-        Returns:
-            Self for chaining
-        """
-        self._timeout = seconds
         return self
 
     def max_matches(self, count: int) -> Find:
@@ -265,7 +252,6 @@ class Find:
         return NewFindOptions(
             similarity=self._min_similarity,
             find_all=self._find_all_mode,
-            timeout=self._timeout,
             collect_debug=True,  # Always collect debug for visual reporting
             image=self._screenshot,
         )

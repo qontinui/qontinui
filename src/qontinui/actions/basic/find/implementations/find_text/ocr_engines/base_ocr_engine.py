@@ -87,6 +87,7 @@ class BaseOCREngine(ABC):
             if the engine ran and recognised nothing.
 
         Raises:
-            OCRError: If the engine is not installed or could not run
+            OCRUnavailableError: If the engine is not installed
+            OCRError: If the engine could not run
         """
         pass

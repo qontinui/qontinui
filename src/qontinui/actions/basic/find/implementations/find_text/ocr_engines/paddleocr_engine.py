@@ -5,7 +5,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from .......exceptions import OCRError
+from .......exceptions import OCRError, OCRUnavailableError
 from .......model.element.region import Region
 from .base_ocr_engine import BaseOCREngine, OCRResult
 
@@ -50,16 +50,19 @@ class PaddleOCREngine(BaseOCREngine):
             List of OCR results, one per line of text
 
         Raises:
-            OCRError: If PaddleOCR is not installed, does not know the
-                language, or fails
+            OCRUnavailableError: If PaddleOCR is not installed
+            OCRError: If it does not know the language, or fails
         """
         try:
             from paddleocr import PaddleOCR
-        except Exception as e:
-            raise OCRError(
+        except ImportError as e:
+            raise OCRUnavailableError(
                 f"PaddleOCR is not available ({e}). "
                 "Install it with: pip install qontinui[omniparser]"
             ) from e
+        except Exception as e:
+            # For example a library that could not be loaded for lack of memory
+            raise OCRError(f"PaddleOCR could not be loaded: {e}") from e
 
         try:
             # Loading the models is slow, so keep one pipeline per language.

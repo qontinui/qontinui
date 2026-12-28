@@ -309,7 +309,10 @@ def tesseract(text="", error=None):
         return {"text": [text], "conf": [90]} | {n: [5] for n in numbers}
 
     module = SimpleNamespace(
-        image_to_data=data, Output=SimpleNamespace(DICT="dict"), languages=[]
+        image_to_data=data,
+        Output=SimpleNamespace(DICT="dict"),
+        TesseractNotFoundError=type("TesseractNotFoundError", (OSError,), {}),
+        languages=[],
     )
     return module
 

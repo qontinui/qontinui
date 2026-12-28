@@ -64,7 +64,6 @@ def build_find_options(
     *,
     # Allow explicit overrides (priority 1 - highest)
     explicit_similarity: float | None = None,
-    explicit_timeout: float | None = None,
     explicit_search_region: Region | None = None,
     explicit_find_all: bool | None = None,
     explicit_debug: bool | None = None,
@@ -77,7 +76,6 @@ def build_find_options(
     Args:
         ctx: Cascade context with all config sources
         explicit_similarity: Override similarity (priority 1)
-        explicit_timeout: Override timeout (priority 1)
         explicit_search_region: Override search region (priority 1)
         explicit_find_all: Override find_all (priority 1)
         explicit_debug: Override debug flag (priority 1)
@@ -104,7 +102,6 @@ def build_find_options(
     regions = cascade_search_regions(ctx, explicit_search_region)
     return FindOptions(
         similarity=_cascade_similarity(ctx, explicit_similarity),
-        timeout=_cascade_timeout(ctx, explicit_timeout),
         search_regions=regions.regions,
         search_regions_are_absolute=regions.are_absolute,
         search_regions_monitor=regions.monitor_index,
@@ -166,41 +163,6 @@ def _cascade_similarity(ctx: CascadeContext, explicit: float | None) -> float:
     from ...config.action_defaults import get_defaults
 
     return get_defaults().find.default_similarity_threshold
-
-
-def _cascade_timeout(ctx: CascadeContext, explicit: float | None) -> float:
-    """Cascade timeout value.
-
-    Priority:
-    1. explicit parameter
-    2. SearchOptions.timeout
-    3. Project config (QontinuiSettings.timeout)
-    4. Library default (from action_defaults)
-
-    Args:
-        ctx: Cascade context
-        explicit: Explicit override
-
-    Returns:
-        Timeout in seconds
-    """
-    # Priority 1: Explicit override
-    if explicit is not None:
-        return explicit
-
-    # Priority 2: SearchOptions
-    if ctx.search_options and ctx.search_options.timeout is not None:
-        # Convert from milliseconds (JSON) to seconds (FindOptions)
-        return ctx.search_options.timeout / 1000.0
-
-    # Priority 3: Project config
-    if ctx.project_config:
-        return ctx.project_config.timeout
-
-    # Priority 4: Library default
-    from ...config.action_defaults import get_defaults
-
-    return get_defaults().find.default_timeout
 
 
 @dataclass(frozen=True)

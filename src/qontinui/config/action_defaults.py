@@ -69,7 +69,6 @@ class FindActionDefaults:
 
     # Image matching
     default_similarity_threshold: float = 0.7  # Library default (lowest priority)
-    default_timeout: float = 10.0  # Default search timeout in seconds
     default_retry_count: int = 3  # Default number of retries
 
     # Search behavior
@@ -151,7 +150,6 @@ class ActionDefaults:
             },
             "find": {
                 "default_similarity_threshold": self.find.default_similarity_threshold,
-                "default_timeout": self.find.default_timeout,
                 "default_retry_count": self.find.default_retry_count,
                 "search_interval": self.find.search_interval,
             },

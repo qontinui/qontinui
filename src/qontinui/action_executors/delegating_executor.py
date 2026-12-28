@@ -300,7 +300,8 @@ class DelegatingActionExecutor:
             return self._not_started(halted)
 
         # The action's own retry count, else that of the configuration, which must not
-        # repeat what a failed attempt did, nor a wait for a target
+        # repeat what a failed attempt did, a wait for a target, nor a search that
+        # can never succeed
         retry_count = action.execution.retry_count if action.execution else None
         is_own = retry_count is not None
         may_repeat = is_own or action.type in _WITHOUT_EFFECT
@@ -327,6 +328,7 @@ class DelegatingActionExecutor:
                     return replace(outcome, error=outcome.error or halted)
             self._reported_errors.pop(action.id, None)
             self.context.waited_in_vain = False
+            self.context.search_failed_for_good = False
             logger.debug(f"Retry attempt {attempt + 1}/{total_attempts}")
             try:
                 # Delegate to specialized executor via registry
@@ -379,8 +381,10 @@ class DelegatingActionExecutor:
 
                     return outcome
 
-                has_waited = self.context.waited_in_vain and not is_own
-                if has_waited or not (may_repeat or outcome.did_nothing):
+                is_enough = not is_own and (
+                    self.context.waited_in_vain or self.context.search_failed_for_good
+                )
+                if is_enough or not (may_repeat or outcome.did_nothing):
                     total_attempts = attempt + 1
                     break
 

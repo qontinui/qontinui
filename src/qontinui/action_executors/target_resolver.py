@@ -38,7 +38,7 @@ from ..configured_search import (
     monitor_to_search,
     state_image_monitors,
 )
-from ..exceptions import VisualSearchError
+from ..exceptions import PermanentSearchError, VisualSearchError
 from ..find.filters import NMSFilter
 from ..find.match import Match as FindMatch
 from ..hal.services.accessibility_session import TreeUnsettledError
@@ -229,7 +229,7 @@ class TargetResolver:
         when the timeout has passed, however long the looks before it took,
         unless polling.maxAttempts or the deadline of the run ends the wait
         earlier. A stop ends it without another look. A look that failed counts
-        as a miss, since a later one can succeed.
+        as a miss, since a later one can succeed, unless the search can never succeed.
 
         Args:
             target_config: Target configuration
@@ -243,6 +243,7 @@ class TargetResolver:
         Raises:
             ValueError: As for locate(), without waiting, or if the timeout or
                 the polling is out of range
+            PermanentSearchError: Without waiting, if the search can never succeed
             VisualSearchError or TreeUnsettledError: If the last look could not
                 tell whether the target is on screen
             ExecutionStoppedException: If a stop ended the wait
@@ -267,6 +268,8 @@ class TargetResolver:
                 result = await self._look(target_config, find_all)
                 if result is not None:
                     return result
+            except PermanentSearchError:
+                raise
             except (VisualSearchError, TreeUnsettledError) as error:
                 failure = error
                 if str(error) not in reported:
@@ -352,7 +355,11 @@ class TargetResolver:
         Fewer matches than minMatches are none.
         """
         search_options = getattr(target_config, "search_options", None)
-        result = await self._locate_all(target_config, find_all, vanishing)
+        try:
+            result = await self._locate_all(target_config, find_all, vanishing)
+        except PermanentSearchError:
+            self.context.search_failed_for_good = True
+            raise
         limit = search_options.max_matches if search_options else None
         if result is None or not limit or len(result.matches) <= limit:
             return result
