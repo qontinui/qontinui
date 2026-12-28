@@ -10,8 +10,8 @@ Thread Safety:
 import re
 import threading
 import time
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 from qontinui_schemas.common import utc_now
@@ -102,6 +102,9 @@ class ActionState:
     end_time: float | None = None
     """When this action completed."""
 
+    _started: float | None = field(default=None, repr=False, compare=False)
+    """The start on the clock that measures the duration."""
+
     @property
     def duration(self) -> float:
         """Calculate action execution duration.
@@ -135,6 +138,9 @@ class ExecutionContext:
         self._variables: dict[str, Any] = initial_variables or {}
         self._action_states: list[ActionState] = []
         self._statistics = ExecutionStatistics()
+        # The time of day may stand still (Windows moves it every 16 ms) or be set
+        # back, so another clock measures how long the workflow and its actions take
+        self._workflow_started: float | None = None
         self._metadata: dict[str, Any] = {}
 
     @property
@@ -296,7 +302,10 @@ class ExecutionContext:
         """
         with self._lock:
             state = ActionState(
-                action_index=index, action_name=name, start_time=time.time()
+                action_index=index,
+                action_name=name,
+                start_time=time.time(),
+                _started=time.perf_counter(),
             )
             self._action_states.append(state)
             self._statistics.total_actions += 1
@@ -316,7 +325,11 @@ class ExecutionContext:
             Protected by lock for concurrent statistics updates.
         """
         with self._lock:
-            state.end_time = time.time()
+            if state.start_time is None or state._started is None:
+                state.end_time = time.time()
+            else:
+                elapsed = time.perf_counter() - state._started
+                state.end_time = state.start_time + elapsed
             state.success = success
             state.error = error
 
@@ -350,6 +363,7 @@ class ExecutionContext:
         """
         with self._lock:
             self._statistics.start_time = utc_now()
+            self._workflow_started = time.perf_counter()
 
     def complete_workflow(self) -> None:
         """Mark the completion of workflow execution.
@@ -358,7 +372,12 @@ class ExecutionContext:
             Protected by lock for concurrent access.
         """
         with self._lock:
-            self._statistics.end_time = utc_now()
+            start = self._statistics.start_time
+            if start is None or self._workflow_started is None:
+                self._statistics.end_time = utc_now()
+            else:
+                elapsed = time.perf_counter() - self._workflow_started
+                self._statistics.end_time = start + timedelta(seconds=elapsed)
 
     def set_metadata(self, key: str, value: Any) -> None:
         """Set metadata value.

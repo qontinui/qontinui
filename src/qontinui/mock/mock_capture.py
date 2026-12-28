@@ -253,7 +253,8 @@ class MockCapture:
         filepath = self.screenshot_dir / filename
         if filepath.exists():
             try:
-                image = Image.open(filepath)
+                with Image.open(filepath) as opened:
+                    image = opened.copy()
                 self.screenshot_cache[filename] = image
                 logger.debug(f"Screenshot loaded from disk cache: {filepath}")
                 return image
