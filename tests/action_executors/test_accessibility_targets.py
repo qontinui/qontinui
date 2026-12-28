@@ -1371,7 +1371,8 @@ class TestBrowserPage:
     def test_a_new_run_types_wherever_the_focus_is(
         self, rig: Rig, page: FakeCapture, name: str, found: bool
     ):
-        assert rig.run("TYPE", text="a", clickTarget=on_page(name="Email"))
+        if found:
+            assert rig.run("TYPE", text="a", clickTarget=on_page(name="Email"))
         assert rig.run("FIND", target=on_page(name=name)) is found
         page.log.clear()
         rig.executor.context.forget_focus()

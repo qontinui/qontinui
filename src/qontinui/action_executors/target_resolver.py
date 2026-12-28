@@ -143,7 +143,13 @@ class _Wait(NamedTuple):
 
 
 def _for_any_match(target: Any) -> Any:
-    """Get the target without the minMatches of its search options."""
+    """Get the target without the minMatches of its search options.
+
+    For an accessibility target minMatches has no effect. It stays the same object, by
+    which the accessibility session tells its action from others.
+    """
+    if isinstance(target, AccessibilityTarget):
+        return target
     options = getattr(target, "search_options", None)
     if options is None or options.min_matches is None:
         return target

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import gc
 import logging
 import threading
 from collections.abc import Iterator
@@ -315,13 +316,17 @@ def test_a_session_and_a_capture_outside_it_use_one_tab(run: Run, browser: RealB
     assert run.finds("Shop")
 
 
-@pytest.fixture
-def two_runs(run: Run, browser: RealBrowser) -> Iterator[tuple[Run, Run]]:
-    """Two executors, each with a session of its own, that share the tabs in use."""
+@pytest.fixture(params=["two sessions", "one session"])
+def two_runs(
+    run: Run, browser: RealBrowser, request: pytest.FixtureRequest
+) -> Iterator[tuple[Run, Run]]:
+    """Two executors that share the tabs in use, or their whole session."""
     other = Run(browser)
     tabs = ChosenTabs()
-    for each in (run, other):
-        each.executor.context.accessibility = AccessibilitySession(tabs)
+    session = AccessibilitySession(tabs)
+    run.executor.context.accessibility = other.executor.context.accessibility = session
+    if request.param == "two sessions":
+        other.executor.context.accessibility = AccessibilitySession(tabs)
     yield run, other
     other.executor.close()
 
@@ -342,9 +347,10 @@ def meanwhile(run: Run, work: Any) -> list[float]:
     return waited
 
 
+@pytest.mark.parametrize("options", [{}, {"searchOptions": {"minMatches": 1}}])
 @pytest.mark.parametrize("page", [None, "127.0.0.1"])
 def test_nothing_has_vanished_because_another_session_chose_a_new_tab(
-    two_runs: tuple[Run, Run], browser: RealBrowser, page: str | None
+    two_runs: tuple[Run, Run], browser: RealBrowser, page: str | None, options: dict[str, Any]
 ):
     run, other = two_runs
     [shop] = browser.show(shop=SHOP)
@@ -356,7 +362,8 @@ def test_nothing_has_vanished_because_another_session_chose_a_new_tab(
         assert other.finds("Bank", page)
 
     waited = meanwhile(run, choose_again)
-    assert CLOSED in str(run.error("VANISH", "Shop", page, maxWaitTime=60_000))
+    error = run.error("VANISH", "Shop", page, target=options, maxWaitTime=60_000)
+    assert CLOSED in str(error)
     assert waited
     # The next one looks in the tab that is in use by then
     assert run.error("VANISH", "Shop", page) is None
@@ -439,6 +446,18 @@ def test_a_repeated_attempt_does_not_go_to_another_tab_but_the_next_action_does(
     action = Action(id="a", type="FIND", config={"target": target}, execution={"retryCount": 2})
     assert CLOSED in str(asyncio.run(run.executor.run_action(action)).error)
     assert asyncio.run(run.executor.execute_action(action))
+
+
+def test_a_session_forgets_the_actions_that_are_over(run: Run, browser: RealBrowser):
+    """A later target can get the id of one that is gone, and is another action."""
+    browser.show(shop=SHOP)
+    for _ in range(3):
+        assert run.finds("Shop")
+    gc.collect()
+    session = run.executor.context.accessibility
+    assert session is not None
+    # The last result still holds the last target
+    assert len(session._first_tabs) == 1
 
 
 def test_a_popup_can_open_again_under_its_address(
