@@ -53,3 +53,14 @@ def test_a_transition_with_execute_is_registered(registry):
     registry.register_transition(OpenSettings)
 
     assert _from_menu(registry) == ["OpenSettings"]
+
+
+def test_a_transition_to_an_unregistered_state_is_refused():
+    registry = StateRegistry()
+    registry.register_state(Menu)
+
+    with pytest.raises(ValueError, match="'OpenSettings' names Settings.*not a registered"):
+        registry.register_transition(OpenSettings)
+
+    assert registry.transitions == {}
+    assert _from_menu(registry) == []

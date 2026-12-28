@@ -32,18 +32,20 @@ class StateTransitionsJointTable:
         default_factory=lambda: defaultdict(list)
     )
 
+    # Transitions that run on arrival at a state. They are no way to reach it, so
+    # the two mappings above do not hold them.
+    incoming_transitions: dict[int, list[StateTransition]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+
     # Multi-state activation groups
     activation_groups: dict[str, set[int]] = field(default_factory=dict)
 
     # Reverse mapping for group lookup
-    state_to_groups: dict[int, set[str]] = field(
-        default_factory=lambda: defaultdict(set)
-    )
+    state_to_groups: dict[int, set[str]] = field(default_factory=lambda: defaultdict(set))
 
     # Initial states by profile
-    initial_states: dict[str, set[int]] = field(
-        default_factory=lambda: defaultdict(set)
-    )
+    initial_states: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
 
     # All registered states
     all_states: set[int] = field(default_factory=set)
@@ -70,6 +72,16 @@ class StateTransitionsJointTable:
         for state_id in transition.exit:
             self.all_states.add(state_id)
 
+    def add_incoming_transition(self, transition: StateTransition, to_state: int) -> None:
+        """Add a transition that runs on arrival at a state.
+
+        Args:
+            transition: The transition to add
+            to_state: ID of the state whose activation runs it
+        """
+        self.incoming_transitions[to_state].append(transition)
+        self.all_states.add(to_state)
+
     def get_transitions_from(self, state_id: int) -> list[StateTransition]:
         """Get all transitions from a specific state.
 
@@ -92,9 +104,7 @@ class StateTransitionsJointTable:
         """
         return self.to_transitions.get(state_id, [])
 
-    def get_transitions_to_activate(
-        self, target_states: set[int]
-    ) -> list[StateTransition]:
+    def get_transitions_to_activate(self, target_states: set[int]) -> list[StateTransition]:
         """Find transitions that activate ALL target states.
 
         This is crucial for multi-state activation - we need transitions
@@ -141,13 +151,11 @@ class StateTransitionsJointTable:
 
         return transitions
 
-    def get_incoming_transitions(
-        self, states: set[int]
-    ) -> dict[int, list[StateTransition]]:
-        """Get all incoming transitions for a set of states.
+    def get_incoming_transitions(self, states: set[int]) -> dict[int, list[StateTransition]]:
+        """Get the transitions that run on arrival at each of a set of states.
 
-        This is used after activation to execute incoming transitions
-        for all newly activated states.
+        These are the ones given to add_incoming_transition(), not those that lead
+        to the states; get_transitions_to() has the latter.
 
         Args:
             states: Set of state IDs
@@ -155,12 +163,11 @@ class StateTransitionsJointTable:
         Returns:
             Dictionary mapping state ID to its incoming transitions
         """
-        incoming = {}
-        for state_id in states:
-            transitions = self.to_transitions.get(state_id, [])
-            if transitions:
-                incoming[state_id] = transitions
-        return incoming
+        return {
+            state_id: list(self.incoming_transitions[state_id])
+            for state_id in states
+            if self.incoming_transitions.get(state_id)
+        }
 
     def define_group(self, group_name: str, state_ids: set[int]) -> None:
         """Define a named group of states.
@@ -264,15 +271,18 @@ class StateTransitionsJointTable:
         return parent_states
 
     def get_all_transitions(self) -> list[StateTransition]:
-        """Get all registered transitions.
+        """Get all registered transitions, incoming ones included.
 
         Returns:
-            List of all transitions
+            List of all transitions, each once
         """
         all_transitions = []
         seen = set()
 
-        for transitions in self.from_transitions.values():
+        for transitions in (
+            *self.from_transitions.values(),
+            *self.incoming_transitions.values(),
+        ):
             for transition in transitions:
                 trans_id = id(transition)
                 if trans_id not in seen:
@@ -285,6 +295,7 @@ class StateTransitionsJointTable:
         """Clear all transition data."""
         self.from_transitions.clear()
         self.to_transitions.clear()
+        self.incoming_transitions.clear()
         self.activation_groups.clear()
         self.state_to_groups.clear()
         self.initial_states.clear()
@@ -303,7 +314,8 @@ class StateTransitionsJointTable:
             "total_transitions": total_transitions,
             "total_groups": len(self.activation_groups),
             "states_with_outgoing": len(self.from_transitions),
-            "states_with_incoming": len(self.to_transitions),
+            "states_with_transitions_to": len(self.to_transitions),
+            "states_with_incoming": len(self.incoming_transitions),
             "profiles_with_initial": len(self.initial_states),
         }
 

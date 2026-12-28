@@ -12,7 +12,9 @@ import inspect
 import logging
 import pkgutil
 import threading
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from types import ModuleType
 from typing import Any
 
 from qontinui.model.transition.enhanced_joint_table import StateTransitionsJointTable
@@ -22,6 +24,7 @@ from qontinui.state_exceptions import StateAlreadyExistsException, StateNotFound
 from .enhanced_state import get_state_metadata, is_state
 from .transition_set import (
     TransitionSetMetadata,
+    TransitionType,
     get_transition_metadata,
     get_transitions_from_state,
     get_transitions_to_state,
@@ -84,9 +87,7 @@ class StateRegistry:
     next_state_id: int = 1
 
     # Joint table for transitions
-    joint_table: StateTransitionsJointTable = field(
-        default_factory=StateTransitionsJointTable
-    )
+    joint_table: StateTransitionsJointTable = field(default_factory=StateTransitionsJointTable)
 
     # Current active profile
     active_profile: str = "default"
@@ -95,9 +96,7 @@ class StateRegistry:
     _frozen: bool = field(default=False, init=False, repr=False)
 
     # Thread safety lock
-    _lock: threading.RLock = field(
-        default_factory=threading.RLock, init=False, repr=False
-    )
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def freeze(self) -> None:
         """Freeze registry. No more registrations allowed.
@@ -122,16 +121,18 @@ class StateRegistry:
             return self._frozen
 
     def auto_discover(self, modules: list[str]) -> None:
-        """Scan modules for @state and @transition_set decorators.
+        """Scan modules and their submodules for @state and @transition_set classes.
 
-        This is similar to Spring's component scanning - it automatically
-        finds and registers all decorated classes.
+        All states are registered before the first transition, so a transition may be
+        defined in a module that is scanned before those of its states.
 
         Args:
             modules: List of module names to scan (e.g., ["myapp.states"])
 
         Raises:
             RegistryFrozenError: If registry is frozen
+            ExceptionGroup: If modules could not be imported or classes could not be
+                registered. It holds every error; all other classes are registered.
         """
         with self._lock:
             if self._frozen:
@@ -139,44 +140,78 @@ class StateRegistry:
 
         logger.info(f"Auto-discovering states and transitions in modules: {modules}")
 
-        discovered_states = 0
-        discovered_transitions = 0
+        errors: list[Exception] = []
+        # Dictionaries, because a class appears in each module that imports it
+        state_classes: dict[type, None] = {}
+        transition_classes: dict[type, None] = {}
 
-        for module_name in modules:
-            try:
-                # Import the module
-                module = importlib.import_module(module_name)
+        for module in self._import_with_submodules(modules, errors):
+            for _name, item in inspect.getmembers(module, inspect.isclass):
+                if is_state(item):
+                    state_classes[item] = None
+                if is_transition_set(item):
+                    transition_classes[item] = None
 
-                # Scan the module and its submodules
-                for _finder, name, _ispkg in pkgutil.walk_packages(
-                    module.__path__, prefix=module_name + "."
-                ):
-                    try:
-                        submodule = importlib.import_module(name)
+        def register_all(classes: Iterable[type], register: Callable[[type], Any]) -> int:
+            registered = 0
+            for item in classes:
+                try:
+                    register(item)
+                    registered += 1
+                except Exception as e:
+                    e.add_note(f"While registering {item.__module__}.{item.__qualname__}")
+                    errors.append(e)
+            return registered
 
-                        # Scan for decorated classes
-                        for _item_name, item in inspect.getmembers(submodule):
-                            if inspect.isclass(item):
-                                # Check for @state decorator
-                                if is_state(item):
-                                    self.register_state(item)
-                                    discovered_states += 1
-
-                                # Check for @transition_set decorator
-                                if is_transition_set(item):
-                                    self.register_transition(item)
-                                    discovered_transitions += 1
-
-                    except Exception as e:
-                        logger.warning(f"Error scanning module {name}: {e}")
-
-            except Exception as e:
-                logger.error(f"Error importing module {module_name}: {e}")
+        discovered_states = register_all(state_classes, self.register_state)
+        discovered_transitions = register_all(transition_classes, self.register_transition)
 
         logger.info(
             f"Auto-discovery complete: "
             f"{discovered_states} states, {discovered_transitions} transitions"
         )
+        if errors:
+            raise ExceptionGroup(
+                f"Auto-discovery of states and transitions in {modules} failed", errors
+            )
+
+    @staticmethod
+    def _import_with_submodules(
+        module_names: list[str], errors: list[Exception]
+    ) -> list[ModuleType]:
+        """Import modules and everything below those that are packages.
+
+        Args:
+            module_names: Names of the modules
+            errors: Receives the error of each module that cannot be imported
+
+        Returns:
+            The imported modules
+        """
+        imported = []
+
+        def import_one(name: str) -> ModuleType | None:
+            try:
+                module = importlib.import_module(name)
+            except Exception as e:
+                e.add_note(f"While importing {name}")
+                errors.append(e)
+                return None
+            imported.append(module)
+            return module
+
+        for module_name in module_names:
+            module = import_one(module_name)
+            # walk_packages imports a package to look into it. import_one has reported
+            # the error of one that fails.
+            for _finder, name, _ispkg in pkgutil.walk_packages(
+                getattr(module, "__path__", []),
+                prefix=module_name + ".",
+                onerror=lambda _name: None,
+            ):
+                import_one(name)
+
+        return imported
 
     def register_state(self, state_class: type) -> int:
         """Register a state class with the registry.
@@ -266,14 +301,12 @@ class StateRegistry:
 
         Raises:
             RegistryFrozenError: If registry is frozen
-            ValueError: If transition_class is not decorated with @transition_set
-                or has no execute method
+            ValueError: If transition_class is not decorated with @transition_set,
+                has no execute method or names a state that is not registered
         """
         metadata = get_transition_metadata(transition_class)
         if not metadata:
-            raise ValueError(
-                f"{transition_class} is not decorated with @transition_set"
-            )
+            raise ValueError(f"{transition_class} is not decorated with @transition_set")
         if not callable(getattr(transition_class, "execute", None)):
             raise ValueError(
                 f"{transition_class} has no execute method, so the transition "
@@ -295,11 +328,9 @@ class StateRegistry:
                     logger.debug(f"Transition {transition_name} already registered")
                     return
 
-            # Register the transition
-            self.transitions[transition_name] = transition_class
-
             # Create StateTransition instances and add to joint table
             self._create_transition_instances(transition_class, metadata)
+            self.transitions[transition_name] = transition_class
 
             logger.info(
                 f"Registered transition: {transition_name} "
@@ -314,28 +345,19 @@ class StateRegistry:
         Args:
             transition_class: The transition class
             metadata: Transition metadata
+
+        Raises:
+            ValueError: If the transition names a state that is not registered
         """
         # Get state IDs
-        from_ids = set()
-        for state_class in metadata.from_states:
-            from_metadata = get_state_metadata(state_class)
-            if from_metadata is not None:
-                state_name = from_metadata.name
-                if state_name in self.state_ids:
-                    from_ids.add(self.state_ids[state_name])
-
-        to_ids = set()
-        for state_class in metadata.to_states:
-            to_metadata = get_state_metadata(state_class)
-            if to_metadata is not None:
-                state_name = to_metadata.name
-                if state_name in self.state_ids:
-                    to_ids.add(self.state_ids[state_name])
+        from_ids = self._registered_ids(metadata.name, metadata.from_states)
+        to_ids = self._registered_ids(metadata.name, metadata.to_states)
 
         # Create transition instance
         transition = CodeStateTransition(
             activate=to_ids if metadata.activate_all else set(),
             exit=from_ids if metadata.exit_all else set(),
+            from_states=from_ids,
             path_cost=metadata.path_cost,
             stays_visible=metadata.stays_visible,
             name=metadata.name,
@@ -343,9 +365,38 @@ class StateRegistry:
             action=transition_class().execute,
         )
 
-        # Add to joint table
-        for from_id in from_ids:
-            self.joint_table.add_transition(transition, from_id)
+        # Only an outgoing transition is a way to navigate; an incoming one runs on
+        # arrival at its target states
+        if metadata.transition_type is not TransitionType.INCOMING:
+            for from_id in from_ids:
+                self.joint_table.add_transition(transition, from_id)
+        if metadata.transition_type is not TransitionType.OUTGOING:
+            for to_id in to_ids:
+                self.joint_table.add_incoming_transition(transition, to_id)
+
+    def _registered_ids(self, transition: str, state_classes: list[type]) -> set[int]:
+        """Get the IDs of the states that a transition names.
+
+        Args:
+            transition: Name of the transition
+            state_classes: State classes from its decorator
+
+        Returns:
+            Set of state IDs
+
+        Raises:
+            ValueError: If a class is not a registered state
+        """
+        ids = set()
+        for state_class in state_classes:
+            metadata = get_state_metadata(state_class)
+            if metadata is None or self.states.get(metadata.name) is not state_class:
+                raise ValueError(
+                    f"Transition '{transition}' names {state_class.__name__}, "
+                    "which is not a registered state"
+                )
+            ids.add(self.state_ids[metadata.name])
+        return ids
 
     def get_state(self, name: str) -> type:
         """Get a state class by name.
@@ -497,9 +548,7 @@ class StateRegistry:
             self.active_profile = profile
             logger.info(f"Active profile set to: {profile}")
 
-    def get_transitions_for_state(
-        self, state_class: type
-    ) -> tuple[list[type], list[type]]:
+    def get_transitions_for_state(self, state_class: type) -> tuple[list[type], list[type]]:
         """Get all transitions for a state.
 
         Args:

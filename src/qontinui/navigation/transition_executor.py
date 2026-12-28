@@ -64,7 +64,11 @@ class TransitionExecutor:
         1. Execute outgoing transition from current states
         2. Activate ALL target states
         3. Execute incoming transitions for ALL activated states
-        4. Update state visibility and memory
+        4. Deactivate the exit states
+        5. Update state visibility and memory
+
+        A failed outgoing or incoming transition fails the whole, and the active
+        states are then what they were before.
 
         Args:
             transition: The transition to execute
@@ -105,34 +109,42 @@ class TransitionExecutor:
                 return overall_result
 
             # Phase 2: Activate all target states
+            active_before = self._get_current_active_states()
             if self.batch_activation:
                 activated_states = self._activate_states_batch(transition.activate)
             else:
                 activated_states = self._activate_states_sequential(transition.activate)
 
-            overall_result.activated_states = activated_states
             logger.info(f"Activated states: {activated_states}")
 
-            # Phase 3: Deactivate exit states. A state also activated stays
-            # active: activation applies after deactivation, as in navigation
-            # and the JSON state executor.
-            deactivated_states = self._deactivate_states(
-                transition.exit - transition.activate
-            )
-            overall_result.deactivated_states = deactivated_states
-            logger.info(f"Deactivated states: {deactivated_states}")
-
-            # Phase 4: Execute incoming transitions for all activated states
+            # Phase 3: Execute incoming transitions for all activated states
             if self.execute_incoming and activated_states:
-                incoming_results = self._execute_incoming_transitions(activated_states)
+                incoming_results = self._execute_incoming_transitions(
+                    activated_states, transition, current_states
+                )
                 overall_result.metadata["incoming"] = incoming_results
 
-                # Check for any incoming failures
                 for state_id, result in incoming_results.items():
-                    if not result.successful:
-                        logger.warning(
-                            f"Incoming transition failed for state {state_id}: {result.errors}"
+                    for error in result.errors:
+                        overall_result.add_error(
+                            f"Incoming transition of state {state_id} failed: {error}"
                         )
+                    if not result.successful:
+                        overall_result.successful = False
+
+                if not overall_result.successful:
+                    self._deactivate_states(activated_states - active_before)
+                    logger.error(f"Transition failed on arrival: {overall_result.errors}")
+                    return overall_result
+
+            overall_result.activated_states = activated_states
+
+            # Phase 4: Deactivate exit states. A state also activated stays
+            # active: activation applies after deactivation, as in navigation
+            # and the JSON state executor.
+            deactivated_states = self._deactivate_states(transition.exit - transition.activate)
+            overall_result.deactivated_states = deactivated_states
+            logger.info(f"Deactivated states: {deactivated_states}")
 
             # Phase 5: Update state visibility
             if self.active_states:
@@ -172,28 +184,44 @@ class TransitionExecutor:
         """
         logger.debug("Executing outgoing transition")
 
+        if transition.has_unresolved_names:
+            unresolved = TransitionResult(successful=False)
+            unresolved.add_error(
+                f"Transition '{transition.name}' names states whose IDs are not "
+                "resolved; StateIdResolver resolves them"
+            )
+            return unresolved
+
+        result = self._execute(transition, context)
+        if result is None:
+            refused = TransitionResult(successful=False)
+            refused.add_error("Transition cannot be executed: preconditions not met")
+            return refused
+        return result
+
+    def _execute(
+        self, transition: StateTransition, context: TransitionContext
+    ) -> TransitionResult | None:
+        """Execute one transition; the transition records its own success or failure.
+
+        Args:
+            transition: The transition to execute
+            context: Execution context
+
+        Returns:
+            Its result, a failed one if it raises, or None if its conditions are
+            not met
+        """
         try:
-            # Check if transition can be executed
             if not transition.can_execute(context):
-                result = TransitionResult(successful=False)
-                result.add_error("Transition cannot be executed: preconditions not met")
-                return result
+                return None
 
-            # Execute the transition
-            result = transition.execute(context)
-
-            # Track success/failure
-            if result.successful:
-                transition.record_success()
-            else:
-                transition.record_failure()
-
-            return result
+            return transition.execute(context)
 
         except Exception as e:
+            logger.exception(f"Transition '{transition.name}' raised an error")
             result = TransitionResult(successful=False)
-            result.add_error(f"Outgoing transition exception: {str(e)}")
-            transition.record_failure()
+            result.add_error(f"Transition '{transition.name}' raised an error: {e}")
             return result
 
     def _activate_states_batch(self, state_ids: set[int]) -> set[int]:
@@ -265,15 +293,24 @@ class TransitionExecutor:
         return deactivated
 
     def _execute_incoming_transitions(
-        self, activated_states: set[int]
+        self,
+        activated_states: set[int],
+        outgoing: StateTransition,
+        origin_states: set[int],
     ) -> dict[int, TransitionResult]:
         """Execute incoming transitions for all activated states.
 
         This is a key feature from Brobot - after activating states,
         their incoming transitions are executed to properly initialize them.
 
+        An incoming transition with source states runs only on arrival from one of
+        them. A bidirectional one does not run again when it is what led here. The
+        others of a state do not run after one of them has failed.
+
         Args:
             activated_states: Set of newly activated state IDs
+            outgoing: The transition that led to the states
+            origin_states: The states that were active when it was executed
 
         Returns:
             Dictionary mapping state ID to incoming transition results
@@ -286,12 +323,15 @@ class TransitionExecutor:
         incoming_map = self.joint_table.get_incoming_transitions(activated_states)
 
         for state_id, transitions in incoming_map.items():
-            logger.debug(
-                f"State {state_id} has {len(transitions)} incoming transitions"
-            )
+            logger.debug(f"State {state_id} has {len(transitions)} incoming transitions")
 
-            # Execute first valid incoming transition
+            # Execute them all, up to the first that fails
             for transition in transitions:
+                if transition is outgoing or (
+                    transition.from_states and not transition.from_states & origin_states
+                ):
+                    continue
+
                 # Create context for incoming execution
                 context = TransitionContext(
                     current_states={state_id},
@@ -299,24 +339,19 @@ class TransitionExecutor:
                     exit_states=set(),
                 )
 
-                # Try to execute
-                if transition.can_execute(context):
-                    result = transition.execute(context)
-                    results[state_id] = result
+                result = self._execute(transition, context)
+                if result is None:
+                    logger.debug(f"Incoming transition cannot execute for state {state_id}")
+                    continue
 
-                    if result.successful:
-                        logger.debug(
-                            f"Incoming transition succeeded for state {state_id}"
-                        )
-                        break  # Only execute first successful incoming
-                    else:
-                        logger.warning(
-                            f"Incoming transition failed for state {state_id}: {result.errors}"
-                        )
+                results[state_id] = result
+                if result.successful:
+                    logger.debug(f"Incoming transition succeeded for state {state_id}")
                 else:
-                    logger.debug(
-                        f"Incoming transition cannot execute for state {state_id}"
+                    logger.warning(
+                        f"Incoming transition failed for state {state_id}: {result.errors}"
                     )
+                    break
 
             # If no incoming transition executed, create a default result
             if state_id not in results:
