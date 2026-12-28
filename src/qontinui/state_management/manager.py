@@ -7,9 +7,10 @@ from typing import Any
 
 import numpy as np
 from qontinui_schemas.common import utc_now
-from transitions import Machine
+from transitions import EventData, Machine
 from transitions.extensions import HierarchicalMachine
 
+from ..execution.coroutine_runner import resolve_awaitable
 from .models import Element, State, StateGraph, Transition
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,9 @@ class QontinuiStateManager:
         self.on_state_enter: dict[str, list[Callable[..., Any]]] = {}
         self.on_state_exit: dict[str, list[Callable[..., Any]]] = {}
 
+        # Conditions that a transition can name
+        self.transition_conditions: dict[str, Callable[[EventData], Any]] = {}
+
         # Evidence accumulator for multi-state activation
         self.state_evidence: dict[str, float] = {}
 
@@ -72,7 +76,13 @@ class QontinuiStateManager:
         Args:
             state: State to add
             parent: Parent state name for hierarchical states
+
+        Raises:
+            ValueError: If a transition of the state names an unregistered condition
         """
+        for transition in state.transitions:
+            self._require_conditions(transition)
+
         # Add to state graph
         self.state_graph.add_state(state)
 
@@ -95,7 +105,7 @@ class QontinuiStateManager:
 
         # Add transitions
         for transition in state.transitions:
-            self.add_transition(transition)
+            self._add_to_machine(transition)
 
         logger.info(f"Added state: {state.name} (parent: {parent})")
 
@@ -104,10 +114,20 @@ class QontinuiStateManager:
 
         Args:
             transition: Transition to add
-        """
-        # Add to state graph
-        self.state_graph.add_transition(transition)
 
+        Raises:
+            ValueError: If the transition names an unregistered condition
+        """
+        self._require_conditions(transition)
+        self.state_graph.add_transition(transition)
+        self._add_to_machine(transition)
+
+    def _add_to_machine(self, transition: Transition) -> None:
+        """Give the state machine the trigger that takes a transition.
+
+        Args:
+            transition: Transition to add
+        """
         # Create trigger name
         trigger_name = f"{transition.from_state}_to_{transition.to_state}"
 
@@ -121,9 +141,7 @@ class QontinuiStateManager:
             after=self._create_after_transition_callback(transition),
         )
 
-        logger.info(
-            f"Added transition: {transition.from_state} -> {transition.to_state}"
-        )
+        logger.info(f"Added transition: {transition.from_state} -> {transition.to_state}")
 
     def activate_state(self, state_name: str, evidence_score: float):
         """Activate a state based on evidence score.
@@ -151,14 +169,10 @@ class QontinuiStateManager:
                 # Trigger state machine transition if possible
                 try:
                     self.machine.set_state(state_name)
-                    logger.info(
-                        f"Activated state: {state_name} (evidence: {evidence_score:.2f})"
-                    )
+                    logger.info(f"Activated state: {state_name} (evidence: {evidence_score:.2f})")
                 except Exception as e:
                     # State machine transition failed, but state is still active
-                    logger.debug(
-                        f"State {state_name} activated without machine transition: {e}"
-                    )
+                    logger.debug(f"State {state_name} activated without machine transition: {e}")
 
                 # Execute enter callbacks
                 self._execute_callbacks(self.on_state_enter, state_name)
@@ -200,9 +214,7 @@ class QontinuiStateManager:
             ):
                 self.deactivate_state(state_name)
 
-    def _calculate_state_evidence(
-        self, state: State, current_elements: list[Element]
-    ) -> float:
+    def _calculate_state_evidence(self, state: State, current_elements: list[Element]) -> float:
         """Calculate evidence score for a state.
 
         Args:
@@ -224,9 +236,7 @@ class QontinuiStateManager:
 
             for current_elem in current_elements:
                 # Calculate similarity (simple bbox overlap for now)
-                similarity = self._calculate_element_similarity(
-                    state_elem, current_elem
-                )
+                similarity = self._calculate_element_similarity(state_elem, current_elem)
                 best_match = max(best_match, similarity)
 
             if best_match > 0.5:  # Threshold for considering a match
@@ -316,6 +326,18 @@ class QontinuiStateManager:
 
         return transitions
 
+    def register_condition(self, name: str, condition: Callable[[EventData], Any]) -> None:
+        """Register a condition that transitions can name in ``conditions``.
+
+        A transition is taken only while each condition it names returns a true
+        value. Register a condition before adding a transition that names it.
+
+        Args:
+            name: Name of the condition. Registering a name again replaces its condition.
+            condition: Receives the event of the state machine; may be ``async``
+        """
+        self.transition_conditions[name] = condition
+
     def register_enter_callback(self, state_name: str, callback: Callable[..., Any]):
         """Register callback for state entry.
 
@@ -372,35 +394,44 @@ class QontinuiStateManager:
 
         return callback
 
+    def _require_conditions(self, transition: Transition) -> None:
+        """Refuse a transition that names a condition nobody registered.
+
+        Args:
+            transition: Transition to check
+
+        Raises:
+            ValueError: If a condition is not registered; the message names it
+        """
+        unknown = [name for name in transition.conditions if name not in self.transition_conditions]
+        if unknown:
+            raise ValueError(
+                f"Transition '{transition.from_state}' -> '{transition.to_state}' names "
+                f"unregistered conditions: {', '.join(map(repr, unknown))}. "
+                "Register them with register_condition first."
+            )
+
     def _create_transition_conditions(
         self, transition: Transition
-    ) -> list[str | Callable[..., bool | None]] | None:
-        """Create condition callbacks for transition.
+    ) -> list[str | Callable[..., bool | None]]:
+        """Create the callbacks that evaluate the conditions of a transition.
 
         Args:
             transition: Transition object
 
         Returns:
-            List of condition functions or strings, or None
+            One callback for each condition that the transition names
         """
-        from collections.abc import Callable as ABCCallable
 
-        conditions: list[str | ABCCallable[..., bool | None]] = []
+        def evaluates(name: str) -> Callable[[EventData], bool]:
+            def condition(event: EventData) -> bool:
+                return bool(resolve_awaitable(self.transition_conditions[name](event)))
 
-        # Add custom conditions based on transition.conditions
-        for _condition_str in transition.conditions:
-            # Parse and create condition function
-            # This is a simplified example
-            def condition(event):
-                return True  # Placeholder
+            return condition
 
-            conditions.append(condition)
+        return [evaluates(name) for name in transition.conditions]
 
-        return conditions if conditions else None
-
-    def _create_before_transition_callback(
-        self, transition: Transition
-    ) -> Callable[..., Any]:
+    def _create_before_transition_callback(self, transition: Transition) -> Callable[..., Any]:
         """Create before-transition callback.
 
         Args:
@@ -411,15 +442,11 @@ class QontinuiStateManager:
         """
 
         def callback(event):
-            logger.debug(
-                f"Transitioning: {transition.from_state} -> {transition.to_state}"
-            )
+            logger.debug(f"Transitioning: {transition.from_state} -> {transition.to_state}")
 
         return callback
 
-    def _create_after_transition_callback(
-        self, transition: Transition
-    ) -> Callable[..., Any]:
+    def _create_after_transition_callback(self, transition: Transition) -> Callable[..., Any]:
         """Create after-transition callback.
 
         Args:
@@ -430,9 +457,7 @@ class QontinuiStateManager:
         """
 
         def callback(event):
-            logger.debug(
-                f"Transitioned: {transition.from_state} -> {transition.to_state}"
-            )
+            logger.debug(f"Transitioned: {transition.from_state} -> {transition.to_state}")
 
         return callback
 
@@ -485,8 +510,6 @@ class QontinuiStateManager:
             lines.append(f"[{active}] {state_name}")
 
             for transition in state.transitions:
-                lines.append(
-                    f"    -> {transition.to_state} ({transition.action_type.value})"
-                )
+                lines.append(f"    -> {transition.to_state} ({transition.action_type.value})")
 
         return "\n".join(lines)

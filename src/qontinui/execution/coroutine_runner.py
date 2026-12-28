@@ -3,7 +3,8 @@
 import asyncio
 import concurrent.futures
 import contextvars
-from collections.abc import Coroutine
+import inspect
+from collections.abc import Awaitable, Coroutine
 from typing import Any
 
 
@@ -21,3 +22,18 @@ def run_coroutine_sync[T](coro: Coroutine[Any, Any, T]) -> T:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
+
+
+def resolve_awaitable(value: Any) -> Any:
+    """Run an awaitable and return its result; return any other value unchanged.
+
+    A caller of a user's function gets the outcome of an ``async def`` function in
+    place of its coroutine, which is always truthy and has not run yet.
+    """
+    if not inspect.isawaitable(value):
+        return value
+
+    async def wait(awaitable: Awaitable[Any]) -> Any:
+        return await awaitable
+
+    return run_coroutine_sync(wait(value))
