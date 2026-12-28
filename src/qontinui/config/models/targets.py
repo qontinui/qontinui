@@ -5,6 +5,7 @@ This module provides discriminated union models for different types of
 targets that actions can operate on (images, regions, text, coordinates, etc.).
 """
 
+from collections.abc import Iterator
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -284,8 +285,10 @@ class StateImageTarget(BaseModel):
 class AccessibilityTarget(SchemaAccessibilityTarget):
     """Target the elements an accessibility tree lists under a ref, role or name.
 
-    Naming ``cdpHost`` or ``cdpPort`` looks in that browser page; otherwise the
-    HAL configuration decides which accessibility backend is read.
+    Naming ``cdpHost``, ``cdpPort`` or ``cdpPageUrl`` looks in that browser; otherwise
+    the HAL configuration decides which accessibility backend is read. ``cdpPageUrl`` is
+    needed when several tabs are open. A target with a ``ref`` or with ``captureFirst``
+    off must name the same browser and tab as the one whose tree it looks in.
 
     Attributes:
         search_options: How long to wait for the element, by timeout and
@@ -295,13 +298,38 @@ class AccessibilityTarget(SchemaAccessibilityTarget):
 
     search_options: SearchOptions | None = Field(None, alias="searchOptions")
 
+    model_config = {
+        "populate_by_name": True,
+        # The tab's address can hold a sign-in code
+        "hide_input_in_errors": True,
+        # The accessibility session tells actions apart by their target objects, so an
+        # action does not share one that its caller uses again. This makes an instance of
+        # a subclass a plain AccessibilityTarget
+        "revalidate_instances": "always",
+    }
+
+    def __repr_args__(self) -> Iterator[tuple[str | None, Any]]:
+        """Leave what can be a secret in the tab's address out of the logs."""
+        from ...hal.implementations.accessibility.cdp_pages import shown, shows_no_secret
+
+        for name, value in super().__repr_args__():
+            if name == "cdp_page_url" and value is not None:
+                value = shown(value) if shows_no_secret(value) else "…"
+            yield name, value
+
     @model_validator(mode="after")
     def _require_selector(self) -> "AccessibilityTarget":
         roles = self.role if isinstance(self.role, list) else [self.role]
-        if "" in (self.ref, self.name, self.name_contains, *roles):
+        if "" in (
+            self.ref,
+            self.name,
+            self.name_contains,
+            self.cdp_page_url,
+            *roles,
+        ):
             raise ValueError(
-                "An accessibility target's ref, role, name and nameContains must "
-                "not be empty; leave out the ones that are not used"
+                "An accessibility target's ref, role, name, nameContains and "
+                "cdpPageUrl must not be empty; leave out the ones that are not used"
             )
         selected = self.ref or self.role or self.name or self.name_contains
         if not selected and self.is_interactive is None:

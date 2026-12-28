@@ -119,6 +119,12 @@ class HALConfig:
             os.getenv("QONTINUI_ACCESSIBILITY_CDP_PORT", "9222")
         )
     )
+    # The browser tab, by its address or a text in the address of only that tab. None
+    # for the only open tab
+    accessibility_cdp_page_url: str | None = field(
+        default_factory=lambda: os.getenv("QONTINUI_ACCESSIBILITY_CDP_PAGE_URL") or None,
+        repr=False,  # can hold a sign-in code
+    )
 
     # Performance settings
     capture_cache_enabled: bool = field(
@@ -220,6 +226,7 @@ class HALConfig:
             "accessibility_backend": self.accessibility_backend,
             "accessibility_cdp_host": self.accessibility_cdp_host,
             "accessibility_cdp_port": self.accessibility_cdp_port,
+            "accessibility_cdp_page_url": self.accessibility_cdp_page_url,
             "capture_cache_enabled": self.capture_cache_enabled,
             "capture_cache_ttl": self.capture_cache_ttl,
             "matcher_threads": self.matcher_threads,

@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
+# The backend, and the host, port and tab address for a browser page
+_SourceKey = tuple[str, str, int, str | None]
+
 _CLOSE_TIMEOUT_S = 5.0
 _TIMEOUT_S = 60.0
 # To check the focus and send one character, on top of the delay before it
@@ -158,6 +161,10 @@ class _Source:
     snapshot: AccessibilitySnapshot | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     captures: int = 0
+    was_connected: bool = False
+    # The target without an address whose action found its tab closed. The next action
+    # may choose again
+    closed_for: AccessibilityTarget | None = None
 
     @property
     def snapshot_id(self) -> str:
@@ -191,9 +198,9 @@ class AccessibilitySession:
     """
 
     def __init__(self) -> None:
-        self._sources: dict[tuple[str, str, int], _Source] = {}
+        self._sources: dict[_SourceKey, _Source] = {}
         # Whether the backend chosen last reads a page, kept when it is dropped
-        self._in_page: dict[tuple[str, str, int], bool] = {}
+        self._in_page: dict[_SourceKey, bool] = {}
         self._start_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -357,7 +364,7 @@ class AccessibilitySession:
     ) -> FoundElements:
         async with self._lock:
             if fresh:
-                source = await self._capture(config)
+                source = await self._capture(config, target, vanishing)
             else:
                 known = self._sources.get(_source_key(config))
                 if known is None or known.snapshot is None:
@@ -418,7 +425,9 @@ class AccessibilitySession:
                     )
             return FoundElements(tuple(found), source.in_page)
 
-    async def _capture(self, config: HALConfig) -> _Source:
+    async def _capture(
+        self, config: HALConfig, target: AccessibilityTarget, vanishing: bool
+    ) -> _Source:
         key = _source_key(config)
         source = self._sources.get(key)
         if source is None:
@@ -437,11 +446,13 @@ class AccessibilitySession:
         was_connected = capture.is_connected() and not capture.is_shared
         if not was_connected:
             try:
-                await self._connect(capture, config)
+                await self._connect(source, config, target, vanishing)
             except Exception:
-                # The next attempt may choose another backend, for "auto"
-                del self._sources[key]
-                await _leave(capture)
+                # The next attempt may choose another backend, for "auto". A page that
+                # was connected to stays meant, and its capture knows the tab
+                if not (source.in_page and source.was_connected):
+                    del self._sources[key]
+                    await _leave(capture)
                 raise
         try:
             snapshot = await capture.capture_tree(options)
@@ -454,7 +465,7 @@ class AccessibilitySession:
             # A connection can turn out to be lost only when it is used
             if not was_connected or capture.is_connected():
                 raise
-            await self._connect(capture, config)
+            await self._connect(source, config, target, vanishing)
             snapshot = await capture.capture_tree(options)
         if not snapshot.root.children:
             raise TreeUnsettledError("The accessibility tree is empty")
@@ -462,15 +473,43 @@ class AccessibilitySession:
         source.captures += 1
         return source
 
-    async def _connect(self, capture: IAccessibilityCapture, config: HALConfig) -> None:
+    async def _connect(
+        self,
+        source: _Source,
+        config: HALConfig,
+        target: AccessibilityTarget,
+        vanishing: bool,
+    ) -> None:
+        from ..implementations.accessibility.cdp_capture import CDPAccessibilityCapture
+        from ..implementations.accessibility.cdp_pages import (
+            ClosedTabError,
+            NoMatchingTabError,
+        )
+
+        capture = source.capture
         self._initialise_uia(capture)
-        if not await capture.connect(
-            host=config.accessibility_cdp_host, port=config.accessibility_cdp_port
-        ):
+        if isinstance(capture, CDPAccessibilityCapture):
+            # Every action validates its target into an object of its own, which its
+            # repeated attempts share. For VANISH another tab would prove nothing
+            is_next = source.closed_for is not None and source.closed_for is not target
+            is_named = config.accessibility_cdp_page_url is not None
+            capture.may_replace_tab = not vanishing and (is_named or is_next)
+        try:
+            is_connected = await capture.connect(
+                host=config.accessibility_cdp_host, port=config.accessibility_cdp_port
+            )
+        except NoMatchingTabError as e:
+            raise TreeUnsettledError(str(e)) from e  # the tab may be opening
+        except ClosedTabError:
+            if not vanishing:
+                source.closed_for = target
+            raise
+        if not is_connected:
             raise RuntimeError(
                 f"Could not connect to accessibility backend "
                 f"'{capture.get_backend_name()}'"
             )
+        source.was_connected, source.closed_for = True, None
 
     def _initialise_uia(self, capture: IAccessibilityCapture) -> None:
         if (
@@ -639,7 +678,7 @@ def _shut_down(
     thread: threading.Thread,
     lock: asyncio.Lock,
     operations: set[Future[Any]],
-    sources: dict[tuple[str, str, int], _Source],
+    sources: dict[_SourceKey, _Source],
     uia_initializers: list[Any],
 ) -> None:
     async def disconnect_all() -> None:
@@ -683,21 +722,24 @@ def _capture_config(target: AccessibilityTarget) -> HALConfig:
 
     config = get_config()
     written = target.model_fields_set
-    if not written & {"cdp_host", "cdp_port"}:
+    if not written & {"cdp_host", "cdp_port"} and target.cdp_page_url is None:
         return config
     changes: dict[str, Any] = {"accessibility_backend": "cdp"}
     if "cdp_host" in written:
         changes["accessibility_cdp_host"] = target.cdp_host
     if "cdp_port" in written:
         changes["accessibility_cdp_port"] = target.cdp_port
+    if target.cdp_page_url is not None:
+        changes["accessibility_cdp_page_url"] = target.cdp_page_url
     return dataclasses.replace(config, **changes)
 
 
-def _source_key(config: HALConfig) -> tuple[str, str, int]:
+def _source_key(config: HALConfig) -> _SourceKey:
     return (
         config.accessibility_backend.lower(),
         config.accessibility_cdp_host,
         config.accessibility_cdp_port,
+        config.accessibility_cdp_page_url,
     )
 
 

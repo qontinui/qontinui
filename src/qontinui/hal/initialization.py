@@ -364,7 +364,9 @@ def _create_accessibility_capture(config: HALConfig) -> IAccessibilityCapture | 
             cdp_host=config.accessibility_cdp_host,
             cdp_port=config.accessibility_cdp_port,
         )
-        return CDPAccessibilityCapture(schema_config)
+        return CDPAccessibilityCapture(
+            schema_config, page_url=config.accessibility_cdp_page_url
+        )
 
     elif backend == "rust":
         # Explicit Rust runner backend
@@ -444,7 +446,9 @@ def _create_accessibility_capture(config: HALConfig) -> IAccessibilityCapture | 
             cdp_host=config.accessibility_cdp_host,
             cdp_port=config.accessibility_cdp_port,
         )
-        return CDPAccessibilityCapture(schema_config)
+        return CDPAccessibilityCapture(
+            schema_config, page_url=config.accessibility_cdp_page_url
+        )
 
     elif backend == "uia":
         # Windows UI Automation

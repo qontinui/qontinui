@@ -1,0 +1,449 @@
+"""Accessibility targets reach the browser tab that is meant.
+
+The tabs are those of a private Chromium. Every action has an event loop of its own, as
+in the JSON runner.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+import threading
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import aiohttp
+import pytest
+
+from qontinui.action_executors import DelegatingActionExecutor
+from qontinui.config import Action
+from qontinui.config.framework_settings import FrameworkSettings
+from qontinui.config.models.targets import AccessibilityTarget
+from qontinui.hal import config as hal_config
+from qontinui.hal import initialization
+from qontinui.hal.config import HALConfig
+from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
+from qontinui.hal.implementations.accessibility.rust_backend import RustBackendCapture
+from qontinui.mock.mock_mode_manager import MockModeManager
+from tests.real_browser import RealBrowser
+
+SHOP = "<button>Shop</button>"
+BANK = "<button>Bank</button>"
+WAIT = {"searchOptions": {"timeout": 20_000, "polling": {"interval": 100}}}
+
+
+class Run:
+    """Actions on the pages of one browser, by one executor."""
+
+    def __init__(self, browser: RealBrowser) -> None:
+        self.browser = browser
+        self.executor = DelegatingActionExecutor(
+            SimpleNamespace(workflows=[], state_map={}, states=[])
+        )
+
+    def error(self, action: str, name: str, page: str | None = None, **config: Any) -> str | None:
+        """Run an action, and get why it failed or None."""
+        target = {"type": "accessibility", "cdpPort": self.browser.port, "name": name}
+        if page is not None:
+            target["cdpPageUrl"] = page
+        target |= config.pop("target", {})
+        action_ = Action(id="a", type=action, config={"target": target, **config})
+        outcome = asyncio.run(self.executor.run_action(action_))
+        return None if outcome.success else str(outcome.error)
+
+    def finds(self, name: str, page: str | None = None, **target: Any) -> bool:
+        return self.error("FIND", name, page, target=target) is None
+
+    def lose_connections(self) -> None:
+        session = self.executor.context.accessibility
+        assert session is not None and session._loop is not None
+        for source in session._sources.values():
+            closing = source.capture._cdp._socket.close()  # type: ignore[attr-defined]
+            asyncio.run_coroutine_threadsafe(closing, session._loop).result(10)
+            self.browser.wait_until(lambda s=source: not s.capture.is_connected())
+
+
+@pytest.fixture
+def run(browser: RealBrowser, monkeypatch: pytest.MonkeyPatch) -> Iterator[Run]:
+    use(monkeypatch, HALConfig(accessibility_backend="none"))
+    monkeypatch.setattr(MockModeManager, "_mock_mode", False)
+    monkeypatch.setattr(MockModeManager, "_initialized", True)
+    monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", False)
+    monkeypatch.setenv("QONTINUI_ACTION_SPEED_PROFILE", "fast")
+    run = Run(browser)
+    yield run
+    run.executor.close()
+
+
+def use(monkeypatch: pytest.MonkeyPatch, config: HALConfig) -> None:
+    monkeypatch.setattr(hal_config, "_config", config)
+
+
+def lists(error: str | None, *addresses: str) -> bool:
+    assert error is not None
+    listed = error.partition("Open tabs:")[2].split()
+    return sorted(listed) == sorted(addresses)
+
+
+def test_the_exact_address_wins(run: Run, browser: RealBrowser):
+    browser.show(**{"shop": SHOP, "shop/cart": BANK})
+    assert run.finds("Shop", browser.url("/shop"))
+    assert not run.finds("Bank", browser.url("/shop"))
+
+
+def test_an_address_in_no_tab_fails_and_lists_the_tabs(run: Run, browser: RealBrowser):
+    browser.show(shop=SHOP, bank=BANK)
+    error = run.error("FIND", "Shop", "/news")
+    assert error and "No open browser tab has '/news' in its address" in error
+    assert lists(error, browser.url("/shop"), browser.url("/bank"))
+
+
+@pytest.mark.parametrize("page", ["127.0.0.1", "/shop", None])
+@pytest.mark.parametrize("action", ["FIND", "VANISH"])
+def test_several_tabs_fail_at_once_and_are_listed(
+    run: Run, browser: RealBrowser, page: str | None, action: str
+):
+    browser.show(shop=SHOP)
+    browser.open("/shop")
+    if page == "/shop":
+        page = browser.url(page)  # two tabs have exactly this address
+    waited: list[float] = []
+    run.executor.context.time = SimpleNamespace(  # type: ignore[assignment]
+        wait=lambda seconds, *_: waited.append(seconds) or True,
+        now=run.executor.context.time.now,
+    )
+    wait: dict[str, Any] = {"maxWaitTime": 5000} if action == "VANISH" else WAIT
+    error = run.error(action, "Gone", page, **wait)
+    assert lists(error, *[browser.url("/shop")] * 2)
+    assert waited == []
+
+
+def test_one_tab_needs_no_address(run: Run, browser: RealBrowser):
+    browser.show(shop=SHOP)
+    assert run.finds("Shop")
+
+
+def test_a_page_loaded_in_advance_is_no_tab(run: Run, browser: RealBrowser):
+    rules = '{"prerender": [{"urls": ["/bank"], "eagerness": "immediate"}]}'
+    browser.asked.clear()
+    page = f"{SHOP}<a href='/bank'>Pay</a><script type=speculationrules>{rules}</script>"
+    [tab] = browser.show(shop=page, also={"/bank": BANK})
+    browser.wait_until(
+        lambda: any(p == "/bank" and "prerender" in (why or "") for p, why in browser.asked)
+    )
+    assert run.finds("Shop")
+    assert run.error("CLICK", "Pay") is None
+    browser.wait_until(lambda: browser.tabs()[tab]["title"] == "/bank")
+    assert run.finds("Bank")
+
+
+def test_the_tab_stays_the_same_when_it_shows_another_page(run: Run, browser: RealBrowser):
+    browser.show(shop="<a href='/bank'>Pay</a>", also={"/bank": BANK})
+    assert run.finds("Pay", "/shop")
+    assert run.error("CLICK", "Pay", "/shop") is None
+    browser.wait_until(lambda: [t["title"] for t in browser.tabs().values()] == ["/bank"])
+    browser.open("/shop")
+    assert run.finds("Bank", "/shop")
+
+
+def test_a_popup_changes_nothing(run: Run, browser: RealBrowser):
+    browser.show(shop=f"{SHOP}<a href='/bank' target=_blank>Pay</a>")
+    browser.pages["/bank"] = BANK
+    assert run.error("CLICK", "Pay") is None
+    browser.wait_until(lambda: len(browser.tabs()) == 2)
+    assert run.finds("Shop")
+    assert not run.finds("Bank")
+    run.lose_connections()
+    assert run.finds("Shop")
+
+
+def test_two_tabs_keep_their_own_snapshots(run: Run, browser: RealBrowser):
+    browser.show(shop=SHOP, bank=BANK)
+    assert run.finds("Shop", "/shop")
+    assert run.finds("Bank", "/bank")
+    assert run.finds("Shop", "/shop", captureFirst=False)
+    assert not run.finds("Bank", "/shop", captureFirst=False)
+    assert run.finds("Bank", "/bank", captureFirst=False)
+
+
+def test_the_address_alone_selects_the_browser(
+    run: Run, browser: RealBrowser, monkeypatch: pytest.MonkeyPatch
+):
+    browser.show(shop=SHOP, bank=BANK)
+    use(
+        monkeypatch,
+        HALConfig(accessibility_backend="none", accessibility_cdp_port=browser.port),
+    )
+    target = {"type": "accessibility", "name": "Shop", "cdpPageUrl": "/shop"}
+    action = Action(id="a", type="FIND", config={"target": target})
+    assert asyncio.run(run.executor.execute_action(action))
+
+
+@pytest.mark.parametrize("backend", ["cdp", "auto"])
+def test_the_configuration_can_name_the_tab(
+    run: Run, browser: RealBrowser, monkeypatch: pytest.MonkeyPatch, backend: str
+):
+    async def is_available(**_options: Any) -> bool:
+        return False
+
+    # Nowhere but there does "auto" come to the browser
+    monkeypatch.setattr(initialization, "_detect_platform", lambda _config: "macos")
+    monkeypatch.setattr(RustBackendCapture, "is_runner_available", is_available)
+    browser.show(shop=SHOP, bank=BANK)
+    config = HALConfig(
+        accessibility_backend=backend,
+        accessibility_cdp_port=browser.port,
+        accessibility_cdp_page_url="/shop",
+    )
+    use(monkeypatch, config)
+    action = Action(
+        id="a", type="FIND", config={"target": {"type": "accessibility", "name": "Shop"}}
+    )
+    assert asyncio.run(run.executor.execute_action(action))
+    # A target that names only the port, and one that names another tab
+    use(monkeypatch, dataclasses.replace(config, accessibility_cdp_port=1))
+    assert run.finds("Shop")
+    assert run.finds("Bank", "/bank")
+
+
+@pytest.mark.parametrize("page", [None, "/shop"])
+@pytest.mark.parametrize("fails_first", [False, True])
+def test_a_lost_connection_comes_back_to_the_same_tab(
+    run: Run,
+    browser: RealBrowser,
+    monkeypatch: pytest.MonkeyPatch,
+    page: str | None,
+    fails_first: bool,
+):
+    browser.show(shop="<a href='/bank'>Pay</a>", also={"/bank": BANK})
+    assert run.error("CLICK", "Pay", page) is None
+    browser.wait_until(lambda: [t["title"] for t in browser.tabs().values()] == ["/bank"])
+    browser.open("/shop")
+    assert run.finds("Bank", page)
+    run.lose_connections()
+    if fails_first:
+        with monkeypatch.context() as unreachable:
+            unreachable.setattr(aiohttp.ClientSession, "get", lambda *_: 1 / 0)
+            assert "Could not connect" in str(run.error("FIND", "Bank", page))
+    assert run.finds("Bank", page)
+
+
+CLOSED = "The browser tab that was used is closed. Open tabs:"
+
+
+def replace_tab(browser: RealBrowser, tab: str) -> None:
+    """Have another tab in place of the one that shows the shop."""
+    browser.pages["/bank"] = BANK
+    browser.open("/bank")
+    browser.close(tab)
+
+
+def test_without_an_address_the_action_after_the_one_that_failed_chooses_again(
+    run: Run, browser: RealBrowser
+):
+    [shop] = browser.show(shop=SHOP)
+    assert run.finds("Shop")
+    replace_tab(browser, shop)
+    waited: list[float] = []
+    clock = run.executor.context.time
+    run.executor.context.time = SimpleNamespace(  # type: ignore[assignment]
+        wait=lambda seconds, *_: waited.append(seconds) or True, now=clock.now
+    )
+    error = run.error("FIND", "Bank", **WAIT)
+    run.executor.context.time = clock
+    assert error and CLOSED in error and lists(error, browser.url("/bank"))
+    assert waited == []
+    assert run.finds("Bank")
+    # From here on that is the tab that is meant
+    shop = browser.open("/shop")
+    assert run.finds("Bank")
+    [bank] = browser.tabs().keys() - {shop}
+    browser.close(bank)
+    assert CLOSED in str(run.error("FIND", "Shop"))
+    assert run.finds("Shop")
+
+
+@pytest.mark.parametrize("is_reused", [False, True])
+def test_a_repeated_attempt_does_not_go_to_another_tab_but_the_next_action_does(
+    run: Run, browser: RealBrowser, monkeypatch: pytest.MonkeyPatch, is_reused: bool
+):
+    [shop] = browser.show(shop=SHOP)
+    assert run.finds("Shop")
+    replace_tab(browser, shop)
+    target: Any = {"type": "accessibility", "cdpPort": browser.port, "name": "Bank"}
+    if is_reused:
+        target = AccessibilityTarget.model_validate(target)
+        # The event of a success cannot be written with an object in the configuration
+        monkeypatch.setattr(run.executor, "_emit_action_event", lambda *_: None)
+    action = Action(id="a", type="FIND", config={"target": target}, execution={"retryCount": 2})
+    assert CLOSED in str(asyncio.run(run.executor.run_action(action)).error)
+    assert asyncio.run(run.executor.execute_action(action))
+
+
+def test_a_popup_can_open_again_under_its_address(
+    run: Run, browser: RealBrowser, caplog: pytest.LogCaptureFixture
+):
+    browser.show(shop="<a href='/pop?s3cret' target=_blank rel=opener>Pay</a>")
+    browser.pages["/pop?s3cret"] = "<button onclick='window.close()'>Confirm</button>"
+    for _ in range(3):
+        assert run.error("CLICK", "Pay", "/shop") is None
+        assert run.error("CLICK", "Confirm", "/pop", target=WAIT) is None
+        browser.wait_until(lambda: len(browser.tabs()) == 1)
+    warnings = [r.getMessage() for r in caplog.records if "is closed" in r.getMessage()]
+    address = browser.url("/pop?…")
+    assert warnings == [f"The browser tab that was used is closed; going on in {address}"] * 2
+
+
+@pytest.mark.parametrize("page", [None, "127.0.0.1"])
+def test_nothing_has_vanished_because_its_tab_was_closed(
+    run: Run, browser: RealBrowser, page: str | None
+):
+    [shop] = browser.show(shop=SHOP)
+    assert run.finds("Shop", page)
+    replace_tab(browser, shop)
+
+    def vanish() -> str | None:
+        return run.error("VANISH", "Shop", page, maxWaitTime=300)
+
+    for _ in range(2):
+        assert CLOSED in str(vanish())
+    if page is None:
+        assert CLOSED in str(run.error("FIND", "Bank"))
+        assert CLOSED in str(vanish())
+    # An action that finds several tabs has not chosen one either
+    second = browser.open("/bank")
+    unclear = str(run.error("FIND", "Bank", page))
+    assert ("2 open browser tabs match" if page else "Several browser tabs") in unclear
+    browser.close(second)
+    assert CLOSED in str(vanish())
+    assert run.finds("Bank", page)
+    assert vanish() is None
+
+
+def test_nothing_has_vanished_from_a_popup_that_nobody_has_read(run: Run, browser: RealBrowser):
+    _shop, popup = browser.show(shop=SHOP, pop="<button>Confirm</button>")
+    assert run.finds("Confirm", "/pop")
+    browser.close(popup)
+    browser.pages["/pop"] = "<button>Later</button>"
+    browser.open("/pop")
+    for _ in range(2):
+        assert CLOSED in str(run.error("VANISH", "Confirm", "/pop", maxWaitTime=300))
+    assert run.finds("Later", "/pop")
+    assert run.error("VANISH", "Confirm", "/pop", maxWaitTime=5000) is None
+
+
+@pytest.mark.parametrize("page", [None, "127.0.0.1"])
+def test_nothing_has_vanished_from_a_tab_that_closed_before_it_was_read(
+    run: Run, browser: RealBrowser, monkeypatch: pytest.MonkeyPatch, page: str | None
+):
+    [shop] = browser.show(shop=SHOP)
+    read = CDPAccessibilityCapture.capture_tree
+    refused: list[bool] = []
+
+    async def refuse_first(capture: CDPAccessibilityCapture, *args: Any) -> Any:
+        if refused:
+            return await read(capture, *args)
+        refused.append(capture.is_connected())
+        raise RuntimeError("The page is being replaced")
+
+    monkeypatch.setattr(CDPAccessibilityCapture, "capture_tree", refuse_first)
+    error = run.error("VANISH", "Shop", page, maxWaitTime=0)
+    assert "being replaced" in str(error) and refused == [True]
+    replace_tab(browser, shop)
+    session = run.executor.context.accessibility
+    assert session is not None
+    browser.wait_until(lambda: not any(s.capture.is_connected() for s in session._sources.values()))
+    for _ in range(2):
+        assert CLOSED in str(run.error("VANISH", "Shop", page, maxWaitTime=5000))
+
+
+@pytest.mark.parametrize("was_used", [False, True])
+def test_find_waits_for_the_tab_to_open(run: Run, browser: RealBrowser, was_used: bool):
+    shop, _bank = browser.show(shop=SHOP, bank=BANK)
+    if was_used:
+        assert run.finds("Shop", "/shop")
+    browser.close(shop)
+    opening = threading.Timer(1.5, browser.open, ["/shop"])
+    opening.start()
+    assert run.error("FIND", "Shop", "/shop", **WAIT) is None
+    opening.join()
+
+
+@pytest.mark.parametrize("comes_later", [False, True])
+def test_a_tab_that_closes_while_it_is_connected_to_is_chosen_again(
+    run: Run, browser: RealBrowser, monkeypatch: pytest.MonkeyPatch, comes_later: bool
+):
+    shop, _bank = browser.show(shop=BANK, bank=BANK)
+    browser.pages["/shop"] = SHOP
+    attached: list[str] = []
+    attach = aiohttp.ClientSession.ws_connect
+    opening = threading.Timer(1, browser.open, ["/shop"])
+
+    def close_first(session: aiohttp.ClientSession, url: str, **options: Any) -> Any:
+        attached.append(url)
+        if len(attached) == 1:
+            browser.close(shop)
+            opening.start() if comes_later else browser.open("/shop")
+        return attach(session, url, **options)
+
+    monkeypatch.setattr(aiohttp.ClientSession, "ws_connect", close_first)
+    # Only a tab that opens later needs the time to wait
+    try:
+        assert run.error("FIND", "Shop", "/shop", **(WAIT if comes_later else {})) is None
+    finally:
+        opening.cancel()
+    assert len(attached) == 2
+
+
+def test_find_reads_a_tab_that_a_click_opened(run: Run, browser: RealBrowser):
+    browser.show(shop="<a href='/bank' target=_blank>Pay</a>")
+    browser.pages["/bank"] = BANK
+    assert run.error("CLICK", "Pay", "/shop") is None
+    assert run.error("FIND", "Bank", "/bank", **WAIT) is None
+
+
+def test_nothing_has_vanished_from_a_tab_that_is_not_open(run: Run, browser: RealBrowser):
+    browser.show(shop=SHOP, bank=BANK)
+    error = run.error("VANISH", "Gone", "/news", maxWaitTime=300)
+    assert lists(error, browser.url("/shop"), browser.url("/bank"))
+    assert run.error("VANISH", "Gone", "/shop", maxWaitTime=5000) is None
+
+
+@pytest.mark.parametrize(
+    "wanted",
+    [
+        None,
+        "/reset",
+        "/news?token=s3cret-c",
+        "/news;id=s3cret-c",
+        "token=s3cret",
+        "s3cret-c",
+        "id=s3cret-c&next=https://a.test/",
+    ],
+)
+def test_secrets_in_addresses_are_told_to_nobody(
+    run: Run,
+    browser: RealBrowser,
+    capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    wanted: str | None,
+):
+    """Not in the error, nor in the action event on stdout, nor in the log."""
+    query, fragment = "/reset?token=s3cret-a", "/reset#token=s3cret-b"
+    browser.show(shop=SHOP, also={query: SHOP, "/reset": BANK})
+    browser.open(query)
+    browser.open(fragment)
+    caplog.set_level(logging.DEBUG)
+    error = run.error("FIND", "Shop", wanted)
+    assert lists(error, *map(browser.url, ("/shop", "/reset?…", "/reset#…")))
+    # Connecting is logged
+    assert run.finds("Shop", "/reset?")
+    assert run.finds("Bank", "/reset#")
+    assert f"Connected to CDP: {browser.url('/reset?…')}" in caplog.text
+    assert f"Connected to CDP: {browser.url('/reset#…')}" in caplog.text
+    written = capfd.readouterr()
+    assert '"event": "action_execution"' in written.out and "Open tabs" in written.out
+    for text in (str(error), written.out, written.err, caplog.text):
+        assert "s3cret" not in text

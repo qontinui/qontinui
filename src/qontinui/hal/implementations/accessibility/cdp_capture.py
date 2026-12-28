@@ -42,6 +42,11 @@ from qontinui.hal.implementations.accessibility.cdp_frames import (
     PageFrames,
     Point,
 )
+from qontinui.hal.implementations.accessibility.cdp_pages import (
+    UnclearTabError,
+    choose_tab,
+    shown,
+)
 from qontinui.hal.implementations.accessibility.ref_manager import RefManager
 from qontinui.hal.interfaces.accessibility_capture import IAccessibilityCapture
 
@@ -303,13 +308,22 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         >>> await capture.disconnect()
     """
 
-    def __init__(self, config: AccessibilityConfig | None = None) -> None:
+    def __init__(
+        self, config: AccessibilityConfig | None = None, *, page_url: str | None = None
+    ) -> None:
         """Initialize CDP capture.
 
         Args:
             config: Accessibility configuration. If None, uses defaults.
+            page_url: The tab to use when connect() names none, by its address or a text
+                in the address of only that tab
         """
         self._config = config or AccessibilityConfig()
+        self._page_url = page_url
+        # What the last connection was asked for, and the id of its tab
+        self._last_tab: tuple[tuple[str | int | None, str, int], str] | None = None
+        # Whether connect() may choose again when that tab was closed
+        self.may_replace_tab = False
         # How the last tree was read, the names of the DOM nodes in it, and the elements
         # whose frames are in it
         self._read_with = self._config
@@ -337,94 +351,112 @@ class CDPAccessibilityCapture(IAccessibilityCapture):
         port: int = 9222,
         timeout: float = 30.0,
     ) -> bool:
-        """Connect to a browser via CDP.
+        """Connect to a tab of a browser via CDP.
+
+        The same call after a lost connection comes back to the same tab, also when that
+        shows another page by now. When it was closed, may_replace_tab decides.
 
         Args:
-            target: Target page URL, index, or None for first available
+            target: The address of the tab, or a text in the address of only that tab;
+                its index; or None for the page_url of this capture, and without one for
+                the only open tab
             host: CDP host
             port: CDP port
             timeout: Connection timeout
 
         Returns:
             True if connected successfully
+
+        Raises:
+            UnclearTabError: If the open tabs do not tell which one is meant
+            ClosedTabError: If the tab of the last connection was closed
         """
         import aiohttp
 
+        async def list_targets() -> list[dict[str, Any]]:
+            async with asyncio.timeout(timeout):
+                async with self._session.get(f"http://{host}:{port}/json") as resp:
+                    if resp.status != 200:
+                        raise ConnectionError(f"/json answered {resp.status}")
+                    targets: list[dict[str, Any]] = await resp.json()
+                    return targets
+
+        def choose(targets: list[dict[str, Any]]) -> dict[str, Any]:
+            tab = choose_tab(targets, target, known_id, may_replace=self.may_replace_tab)
+            if tab is None:
+                raise ConnectionError("No browser tab is open")
+            return tab
+
         # Also releases what is left of a connection that was lost
-        await self.disconnect()
+        await self._close()
+        if target is None:
+            target = self._page_url
+        asked = (target, host, port)
+        known_id = None
+        if self._last_tab and self._last_tab[0] == asked:
+            known_id = self._last_tab[1]
 
         try:
             self._session = aiohttp.ClientSession()
 
-            # Get list of available targets
-            targets_url = f"http://{host}:{port}/json"
-            async with asyncio.timeout(timeout):
-                async with self._session.get(targets_url) as resp:
-                    if resp.status != 200:
-                        logger.error(f"Failed to get targets: {resp.status}")
-                        await self.disconnect()
-                        return False
-                    targets = await resp.json()
+            tab = choose(await list_targets())
+            try:
+                await self._attach(tab, timeout)
+            except TimeoutError:
+                raise
+            except Exception:
+                # The tab may have closed just now
+                targets = await list_targets()
+                if tab["id"] in [listed["id"] for listed in targets]:
+                    raise
+                tab = choose(targets)
+                await self._attach(tab, timeout)
 
-            # Filter to page targets
-            page_targets = [t for t in targets if t.get("type") == "page"]
-            if not page_targets:
-                logger.error("No page targets available")
-                await self.disconnect()
-                return False
-
-            # Select target
-            selected_target = None
-            if target is None:
-                selected_target = page_targets[0]
-            elif isinstance(target, int):
-                if 0 <= target < len(page_targets):
-                    selected_target = page_targets[target]
-            elif isinstance(target, str):
-                # Match by URL
-                for t in page_targets:
-                    if target in t.get("url", ""):
-                        selected_target = t
-                        break
-
-            if not selected_target:
-                logger.error(f"Target not found: {target}")
-                await self.disconnect()
-                return False
-
-            # Connect to WebSocket
-            self._ws_url = selected_target.get("webSocketDebuggerUrl")
-            if not self._ws_url:
-                logger.error("No WebSocket URL for target")
-                await self.disconnect()
-                return False
-
-            async with asyncio.timeout(timeout):
-                # The tree of a large page is larger than the default limit
-                socket = await self._session.ws_connect(self._ws_url, max_msg_size=0)
-
-            self._connection = CdpConnection(socket)
-            self._frames = PageFrames(self._connection)
-            await self._connection.start()
-
-            logger.info(f"Connected to CDP: {selected_target.get('url', 'unknown')}")
+            if known_id not in (None, tab["id"]) and not isinstance(target, int):
+                logger.warning(
+                    "The browser tab that was used is closed; going on in "
+                    f"{shown(tab.get('url', 'unknown'))}"
+                )
+            self._last_tab = (asked, tab["id"])
+            logger.info(f"Connected to CDP: {shown(tab.get('url', 'unknown'))}")
             return True
 
+        except UnclearTabError:
+            await self._close()
+            raise
         except TimeoutError:
             logger.error(f"Connection timeout after {timeout}s")
-            await self.disconnect()
+            await self._close()
             return False
         except Exception as e:
             logger.error(f"Connection failed: {e}")
-            await self.disconnect()
+            await self._close()
             return False
+
+    async def _attach(self, tab: dict[str, Any], timeout: float) -> None:
+        """Connect to one tab, in place of one where that failed."""
+        if self._connection:
+            await self._connection.close()
+        self._ws_url = tab.get("webSocketDebuggerUrl")
+        if not self._ws_url:
+            raise ConnectionError("No WebSocket URL for target")
+        async with asyncio.timeout(timeout):
+            # The tree of a large page is larger than the default limit
+            socket = await self._session.ws_connect(self._ws_url, max_msg_size=0)
+        self._connection = CdpConnection(socket)
+        self._frames = PageFrames(self._connection)
+        await self._connection.start()
 
     async def disconnect(self) -> None:
         """Disconnect from CDP.
 
         Saves ref fingerprints to disk before clearing state so they can
-        be re-resolved on the next connect.
+        be re-resolved on the next connect. The next connect chooses its tab anew.
         """
+        self._last_tab = None
+        await self._close()
+
+    async def _close(self) -> None:
         # Persist refs before clearing
         if self._ref_manager.count > 0:
             path = self._ref_persistence_path()
