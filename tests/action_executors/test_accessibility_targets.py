@@ -1367,6 +1367,20 @@ class TestBrowserPage:
         assert rig.run("TYPE", text="hi", clickTarget=on_page(name="Email"))
         assert page.log
 
+    @pytest.mark.parametrize("name, found", [("Email", True), ("Nowhere", False)])
+    def test_a_new_run_types_wherever_the_focus_is(
+        self, rig: Rig, page: FakeCapture, name: str, found: bool
+    ):
+        assert rig.run("TYPE", text="a", clickTarget=on_page(name="Email"))
+        assert rig.run("FIND", target=on_page(name=name)) is found
+        page.log.clear()
+        rig.executor.context.forget_focus()
+        assert rig.run("TYPE", text="hi")
+        assert page.log == [] and ("type", "hi") in [e[:2] for e in rig.input.log]
+        # A FIND says again where the text goes
+        assert rig.run("FIND", target=on_page(name="Email"))
+        assert rig.run("TYPE", text="hi") and page.log
+
     def test_text_does_not_go_to_the_field_before_the_element_clicked_last(
         self, rig: Rig, page: FakeCapture
     ):
