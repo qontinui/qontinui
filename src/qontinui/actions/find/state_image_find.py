@@ -1,9 +1,12 @@
 """Find StateImages by any of their images."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from ...model.element import Pattern
 from ...model.state.state_image import StateImage
@@ -12,6 +15,9 @@ from .find_options import FindOptions
 from .find_options_builder import CascadeContext, cascade_search_regions
 from .find_result import FindResult
 from .matches import Matches
+
+if TYPE_CHECKING:
+    from ...navigation_visibility import ImageSearcher
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +34,9 @@ async def find_state_images(
         find_action: Performs the finds
         state_images: What to look for
         options: Find configuration for every image. Without search regions, each
-            image is searched in its own, else in those of its StateImage
+            image is searched in its own, else in those of its StateImage. A region
+            that is linked to a StateImage of the loaded configuration is where that
+            one is found
 
     Returns:
         One result per StateImage, in order. Where several of its images match
@@ -37,17 +45,36 @@ async def find_state_images(
         logged. limit_reached is set if the search for any image stopped at its
         limit.
     """
+    from ...navigation_visibility import ImageSearcher
+
+    searcher = ImageSearcher(
+        monitor_index=options.monitor_index,
+        picture=options.image,
+        find_action=find_action,
+    )
     return list(
         await asyncio.gather(
-            *(_find_state_image(find_action, image, options) for image in state_images)
+            *(
+                _find_state_image(find_action, image, options, searcher)
+                for image in state_images
+            )
         )
     )
 
 
 async def _find_state_image(
-    find_action: FindAction, state_image: StateImage, options: FindOptions
+    find_action: FindAction,
+    state_image: StateImage,
+    options: FindOptions,
+    searcher: ImageSearcher,
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
+    if not options.search_regions:
+        patterns = [
+            pattern
+            for pattern in patterns
+            if await _place_links(pattern, options, searcher, errors)
+        ]
     options = replace(options, any_match=True)
     results: list[FindResult] = []
     duration_ms = 0.0
@@ -82,6 +109,21 @@ async def _find_state_image(
         debug_data={"error": "; ".join(errors)} if errors and not matches else None,
         limit_reached=any(result.limit_reached for result in results),
     )
+
+
+async def _place_links(
+    pattern: Pattern, options: FindOptions, searcher: ImageSearcher, errors: list[str]
+) -> bool:
+    """Give the pattern's linked search regions their place, and say whether there
+    is anywhere to search for it. The reasons for missing regions go to errors."""
+    if not pattern.search_regions.unplaced_links:
+        return True
+    placed = await searcher.place(
+        pattern.search_regions, pattern, options.monitor_index
+    )
+    errors += placed.causes
+    pattern.search_regions = placed.regions
+    return not placed.regions.is_empty()
 
 
 def _by_search_regions(

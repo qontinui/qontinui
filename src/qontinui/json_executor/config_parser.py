@@ -178,9 +178,10 @@ class SearchRegion(BaseModel):
     Note:
         - Coordinates are relative to the first monitor of the StateImage the region
           belongs to, and absolute screen positions if it names none
-        - A region with a reference_image_id follows that image, and its x and y are
-          only the last position seen. Following is not supported, so such a region
-          does not limit the search
+        - A region with a reference_image_id is the rectangle where the StateImage with
+          that ID is found, and its own x, y, width and height mean nothing. If that
+          one is not on screen, is linked back to this one or does not exist, the
+          region has no place. The search then cannot tell that the image is absent
         - Region must be within screen bounds
         - Empty search_regions list means search entire screen
         - Multiple search regions can be defined per image

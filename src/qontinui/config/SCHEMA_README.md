@@ -347,6 +347,21 @@ else of its state image, wherever a workflow or navigation looks for it. Those o
 or state image are relative to the first of the state image's `monitors`, or absolute if it
 has none.
 
+A search region with a `referenceImageId` is linked to the state image with that ID, in
+whichever state it is. The region is the rectangle where that image is found, at its best
+match; its own `x`, `y`, `width` and `height` mean nothing. The linked image is searched for
+at every look, by its own settings: the first of its patterns that is found counts, on its
+own monitors, in its own regions, which can be linked to a further image. If the action has
+`searchRegions`, the linked image is not searched for.
+
+The region has no place if the linked image is not on screen, if its place has no room for
+the image that is searched for, if no state image has the ID, or if the links go in a circle.
+The other regions are still searched. If the image is in none of them, it is unknown whether
+it is on screen: the action or the navigation fails, and the message names the linked image.
+It never searches the whole screen instead. An action with a `timeout`, and a VANISH, look
+again until their time is up. There is one exception. A state is simply not shown if the
+linked image is not on screen and is itself one of the images that identify the state.
+
 ### Options without effect
 
 - `textOptions` say which text is meant. One that cannot be honoured, such as
@@ -361,9 +376,7 @@ has none.
   those of an image, `searchStrategy`, `minMatches` and `maxMatches`; for a FIND of any other
   target all of them. `minMatches`, `timeout` and `polling` are among them where nothing is waited for, as in VANISH, FIND_STATE and a FIND of
   coordinates, and so is `polling` without a `timeout`.
-- The whole screen is searched for a state image or pattern if one of its regions is
-  linked to another image. Regions that the web extraction wrote do not limit a search
-  either. The log says so in both cases.
+- Regions that the web extraction wrote do not limit a search. The log says so.
 
 ## Verification
 

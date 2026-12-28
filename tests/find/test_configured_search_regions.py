@@ -6,6 +6,8 @@ action, by FIND_STATE and by navigation.
 """
 
 import asyncio
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,23 +18,30 @@ import pytest
 from qontinui import navigation_api, registry
 from qontinui.action_executors.find_state import FindStateExecutor
 from qontinui.action_executors.target_resolver import TargetResolver
+from qontinui.action_executors.vision import VisionActionExecutor
 from qontinui.actions import Action as Performer
 from qontinui.actions import Actions
 from qontinui.actions.action_result import ActionResult, ActionResultBuilder
 from qontinui.actions.basic.find import Find, PatternFindOptionsBuilder
 from qontinui.actions.composite.drag import DragOptionsBuilder
-from qontinui.actions.find import FindAction
+from qontinui.actions.find import FindAction, FindOptions
 from qontinui.actions.find.find_options_builder import (
     CascadeContext,
+    CascadedRegions,
     cascade_search_regions,
 )
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
+from qontinui.actions.find.state_image_find import find_state_images
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.config import Action, ImageTarget, get_typed_config
+from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.config.models.search import SearchOptions
+from qontinui.config_exceptions import NavigationConfigurationError
 from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find import Find as FluentFind
+from qontinui.hal import config as hal_config
+from qontinui.hal.config import HALConfig
 from qontinui.hal.factory import HALFactory
 from qontinui.json_executor.config_parser import State as ConfigState
 from qontinui.mock import MockModeManager
@@ -42,11 +51,17 @@ from qontinui.model.state.state_image import StateImage
 from qontinui.navigation_visibility import VisualSearchError
 from qontinui.wrappers.mouse import Mouse
 
-from .test_search_region_applied_once import ICON, OTHER_ICON, FakeScreen
+from .test_search_region_applied_once import ICON, OTHER_ICON, FakeScreen, _noise
 
 PRIMARY = 0
 LEFT = 1  # its top-left is at (-800, 100)
+type Images = Sequence[dict]
+
 MONITORS = ((0, 0, 1000, 900), (-800, 100, 800, 700))
+
+PANEL = _noise(150, 120, seed=7)  # an image with room for the icon
+
+FRAME = _noise(450, 400, seed=8)  # and one with room for that
 
 ON_PRIMARY = (600, 550)
 ON_LEFT = (-200, 550)
@@ -54,12 +69,13 @@ ON_LEFT = (-200, 550)
 AROUND = (500, 450, 200, 200)  # around ON_PRIMARY, or ON_LEFT on its monitor
 AROUND_ON_LEFT = (-300, 500, 200, 200)  # around ON_LEFT, absolute
 ELSEWHERE = (0, 0, 200, 200)
+COPY = (900, 850)  # not in any of these
 
 
 def box(bounds: tuple[int, int, int, int], box_id: str = "r", **extra: Any) -> dict:
     x, y, width, height = bounds
-    area = {"x": x, "y": y, "width": width, "height": height}
-    return {"id": box_id, "name": box_id, **area, **extra}
+    numbers = {"x": x, "y": y, "width": width, "height": height}
+    return {"id": box_id, "name": box_id, **numbers, **extra}
 
 
 def button(
@@ -80,7 +96,12 @@ def button(
 def images(tmp_path):
     navigation_api.reset_for_tests()
     registry.clear_all()
-    for name, pixels in (("icon", ICON), ("other", OTHER_ICON)):
+    for name, pixels in (
+        ("icon", ICON),
+        ("other", OTHER_ICON),
+        ("panel", PANEL),
+        ("frame", FRAME),
+    ):
         path = tmp_path / f"{name}.png"
         cv2.imwrite(str(path), pixels)
         image = Image.from_numpy(pixels.copy(), name=name)
@@ -105,12 +126,27 @@ def draw(monkeypatch):
     return draw
 
 
-def _context(state_image: dict, monitor: int | None) -> Any:
-    state = ConfigState.model_validate(
-        {"id": "b", "name": "B", "stateImages": [state_image]}
-    )
+def _states(state_image: dict, same_state: Images, other_state: Images) -> list[dict]:
+    """State B with the image, and state C, which is loaded after it."""
+    states = [{"id": "b", "name": "B", "stateImages": [state_image, *same_state]}]
+    if other_state:
+        states.append({"id": "c", "name": "C", "stateImages": list(other_state)})
+    return states
+
+
+def _context(
+    state_image: dict,
+    monitor: int | None,
+    same_state: Images = (),
+    other_state: Images = (),
+) -> Any:
+    states = [
+        ConfigState.model_validate(state)
+        for state in _states(state_image, same_state, other_state)
+    ]
+    state_map = {state.id: state for state in states}
     return SimpleNamespace(
-        config=SimpleNamespace(state_map={"b": state}, states=[state], image_map={}),
+        config=SimpleNamespace(state_map=state_map, states=states, image_map={}),
         state_executor=object(),
         monitor_index=monitor,
         variable_context=None,
@@ -119,7 +155,11 @@ def _context(state_image: dict, monitor: int | None) -> Any:
 
 
 def locate(
-    state_image: dict, monitor: int | None = None, **search_options: Any
+    state_image: dict,
+    monitor: int | None = None,
+    same_state: Images = (),
+    other_state: Images = (),
+    **search_options: Any,
 ) -> list[tuple[int, int]]:
     """Where an action finds the image, relative to what was captured."""
     target = ImageTarget.model_validate(
@@ -129,43 +169,62 @@ def locate(
             "searchOptions": search_options or None,
         }
     )
-    resolver = TargetResolver(_context(state_image, monitor))
+    resolver = TargetResolver(_context(state_image, monitor, same_state, other_state))
     result = asyncio.run(resolver.locate(target))
     return [] if result is None else [(m.region.x, m.region.y) for m in result.matches]
 
 
-def action_finds(state_image: dict, monitor: int | None) -> bool:
-    return bool(locate(state_image, monitor))
+def action_finds(state_image: dict, monitor: int | None, **others: Images) -> bool:
+    return bool(locate(state_image, monitor, **others))
 
 
-def find_state_finds(state_image: dict, monitor: int | None) -> bool:
-    action = Action(id="act", type="FIND_STATE", config={"stateIds": ["b"]})
-    executor = FindStateExecutor(_context(state_image, monitor))
+def find_state_finds(
+    state_image: dict,
+    monitor: int | None,
+    search_options: dict | None = None,
+    **others: Images,
+) -> bool:
+    config = {"stateIds": ["b"], "searchOptions": search_options}
+    action = Action(id="act", type="FIND_STATE", config=config)
+    executor = FindStateExecutor(_context(state_image, monitor, **others))
     return asyncio.run(executor.execute(action, get_typed_config(action)))
 
 
-def navigation_finds(state_image: dict, monitor: int | None) -> bool:
+def navigation_finds(state_image: dict, monitor: int | None, **others: Images) -> bool:
     """Navigation runs the transition to a state exactly if it does not see it."""
-    ran = open_state(state_image, monitor)
+    ran = open_state(state_image, monitor, **others)
     return not ran
 
 
-def open_state(state_image: dict, monitor: int | None) -> list[str]:
+def open_state(
+    state_image: dict,
+    monitor: int | None,
+    same_state: Images = (),
+    other_state: Images = (),
+) -> list[str]:
     ran: list[str] = []
 
     def execute_workflow(workflow_id: str, context: Any = None) -> dict[str, Any]:
         ran.append(workflow_id)
         return {"success": True}
 
-    workflow = {"id": "a-b", "actions": [{"type": "WAIT"}]}
-    transition = {"id": "a-b", "fromState": "a", "toState": "b"}
+    # Navigation starts from C if it sees that one
+    transitions = [
+        {
+            "id": f"{start}-b",
+            "fromState": start,
+            "toState": "b",
+            "inlineWorkflows": [{"id": f"{start}-b", "actions": [{"type": "WAIT"}]}],
+        }
+        for start in (["a", "c"] if other_state else ["a"])
+    ]
     navigation_api.load_configuration(
         {
             "states": [
                 {"id": "a", "name": "A", "isInitial": True, "stateImages": []},
-                {"id": "b", "name": "B", "stateImages": [state_image]},
+                *_states(state_image, same_state, other_state),
             ],
-            "transitions": [{**transition, "inlineWorkflows": [workflow]}],
+            "transitions": transitions,
         }
     )
     navigation_api.set_workflow_executor(
@@ -234,20 +293,6 @@ EVERY_SEARCH = pytest.mark.parametrize(
             id="without-an-area-on-the-pattern",
         ),
         pytest.param(
-            button(box(ELSEWHERE, referenceImageId="other")), True, id="linked"
-        ),
-        pytest.param(
-            button(
-                box(ELSEWHERE, "s"),
-                on_pattern=(
-                    box(ELSEWHERE, "p"),
-                    box(ELSEWHERE, "q", referenceImageId="other"),
-                ),
-            ),
-            True,
-            id="linked-on-the-winning-level",
-        ),
-        pytest.param(
             button(
                 box(ELSEWHERE, "s", referenceImageId="other"),
                 on_pattern=(box(ELSEWHERE, "p"),),
@@ -263,6 +308,512 @@ def test_an_image_is_searched_in_its_configured_regions(
     draw(ON_PRIMARY)
 
     assert finds(state_image, None) is found
+
+
+def panel(*regions: dict, image_id: str = "panel", **extra: Any) -> dict:
+    """A StateImage that is large enough to have the icon in it."""
+    return {
+        "id": image_id,
+        "name": image_id,
+        "patterns": [{"imageId": "panel"}],
+        "threshold": 0.8,
+        "searchRegions": list(regions),
+        **extra,
+    }
+
+
+def anchor(*regions: dict) -> dict:
+    """A second small StateImage."""
+    return panel(*regions, image_id="other", patterns=[{"imageId": "other"}])
+
+
+def frame() -> dict:
+    """A StateImage with room for the panel, which covers a part of it."""
+    return panel(image_id="frame", patterns=[{"imageId": "frame"}], threshold=0.7)
+
+
+def link(image_id: str = "panel", region_id: str = "linked") -> dict:
+    """A linked region. Its own place is where the image is not."""
+    return box(ELSEWHERE, region_id, referenceImageId=image_id)
+
+
+LINKED = pytest.mark.parametrize(
+    "linked",
+    [
+        pytest.param(button(link()), id="linked"),
+        pytest.param(button(link(), box(ELSEWHERE)), id="next-to-a-region"),
+        pytest.param(
+            button(box(ELSEWHERE), on_pattern=(link(),)), id="linked-on-the-pattern"
+        ),
+        pytest.param(
+            button(box((0, 0, 0, 0), referenceImageId="panel")), id="without-an-area"
+        ),
+    ],
+)
+OWNER = pytest.mark.parametrize("owner", ["same_state", "other_state"])
+
+
+def put(screen: FakeScreen, corner: tuple[int, int], *, icon: bool = True) -> None:
+    """Draw the panel, with the icon in it or not."""
+    screen.draw(*corner, PANEL)
+    if icon:
+        screen.draw(corner[0] + 50, corner[1] + 50, ICON)
+
+
+def outcome(
+    finds: Callable[..., bool],
+    state_image: dict,
+    monitor: int | None = None,
+    **others: Images,
+) -> bool | str:
+    """Whether the image is found, or why that could not be told."""
+    try:
+        return finds(state_image, monitor, **others)
+    except (VisualSearchError, ActionExecutionError) as e:
+        return str(e)
+
+
+@EVERY_SEARCH
+@LINKED
+def test_a_linked_region_follows_its_image(draw, pointer, finds, linked):
+    others = {"other_state": [panel()]}  # which is loaded later
+    for place in ((550, 500), (-700, 300)):
+        put(draw(COPY), place)
+        assert finds(linked, None, **others) is True
+        # In any state that uses the shared panel, so it does not identify one
+        assert finds(linked, None, same_state=[panel(shared=True)]) is True
+        put(draw(COPY), place, icon=False)
+        assert finds(linked, None, **others) is False
+
+
+@EVERY_SEARCH
+@LINKED
+def test_it_is_unknown_where_an_image_is_if_the_linked_one_is_not_on_screen(
+    draw, pointer, finds, linked
+):
+    draw(COPY)
+    for others in (
+        {"other_state": [panel()]},
+        {"same_state": [panel(shared=True)]},
+        {"other_state": [panel(link("other")), anchor()]},
+    ):
+        why = outcome(finds, linked, **others)
+        assert isinstance(why, str) and "linked to image 'panel'" in why
+
+
+@LINKED
+def test_a_state_is_not_shown_if_the_linked_image_that_identifies_it_is_absent(
+    draw, pointer, linked
+):
+    draw(COPY)
+    for images_of_state in ([panel()], [panel(link("other")), anchor()]):
+        for finds in (find_state_finds, navigation_finds):
+            assert outcome(finds, linked, same_state=images_of_state) is False
+        why = outcome(action_finds, linked, same_state=images_of_state)
+        assert isinstance(why, str) and "linked to image 'panel'" in why
+
+
+@EVERY_SEARCH
+def test_the_other_regions_are_searched_without_the_linked_image(draw, pointer, finds):
+    draw(ON_PRIMARY)
+    state_image = button(link(), box(AROUND))
+    assert finds(state_image, None, other_state=[panel()]) is True
+
+
+@EVERY_SEARCH
+def test_a_chain_of_links_follows_the_last_image(draw, pointer, finds):
+    """The panel that counts is the one in the frame."""
+    others = {"other_state": [panel(link("frame")), frame()]}
+    for icon in (True, False):
+        screen = draw()
+        put(screen, (-780, 120), icon=not icon)
+        screen.draw(400, 400, FRAME)
+        put(screen, (450, 450), icon=icon)
+        assert finds(button(link()), None, **others) is icon
+
+
+@EVERY_SEARCH
+def test_an_image_can_be_linked_to_one_whose_links_go_in_a_circle(draw, pointer, finds):
+    others = [panel(link("other"), box((500, 450, 300, 300))), anchor(link())]
+    for icon in (True, False):
+        put(draw(COPY), (550, 500), icon=icon)
+        assert finds(button(link()), None, other_state=others) is icon
+
+
+@EVERY_SEARCH
+@OWNER
+@pytest.mark.parametrize(
+    "state_image, others, circle",
+    [
+        pytest.param(button(link("button")), [], "'button' -> 'button'", id="self"),
+        pytest.param(
+            button(link()),
+            [panel(link("button"))],
+            "'button' -> 'panel' -> 'button'",
+            id="two",
+        ),
+        pytest.param(
+            button(link()),
+            [panel(link("other")), anchor(link("button"))],
+            "'button' -> 'panel' -> 'other' -> 'button'",
+            id="three",
+        ),
+    ],
+)
+def test_links_in_a_circle_are_reported(
+    draw, pointer, finds, state_image, others, circle, owner
+):
+    screen = draw(ON_PRIMARY)
+    screen.draw(100, 100, OTHER_ICON)
+    why = outcome(finds, state_image, **{owner: others})
+    assert isinstance(why, str) and circle in why
+
+
+@EVERY_SEARCH
+def test_a_link_that_leads_nowhere_is_reported(draw, pointer, finds):
+    draw(ON_PRIMARY).draw(100, 100, OTHER_ICON)
+    # "other" is the ID of an image file, but of no StateImage here
+    for image_id in ("pending", "other"):
+        why = outcome(finds, button(link(image_id)))
+        assert isinstance(why, str) and f"linked to image '{image_id}'" in why
+
+    no_file = panel(patterns=[{"imageId": "missing"}])
+    why = outcome(finds, button(link()), other_state=[no_file])
+    assert isinstance(why, str) and "linked to image 'panel'" in why
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize("more", [(), (box(ELSEWHERE),)], ids=["alone", "and-more"])
+def test_a_place_that_cannot_hold_the_image_is_no_place(draw, pointer, finds, more):
+    put(draw(ON_PRIMARY), (-700, 300))  # The panel is on another monitor
+    state_image = button(link(), *more, monitors=[PRIMARY])
+    why = outcome(finds, state_image, other_state=[panel(monitors=[LEFT])])
+    assert isinstance(why, str) and "has no room" in why
+
+    screen = draw()
+    put(screen, (550, 500), icon=False)
+    screen.draw(100, 100, OTHER_ICON)
+    why = outcome(finds, panel(link("other"), *more), other_state=[anchor()])
+    assert isinstance(why, str) and "has no room" in why
+
+
+@EVERY_SEARCH
+def test_regions_of_a_monitor_and_linked_ones_are_searched_together(
+    draw, pointer, finds
+):
+    state_image = button(box(AROUND), link(), monitors=[LEFT, PRIMARY])
+    others = {"other_state": [panel(monitors=[PRIMARY])]}
+    put(draw(COPY), (550, 300))
+    assert finds(state_image, None, **others) is True
+    put(draw(COPY, ON_LEFT), (550, 300), icon=False)
+    assert finds(state_image, None, **others) is True
+    put(draw(COPY, ON_PRIMARY), (550, 300), icon=False)  # AROUND, on the other one
+    assert finds(state_image, None, **others) is False
+
+
+def test_an_action_gets_the_place_on_the_monitor_of_the_linked_image(draw, pointer):
+    put(draw((-790, 110), COPY), (-700, 300))
+    others = [panel(monitors=[LEFT])]
+    # Relative to the whole desktop, whose left edge is at -800
+    assert locate(button(link()), other_state=others) == [(150, 350)]
+
+
+def test_the_regions_of_an_action_win_over_linked_ones(draw, pointer):
+    draw(ON_PRIMARY)
+    for bounds, found in ((AROUND, [ON_PRIMARY]), (ELSEWHERE, [])):
+        x, y, width, height = bounds
+        region = {"x": x, "y": y, "width": width, "height": height}
+        assert (
+            locate(
+                button(link()),
+                PRIMARY,
+                other_state=[panel()],
+                searchRegions=[region],
+            )
+            == found
+        )
+        options = {"searchRegions": [region]}
+        others = {"other_state": [panel()]}
+        assert find_state_finds(button(link()), PRIMARY, options, **others) is bool(
+            found
+        )
+
+
+def test_every_look_of_an_action_finds_the_linked_image_again(draw, pointer):
+    resolver = TargetResolver(_context(button(link()), PRIMARY, [panel()]))
+    target = ImageTarget.model_validate({"type": "image", "imageIds": ["button"]})
+    draw(COPY)
+    with pytest.raises(VisualSearchError, match="'panel'"):
+        asyncio.run(resolver.locate(target))
+    for x, y in ((550, 500), (100, 600)):
+        put(draw(COPY), (x, y))
+        result = asyncio.run(resolver.locate(target))
+        assert result is not None
+        region = result.matches[0].region
+        assert (region.x, region.y) == (x + 50, y + 50)
+
+
+@pytest.mark.parametrize("returns", [True, False])
+def test_vanish_waits_until_the_linked_image_can_be_seen(draw, pointer, returns):
+    """What disappears together with its linked image is not known to be gone."""
+    context = _context(button(link()), None, [panel()])
+    failures: list[Any] = []
+    context.emit_action_event = lambda *args: failures.append(args)
+    looks: list[float] = []
+
+    def wait(seconds: float) -> None:
+        looks.append(seconds)
+        if returns:
+            put(draw(COPY), (550, 500), icon=False)
+
+    start = datetime(2026, 1, 1)
+    context.update_last_action_result = lambda *_: None
+    context.wait = wait
+    context.time = SimpleNamespace(now=lambda: start + timedelta(seconds=sum(looks)))
+    target = {"type": "image", "imageIds": ["button"]}
+    config = {"target": target, "maxWaitTime": 2000, "pollInterval": 500}
+    action = Action(id="act", type="VANISH", config=config)
+
+    draw(COPY)
+    executor = VisionActionExecutor(context)
+    vanished = asyncio.run(executor.execute(action, get_typed_config(action)))
+    assert vanished is returns, failures
+    assert len(looks) == (1 if returns else 4)
+    assert returns or "linked to image 'panel'" in str(failures)
+
+
+def test_vanish_does_not_wait_for_an_image_that_has_no_file(draw, pointer):
+    """Only a linked region can get a place later."""
+    patterns = [{"imageId": "icon"}, {"imageId": "missing"}]
+    context = _context(button(patterns=patterns), None)
+    now = datetime(2026, 1, 1)
+    waits: list[float] = []
+
+    def wait(seconds: float) -> None:
+        nonlocal now
+        waits.append(seconds)
+        now += timedelta(minutes=5)
+
+    context.wait = wait
+    context.time = SimpleNamespace(now=lambda: now)
+    context.emit_action_event = lambda *_: None
+    context.update_last_action_result = lambda *_: None
+    target = {"type": "image", "imageIds": ["button"]}
+    action = Action(id="act", type="VANISH", config={"target": target})
+    draw()
+    executor = VisionActionExecutor(context)
+    assert not asyncio.run(executor.execute(action, get_typed_config(action)))
+    assert waits == []
+
+
+@pytest.fixture
+def searched(monkeypatch) -> list[str]:
+    """The names of the images that were searched for."""
+    names: list[str] = []
+    find = FindAction.find
+
+    async def recorded(self: FindAction, pattern: Any, options: Any) -> Any:
+        names.extend(
+            p.name for p in (pattern if isinstance(pattern, list) else [pattern])
+        )
+        return await find(self, pattern, options)
+
+    monkeypatch.setattr(FindAction, "find", recorded)
+    return names
+
+
+@EVERY_SEARCH
+def test_images_with_the_same_link_share_one_search_for_it(
+    draw, pointer, searched, finds
+):
+    put(draw(COPY), (550, 500), icon=False)
+    if finds is action_finds:
+        pattern = {"imageId": "icon"}
+        patterns = [pattern, {"imageId": "other"}]
+        assert (
+            finds(button(link(), patterns=patterns), None, other_state=[panel()])
+            is False
+        )
+    else:
+        many = [{**button(link()), "id": f"b{i}", "name": f"b{i}"} for i in range(40)]
+        why = outcome(finds, button(link()), same_state=many, other_state=[panel()])
+        assert why is False
+    looks = 2 if finds is navigation_finds else 1  # It checks the other states too
+    assert 1 <= searched.count("panel") <= looks
+
+
+def load(*state_images: dict) -> None:
+    states = [
+        {"id": "s", "name": "S", "isInitial": True, "stateImages": list(state_images)}
+    ]
+    navigation_api.load_configuration({"states": states, "transitions": []})
+
+
+async def _library_finds(picture: Any = None) -> list[tuple[bool, str]]:
+    """What each find of the library says about the loaded button."""
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+    pattern = state_image.get_pattern()
+    fluent = await FluentFind(pattern).similarity(0.8).screenshot(picture).execute()
+    outcomes = [(fluent.found, "; ".join(fluent.metadata.get("errors", [])))]
+    if picture is None:
+        result = await Actions().find(pattern)
+        outcomes.append((result.success, result.output_text))
+    options = FindOptions(similarity=0.8, image=picture)
+    [found] = await find_state_images(FindAction(), [state_image], options)
+    outcomes.append((found.found, (found.debug_data or {}).get("error", "")))
+    return outcomes
+
+
+@pytest.mark.parametrize("more", [(), (box(ELSEWHERE),)], ids=["alone", "and-more"])
+async def test_the_finds_of_the_library_follow_the_linked_image(draw, pointer, more):
+    load(button(link(), *more), panel())
+    put(draw(COPY), (-700, 300))
+    assert await _library_finds() == [(True, "")] * 3
+
+    put(draw(COPY), (-700, 300), icon=False)
+    assert await _library_finds() == [(False, "")] * 3
+
+    draw(COPY)
+    for found, why in await _library_finds():
+        assert not found
+        assert "linked to image 'panel'" in why
+
+
+@pytest.mark.parametrize("more", [(), (box(ELSEWHERE),)], ids=["alone", "and-more"])
+async def test_the_linked_image_is_searched_for_in_the_picture(monkeypatch, more):
+    def no_screen(*_: Any, **__: Any) -> None:
+        raise AssertionError("the screen was captured")
+
+    monkeypatch.setattr(HALFactory, "get_screen_capture", no_screen)
+    monkeypatch.setattr(CoordinateService, "get_instance", no_screen)
+    monkeypatch.setattr(
+        RealFindImplementation, "_create_cascade_detector", lambda *_: None
+    )
+    load(button(link(), *more, monitors=[LEFT]), panel(monitors=[LEFT]))
+
+    screen = FakeScreen([COPY])
+    put(screen, (550, 500))
+    assert await _library_finds(screen.desktop) == [(True, "")] * 2
+    put(screen, (550, 500), icon=False)
+    assert await _library_finds(screen.desktop) == [(False, "")] * 2
+    for found, why in await _library_finds(FakeScreen([COPY]).desktop):
+        assert not found
+        assert "linked to image 'panel'" in why
+
+
+@pytest.fixture
+def no_display(monkeypatch) -> None:
+    def fail(*_: Any, **__: Any) -> None:
+        raise RuntimeError("no display")
+
+    monkeypatch.setattr(HALFactory, "get_screen_capture", fail)
+    monkeypatch.setattr(CoordinateService, "get_instance", fail)
+
+
+@pytest.mark.parametrize("more", [(), (box(ELSEWHERE),)], ids=["alone", "and-more"])
+async def test_a_mocked_find_needs_no_display(monkeypatch, no_display, more):
+    monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", True)
+    load(button(link(), *more, monitors=[LEFT]), panel(monitors=[LEFT]))
+    for found, why in await _library_finds():
+        assert found, why
+
+
+async def test_a_find_says_why_it_had_nothing_to_search(draw, no_display):
+    load(button(link()), panel())
+    for found, why in [*await _library_finds(), *await _library_finds("nope")]:
+        assert not found
+        assert "nothing to search" in why
+
+
+def test_an_action_says_why_it_had_nothing_to_search(draw, no_display):
+    draw(ON_PRIMARY)
+    why = outcome(action_finds, button(link()), other_state=[panel()])
+    assert isinstance(why, str) and "no display" in why
+
+
+@EVERY_SEARCH
+def test_a_place_outside_a_capture_of_one_monitor_is_not_searched(
+    draw, pointer, monkeypatch, finds
+):
+    """With multi-monitor support off, only the first monitor is captured."""
+    config = HALConfig(enable_multi_monitor=False)
+    monkeypatch.setattr(hal_config, "_config", config)
+    state_image = button(link(), box(ELSEWHERE))
+    screen = draw()
+    screen.config = config
+    put(screen, (-700, 300))
+    why = outcome(finds, state_image, other_state=[panel(monitors=[LEFT])])
+    assert isinstance(why, str) and "has no room" in why
+
+    screen = draw()
+    screen.config = config
+    put(screen, (550, 500))
+    assert finds(state_image, None, other_state=[panel()]) is True
+
+
+async def test_the_given_find_action_searches_for_the_linked_image(draw, pointer):
+    class Recorder(FindAction):
+        names: list[str] = []
+
+        async def find(self, pattern: Any, options: Any) -> Any:
+            patterns = pattern if isinstance(pattern, list) else [pattern]
+            self.names.extend(p.name for p in patterns)
+            return await super().find(pattern, options)
+
+    load(button(link()), panel())
+    put(draw(COPY), (550, 500))
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+    options = FindOptions(similarity=0.8)
+    [found] = await find_state_images(Recorder(), [state_image], options)
+    assert found.found
+    assert "panel" in Recorder.names
+
+
+async def test_a_link_is_not_looked_up_in_an_earlier_configuration(draw, pointer):
+    put(draw(), (550, 500))
+    load(button(link()), panel())
+    load(button(link()))
+    for found, why in await _library_finds():
+        assert not found
+        assert "no StateImage" in why
+
+    broken = {"id": "x", "name": "X", "stateImages": "none"}
+    good = {"id": "s", "name": "S", "stateImages": [button()]}
+    with pytest.raises(NavigationConfigurationError):
+        navigation_api.load_configuration({"states": [good, broken, good]})
+    assert registry.get_state_image("button") is None
+
+    load(button(name="first"), button(name="second"))
+    loaded = registry.get_state_image("button")
+    assert loaded is not None and loaded.name == "first"
+    registry.clear_all()
+    assert registry.get_state_image("button") is None
+
+
+def test_regions_with_a_link_cannot_be_searched_by_mistake():
+    regions = SearchRegions([Region(*AROUND)])
+    regions.linked_images = ["panel"]
+    regions.linked_from = "button"
+    for linked in (regions, SearchRegions(regions)):
+        assert (linked.linked_images, linked.linked_from) == (["panel"], "button")
+        assert not linked.is_empty()
+        for read in (
+            linked.get_regions_for_search,
+            lambda linked=linked: linked.get_fixed_if_defined_or_random_region(False),
+            lambda linked=linked: CascadedRegions.stored(linked),
+        ):
+            with pytest.raises(VisualSearchError, match="'panel'"):
+                read()
+
+    copied = SearchRegions(regions)
+    copied.set_fixed_region(Region(*ELSEWHERE))
+    assert copied.get_regions_for_search() == [Region(*ELSEWHERE)]
+    copied = SearchRegions(regions)
+    copied.set_regions([])
+    assert copied.is_empty()
+    assert SearchRegions(regions).clear().is_empty()
 
 
 @EVERY_SEARCH

@@ -92,11 +92,23 @@ def load_states_from_config(
             logger.error(error)
             errors.append(error)
 
+    registry.register_state_images(state_images_by_id(state_service))
+
     logger.info(
         f"State loading complete: {len(states) - len(errors)} succeeded, {len(errors)} failed"
     )
 
     return errors
+
+
+def state_images_by_id(state_service: StateService) -> dict[str, StateImage]:
+    """Get the StateImages that have an ID. Of two with the same ID the first counts."""
+    by_id: dict[str, StateImage] = {}
+    for state in state_service.get_all_states():
+        for state_image in state.state_images:
+            if state_image.config_id:
+                by_id.setdefault(state_image.config_id, state_image)
+    return by_id
 
 
 def _search_regions(
@@ -290,6 +302,7 @@ def _load_single_state(
                     None if si_id is None else str(si_id), _monitors(si)
                 ),
                 image_ids=[image_id for image_id, _ in registered],
+                config_id=None if si_id is None else str(si_id),
             )
             state_image.set_shared(shared)
             if si.get("threshold") is not None:

@@ -1,6 +1,7 @@
 """The visual search for which states are on screen.
 
-Shared by navigation (``navigation_api``) and the FIND_STATE action. A search
+Shared by navigation (``navigation_api``) and the FIND_STATE action. The finds of
+the library use its ImageSearcher to place linked search regions. A search
 that could not look is not an empty screen: a state that was not found while one
 of its searches failed is undecided, and the search raises instead of
 reporting it absent.
@@ -11,12 +12,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from contextlib import AbstractAsyncContextManager, nullcontext
+from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import TYPE_CHECKING
+from itertools import zip_longest
+from typing import TYPE_CHECKING, Any
 
 from qontinui import registry
-from qontinui.actions.find import FindAction
+from qontinui.actions.find import FindAction, FindResult
 from qontinui.actions.find.find_options_builder import (
     CascadeContext,
     build_find_options,
@@ -27,7 +30,16 @@ from qontinui.configured_search import (
     state_image_monitors,
 )
 from qontinui.exceptions import VisualSearchError
-from qontinui.model.element import Image, Pattern
+from qontinui.find.search_frame import to_bgr
+from qontinui.linked_regions import (
+    LinkedImages,
+    LinkedImageUnknownError,
+    PlacedRegions,
+    UnplacedRegion,
+    captured_area,
+    on_screen,
+)
+from qontinui.model.element import Image, Pattern, Region
 from qontinui.model.search_regions import SearchRegions
 
 if TYPE_CHECKING:
@@ -61,6 +73,12 @@ class ImageSearch:
 
     image_id: str | None = None
     """Registry ID of the image, whose monitors count if the StateImage has none."""
+
+    state_image_id: str | None = None
+    """Configured ID of the StateImage, if it has one."""
+
+    links: Sequence[str] = ()
+    """IDs of the StateImages that the search regions of the image are linked to."""
 
 
 @dataclass(frozen=True)
@@ -133,13 +151,9 @@ def config_image_searches(
         )
         if similarity is None and state_image.threshold is not None:
             similarity = max(0.0, min(1.0, state_image.threshold))
+        regions = configured_search_regions(state_image, owner)
         patterns = partial(
-            _build_patterns,
-            image_id,
-            image,
-            similarity,
-            configured_search_regions(state_image, owner),
-            owner_state_name,
+            _build_patterns, image_id, image, similarity, regions, owner_state_name
         )
         searches.append(
             ImageSearch(
@@ -147,9 +161,45 @@ def config_image_searches(
                 patterns=patterns,
                 monitors=monitors,
                 image_id=image_id,
+                state_image_id=state_image.id or None,
+                links=regions.linked_images,
             )
         )
     return searches
+
+
+def runtime_image_searches(label: str, state_image: StateImage) -> list[ImageSearch]:
+    """What to search for on behalf of a StateImage that was loaded: one search per
+    image, so that an unusable one does not hide the others."""
+    from qontinui.model.state.state_image import image_name
+
+    return [
+        ImageSearch(
+            label=f"{label} ({image_name(image)})",
+            patterns=partial(_patterns_of, state_image, image),
+            state_image=state_image,
+            monitors=state_image.monitors,
+            image_id=image_id,
+            state_image_id=state_image.config_id,
+            links=state_image.regions_of(image).unplaced_links,
+        )
+        for image, image_id in zip_longest(
+            state_image.variations, state_image.image_ids
+        )
+    ]
+
+
+def _patterns_of(state_image: StateImage, image: Image | Pattern) -> list[Pattern]:
+    return [state_image.to_pattern(image)]
+
+
+def loaded_image_searches(state_image_id: str) -> list[ImageSearch] | None:
+    """What to search for on behalf of a StateImage of the loaded configuration, or
+    None if it has none with this ID."""
+    state_image = registry.get_state_image(state_image_id)
+    if state_image is None:
+        return None
+    return runtime_image_searches(f"image '{state_image.name}'", state_image)
 
 
 def _build_patterns(
@@ -173,12 +223,200 @@ def _build_patterns(
     return [pattern]
 
 
+class ImageSearcher:
+    """Searches for images during one look at the screen, or in one picture.
+
+    Search regions that are linked to a StateImage are placed first, for which that
+    StateImage is searched for once, by its own configuration.
+    """
+
+    def __init__(
+        self,
+        searches_of: Callable[[str], list[ImageSearch] | None] = loaded_image_searches,
+        *,
+        monitor_index: int | None = None,
+        recognition: RecognitionSettings | None = None,
+        limit: asyncio.Semaphore | None = None,
+        picture: Any | None = None,
+        find_action: FindAction | None = None,
+    ) -> None:
+        """Initialize the searcher.
+
+        Args:
+            searches_of: Gives what to search for on behalf of a linked StateImage,
+                or None if there is no StateImage with the ID
+            monitor_index: Monitor to capture for an image that is not configured to
+                be on one, or None for all monitors
+            recognition: Recognition settings of the configuration being run
+            limit: Limits how many searches run at the same time
+            picture: Image, PIL image or BGR array to search instead of the screen
+            find_action: Performs the finds
+        """
+        try:
+            from qontinui.config.settings import QontinuiSettings
+
+            self._project_config: QontinuiSettings | None = QontinuiSettings()
+        except Exception:
+            self._project_config = None
+            logger.debug("Could not load project config, using defaults")
+        self._searches_of = searches_of
+        self._monitor_index = monitor_index
+        self._recognition = recognition
+        self._limit: AbstractAsyncContextManager[Any] = limit or nullcontext()
+        self._picture = picture
+        self._find_action = find_action or FindAction()
+        self._linked_searches: dict[str, list[ImageSearch] | None] = {}
+        self._linked_images = LinkedImages(self._links_of, self._find_linked)
+
+    async def place(
+        self,
+        search_regions: SearchRegions,
+        pattern: Pattern,
+        monitor_index: int | None = None,
+    ) -> PlacedRegions:
+        """Find the images that search regions are linked to.
+
+        Args:
+            search_regions: Regions, some of them linked to an image
+            pattern: What will be searched for in them
+            monitor_index: Monitor that will be captured, None for all of them
+
+        Returns:
+            The regions without links, and why others are missing
+        """
+
+        def area() -> Region | None:
+            if self._picture is None:
+                return captured_area(monitor_index)
+            height, width = to_bgr(self._picture).shape[:2]
+            return Region(0, 0, width, height)
+
+        return await self._linked_images.place(
+            search_regions, pattern, area, in_picture=self._picture is not None
+        )
+
+    async def look(
+        self,
+        search: ImageSearch,
+        pattern: Pattern,
+        *,
+        search_options: SearchOptions | None = None,
+        is_wanted: Callable[[], bool] = lambda: True,
+    ) -> tuple[FindResult | None, list[UnplacedRegion]]:
+        """Search for one pattern in its regions.
+
+        Args:
+            search: The search the pattern belongs to
+            pattern: Pattern to look for
+            search_options: Options from an action's config, whose regions win
+            is_wanted: Tells whether the result still matters
+
+        Returns:
+            The result, None if it was not searched for, and the regions that were
+            left out
+        """
+        monitor = monitor_to_search(
+            search.monitors, search.image_id, default=self._monitor_index
+        )
+        unplaced: list[UnplacedRegion] = []
+        own_regions = search_options is not None and search_options.search_regions
+        if pattern.search_regions.unplaced_links and not own_regions and is_wanted():
+            # Not while holding a slot, which the search for a linked image needs
+            placed = await self.place(pattern.search_regions, pattern, monitor)
+            unplaced = placed.unplaced
+            if placed.regions.is_empty():
+                return None, unplaced
+            pattern.search_regions = placed.regions
+        async with self._limit:
+            if not is_wanted():
+                return None, unplaced
+            options = build_find_options(
+                CascadeContext(
+                    search_options=search_options,
+                    pattern=pattern,
+                    state_image=search.state_image,
+                    recognition=self._recognition,
+                    project_config=self._project_config,
+                    monitor_index=monitor,
+                )
+            )
+            if self._picture is not None:
+                options = replace(options, image=self._picture, monitor_index=None)
+            result = await asyncio.wait_for(
+                self._find_action.find(pattern, options), SEARCH_TIMEOUT_SECONDS
+            )
+        return result, unplaced
+
+    def _searches_for(self, state_image_id: str) -> list[ImageSearch] | None:
+        if state_image_id not in self._linked_searches:
+            self._linked_searches[state_image_id] = self._searches_of(state_image_id)
+        return self._linked_searches[state_image_id]
+
+    def _links_of(self, state_image_id: str) -> list[str] | None:
+        searches = self._searches_for(state_image_id)
+        if searches is None:
+            return None
+        return [image_id for search in searches for image_id in search.links]
+
+    async def _find_linked(self, state_image_id: str) -> Region | None:
+        """Find the best match of the first image of a StateImage that is found."""
+        causes: list[str] = []
+        absent: set[str] = set()
+        only_absent = True
+        for search in self._searches_for(state_image_id) or []:
+            try:
+                patterns = search.patterns()
+            except Exception as e:
+                causes.append(f"{search.label}: {_could_not_build(e)}")
+                only_absent = False
+                continue
+            for pattern in patterns:
+                try:
+                    result, unplaced = await self.look(search, pattern)
+                except Exception as e:
+                    causes.append(f"{search.label}: {type(e).__name__}: {e}")
+                    only_absent = False
+                    continue
+                if result is not None and result.best_match is not None:
+                    return self._place_of(search, result)
+                if error := result and (result.debug_data or {}).get("error"):
+                    causes.append(f"{search.label}: {error}")
+                    only_absent = False
+                for region in unplaced:
+                    causes.append(f"{search.label}: {region.cause}")
+                    absent |= region.absent
+                    only_absent = only_absent and bool(region.absent)
+        if causes:
+            raise LinkedImageUnknownError(
+                f"could not tell whether the image is on screen: {'; '.join(causes)}",
+                absent if only_absent else (),
+            )
+        return None
+
+    def _place_of(self, search: ImageSearch, result: FindResult) -> Region:
+        assert result.best_match is not None
+        region = result.best_match.get_region()
+        if region is None:
+            raise LinkedImageUnknownError("found no region")
+        if self._picture is not None:
+            return region
+        monitor = monitor_to_search(
+            search.monitors, search.image_id, default=self._monitor_index
+        )
+        return on_screen(region, monitor)
+
+
+def _could_not_build(error: Exception) -> str:
+    return f"could not build a pattern: {type(error).__name__}: {error}"
+
+
 async def find_visible_states[StateKey: Hashable](
     searches: Mapping[StateKey, Sequence[ImageSearch]],
     *,
     monitor_index: int | None = None,
     search_options: SearchOptions | None = None,
     recognition: RecognitionSettings | None = None,
+    linked_searches: Callable[[str], list[ImageSearch] | None] = loaded_image_searches,
 ) -> Visibility[StateKey]:
     """Search the screen for each state's images.
 
@@ -191,22 +429,22 @@ async def find_visible_states[StateKey: Hashable](
             be on one, or None for all monitors
         search_options: Options from an action's config, if any
         recognition: Recognition settings of the configuration being run
+        linked_searches: Gives what to search for on behalf of a StateImage that a
+            search region is linked to, or None if no StateImage has the ID
 
     Returns:
         The states found, not found and undecided. A state is found if any
         pattern of any of its StateImages is; it is undecided if it was not
-        found and one of its searches or pattern builds failed.
+        found and one of its searches or pattern builds failed, or a search region
+        that is linked to another image has no place. If that is because images
+        that identify the same state are not on screen, the state is not found.
     """
-    try:
-        from qontinui.config.settings import QontinuiSettings
-
-        project_config = QontinuiSettings()
-    except Exception:
-        project_config = None
-        logger.debug("Could not load project config, using defaults")
-
-    find_action = FindAction()
-    limit = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
+    searcher = ImageSearcher(
+        linked_searches,
+        monitor_index=monitor_index,
+        recognition=recognition,
+        limit=asyncio.Semaphore(MAX_CONCURRENT_SEARCHES),
+    )
     found_by: dict[StateKey, str] = {}
     searched: set[StateKey] = set()
     errors: dict[StateKey, list[str]] = {}
@@ -217,29 +455,25 @@ async def find_visible_states[StateKey: Hashable](
 
     async def look(key: StateKey, search: ImageSearch, pattern: Pattern) -> None:
         nonlocal patterns_searched
-        async with limit:
-            if key in found_by:
-                return
+        try:
+            result, unplaced = await searcher.look(
+                search,
+                pattern,
+                search_options=search_options,
+                is_wanted=lambda: key not in found_by,
+            )
+        except Exception as e:
             patterns_searched += 1
-            try:
-                options = build_find_options(
-                    CascadeContext(
-                        search_options=search_options,
-                        pattern=pattern,
-                        state_image=search.state_image,
-                        recognition=recognition,
-                        project_config=project_config,
-                        monitor_index=monitor_to_search(
-                            search.monitors, search.image_id, default=monitor_index
-                        ),
-                    )
-                )
-                result = await asyncio.wait_for(
-                    find_action.find(pattern, options), SEARCH_TIMEOUT_SECONDS
-                )
-            except Exception as e:
-                failed(key, search.label, f"{type(e).__name__}: {e}")
-                return
+            failed(key, search.label, f"{type(e).__name__}: {e}")
+            return
+        own_images = {s.state_image_id for s in searches[key]}
+        for region in unplaced:
+            # The images of the state itself were checked, and are not there
+            if not region.absent or not region.absent <= own_images:
+                failed(key, search.label, region.cause)
+        if result is None:
+            return
+        patterns_searched += 1
         if result.found:
             logger.info(f"Found '{search.label}' on screen")
             found_by.setdefault(key, search.label)
@@ -252,11 +486,7 @@ async def find_visible_states[StateKey: Hashable](
             try:
                 patterns = search.patterns()
             except Exception as e:
-                failed(
-                    key,
-                    search.label,
-                    f"could not build a pattern: {type(e).__name__}: {e}",
-                )
+                failed(key, search.label, _could_not_build(e))
                 continue
             for pattern in patterns:
                 searched.add(key)

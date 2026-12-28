@@ -69,6 +69,10 @@ class StateImage:
     monitors: list[int] = field(default_factory=list)
     image_ids: Sequence[str] = field(default_factory=list)
 
+    # ID in the configuration, which search regions of other images can be linked to.
+    # Set by the same loader, None if it has none.
+    config_id: str | None = None
+
     # Image properties
     _fixed: bool = False  # If true, always appears in same location
     _shared: bool = False  # If true, can appear in multiple states
@@ -151,7 +155,6 @@ class StateImage:
         owner = self.owner_state_name or None
         if isinstance(image, Pattern):
             pattern = copy.copy(image)
-            pattern.search_regions = SearchRegions(image.search_regions)
             pattern.owner_state_name = owner or image.owner_state_name
         else:
             pattern = Pattern.from_image(image)
@@ -162,17 +165,22 @@ class StateImage:
         if pattern.similarity is None and self._similarity is not None:
             pattern = pattern.with_similarity(self._similarity)
 
-        if pattern.search_regions.is_empty():
-            if self._search_regions is not None and not self._search_regions.is_empty():
-                pattern.search_regions = SearchRegions(self._search_regions)
-            elif self._search_region:
-                pattern.search_regions = SearchRegions([self._search_region])
+        pattern.search_regions = SearchRegions(self.regions_of(image))
 
         # Apply cascade match_settings if set on this StateImage
         if self._match_settings is not None and pattern.match_settings is None:
             pattern.match_settings = self._match_settings
 
         return pattern
+
+    def regions_of(self, image: Image | Pattern) -> SearchRegions:
+        """Get the regions one of the images is searched in: its own, else those of
+        this StateImage. Empty for the whole screen."""
+        if isinstance(image, Pattern) and not image.search_regions.is_empty():
+            return image.search_regions
+        if self._search_regions is not None and not self._search_regions.is_empty():
+            return self._search_regions
+        return SearchRegions([self._search_region] if self._search_region else None)
 
     def set_fixed(self, fixed: bool = True) -> StateImage:
         """Set whether image is fixed in position (fluent).

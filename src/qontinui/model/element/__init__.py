@@ -21,7 +21,6 @@ from .region_factory import RegionFactory
 from .region_geometry import RegionGeometry
 from .region_transforms import RegionTransforms
 from .scene import Scene
-from .search_region_on_object import SearchRegionOnObject, StateObjectType
 from .text import Text
 
 __all__ = [
@@ -41,8 +40,6 @@ __all__ = [
     "Positions",
     "PositionName",
     "Movement",
-    "SearchRegionOnObject",
-    "StateObjectType",
     "MatchAdjustmentOptions",
     # Image types
     "Image",

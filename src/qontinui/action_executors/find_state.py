@@ -4,8 +4,12 @@ This module provides the FindStateExecutor for checking which states
 are currently active on screen by finding their associated images.
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Any
+from collections.abc import Mapping
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from ..config import FindStateActionConfig
 from ..config.schema import Action
@@ -20,7 +24,26 @@ from .base import ActionExecutorBase
 from .registry import register_executor
 from .search_options import options_without_effect
 
+if TYPE_CHECKING:
+    from ..json_executor.config_parser import State
+
 logger = logging.getLogger(__name__)
+
+
+def _linked_searches(
+    state_map: Mapping[str, State], state_image_id: str
+) -> list[ImageSearch] | None:
+    """What to search for on behalf of a configured StateImage that a search region
+    is linked to, in whichever state it is. None if there is none with this ID."""
+    for state in state_map.values():
+        for state_image in state.identifying_images:
+            if state_image.id == state_image_id:
+                return config_image_searches(
+                    f"image '{state_image.name}'",
+                    state_image,
+                    owner_state_name=state.name,
+                )
+    return None
 
 
 @register_executor
@@ -117,6 +140,7 @@ class FindStateExecutor(ActionExecutorBase):
                 monitor_index=getattr(self.context, "monitor_index", None),
                 search_options=config.search_options,
                 recognition=getattr(self.context.config, "recognition_settings", None),
+                linked_searches=partial(_linked_searches, state_map),
             )
             visibility.require_decided(searches)
         except VisualSearchError as e:

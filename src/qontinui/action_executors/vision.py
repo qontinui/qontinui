@@ -11,6 +11,7 @@ from ..config import FindActionConfig, VanishActionConfig
 from ..config.schema import Action
 from ..exceptions import ActionExecutionError
 from ..hal.services.accessibility_session import TreeUnsettledError
+from ..linked_regions import UnplacedRegionError
 from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
 from .registry import register_executor
 from .target_resolver import TargetResolver
@@ -185,22 +186,23 @@ class VisionActionExecutor(ActionExecutorBase):
         try:
             start_time = self.context.time.now()
             elapsed = 0.0
-            unsettled: TreeUnsettledError | None = None
+            undecided: TreeUnsettledError | UnplacedRegionError | None = None
 
             while True:
                 # Check if target still exists
-                unsettled = None
+                undecided = None
                 try:
                     result = await self.target_resolver.resolve(
                         typed_config.target, vanishing=True
                     )
-                except TreeUnsettledError as e:
-                    # As while an element collapses or a page loads
-                    unsettled = e
+                except (TreeUnsettledError, UnplacedRegionError) as e:
+                    # As while an element collapses or a page loads, or while the
+                    # image that a search region is linked to is not on screen
+                    undecided = e
                     logger.debug(f"VANISH cannot tell yet: {e}")
                     result = None
 
-                if unsettled is None and (result is None or not result.success):
+                if undecided is None and (result is None or not result.success):
                     logger.info(
                         f"VANISH action succeeded: element vanished after {elapsed:.2f}s"
                     )
@@ -213,8 +215,8 @@ class VisionActionExecutor(ActionExecutorBase):
                 if elapsed >= timeout_seconds:
                     break
 
-            if unsettled is not None:
-                raise unsettled
+            if undecided is not None:
+                raise undecided
             error_msg = f"the target is still there after {timeout_seconds}s"
             logger.warning(f"VANISH action failed: {error_msg}")
             self._emit_action_failure(action, error_msg)
