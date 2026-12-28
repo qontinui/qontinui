@@ -141,7 +141,7 @@ class ExecutionContext:
         self._variables: dict[str, Any] = initial_variables or {}
         self._action_states: list[ActionState] = []
         self._statistics = ExecutionStatistics()
-        # The time of day may stand still (Windows moves it every 16 ms) or be set
+        # The time of day may stand still (Windows moves it in steps) or be set
         # back, so another clock measures how long the workflow and its actions take
         self._workflow_started: float | None = None
         self._metadata: dict[str, Any] = {}
