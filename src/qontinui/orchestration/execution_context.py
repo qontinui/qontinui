@@ -40,7 +40,7 @@ class ExecutionStatistics:
     """When workflow execution started."""
 
     end_time: datetime | None = None
-    """When workflow execution ended."""
+    """The start plus the time that the workflow took (see `ActionState.end_time`)."""
 
     @property
     def success_rate(self) -> float:
@@ -100,7 +100,10 @@ class ActionState:
     """When this action started executing."""
 
     end_time: float | None = None
-    """When this action completed."""
+    """The start plus the time that the action took.
+
+    It is not read from the time of day, which may be set back meanwhile. On Linux
+    and macOS, time that the computer spends suspended does not count."""
 
     _started: float | None = field(default=None, repr=False, compare=False)
     """The start on the clock that measures the duration."""
