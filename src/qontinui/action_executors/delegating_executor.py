@@ -10,7 +10,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ..actions.control_flow import (
     BreakLoop,
@@ -37,6 +37,34 @@ def _cause(error: Exception) -> Exception:
     ):
         return error.__cause__
     return error
+
+
+def _as_json(value: object) -> Any:
+    """Write a model in an event as a workflow in JSON has it, for json.dumps().
+
+    Defaults but the type are left out, as a target that names a port means another tree
+    than one with the default port. Nothing else is written, as its text could be a secret
+    or hide a mistake.
+    """
+    if isinstance(value, BaseModel):
+        copy = value.model_copy(deep=True)
+        _set_types(copy)
+        # A warning would show the value that does not fit
+        return copy.model_dump(mode="json", by_alias=True, exclude_unset=True, warnings=False)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _set_types(value: object) -> None:
+    """Have the types of a model, and of the models in it, count as given."""
+    if isinstance(value, BaseModel):
+        if "type" in type(value).model_fields:
+            value.model_fields_set.add("type")
+        _set_types([*value.__dict__.values(), value.model_extra])
+    elif isinstance(value, dict):
+        _set_types([*value.values()])
+    elif isinstance(value, list | tuple | set | frozenset):
+        for item in value:
+            _set_types(item)
 
 
 # The settings for every action hold for the actions inside these, not for these too
@@ -535,7 +563,7 @@ class DelegatingActionExecutor:
         }
         # Output JSON events to stdout for Tauri IPC parsing
         # This is intentional stdout output for IPC, not debug logging
-        print(json.dumps(event), flush=True)
+        print(json.dumps(event, default=_as_json), flush=True)
 
     def _emit_image_recognition_event(self, data: dict) -> None:
         """Emit image recognition event.
