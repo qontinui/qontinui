@@ -41,7 +41,7 @@ def button(tmp_path: Path) -> Any:
 
 @pytest.fixture
 def evaluator() -> ConditionEvaluator:
-    return ConditionEvaluator(VariableContext(), action_context=SimpleNamespace())
+    return ConditionEvaluator(VariableContext(), action_context=SimpleNamespace(matches_found=0))
 
 
 @pytest.mark.parametrize("on_screen", [True, False])
