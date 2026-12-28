@@ -4,6 +4,7 @@ import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -321,10 +322,10 @@ class TestExecutionContext:
         elapsed = iter([10.0, 11.0, 13.5, 14.0])
         seconds = iter([1000.0, 1000.0 + step])
         times = iter([noon, noon + timedelta(seconds=step)])
-        monkeypatch.setattr(
-            execution_context.time, "perf_counter", lambda: next(elapsed)
+        clock = SimpleNamespace(
+            perf_counter=lambda: next(elapsed), time=lambda: next(seconds)
         )
-        monkeypatch.setattr(execution_context.time, "time", lambda: next(seconds))
+        monkeypatch.setattr(execution_context, "time", clock)
         monkeypatch.setattr(execution_context, "utc_now", lambda: next(times))
 
         context = ExecutionContext()
