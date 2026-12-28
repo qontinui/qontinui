@@ -12,6 +12,7 @@ from qontinui.action_executors.base import ActionOutcome
 from qontinui.cli.main import main
 from qontinui.config import Workflow
 from qontinui.execution.graph_traverser import GraphTraverser
+from qontinui.json_executor import JSONRunner
 
 from ..action_executors.test_text_targets import Screen, screen
 from ..cli.test_cli_execution import FakeInput, mouse
@@ -89,6 +90,15 @@ def test_a_run_fails_by_its_criterion_alone(load: Load, capsys: pytest.CaptureFi
     assert summary["unmet_criterion"] == message
     assert runner.run("wf") is False
     assert f"The workflow failed: {message}" in capsys.readouterr().out
+
+
+def test_the_summary_of_a_run_says_that_its_criterion_was_missed(load: Load):
+    runner: JSONRunner = load(expecting(workflow("wf", a=ok()), type="min_matches", min_matches=1))
+    assert runner.config is not None
+
+    summary = runner.execute_workflow(runner.config.workflow_map["wf"])
+
+    assert summary["success"] is False
 
 
 def test_a_failure_that_ends_the_run_is_not_made_up_for(load: Load, ran: list[str]):
