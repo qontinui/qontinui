@@ -80,7 +80,7 @@ _CMD_UNQUOTED_CHARS = "(),;="
 # rules for quotes that _posix_shell_command follows, or it is read as a number,
 # which bash evaluates as code
 _POSIX_MARKER = re.compile(r"`|\$\(|\$\[|\$\{(?!\w+\})")
-_POSIX_UNQUOTED_MARKER = re.compile(r"<<|\$'|\(\(|\[\[(?=\s)")
+_POSIX_UNQUOTED_MARKER = re.compile(r"<<|\$'|\(\(|\[\[(?=[\s(])")
 # After one of these, a # starts a comment
 _POSIX_WORD_ENDS = " \t\n;&|()<>"
 
@@ -246,7 +246,7 @@ def _posix_shell_command(template: str, values: dict[str, str]) -> tuple[str, di
         if quote in ("'", "#"):
             if char == ("'" if quote == "'" else "\n"):
                 quote = ""
-            previous = char
+            previous = char if char == "\n" else "\\"
         elif template.startswith("\\\n", position):
             # The shell removes a line continuation before it reads the text
             length = 2

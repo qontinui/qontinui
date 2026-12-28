@@ -216,6 +216,7 @@ def test_a_batch_file_gets_no_quote_from_the_template(build, template):
         ('tool \\ #"\n{prompt}"', 'tool \\ #"\n${V}"'),
         ('tool a\\\n#"\n{prompt}"', 'tool a\\\n#"\n${V}"'),
         ("tool 'x[' # a[1\ntool {prompt}", "tool 'x[' # a[1\ntool \"${V}\""),
+        ("tool 'cost ${prompt}'", "tool 'cost $'\"${V}\"''"),
         ("tool [{prompt}] x[1] {prompt}", 'tool ["${V}"] x[1] "${V}"'),
         ('[ -f {prompt} ] && tool "a[{prompt}]"', '[ -f "${V}" ] && tool "a[${V}]"'),
         ("tool \\$\\( {prompt}", 'tool \\$\\( "${V}"'),
@@ -249,6 +250,7 @@ POSIX_REFUSED = [
     "(( x = {prompt} ))",
     "echo $[ {prompt} ]",
     "[[ {prompt} -eq 1 ]]",
+    "[[(1 -eq {prompt})]]",
     "a[{prompt}]=1",
     'a["{prompt}"]=1',
     "a[1 + {prompt}]=1",
@@ -470,6 +472,7 @@ def test_the_placeholder_names_are_the_documented_ones():
     assert command == (["p", "w", "r", "60"], None)
 
 
+@on_posix
 def test_a_value_that_cannot_be_encoded_is_refused(build):
     assert_refused(build("linux", "tool {prompt}", "\ud800"), "cannot be encoded")
 
