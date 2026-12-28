@@ -38,12 +38,12 @@ class SettingsState:
     pass
 
 
-def _process(*classes):
+def _process(*classes, table=None):
     """Process classes as if they were those of one module."""
     module = ModuleType("app")
     for one in classes:
         setattr(module, one.__name__, one)
-    table, service = StateTransitionsJointTable(), StateService()
+    table, service = table or StateTransitionsJointTable(), StateService()
     event = AnnotationProcessor(
         table,
         service,
@@ -141,8 +141,36 @@ def test_a_transition_from_an_unknown_state_is_refused():
         @outgoing_transition(from_state=MenuState)
         def go(self): ...
 
-    with pytest.raises(ValueError, match="'ToSettings.go' names unknown states: Menu"):
+    with pytest.raises(ExceptionGroup) as raised:
         _process(SettingsState, ToSettings)
+    [error] = raised.value.exceptions
+    assert str(error) == "Transition 'ToSettings.go' names unknown states: Menu"
+
+
+def test_classes_that_cannot_be_constructed_are_reported_together():
+    @state(name="Broken")
+    class BrokenState:
+        def __init__(self, action): ...
+
+    @transition_set(to_states=SettingsState)
+    class ABroken:
+        def __init__(self):
+            raise RuntimeError("no display")
+
+    @transition_set(to_states=SettingsState)
+    class ToSettings:
+        @outgoing_transition(from_state=MenuState)
+        def go(self): ...
+
+    table = StateTransitionsJointTable()
+    with pytest.raises(ExceptionGroup) as raised:
+        _process(MenuState, SettingsState, BrokenState, ABroken, ToSettings, table=table)
+
+    errors = raised.value.exceptions
+    assert [type(e) for e in errors] == [TypeError, RuntimeError]
+    assert errors[0].__notes__[0].endswith("BrokenState")
+    assert errors[1].__notes__[0].endswith("ABroken")
+    assert table.find_transition("Menu", "Settings").activate != set()
 
 
 def test_the_example_runs_its_actions(monkeypatch):

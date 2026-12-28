@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
-from lark import Lark, Token, Transformer
+from lark import Lark, Token, Transformer, Tree
 from lark.exceptions import LarkError
 
 logger = logging.getLogger(__name__)
@@ -171,7 +171,8 @@ class ParsedTransition:
     action: str
     trigger: str | None
     probability: float
-    conditions: list[str]
+    conditions: list[Any]
+    """A name as a string, any other expression as its syntax tree."""
 
 
 @dataclass
@@ -569,7 +570,33 @@ class QontinuiTransformer(Transformer[Any, Any]):
         """
         return ("probability", float(items[0]) if items else 1.0)
 
-    def conditions_prop(self, items: list[Any]) -> tuple[str, list[str]]:
+    def condition(self, items: list[Any]) -> Any:
+        """Reduce a condition that is only a name to that name.
+
+        Args:
+            items: List containing the expression
+
+        Returns:
+            The name, or the syntax tree of any other expression
+        """
+        expression = items[0]
+        inner = expression
+        while isinstance(inner, Tree) and len(inner.children) == 1:
+            inner = inner.children[0]
+        return inner if type(inner) is str else expression
+
+    def condition_list(self, items: list[Any]) -> list[Any]:
+        """Handle the conditions of a transition.
+
+        Args:
+            items: List containing the conditions; None stands for an empty list
+
+        Returns:
+            List of conditions
+        """
+        return [item for item in items if item is not None]
+
+    def conditions_prop(self, items: list[Any]) -> tuple[str, list[Any]]:
         """Handle conditions property.
 
         Args:
@@ -844,11 +871,17 @@ class QontinuiDSLParser:
 
         Returns:
             Generated Python code
+
+        Raises:
+            ValueError: If a condition of a transition is not a name. A Transition
+                holds names of conditions, which QontinuiStateManager registers.
         """
         lines = []
         lines.append("# Generated from Qontinui DSL")
+        lines.append("from qontinui import QontinuiStateManager")
         lines.append(
-            "from qontinui import QontinuiStateManager, State, Element, Transition"
+            "from qontinui.state_management.models import "
+            "Element, State, Transition, TransitionType"
         )
         lines.append("")
 
@@ -866,6 +899,12 @@ class QontinuiDSLParser:
 
         # Generate transition definitions
         for trans_name, trans in parsed.get("transitions", {}).items():
+            if not all(isinstance(name, str) for name in trans.conditions):
+                raise ValueError(
+                    f"Transition '{trans_name}' has a condition that is not a name. "
+                    "Name the condition and register it with "
+                    "QontinuiStateManager.register_condition."
+                )
             lines.append(f"# Transition: {trans_name}")
             lines.append(f"{trans_name}_transition = Transition(")
             lines.append(f'    from_state="{trans.from_state}",')
@@ -874,6 +913,8 @@ class QontinuiDSLParser:
             if trans.trigger:
                 lines.append(f'    trigger_element="{trans.trigger}",')
             lines.append(f"    probability={trans.probability},")
+            if trans.conditions:
+                lines.append(f"    conditions={trans.conditions!r},")
             lines.append(")")
             lines.append("")
 

@@ -80,17 +80,26 @@ class AnnotationProcessor:
             Event with registration statistics
 
         Raises:
-            ValueError: If a transition names a state that is not registered
+            ExceptionGroup: If classes could not be constructed or transitions name
+                states that are not registered. It holds every error; everything else
+                is registered.
         """
+        errors: list[Exception] = []
         logger.info("=== ANNOTATION PROCESSOR START ===")
         logger.info("Processing Brobot annotations...")
 
         # Process @state annotations
-        state_map = self._process_states(module)
+        state_map = self._process_states(module, errors)
 
         # Process @transition_set annotations (with @outgoing_transition and @incoming_transition)
-        transition_count = self.transition_set_processor.process_transition_sets(module)
-        self._resolve_transition_names()
+        transition_count = 0
+        try:
+            transition_count = self.transition_set_processor.process_transition_sets(module)
+        except ExceptionGroup as group:
+            errors.extend(group.exceptions)
+        self._resolve_transition_names(errors)
+        if errors:
+            raise ExceptionGroup("Annotation processing failed", errors)
 
         logger.info(
             f"Brobot annotation processing complete. "
@@ -106,8 +115,12 @@ class AnnotationProcessor:
 
         return event
 
-    def _resolve_transition_names(self) -> None:
-        """Give every transition the IDs of the states that it names."""
+    def _resolve_transition_names(self, errors: list[Exception]) -> None:
+        """Give every transition the IDs of the states that it names.
+
+        Args:
+            errors: Receives the error of each transition that names an unknown state
+        """
         state_ids = {
             state.name: state.id
             for state in self.state_service.get_all_states()
@@ -115,13 +128,17 @@ class AnnotationProcessor:
         }
         for transitions in self.joint_table.get_all_transitions().values():
             for transition in transitions:
-                transition.resolve_names(state_ids)
+                try:
+                    transition.resolve_names(state_ids)
+                except ValueError as e:
+                    errors.append(e)
 
-    def _process_states(self, module: Any = None) -> dict[type, Any]:
+    def _process_states(self, module: Any, errors: list[Exception]) -> dict[type, Any]:
         """Process all @state decorated classes.
 
         Args:
             module: Module to scan
+            errors: Receives the error of each class that cannot be constructed
 
         Returns:
             Map of state classes to instances
@@ -135,9 +152,10 @@ class AnnotationProcessor:
 
         for state_class in state_classes:
             # Create instance if needed
-            state_instance = self._get_or_create_instance(state_class)
-            if state_instance is None:
-                logger.error(f"Failed to create instance of state class: {state_class.__name__}")
+            try:
+                state_instance = self._get_or_create_instance(state_class)
+            except Exception as e:
+                errors.append(e)
                 continue
 
             logger.info(f"Processing state class: {state_class.__name__}")
@@ -232,7 +250,7 @@ class AnnotationProcessor:
         else:
             classes.extend(self._scan_module(module, predicate))
 
-        return classes
+        return list(dict.fromkeys(classes))
 
     def _scan_module(self, module: Any, predicate: Callable[..., Any]) -> list[type]:
         """Scan a module for matching classes.
@@ -259,23 +277,23 @@ class AnnotationProcessor:
 
         return classes
 
-    def _get_or_create_instance(self, cls: type) -> Any | None:
+    def _get_or_create_instance(self, cls: type) -> Any:
         """Get or create an instance of a class.
 
         Args:
-            cls: Class to instantiate
+            cls: Class to instantiate, without arguments
 
         Returns:
-            Instance or None if failed
+            The instance
+
+        Raises:
+            Exception: What the constructor raises, with a note that names the class
         """
-        # Check if we already have an instance
         if cls in self._state_instances:
             return self._state_instances[cls]
 
         try:
-            # Try to create instance with no arguments
             return cls()
-        except TypeError:
-            # Class requires arguments - would need dependency injection
-            logger.warning(f"Class {cls.__name__} requires constructor arguments")
-            return None
+        except Exception as e:
+            e.add_note(f"While constructing {cls.__module__}.{cls.__qualname__}")
+            raise

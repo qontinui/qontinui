@@ -64,3 +64,19 @@ def test_a_transition_to_an_unregistered_state_is_refused():
 
     assert registry.transitions == {}
     assert _from_menu(registry) == []
+
+
+def test_another_class_with_the_same_name_is_refused(registry):
+    registry.register_transition(OpenSettings)
+
+    @transition_set(from_states=Menu, to_states=Settings, name="OpenSettings")
+    class Other:
+        def execute(self) -> bool:
+            return True
+
+    with pytest.raises(ValueError, match="'OpenSettings' is already registered by .*Other needs"):
+        registry.register_transition(Other)
+    registry.register_transition(OpenSettings)
+
+    assert registry.transitions == {"OpenSettings": OpenSettings}
+    assert _from_menu(registry) == ["OpenSettings"]

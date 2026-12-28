@@ -10,6 +10,21 @@ from ..transition.enhanced_state_transition import StateTransition
 from .state import State
 
 
+def _connects(transition: StateTransition, source: State, target: State) -> bool:
+    """Whether a transition leads from one state to another.
+
+    States are compared by name, or by ID where the transition does not name them. A
+    transition that gives no source state may start anywhere.
+    """
+    if transition.from_state is not None:
+        starts = transition.from_state == source.name
+    else:
+        starts = not transition.from_states or source.id in transition.from_states
+    names = transition.activate_names | {transition.to_state} - {None}
+    arrives = target.name in names if names else target.id in transition.activate
+    return starts and arrives
+
+
 @dataclass
 class Path:
     """Represents a path through states.
@@ -36,9 +51,7 @@ class Path:
         self._calculate_score()
         self._calculate_probability()
 
-    def add_state(
-        self, state: State, transition: StateTransition | None = None
-    ) -> "Path":
+    def add_state(self, state: State, transition: StateTransition | None = None) -> "Path":
         """Add a state to the path (fluent).
 
         Args:
@@ -258,14 +271,11 @@ class Path:
         if len(self.states) < 2:
             return True
 
-        # Check that transitions connect states properly
-        for i in range(len(self.states) - 1):
+        # The transition at an index is the one that reaches the state at that index
+        for i in range(1, len(self.states)):
             transition = self.transitions[i] if i < len(self.transitions) else None
-            if transition:
-                if transition.from_state != self.states[i]:
-                    return False
-                if transition.to_state != self.states[i + 1]:
-                    return False
+            if transition and not _connects(transition, self.states[i - 1], self.states[i]):
+                return False
 
         return True
 
@@ -280,9 +290,7 @@ class Path:
 
         path_str = self.states[0].name
         for i in range(1, len(self.states)):
-            transition = (
-                self.transitions[i - 1] if i - 1 < len(self.transitions) else None
-            )
+            transition = self.transitions[i] if i < len(self.transitions) else None
             if transition:
                 # transition_type is already a string, not an enum
                 transition_type = transition.transition_type

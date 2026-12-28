@@ -246,3 +246,30 @@ class TestQontinuiDSLParser:
         assert 'name="TestState"' in python_code
         assert "min_elements=1" in python_code
         assert "probability=0.9" in python_code
+
+
+def _guarded(conditions):
+    return QontinuiDSLParser().parse(f"""
+    transition log_in {{
+        from: LoginPage
+        to: HomePage
+        action: click
+        conditions: {conditions}
+    }}
+    """)
+
+
+@pytest.mark.parametrize(
+    ("conditions", "names"),
+    [("[]", []), ("[signed_in]", ["signed_in"]), ('[online, "it\'s day"]', ["online", "it's day"])],
+)
+def test_generated_python_keeps_the_conditions(conditions, names):
+    namespace = {}
+    exec(QontinuiDSLParser().to_python(_guarded(conditions)), namespace)
+    assert namespace["log_in_transition"].conditions == names
+
+
+@pytest.mark.parametrize("condition", ["a == b", "visible(button)", "true", "3"])
+def test_a_condition_that_is_not_a_name_is_refused(condition):
+    with pytest.raises(ValueError, match="Transition 'log_in' has a condition"):
+        QontinuiDSLParser().to_python(_guarded(f"[signed_in, {condition}]"))

@@ -61,7 +61,12 @@ class TransitionSetProcessor:
 
         Returns:
             Number of transitions registered
+
+        Raises:
+            ExceptionGroup: If classes could not be constructed. It holds every error;
+                the transitions of all other classes are registered.
         """
+        errors: list[Exception] = []
         logger.info("=== TRANSITION SET PROCESSOR START ===")
         logger.info("Processing Brobot transition set annotations...")
 
@@ -73,11 +78,10 @@ class TransitionSetProcessor:
 
         for transition_set_class in transition_set_classes:
             # Create instance if needed
-            transition_set_instance = self._get_or_create_instance(transition_set_class)
-            if transition_set_instance is None:
-                logger.error(
-                    f"Failed to create instance of transition set class: {transition_set_class.__name__}"
-                )
+            try:
+                transition_set_instance = self._get_or_create_instance(transition_set_class)
+            except Exception as e:
+                errors.append(e)
                 continue
 
             self._transition_set_instances[transition_set_class] = transition_set_instance
@@ -151,6 +155,9 @@ class TransitionSetProcessor:
             f"Transition set processing complete. "
             f"{transition_count} transitions registered from {len(transition_set_classes)} transition sets."
         )
+
+        if errors:
+            raise ExceptionGroup("Transition sets could not be constructed", errors)
 
         return transition_count
 
@@ -287,7 +294,7 @@ class TransitionSetProcessor:
         else:
             classes.extend(self._scan_module(module, predicate))
 
-        return classes
+        return list(dict.fromkeys(classes))
 
     def _scan_module(self, module: Any, predicate: Callable[..., Any]) -> list[type]:
         """Scan a module for matching classes.
@@ -314,23 +321,23 @@ class TransitionSetProcessor:
 
         return classes
 
-    def _get_or_create_instance(self, cls: type) -> Any | None:
+    def _get_or_create_instance(self, cls: type) -> Any:
         """Get or create an instance of a class.
 
         Args:
-            cls: Class to instantiate
+            cls: Class to instantiate, without arguments
 
         Returns:
-            Instance or None if failed
+            The instance
+
+        Raises:
+            Exception: What the constructor raises, with a note that names the class
         """
-        # Check if we already have an instance
         if cls in self._transition_set_instances:
             return self._transition_set_instances[cls]
 
         try:
-            # Try to create instance with no arguments
             return cls()
-        except TypeError:
-            # Class requires arguments - would need dependency injection
-            logger.warning(f"Class {cls.__name__} requires constructor arguments")
-            return None
+        except Exception as e:
+            e.add_note(f"While constructing {cls.__module__}.{cls.__qualname__}")
+            raise

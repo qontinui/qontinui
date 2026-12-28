@@ -302,7 +302,8 @@ class StateRegistry:
         Raises:
             RegistryFrozenError: If registry is frozen
             ValueError: If transition_class is not decorated with @transition_set,
-                has no execute method or names a state that is not registered
+                has no execute method, names a state that is not registered or
+                has the name of another registered transition
         """
         metadata = get_transition_metadata(transition_class)
         if not metadata:
@@ -327,6 +328,13 @@ class StateRegistry:
                 if self.transitions[transition_name] is transition_class:
                     logger.debug(f"Transition {transition_name} already registered")
                     return
+                existing = self.transitions[transition_name]
+                raise ValueError(
+                    f"Transition '{transition_name}' is already registered by "
+                    f"{existing.__module__}.{existing.__qualname__}, so "
+                    f"{transition_class.__module__}.{transition_class.__qualname__} "
+                    "needs another name"
+                )
 
             # Create StateTransition instances and add to joint table
             self._create_transition_instances(transition_class, metadata)
