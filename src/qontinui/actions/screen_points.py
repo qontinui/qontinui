@@ -5,10 +5,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from ..configured_search import first_monitor
 from ..coordinates import CoordinateService
-from ..model.element.location import Location
+from ..linked_regions import on_screen
+from ..model.element import Location, Region
 from ..model.match import Match as ModelMatch
 from ..model.state.state_image import StateImage
+from ..model.state.state_location import StateLocation
 from .find import FindAction, FindOptions
 from .find.state_image_find import find_state_images
 from .object_collection import ObjectCollection
@@ -27,6 +30,9 @@ def screen_points(collection: ObjectCollection) -> list[Location]:
 
     Returns:
         The targets of the matches, then the centres of the regions, then the locations
+
+    Raises:
+        ValueError: If a location is on a monitor that does not exist
     """
     points = []
     for result in collection.matches:
@@ -37,11 +43,23 @@ def screen_points(collection: ObjectCollection) -> list[Location]:
         state_region.get_search_region().get_center()
         for state_region in collection.state_regions
     ]
-    points += [
-        state_location.location.get_final_location()
-        for state_location in collection.state_locations
-    ]
+    points += [_location_on_screen(location) for location in collection.state_locations]
     return points
+
+
+def _location_on_screen(state_location: StateLocation) -> Location:
+    """Get the absolute point of a location, which is relative to its first monitor,
+    or absolute already if it is not on a single one.
+
+    Raises:
+        ValueError: If there is no such monitor
+    """
+    point = state_location.location.get_final_location()
+    monitor = first_monitor(state_location.monitors)
+    if monitor is None:
+        return point
+    corner = on_screen(Region(point.x, point.y, 1, 1), monitor)
+    return Location(corner.x, corner.y)
 
 
 async def find_on_screen(

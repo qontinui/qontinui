@@ -64,6 +64,9 @@ class MatchCollectionBuilder:
 
         Returns:
             This builder for method chaining
+
+        Raises:
+            ValueError: If a match has no region
         """
         from ...coordinates import CoordinateService
         from ...model.element import Region
@@ -71,19 +74,20 @@ class MatchCollectionBuilder:
 
         for match in matches:
             match_region = match.get_region()
-            if match_region:
-                if not getattr(match, "in_screen_coordinates", False):
-                    corner = CoordinateService.get_instance().to_screen(
-                        match_region.x, match_region.y
-                    )
-                    match_region = Region(
-                        corner.x, corner.y, match_region.width, match_region.height
-                    )
-                # Absolute now, so its coordinates are of no monitor
-                state_region = StateRegion(
-                    region=match_region, name="match_region", monitors=[]
+            if match_region is None:
+                raise ValueError(f"{match} has no region to act on")
+            if not getattr(match, "in_screen_coordinates", False):
+                corner = CoordinateService.get_instance().to_screen(
+                    match_region.x, match_region.y
                 )
-                self.state_regions_from_matches.append(state_region)
+                match_region = Region(
+                    corner.x, corner.y, match_region.width, match_region.height
+                )
+            # Absolute now, so its coordinates are of no monitor
+            state_region = StateRegion(
+                region=match_region, name="match_region", monitors=[]
+            )
+            self.state_regions_from_matches.append(state_region)
         return self
 
     def with_match_objects_as_state_images(

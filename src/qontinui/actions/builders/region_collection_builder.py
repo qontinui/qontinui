@@ -42,8 +42,10 @@ class RegionCollectionBuilder:
 
         for location in locations:
             if isinstance(location, Location):
-                # Convert Location to StateLocation
-                state_location = StateLocation(location=location, name=location.name)
+                # A plain location is absolute, so its coordinates are of no monitor
+                state_location = StateLocation(
+                    location=location, name=location.name, monitors=[]
+                )
                 self.state_locations.append(state_location)
             elif isinstance(location, StateLocation):
                 self.state_locations.append(location)

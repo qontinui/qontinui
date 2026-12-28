@@ -8,7 +8,7 @@ from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.find.match import Match
-from qontinui.model.element import Region
+from qontinui.model.element import Location, Region
 from qontinui.model.match import Match as ModelMatch
 from qontinui.model.state import StateRegion
 from qontinui.monitor import monitor_manager
@@ -93,3 +93,9 @@ def test_the_region_of_a_match_in_screen_coordinates_stays_there():
     match = Match(found, in_screen_coordinates=True)
     builder = ObjectCollectionBuilder().with_match_objects_as_regions(match)
     assert searched(builder) == [(10, 20, 30, 40)]
+
+
+def test_a_match_without_a_region_is_refused():
+    match = ModelMatch(target=Location(5, 6), name="spot")
+    with pytest.raises(ValueError, match="has no region to act on"):
+        ObjectCollectionBuilder().with_match_objects_as_regions(match)

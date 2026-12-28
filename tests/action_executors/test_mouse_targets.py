@@ -27,10 +27,13 @@ from qontinui.action_executors.keyboard import KeyboardActionExecutor
 from qontinui.action_executors.mouse import MouseActionExecutor
 from qontinui.action_executors.target_resolver import TargetResolver
 from qontinui.action_executors.vision import VisionActionExecutor
+from qontinui.actions import Action as LibraryAction
 from qontinui.actions.action_result import ActionResult, ActionResultBuilder
+from qontinui.actions.basic.click import ClickOptionsBuilder
 from qontinui.actions.find import FindAction, FindResult
 from qontinui.actions.find.matches import Matches
 from qontinui.actions.find.mock_find_implementation import MockFindImplementation
+from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.config import Action, get_typed_config
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
@@ -44,6 +47,8 @@ from qontinui.model.element import Image, Location, Position, Region
 from qontinui.model.element.position import PositionName
 from qontinui.model.match import Match as ModelMatch
 from qontinui.model.match import MatchMetadata
+from qontinui.model.state import StateLocation
+from qontinui.wrappers.mouse import Mouse
 
 # Monitor 0 is left of the primary and lower, so its origin is negative and the
 # virtual desktop, monitor and screen coordinates of one point all differ.
@@ -148,7 +153,7 @@ class Rig:
         self.typed: list[str] = []
         self.searched_monitors: list[int | None] = []
         self.searches: list[tuple[str, float]] = []
-        self.on_screen: dict[str, ModelMatch] | None = None
+        self.on_screen: dict[str, ModelMatch | list[ModelMatch]] | None = None
         self.errors: dict[str, str] = {}  # images whose search fails, and why
         self.cut_short: set[str] = set()
         self.a11y_clicks: list[Any] = []
@@ -288,9 +293,10 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Rig:
         error = rig.errors.get(pattern.name)
         if error:
             match = None
+        matches = match if isinstance(match, list) else [match] if match else []
         return FindResult(
-            found=match is not None,
-            matches=Matches([] if match is None else [match]),
+            found=bool(matches),
+            matches=Matches(matches if options.find_all else matches[:1]),
             debug_data={"error": error} if error else None,
             limit_reached=pattern.name in rig.cut_short,
         )
@@ -1201,3 +1207,25 @@ def test_the_projects_default_threshold_is_searched_with(rig: Rig):
 
     assert searched_with(defaultThreshold=0.66) == 0.66
     assert searched_with() == 0.85
+
+
+def test_a_location_on_a_monitor_that_is_not_at_the_origin(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    clicks: list[tuple[int, int]] = []
+    monkeypatch.setattr(Mouse, "click", lambda x, y, *_args: clicks.append((x, y)) or True)
+    places = [
+        StateLocation(Location(30, 40), monitors=[0]),
+        StateLocation(Location(30, 40), monitors=[1]),
+        StateLocation(Location(30, 40), monitors=[]),
+        StateLocation(Location(30, 40), monitors=[-1]),
+        Location(30, 40),
+    ]
+    collection = ObjectCollectionBuilder().with_locations(*places).build()
+
+    result = asyncio.run(
+        LibraryAction().perform(ClickOptionsBuilder().build(), collection)
+    )
+
+    assert result.success
+    assert clicks == [(-1890, 740), (30, 40), (30, 40), (30, 40), (30, 40)]

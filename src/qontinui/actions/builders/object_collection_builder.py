@@ -16,7 +16,13 @@ from .string_collection_builder import StringCollectionBuilder
 if TYPE_CHECKING:
     from ...find.match import Match as FoundMatch
     from ...model.match import Match
-    from ...model.state import State, StateImage, StateLocation, StateRegion, StateString
+    from ...model.state import (
+        State,
+        StateImage,
+        StateLocation,
+        StateRegion,
+        StateString,
+    )
     from ..action_result import ActionResult
     from ..object_collection import ObjectCollection
 
@@ -207,6 +213,9 @@ class ObjectCollectionBuilder:
 
         Returns:
             This builder for method chaining
+
+        Raises:
+            ValueError: If a match has no region
         """
         self.matches.with_match_objects_as_regions(*matches)
         return self
