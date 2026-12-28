@@ -153,10 +153,9 @@ class CustomCommandProvider(AIProvider):
             logger.info("Executing custom AI command")
             logger.debug(f"Command: {cmd if self._shell else cmd_args}")
 
-            # Execute command - prefer list form over shell string
             if self._shell:
-                # Shell execution - use list form with explicit shell for safety
-                # This avoids shell=True by explicitly invoking the shell
+                # Start the shell explicitly; see shell_command_line for how
+                # cmd.exe gets its command
                 if sys.platform == "win32":
                     shell_cmd = shell_command_line("cmd.exe", "/c", cmd)
                 else:

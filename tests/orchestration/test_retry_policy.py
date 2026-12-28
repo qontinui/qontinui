@@ -3,13 +3,15 @@
 import sys
 import time
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 # Add src to path for direct import
 src_path = Path(__file__).parent.parent.parent / "src"
 sys.path.insert(0, str(src_path))
 
 # Import directly from module to avoid cv2 dependency
+from qontinui.orchestration import retry_policy  # noqa: E402
 from qontinui.orchestration.retry_policy import BackoffStrategy, RetryPolicy  # noqa: E402
 
 
@@ -160,14 +162,17 @@ class TestRetryPolicy:
         assert policy.max_delay == 10.0
         assert policy.continue_on_error
 
-    def test_actual_delay_timing(self):
+    def test_actual_delay_timing(self, monkeypatch):
         """Test actual delay timing (integration test)."""
         policy = RetryPolicy.with_fixed_delay(max_retries=1, delay=0.1)
 
-        with patch("time.sleep", wraps=time.sleep) as sleep:
-            start = time.perf_counter()
-            policy.wait_for_retry(0)
-            duration = time.perf_counter() - start
+        # Only the policy gets this clock: other threads may sleep meanwhile
+        sleep = Mock(wraps=time.sleep)
+        monkeypatch.setattr(retry_policy, "time", SimpleNamespace(sleep=sleep))
+
+        start = time.perf_counter()
+        policy.wait_for_retry(0)
+        duration = time.perf_counter() - start
 
         # It asks for one wait of 0.1 seconds, and that wait takes place. How much
         # later a busy computer lets it go on is not up to the policy.

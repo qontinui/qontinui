@@ -128,9 +128,17 @@ def bash_sees_our_processes() -> bool:
     return found.returncode == 0 and marker.encode() in found.stdout
 
 
-@pytest.mark.skipif(
-    not bash_sees_our_processes(), reason="needs a bash whose ps sees our processes"
-)
+@pytest.fixture(scope="module")
+def our_processes_in_bash() -> None:
+    """Skips where bash cannot see our processes, which on Linux it always must."""
+    if not bash_sees_our_processes():
+        reason = "needs a bash whose ps sees our processes"
+        if sys.platform == "linux":
+            pytest.fail(reason)
+        pytest.skip(reason)
+
+
+@pytest.mark.usefixtures("our_processes_in_bash")
 @pytest.mark.parametrize("script", browser_scripts())
 def test_an_example_closes_only_the_browser_that_it_opened(
     script: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
