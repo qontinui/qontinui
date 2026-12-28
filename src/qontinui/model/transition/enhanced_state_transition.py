@@ -72,6 +72,8 @@ class TransitionResult:
     errors: list[str] = field(default_factory=list)
     execution_time: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
+    # The conditions were not met, so nothing was performed. Not successful either.
+    refused: bool = False
 
     def add_error(self, error: str) -> None:
         """Add an error message."""
@@ -177,10 +179,12 @@ class StateTransition(ABC):
         """Execute this transition with full state management.
 
         This method should:
-        1. Perform the transition action
-        2. Handle state activation/deactivation
-        3. Manage visibility changes
-        4. Record success or failure; the caller does not
+        1. Check the conditions, once; the caller does not. If they are not met,
+           return a refused result and record nothing
+        2. Perform the transition action
+        3. Handle state activation/deactivation
+        4. Manage visibility changes
+        5. Record success or failure; the caller does not
 
         Args:
             context: Transition execution context
@@ -352,8 +356,8 @@ class CodeStateTransition(StateTransition):
         try:
             # Check if we can execute
             if not self.can_execute(context):
-                result.add_error("Cannot execute transition: condition not met")
-                self.record_failure()
+                result.refused = True
+                result.add_error(f"The condition of transition '{self.name}' is not met")
                 return result
 
             # Execute the action

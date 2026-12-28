@@ -154,11 +154,7 @@ class StateTransitions:
         Returns:
             True if a transition was executed successfully
         """
-        for transition in self.transitions:
-            if transition.can_execute(context):
-                if transition.execute(context).successful:
-                    return True
-        return False
+        return any(transition.execute(context).successful for transition in self.transitions)
 
     def execute_all_valid(self, context: TransitionContext) -> int:
         """Execute all valid transitions.
@@ -169,12 +165,7 @@ class StateTransitions:
         Returns:
             Number of successful executions
         """
-        successful = 0
-        for transition in self.transitions:
-            if transition.can_execute(context):
-                if transition.execute(context).successful:
-                    successful += 1
-        return successful
+        return sum(transition.execute(context).successful for transition in self.transitions)
 
     def filter_by_probability(self, min_probability: float) -> StateTransitions:
         """Filter transitions by minimum probability.

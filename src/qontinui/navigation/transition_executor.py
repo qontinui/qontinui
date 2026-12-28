@@ -192,30 +192,21 @@ class TransitionExecutor:
             )
             return unresolved
 
-        result = self._execute(transition, context)
-        if result is None:
-            refused = TransitionResult(successful=False)
-            refused.add_error("Transition cannot be executed: preconditions not met")
-            return refused
-        return result
+        return self._execute(transition, context)
 
-    def _execute(
-        self, transition: StateTransition, context: TransitionContext
-    ) -> TransitionResult | None:
-        """Execute one transition; the transition records its own success or failure.
+    def _execute(self, transition: StateTransition, context: TransitionContext) -> TransitionResult:
+        """Execute one transition.
+
+        The transition checks its own conditions and records its success or failure.
 
         Args:
             transition: The transition to execute
             context: Execution context
 
         Returns:
-            Its result, a failed one if it raises, or None if its conditions are
-            not met
+            Its result, a failed one if it raises
         """
         try:
-            if not transition.can_execute(context):
-                return None
-
             return transition.execute(context)
 
         except Exception as e:
@@ -305,7 +296,8 @@ class TransitionExecutor:
 
         An incoming transition with source states runs only on arrival from one of
         them. A bidirectional one does not run again when it is what led here. The
-        others of a state do not run after one of them has failed.
+        others of a state do not run after one of them has failed. One that belongs to
+        several of the activated states runs once, and its result counts for each.
 
         Args:
             activated_states: Set of newly activated state IDs
@@ -318,6 +310,7 @@ class TransitionExecutor:
         logger.debug(f"Executing incoming transitions for states: {activated_states}")
 
         results = {}
+        executed: dict[int, TransitionResult] = {}
 
         # Get incoming transitions for each activated state
         incoming_map = self.joint_table.get_incoming_transitions(activated_states)
@@ -332,15 +325,22 @@ class TransitionExecutor:
                 ):
                     continue
 
-                # Create context for incoming execution
-                context = TransitionContext(
-                    current_states={state_id},
-                    target_states={state_id},
-                    exit_states=set(),
-                )
-
-                result = self._execute(transition, context)
+                result = executed.get(id(transition))
                 if result is None:
+                    arrived = {
+                        state
+                        for state, incoming in incoming_map.items()
+                        if any(one is transition for one in incoming)
+                    }
+                    context = TransitionContext(
+                        current_states=arrived,
+                        target_states=arrived.copy(),
+                        exit_states=set(),
+                    )
+                    result = self._execute(transition, context)
+                    executed[id(transition)] = result
+
+                if result.refused:
                     logger.debug(f"Incoming transition cannot execute for state {state_id}")
                     continue
 

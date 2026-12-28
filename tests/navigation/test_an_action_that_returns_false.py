@@ -18,6 +18,7 @@ from qontinui.model.transition.enhanced_state_transition import (
     CodeStateTransition,
     TransitionContext,
 )
+from qontinui.model.transition.state_transitions import StateTransitions
 from qontinui.navigation.transition_executor import TransitionExecutor
 from qontinui.state_management.enhanced_active_state_set import EnhancedActiveStateSet
 
@@ -222,6 +223,100 @@ def test_an_incoming_transition_is_only_for_its_source_states():
     assert runs == ["open", "from menu"]
     login = registry.get_state_id("Login")
     assert registry.joint_table.get_transitions_from(login) == []
+
+
+class TestSeveralArrivals:
+    """One incoming transition of two states that are activated together."""
+
+    def _arrive(self, **arrival):
+        runs = []
+        contexts = []
+
+        def action(context):
+            runs.append("arrive")
+            contexts.append((context.current_states, context.target_states))
+            return arrival.get("outcome")
+
+        table = StateTransitionsJointTable()
+        shared = CodeStateTransition(
+            name="arrive", action_with_context=action, condition=arrival.get("condition")
+        )
+        for state_id in (2, 3):
+            table.add_incoming_transition(shared, state_id)
+        own = CodeStateTransition(name="own", action=lambda: runs.append("own"))
+        table.add_incoming_transition(own, 3)
+        go = CodeStateTransition(
+            name="go", activate={2, 3}, exit={1}, action=lambda: runs.append("go")
+        )
+        result, active = _run(go, from_state=1, joint_table=table)
+        return result, active, runs, contexts, shared
+
+    def test_it_runs_once_for_both(self):
+        result, active, runs, contexts, shared = self._arrive()
+        assert result.successful is True
+        assert active == {2, 3}
+        assert runs == ["go", "arrive", "own"]
+        assert contexts == [({2, 3}, {2, 3})]
+        assert (shared.times_successful, shared.times_failed) == (1, 0)
+
+    def test_its_failure_counts_for_both(self):
+        result, active, runs, _contexts, shared = self._arrive(outcome=False)
+        assert active == {1}
+        assert runs == ["go", "arrive"]
+        assert sorted(result.errors) == [
+            f"Incoming transition of state {state_id} failed: "
+            "The action of transition 'arrive' returned False"
+            for state_id in (2, 3)
+        ]
+        assert (shared.times_successful, shared.times_failed) == (0, 1)
+
+    def test_a_condition_that_is_not_met_skips_it_and_is_no_failure(self):
+        asked = []
+        result, active, runs, _contexts, shared = self._arrive(
+            condition=lambda: asked.append("ask")
+        )
+        assert result.successful is True
+        assert active == {2, 3}
+        assert runs == ["go", "own"]
+        assert asked == ["ask"]
+        assert (shared.times_successful, shared.times_failed) == (0, 0)
+
+
+class TestCondition:
+    """A condition is evaluated once for each execution."""
+
+    def _transition(self, asked, met):
+        def condition():
+            asked.append("ask")
+            return met
+
+        return CodeStateTransition(name="open", activate={2}, exit={1}, condition=condition)
+
+    @pytest.mark.parametrize(("met", "opened"), [(True, True), (False, False)])
+    def test_by_the_executor(self, met, opened):
+        asked = []
+        transition = self._transition(asked, met)
+
+        result, active = _run(transition, from_state=1)
+
+        assert asked == ["ask"]
+        assert result.successful is opened
+        assert result.errors == (
+            [] if opened else ["The condition of transition 'open' is not met"]
+        )
+        assert active == ({2} if opened else {1})
+        assert (transition.times_successful, transition.times_failed) == (int(opened), 0)
+
+    @pytest.mark.parametrize(("met", "successes"), [(True, 1), (False, 0)])
+    def test_by_a_container(self, met, successes):
+        asked = []
+        transitions = StateTransitions(transitions=[self._transition(asked, met)])
+        context = TransitionContext({1}, {2}, {1})
+
+        assert transitions.execute_all_valid(context) == successes
+        assert asked == ["ask"]
+        assert transitions.execute_first_valid(context) is met
+        assert asked == ["ask", "ask"]
 
 
 class TestAsync:
