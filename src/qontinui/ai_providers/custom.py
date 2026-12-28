@@ -23,6 +23,9 @@ Security:
           subscript or a variable name, also through a variable:
           p={prompt}; echo $((p)), let, declare -i, [ -v {prompt} ],
           read {prompt}. The common forms are refused, not all of them.
+        - On Windows, a value between two % or ! can choose what cmd.exe
+          expands, as in "%NAME:{prompt}=x%". Only the plain form %{prompt}%
+          is refused.
         - A value that begins with "-" may be read as an option. Write
           --prompt={prompt} instead of --prompt {prompt}.
         - On Windows, a batch file must quote its own arguments.
@@ -78,14 +81,14 @@ _CMD_UNQUOTED_CHARS = "(),;="
 # which bash evaluates as code
 _POSIX_MARKER = re.compile(r"`|\$\(|\$\[|\$\{(?!\w+\})")
 _POSIX_UNQUOTED_MARKER = re.compile(r"<<|\$'|\(\(|\[\[(?=\s)")
-# A # here starts a comment
-_POSIX_COMMENT = re.compile(r"(?<![^\s;&|()<>])#")
+# After one of these, a # starts a comment
+_POSIX_WORD_ENDS = " \t\n;&|()<>"
 
 # A placeholder after this is part of the name of a variable for cmd.exe, if the
 # same character follows it
 _CMD_VARIABLE_START = re.compile(r"([%!])[^%!\s\"\\/:]*$")
-# A placeholder after this is in an array subscript, which bash reads as a number
-_POSIX_SUBSCRIPT_START = re.compile(r"(?:\w|=\([^)]*)\[[^\]]*$")
+# A [ after this starts an array subscript, which bash reads as a number
+_POSIX_SUBSCRIPT_START = re.compile(r"(?:\w|=\([^)]*)$")
 
 
 def _validate_placeholder_value(name: str, value: str) -> None:
@@ -103,6 +106,10 @@ def _validate_placeholder_value(name: str, value: str) -> None:
             f"Placeholder {name} contains potentially dangerous control characters. "
             "This could indicate an injection attack attempt."
         )
+    try:
+        os.fsencode(value)
+    except UnicodeEncodeError as e:
+        raise ValueError(f"Placeholder {name} cannot be encoded for a command: {e}") from e
 
 
 def _refuse_characters(name: str, value: str, characters: str, advice: str) -> None:
@@ -198,9 +205,9 @@ def _posix_shell_command(template: str, values: dict[str, str]) -> tuple[str, di
     command = ""
     variables: dict[str, str] = {}
     quote = ""  # The open quote, or # in a comment
-    quote_start = 0
     marker = ""
-    dollar = False  # Whether an unescaped $ comes directly before
+    subscripts = 0  # The number of open array subscripts
+    previous = "\n"  # The character before, or a backslash if it is not special
     position = 0
     while position < len(template):
         char = template[position]
@@ -213,14 +220,13 @@ def _posix_shell_command(template: str, values: dict[str, str]) -> tuple[str, di
                     f'first, as in p={match[0]}; tool "$(filter "$p")". '
                     "If it is used as a number, use shell=False."
                 )
-            outside = template[: quote_start if quote else position]
-            if _POSIX_SUBSCRIPT_START.search(outside):
+            if subscripts:
                 raise ValueError(
                     f"Placeholder {match[0]} looks like an array subscript, which "
                     "bash would evaluate. If it is text, put the whole argument "
                     "inside double quotes. If not, use shell=False."
                 )
-            if dollar:
+            if previous == "$":
                 raise ValueError(
                     f"Placeholder {match[0]} directly follows $. Write {match[0]}, not ${match[0]}."
                 )
@@ -232,14 +238,18 @@ def _posix_shell_command(template: str, values: dict[str, str]) -> tuple[str, di
             elif not quote:
                 reference = f'"{reference}"'
             command += reference
+            previous = "\\"
             position = match.end()
             continue
 
         length = 1
-        dollar = False
         if quote in ("'", "#"):
             if char == ("'" if quote == "'" else "\n"):
                 quote = ""
+            previous = char
+        elif template.startswith("\\\n", position):
+            # The shell removes a line continuation before it reads the text
+            length = 2
         elif char == "\\":
             if _PLACEHOLDER_PATTERN.match(template, position + 1):
                 raise ValueError(
@@ -247,23 +257,30 @@ def _posix_shell_command(template: str, values: dict[str, str]) -> tuple[str, di
                     "command. Remove the backslash."
                 )
             length = 2
-        elif not quote and _POSIX_COMMENT.match(template, position):
+            previous = "\\"
+        elif char == "#" and not quote and previous in _POSIX_WORD_ENDS:
             quote = "#"
-            quote_start = position
         elif template.startswith("$$", position):
             length = 2
+            previous = "\\"
         else:
-            found = _POSIX_MARKER.match(template, position)
+            rest = template[position:].replace("\\\n", "")
+            found = _POSIX_MARKER.match(rest)
             if not found and not quote:
-                found = _POSIX_UNQUOTED_MARKER.match(template, position)
+                found = _POSIX_UNQUOTED_MARKER.match(rest)
             if found:
                 marker = marker or found[0]
-            dollar = char == "$"
             if char == quote:
                 quote = ""
             elif char in "'\"" and not quote:
                 quote = char
-                quote_start = position
+            elif char == "[" and not quote:
+                before = template[:position].replace("\\\n", "")
+                if subscripts or _POSIX_SUBSCRIPT_START.search(before):
+                    subscripts += 1
+            elif char == "]" and not quote and subscripts:
+                subscripts -= 1
+            previous = char
         command += template[position : position + length]
         position += length
     return command, variables
@@ -400,13 +417,13 @@ class CustomCommandProvider(AIProvider):
         result = AnalysisResult(success=False, provider=self.name)
 
         try:
-            command, env = self._build_command(request)
-        except ValueError as e:
-            result.error = f"Command validation failed: {e}"
-            logger.error(result.error)
-            return result
+            try:
+                command, env = self._build_command(request)
+            except ValueError as e:
+                result.error = f"Command validation failed: {e}"
+                logger.error(result.error)
+                return result
 
-        try:
             logger.info("Executing custom AI command")
             logger.debug(f"Command: {command}")
 
@@ -469,13 +486,13 @@ class CustomCommandProvider(AIProvider):
             Lines of output from the command
         """
         try:
-            command, env = self._build_command(request)
-        except ValueError as e:
-            yield f"\n[ERROR: Command validation failed: {e}]\n"
-            logger.error(f"Command validation failed: {e}")
-            return
+            try:
+                command, env = self._build_command(request)
+            except ValueError as e:
+                yield f"\n[ERROR: Command validation failed: {e}]\n"
+                logger.error(f"Command validation failed: {e}")
+                return
 
-        try:
             logger.info("Starting streaming custom AI command")
 
             if isinstance(command, str):
