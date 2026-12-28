@@ -812,6 +812,9 @@ def test_regions_with_a_link_cannot_be_searched_by_mistake():
     copied = SearchRegions(regions)
     copied.set_fixed_region(Region(*ELSEWHERE))
     assert copied.get_regions_for_search() == [Region(*ELSEWHERE)]
+    # The link stays unplaced, so an empty list here would mean the whole screen
+    copied.regions = []
+    assert copied.get_regions(fixed=False) == [Region(*ELSEWHERE)]
     copied = SearchRegions(regions)
     copied.set_regions([])
     assert copied.is_empty()
