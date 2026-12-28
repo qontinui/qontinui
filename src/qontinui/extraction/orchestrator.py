@@ -572,7 +572,17 @@ class ExtractionOrchestrator:
             state_vars = getattr(analyzer_result, "state_variables", [])
             result.state_definitions = [
                 (
-                    {"id": s.id, "name": s.name, "type": s.value_type}
+                    {
+                        "id": s.id,
+                        "name": s.name,
+                        "type": s.value_type,
+                        # None for a variable outside any component
+                        "component": (
+                            f"{s.file_path}:{s.metadata['component']}"
+                            if s.metadata.get("component")
+                            else None
+                        ),
+                    }
                     if hasattr(s, "id")
                     else s
                 )
@@ -680,7 +690,8 @@ class ExtractionOrchestrator:
             Runtime extraction results
 
         Raises:
-            RuntimeError: If no extractor is available
+            RuntimeError: If no extractor is available, or the extraction fails or gives
+                nothing but errors
         """
         extractor = self._get_runtime_extractor(config.target)
         if not extractor:
@@ -691,6 +702,8 @@ class ExtractionOrchestrator:
         start_time = time.time()
         try:
             result = await extractor.extract(config.target, config)
+            if result.errors and not (result.states or result.elements):
+                raise RuntimeError("; ".join(result.errors))
             result.extraction_duration_ms = (time.time() - start_time) * 1000
             logger.info(
                 f"Runtime extraction complete: {result.pages_visited} pages, "
@@ -698,12 +711,7 @@ class ExtractionOrchestrator:
             )
             return result
         except Exception as e:
-            logger.error(f"Runtime extraction failed: {e}", exc_info=True)
-            # Return empty result with error
-            result = RuntimeExtractionResult()
-            result.errors.append(str(e))
-            result.extraction_duration_ms = (time.time() - start_time) * 1000
-            return result
+            raise RuntimeError(f"Runtime extraction failed: {e}") from e
 
     async def _correlate_results(
         self, config: ExtractionConfig, result: ExtractionResult
@@ -737,34 +745,30 @@ class ExtractionOrchestrator:
             correlated_states = await matcher.match(
                 result.static_analysis,
                 result.runtime_extraction,
-                threshold=config.correlation_threshold,
             )
 
             result.states = correlated_states
             logger.info(f"Correlated {len(correlated_states)} states")
 
-            # Calculate average correlation score
-            if correlated_states:
-                avg_score = sum(s.correlation_score for s in correlated_states) / len(
-                    correlated_states
+            # Calculate average correlation score, which is 0 if nothing correlates
+            avg_score = sum(s.correlation_score for s in correlated_states) / max(
+                1, len(correlated_states)
+            )
+            logger.info(f"Average correlation score: {avg_score:.2f}")
+
+            # Warn if correlation is low
+            if avg_score < config.correlation_threshold:
+                warning = (
+                    f"Low correlation score ({avg_score:.2f} < {config.correlation_threshold}). "
+                    "Results may be unreliable."
                 )
-                logger.info(f"Average correlation score: {avg_score:.2f}")
+                logger.warning(warning)
+                result.warnings.append(warning)
 
-                # Warn if correlation is low
-                if avg_score < config.correlation_threshold:
-                    warning = (
-                        f"Low correlation score ({avg_score:.2f} < {config.correlation_threshold}). "
-                        "Results may be unreliable."
-                    )
-                    logger.warning(warning)
-                    result.warnings.append(warning)
-
-                    if config.require_correlation:
-                        error = (
-                            "Correlation threshold not met and require_correlation=True"
-                        )
-                        logger.error(error)
-                        result.errors.append(error)
+                if config.require_correlation:
+                    error = "Correlation threshold not met and require_correlation=True"
+                    logger.error(error)
+                    result.errors.append(error)
 
             # Extract transitions
             result.transitions = self._transitions_from_static(result.static_analysis)
@@ -1304,6 +1308,6 @@ class ExtractionOrchestrator:
 
             # DefaultStateMatcher works for all frameworks
             for framework in [FrameworkType.REACT, ConfigFrameworkType.NEXT_JS]:
-                self.register_matcher(framework, DefaultStateMatcher)  # type: ignore[arg-type]
+                self.register_matcher(framework, DefaultStateMatcher)
         except ImportError:
             logger.warning("DefaultStateMatcher not available")

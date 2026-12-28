@@ -7,7 +7,7 @@ based on the quality and quantity of evidence.
 
 import logging
 
-from ..models.correlated import CorrelatedState, EvidenceType, MatchingEvidence
+from ..models.correlated import EvidenceType, MatchingEvidence
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +25,7 @@ EVIDENCE_WEIGHTS = {
 }
 
 
-def compute_state_confidence(
-    state: CorrelatedState, evidence: list[MatchingEvidence]
-) -> float:
+def compute_state_confidence(evidence: list[MatchingEvidence]) -> float:
     """Compute overall confidence score for a correlated state.
 
     Factors:
@@ -36,7 +34,6 @@ def compute_state_confidence(
     - Consistency across multiple matches
 
     Args:
-        state: Correlated state to score.
         evidence: List of matching evidence supporting this state.
 
     Returns:

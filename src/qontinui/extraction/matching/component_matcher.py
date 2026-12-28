@@ -9,8 +9,7 @@ import logging
 from difflib import SequenceMatcher
 
 from ..models.correlated import EvidenceType, MatchingEvidence
-from ..models.runtime import DetectedRegion, ExtractedElement
-from ..models.static import ComponentDefinition
+from ..models.runtime import ExtractedElement
 
 logger = logging.getLogger(__name__)
 
@@ -20,23 +19,20 @@ class ComponentMatcher:
 
     def match_component_to_elements(
         self,
-        component: ComponentDefinition,
+        component_name: str,
         elements: list[ExtractedElement],
-        regions: list[DetectedRegion],
     ) -> list[MatchingEvidence]:
         """Find DOM elements that correspond to a component.
 
         Matching strategies:
         1. data-testid attributes
         2. Class name matching
-        3. Text content matching
-        4. Structural hierarchy matching
-        5. ARIA role/label matching
+        3. ARIA label and accessible name matching
+        4. Component name in selectors and element IDs
 
         Args:
-            component: Component from static analysis.
+            component_name: Name of a component from static analysis.
             elements: Extracted DOM elements.
-            regions: Detected UI regions.
 
         Returns:
             List of matching evidence items.
@@ -44,29 +40,25 @@ class ComponentMatcher:
         evidence: list[MatchingEvidence] = []
 
         # Strategy 1: Test ID matching
-        test_id_evidence = self.match_by_test_id(component, elements)
+        test_id_evidence = self.match_by_test_id(component_name, elements)
         evidence.extend(test_id_evidence)
 
         # Strategy 2: Class name matching
-        class_evidence = self.match_by_class_names(component, elements)
+        class_evidence = self.match_by_class_names(component_name, elements)
         evidence.extend(class_evidence)
 
-        # Strategy 3: Text content matching
-        text_evidence = self.match_by_text_content(component, elements)
-        evidence.extend(text_evidence)
-
-        # Strategy 4: ARIA matching
-        aria_evidence = self.match_by_aria(component, elements)
+        # Strategy 3: ARIA matching
+        aria_evidence = self.match_by_aria(component_name, elements)
         evidence.extend(aria_evidence)
 
-        # Strategy 5: Name matching (component name in selectors)
-        name_evidence = self.match_by_name(component, elements)
+        # Strategy 4: Name matching (component name in selectors)
+        name_evidence = self.match_by_name(component_name, elements)
         evidence.extend(name_evidence)
 
         return evidence
 
     def match_by_test_id(
-        self, component: ComponentDefinition, elements: list[ExtractedElement]
+        self, component_name: str, elements: list[ExtractedElement]
     ) -> list[MatchingEvidence]:
         """Match using data-testid attributes.
 
@@ -74,7 +66,7 @@ class ComponentMatcher:
         explicitly defined for testing purposes.
 
         Args:
-            component: Component to match.
+            component_name: Name of the component to match.
             elements: Available elements.
 
         Returns:
@@ -83,7 +75,7 @@ class ComponentMatcher:
         evidence: list[MatchingEvidence] = []
 
         # Convert component name to common test ID patterns
-        component_lower = component.name.lower()
+        component_lower = component_name.lower()
         test_id_patterns = [
             component_lower,
             component_lower.replace("_", "-"),
@@ -106,7 +98,7 @@ class ComponentMatcher:
                         evidence_type=EvidenceType.TEST_ID_MATCH,
                         strength=1.0,
                         description=f"Exact test ID match: {test_id}",
-                        static_reference=component.name,
+                        static_reference=component_name,
                         runtime_reference=element.id,
                         metadata={"test_id": test_id},
                     )
@@ -118,7 +110,7 @@ class ComponentMatcher:
                         evidence_type=EvidenceType.TEST_ID_MATCH,
                         strength=0.8,
                         description=f"Partial test ID match: {test_id}",
-                        static_reference=component.name,
+                        static_reference=component_name,
                         runtime_reference=element.id,
                         metadata={"test_id": test_id},
                     )
@@ -127,7 +119,7 @@ class ComponentMatcher:
         return evidence
 
     def match_by_class_names(
-        self, component: ComponentDefinition, elements: list[ExtractedElement]
+        self, component_name: str, elements: list[ExtractedElement]
     ) -> list[MatchingEvidence]:
         """Match using CSS class names from source.
 
@@ -135,7 +127,7 @@ class ComponentMatcher:
         CSS Modules or styled-components.
 
         Args:
-            component: Component to match.
+            component_name: Name of the component to match.
             elements: Available elements.
 
         Returns:
@@ -143,9 +135,8 @@ class ComponentMatcher:
         """
         evidence: list[MatchingEvidence] = []
 
-        component_lower = component.name.lower()
-        component_kebab = self._to_kebab_case(component.name)
-        self._to_snake_case(component.name)
+        component_lower = component_name.lower()
+        component_kebab = self._to_kebab_case(component_name)
 
         for element in elements:
             if not element.class_names:
@@ -161,7 +152,7 @@ class ComponentMatcher:
                             evidence_type=EvidenceType.CLASS_NAME_MATCH,
                             strength=0.7,
                             description=f"Class name contains component name: {class_name}",
-                            static_reference=component.name,
+                            static_reference=component_name,
                             runtime_reference=element.id,
                             metadata={"class_name": class_name},
                         )
@@ -170,66 +161,8 @@ class ComponentMatcher:
 
         return evidence
 
-    def match_by_text_content(
-        self, component: ComponentDefinition, elements: list[ExtractedElement]
-    ) -> list[MatchingEvidence]:
-        """Match using text content from JSX.
-
-        If we can extract text from JSX literals in the component,
-        we can match against element text content.
-
-        Args:
-            component: Component to match.
-            elements: Available elements.
-
-        Returns:
-            List of matching evidence.
-        """
-        evidence: list[MatchingEvidence] = []
-
-        # Extract potential text from component metadata
-        jsx_text = component.metadata.get("jsx_text", [])
-        if not jsx_text:
-            return evidence
-
-        for element in elements:
-            if not element.text_content:
-                continue
-
-            element_text = element.text_content.strip().lower()
-            if not element_text:
-                continue
-
-            # Check for text matches
-            for text in jsx_text:
-                text_lower = text.lower()
-                if text_lower == element_text:
-                    evidence.append(
-                        MatchingEvidence(
-                            evidence_type=EvidenceType.TEXT_CONTENT_MATCH,
-                            strength=0.6,
-                            description=f"Exact text match: '{text}'",
-                            static_reference=component.name,
-                            runtime_reference=element.id,
-                            metadata={"matched_text": text},
-                        )
-                    )
-                elif text_lower in element_text or element_text in text_lower:
-                    evidence.append(
-                        MatchingEvidence(
-                            evidence_type=EvidenceType.TEXT_CONTENT_MATCH,
-                            strength=0.4,
-                            description=f"Partial text match: '{text}'",
-                            static_reference=component.name,
-                            runtime_reference=element.id,
-                            metadata={"matched_text": text},
-                        )
-                    )
-
-        return evidence
-
     def match_by_aria(
-        self, component: ComponentDefinition, elements: list[ExtractedElement]
+        self, component_name: str, elements: list[ExtractedElement]
     ) -> list[MatchingEvidence]:
         """Match using ARIA role/label.
 
@@ -237,7 +170,7 @@ class ComponentMatcher:
         of component type and identity.
 
         Args:
-            component: Component to match.
+            component_name: Name of the component to match.
             elements: Available elements.
 
         Returns:
@@ -245,7 +178,7 @@ class ComponentMatcher:
         """
         evidence: list[MatchingEvidence] = []
 
-        component_lower = component.name.lower()
+        component_lower = component_name.lower()
 
         for element in elements:
             # Match aria-label
@@ -259,7 +192,7 @@ class ComponentMatcher:
                             evidence_type=EvidenceType.ARIA_MATCH,
                             strength=0.8 * similarity,
                             description=f"ARIA label similar to component name: {element.aria_label}",
-                            static_reference=component.name,
+                            static_reference=component_name,
                             runtime_reference=element.id,
                             metadata={
                                 "aria_label": element.aria_label,
@@ -279,7 +212,7 @@ class ComponentMatcher:
                             evidence_type=EvidenceType.ARIA_MATCH,
                             strength=0.7 * similarity,
                             description=f"Accessible name similar to component name: {element.name}",
-                            static_reference=component.name,
+                            static_reference=component_name,
                             runtime_reference=element.id,
                             metadata={
                                 "accessible_name": element.name,
@@ -291,12 +224,12 @@ class ComponentMatcher:
         return evidence
 
     def match_by_name(
-        self, component: ComponentDefinition, elements: list[ExtractedElement]
+        self, component_name: str, elements: list[ExtractedElement]
     ) -> list[MatchingEvidence]:
         """Match by component name appearing in selectors or IDs.
 
         Args:
-            component: Component to match.
+            component_name: Name of the component to match.
             elements: Available elements.
 
         Returns:
@@ -304,8 +237,8 @@ class ComponentMatcher:
         """
         evidence: list[MatchingEvidence] = []
 
-        component_lower = component.name.lower()
-        component_kebab = self._to_kebab_case(component.name)
+        component_lower = component_name.lower()
+        component_kebab = self._to_kebab_case(component_name)
 
         for element in elements:
             # Check selector
@@ -318,7 +251,7 @@ class ComponentMatcher:
                         evidence_type=EvidenceType.NAME_MATCH,
                         strength=0.6,
                         description=f"Component name in selector: {element.selector}",
-                        static_reference=component.name,
+                        static_reference=component_name,
                         runtime_reference=element.id,
                         metadata={"selector": element.selector},
                     )
@@ -335,7 +268,7 @@ class ComponentMatcher:
                         evidence_type=EvidenceType.NAME_MATCH,
                         strength=0.7,
                         description=f"Component name in element ID: {element_id_attr}",
-                        static_reference=component.name,
+                        static_reference=component_name,
                         runtime_reference=element.id,
                         metadata={"element_id": element_id_attr},
                     )
@@ -351,12 +284,3 @@ class ComponentMatcher:
         # Insert hyphens before uppercase letters
         s1 = re.sub("(.)([A-Z][a-z]+)", r"\1-\2", name)
         return re.sub("([a-z0-9])([A-Z])", r"\1-\2", s1).lower()
-
-    @staticmethod
-    def _to_snake_case(name: str) -> str:
-        """Convert PascalCase/camelCase to snake_case."""
-        import re
-
-        # Insert underscores before uppercase letters
-        s1 = re.sub("(.)([A-Z][a-z]+)", r"\1_\2", name)
-        return re.sub("([a-z0-9])([A-Z])", r"\1_\2", s1).lower()

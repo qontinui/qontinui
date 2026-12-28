@@ -156,8 +156,8 @@ class PlaywrightExtractor(RuntimeExtractor):
                 screenshot_path = screenshot.path
                 screenshot_id = screenshot.id
 
-            # Extract interactive elements
-            self.element_extractor.reset_counter()
+            # Extract interactive elements. Their ids go on from the last page, so that an
+            # id names one element among those of all pages
             interactive_elements = (
                 await self.element_extractor.extract_interactive_elements(
                     self.page,

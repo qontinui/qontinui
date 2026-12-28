@@ -540,7 +540,6 @@ class StateMatcher(ABC):
         self,
         static: StaticAnalysisResult,
         runtime: RuntimeExtractionResult,
-        threshold: float = 0.8,
     ) -> list[CorrelatedState]:
         """
         Match static components with runtime states.
@@ -548,10 +547,9 @@ class StateMatcher(ABC):
         Args:
             static: Static analysis results
             runtime: Runtime extraction results
-            threshold: Minimum correlation score
 
         Returns:
-            List of correlated states
+            List of correlated states, each with its correlation score
         """
         pass
 
