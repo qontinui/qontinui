@@ -422,8 +422,8 @@ class ButtonEnsembleDetector(BaseAnalyzer):
 
         # Use MSER for text detection
         mser = cv2.MSER_create(  # type: ignore[attr-defined]
-            _min_area=100,
-            _max_area=5000,
+            min_area=100,
+            max_area=5000,
         )
 
         regions, _ = mser.detectRegions(gray)

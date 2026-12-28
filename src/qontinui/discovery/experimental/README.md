@@ -20,10 +20,6 @@ All of it is exported by `qontinui.discovery.experimental`.
 | `base_detector.py` | `BaseDetector`, `MultiScreenshotDetector` | Base classes, with helpers that merge and filter boxes |
 | `types.py` | `BBox`, `ScreenshotInfo`, `MultiScreenshotDataset` | Input and results |
 
-`MSERDetector` does not work with OpenCV 4.13: it raises a `TypeError`, because that version
-refuses the names of the arguments it passes to `cv2.MSER_create`. `HybridDetector` uses it too,
-unless it gets `use_mser=False`.
-
 ## One screenshot
 
 Every detector but `ConsistencyDetector` is a `BaseDetector`: `detect()` takes the path of an

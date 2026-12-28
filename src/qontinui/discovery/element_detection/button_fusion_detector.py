@@ -239,7 +239,7 @@ class ButtonFusionDetector(BaseAnalyzer):
         gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
 
         # Use MSER (Maximally Stable Extremal Regions) to find text regions
-        mser = cv2.MSER_create(_min_area=50, _max_area=5000, _delta=5)  # type: ignore[attr-defined]
+        mser = cv2.MSER_create(min_area=50, max_area=5000, delta=5)  # type: ignore[attr-defined]
 
         regions_mser, _ = mser.detectRegions(gray)
 

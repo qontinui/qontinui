@@ -130,10 +130,10 @@ class MSERTextDetector(BaseRegionAnalyzer):
         """Detect text regions in a grayscale image."""
         # Create MSER detector
         mser = cv2.MSER_create(  # type: ignore[attr-defined]
-            _delta=self.delta,
-            _min_area=self.min_area,
-            _max_area=self.max_area,
-            _max_variation=self.max_variation,
+            delta=self.delta,
+            min_area=self.min_area,
+            max_area=self.max_area,
+            max_variation=self.max_variation,
         )
 
         # Detect regions

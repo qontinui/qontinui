@@ -59,12 +59,12 @@ class MSERDetector(BaseDetector):
 
         # Create MSER detector
         mser = cv2.MSER_create(  # type: ignore[attr-defined]
-            _delta=delta,
-            _min_area=min_area,
-            _max_area=max_area_pixels,
-            _max_variation=max_variation,
-            _max_evolution=max_evolution,
-            _edge_blur_size=edge_blur_size,
+            delta=delta,
+            min_area=min_area,
+            max_area=max_area_pixels,
+            max_variation=max_variation,
+            max_evolution=max_evolution,
+            edge_blur_size=edge_blur_size,
         )
 
         # Detect regions

@@ -245,9 +245,9 @@ class TypographyDetector(BaseAnalyzer):
 
         # MSER detector for text
         mser = cv2.MSER_create(  # type: ignore[attr-defined]
-            _min_area=int(params["min_text_area"]),
-            _max_area=int(params["max_text_area"]),
-            _delta=5,
+            min_area=int(params["min_text_area"]),
+            max_area=int(params["max_text_area"]),
+            delta=5,
         )
 
         regions, _ = mser.detectRegions(gray)
