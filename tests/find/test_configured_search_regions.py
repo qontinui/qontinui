@@ -801,6 +801,8 @@ def test_regions_with_a_link_cannot_be_searched_by_mistake():
         assert not linked.is_empty()
         for read in (
             linked.get_regions_for_search,
+            lambda linked=linked: linked.get_regions(fixed=False),
+            lambda linked=linked: linked.get_regions(fixed=True),
             lambda linked=linked: linked.get_fixed_if_defined_or_random_region(False),
             lambda linked=linked: CascadedRegions.stored(linked),
         ):

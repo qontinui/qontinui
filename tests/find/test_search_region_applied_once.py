@@ -47,6 +47,7 @@ from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state import State
 from qontinui.model.state.state_image import StateImage
 from qontinui.reporting.events import EventCollector, EventType
+from qontinui.vision_exceptions import VisualSearchError
 
 W, H = 30, 20
 REGION = Region(500, 500, 200, 200)
@@ -997,6 +998,17 @@ class TestFindExecutor:
         )
 
         assert [(m.region.x, m.region.y) for m in matches] == [(600, 550)]
+
+    @pytest.mark.parametrize("static", [[], [Region(50, 50, 200, 200)]])
+    def test_regions_with_an_unplaced_link_are_not_searched(self, pattern, static):
+        executor = self._executor(FakeScreen([(600, 550), (100, 100)]))
+        regions = SearchRegions(static)
+        regions.linked_images = ["panel"]
+
+        with pytest.raises(VisualSearchError, match="'panel'"):
+            executor.execute(pattern, search_region=regions, similarity=0.9)
+        with pytest.raises(VisualSearchError, match="'panel'"):
+            RegionFilter(regions)
 
     def test_region_filter_keeps_only_matches_in_a_fixed_region(self, pattern):
         executor = self._executor(FakeScreen([(600, 550), (100, 100)]))
