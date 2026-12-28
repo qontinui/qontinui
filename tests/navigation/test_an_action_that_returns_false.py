@@ -281,6 +281,19 @@ class TestSeveralArrivals:
         assert asked == ["ask"]
         assert (shared.times_successful, shared.times_failed) == (0, 0)
 
+    @pytest.mark.parametrize("error", [TypeError, ValueError, RuntimeError, KeyError])
+    def test_a_condition_that_raises_fails_the_whole(self, error):
+        def condition():
+            raise error("logo")
+
+        result, active, runs, _contexts, shared = self._arrive(condition=condition)
+        assert (result.successful, result.refused) == (False, False)
+        assert active == {1}
+        assert (result.activated_states, result.deactivated_states) == (set(), set())
+        assert runs == ["go"]
+        assert error.__name__ in result.errors[0]
+        assert (shared.times_successful, shared.times_failed) == (0, 1)
+
 
 class TestCondition:
     """A condition is evaluated once for each execution."""
