@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from ..match_list import is_cut_short
 from .base import DetectionBackend, DetectionResult
 from .qatm_config import QATMSettings
 
@@ -137,7 +138,11 @@ class QATMBackend(DetectionBackend):
                     height=m.height,
                     confidence=m.confidence,
                     backend_name=self.name,
-                    metadata={"quality_aware": True},
+                    metadata=(
+                        {"quality_aware": True, "limit_reached": True}
+                        if is_cut_short(matches)
+                        else {"quality_aware": True}
+                    ),
                 )
             )
 
