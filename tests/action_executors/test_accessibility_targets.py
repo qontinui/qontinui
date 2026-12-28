@@ -58,8 +58,13 @@ from qontinui.json_executor.state_executor import StateExecutor
 from qontinui.mock.mock_mode_manager import MockModeManager
 from qontinui.wrappers.keyboard import Keyboard
 from tests.fake_runner import MAX_OWN_CONNECTIONS, Element, FakeRunner
+from tests.real_browser import RealBrowser
 
 LAST = {"type": "lastFindResult"}
+
+
+# The one that the rig replaces
+CREATE_CAPTURE = initialization._create_accessibility_capture
 
 
 def node(
@@ -301,6 +306,26 @@ def on_desktop(**selector: Any) -> dict[str, Any]:
 
 def on_page(port: int = 9222, **selector: Any) -> dict[str, Any]:
     return {"type": "accessibility", "cdpPort": port, **selector}
+
+
+def test_find_reads_the_tab_the_target_names(
+    rig: Rig, browser: RealBrowser, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(initialization, "_create_accessibility_capture", CREATE_CAPTURE)
+    browser.show(shop="<button>Pay</button>", bank="<button>Sign in</button>")
+
+    def finds(name: str, **target: str) -> bool:
+        config = {"target": on_page(browser.port, name=name, **target)}
+        action = Action(id="a", type="FIND", config=config)
+        return asyncio.run(rig.executor.execute_action(action))
+
+    assert finds("Pay", cdpPageUrl="/shop")
+    assert not finds("Sign in", cdpPageUrl="/shop")
+    assert finds("Sign in", cdpPageUrl="/bank")
+    assert not finds("Pay") and not finds("Sign in")
+    error = str(rig.outcome("FIND", target=on_page(browser.port, name="Pay")).error)
+    assert "cdpPageUrl" in error
+    assert browser.url("/shop") in error and browser.url("/bank") in error
 
 
 @pytest.mark.parametrize("before", [[CANCEL], []])
@@ -592,7 +617,14 @@ class TestFind:
             AccessibilityTarget.model_validate({"type": "accessibility"})
 
     @pytest.mark.parametrize(
-        "empty", [{"name": ""}, {"nameContains": ""}, {"ref": ""}, {"role": ["button", ""]}]
+        "empty",
+        [
+            {"name": ""},
+            {"nameContains": ""},
+            {"ref": ""},
+            {"role": ["button", ""]},
+            {"cdpPageUrl": ""},
+        ],
     )
     def test_an_empty_selector_is_refused(self, empty: dict[str, Any]):
         from qontinui.config import AccessibilityTarget
@@ -1414,6 +1446,15 @@ class TestBrowserPage:
         assert page.connections == [("localhost", 9222)]
         assert other.connections == [("localhost", 9333)]
 
+    @pytest.mark.parametrize("written, reads_page", [("/shop", True), (None, False)])
+    def test_the_tab_alone_selects_the_page(
+        self, rig: Rig, page: FakeCapture, written: str | None, reads_page: bool
+    ):
+        target = on_desktop(role="button", cdpPageUrl=written)
+        assert rig.run("FIND", target=target)
+        assert (page.captures, rig.desktop.captures) == (reads_page, not reads_page)
+        assert rig.created[0].accessibility_cdp_page_url == written
+
     def test_code_actions_see_that_there_is_no_screen_position(self, rig: Rig):
         code = {
             "language": "python",
@@ -1573,6 +1614,31 @@ class TestLifetime:
             assert rig.run("FIND", target=on_page(port, name="OK"))
         rig.executor.close()
         assert left == ["disconnected"] * 2
+
+    def test_an_operation_that_was_given_up_ends_before_the_connection(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
+    ):
+        rig.run("FIND", target=on_desktop(name="OK"))
+
+        async def end_slowly(_ref: str) -> bool:
+            try:
+                await asyncio.sleep(5)
+            finally:
+                await asyncio.sleep(0.3)
+                rig.desktop.log.append(("ended",))
+            return True
+
+        monkeypatch.setattr(rig.desktop, "click_by_ref", end_slowly)
+        module = "qontinui.hal.services.accessibility_session"
+        monkeypatch.setattr(f"{module}._TIMEOUT_S", 0.05)
+        assert "did not answer in" in str(rig.outcome("CLICK").error)
+        rig.executor.close()
+        assert rig.desktop.log == [("ended",), ("disconnect",)]
+
+    def test_an_operation_that_ended_is_forgotten(self, rig: Rig):
+        rig.run("FIND", target=on_desktop(name="OK"))
+        session = rig.executor.context.accessibility
+        assert session is not None and session._operations == set()
 
     def test_dropped_executor_disconnects(self, rig: Rig):
         rig.run("FIND", target=on_desktop(name="OK"))

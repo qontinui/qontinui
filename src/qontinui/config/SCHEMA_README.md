@@ -248,22 +248,44 @@ a `referenceImageId` has neither.
     "type": "accessibility",
     "role": "button",            # or a list of roles
     "name": "Submit",            # or "nameContains"
-    "cdpPort": 9222              # only for a browser page
+    "cdpPort": 9222,             # only for a browser page
+    "cdpPageUrl": "/checkout"    # only for a browser page: which tab
 }
 ```
 
 FIND, VANISH, the mouse actions and TYPE's `clickTarget` take this target. Without
 a `role`, a control comes before a heading or dialog of the same name.
 
-- With `cdpHost` or `cdpPort`, the element is looked for in the first page of that
+- With `cdpHost`, `cdpPort` or `cdpPageUrl`, the element is looked for in a page of that
   browser. Otherwise the HAL configuration decides which accessibility tree is
-  read, usually that of the desktop.
+  read, usually that of the desktop. What the target leaves out of the three comes from
+  the HAL configuration too, also the tab for a target that names only a port
+  (`QONTINUI_ACCESSIBILITY_CDP_PAGE_URL`).
+- `cdpPageUrl` is the address of the tab, or a text in the address of only that tab; an
+  exact address wins. The text can also match the part after the `?`, as `/bank` does
+  in `/login?next=/bank`, so a full address is the safest. Without it, one tab must be open. When several match, or several
+  are open and none is named, the action fails at once and lists the open tabs. When
+  none matches yet, a search with a `timeout` waits for the tab to open; then the action
+  fails, VANISH too. Developer tools do not count as tabs, and pages of extensions only
+  when `cdpPageUrl` starts with `chrome-extension://`.
+- Once an element was looked for in a tab, targets with the same `cdpHost`, `cdpPort` and
+  `cdpPageUrl` stay in that tab when it goes to another address or more tabs open.
+  After that tab was closed or the browser restarted, an action with `cdpPageUrl` chooses
+  a tab again by the rules above, and a warning in the log names the new one. Without
+  `cdpPageUrl`, the first action that looks there fails at once, with every retry of its
+  own, and the next one chooses again. VANISH, with or without `cdpPageUrl`, fails until
+  another action has connected to a tab, as a new tab proves nothing.
+- Messages and logs show addresses without user name and password, and with `?…`, `#…`
+  or `;…` for all that follows. They repeat `cdpPageUrl` only when it starts with `/` or
+  a scheme like `https://`. It is compared with the whole address.
 - The position of a page element on the screen is not known. It takes a single left
   click and TYPE; other mouse actions refuse it. After a click or typing in a page,
   KEY_PRESS, KEY_DOWN and HOTKEY are refused until a mouse button is pressed
   elsewhere.
 - A `ref` names an element of the last tree that was read, and only of that one.
   VANISH refuses it.
+- A target with a `ref` or `"captureFirst": false` must have the same `cdpHost`,
+  `cdpPort` and `cdpPageUrl` as the target whose tree it looks in.
 - With `"captureFirst": false` the last tree that was read is searched again, and the
   action fails when there is none. VANISH always reads the tree.
 - `isInteractive` picks elements that can, or cannot, be acted on. It is enough to

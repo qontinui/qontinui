@@ -272,7 +272,11 @@ class RustBackendCapture(IAccessibilityCapture):
         return self._connected
 
     async def disconnect(self) -> None:
-        """End this client's connection. One that all clients share stays."""
+        """End this client's connection. One that all clients share stays.
+
+        When an older runner took over meanwhile, which knows no connections of single
+        clients, the request can end the shared one. Others then have to connect again.
+        """
         self._connected = False
         self._last_snapshot = None
         try:
