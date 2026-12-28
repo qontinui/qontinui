@@ -26,6 +26,7 @@ import sys
 import warnings
 from collections.abc import AsyncIterator
 
+from ..util.shell_command import shell_command_line
 from .base import AIProvider, AnalysisRequest, AnalysisResult
 
 logger = logging.getLogger(__name__)
@@ -157,9 +158,9 @@ class CustomCommandProvider(AIProvider):
                 # Shell execution - use list form with explicit shell for safety
                 # This avoids shell=True by explicitly invoking the shell
                 if sys.platform == "win32":
-                    shell_cmd = ["cmd.exe", "/c", cmd]
+                    shell_cmd = shell_command_line("cmd.exe", "/c", cmd)
                 else:
-                    shell_cmd = ["/bin/sh", "-c", cmd]
+                    shell_cmd = shell_command_line("/bin/sh", "-c", cmd)
                 proc = subprocess.run(
                     shell_cmd,
                     capture_output=True,
@@ -220,13 +221,10 @@ class CustomCommandProvider(AIProvider):
             logger.info("Starting streaming custom AI command")
 
             if self._shell:
-                # Shell execution - use explicit shell invocation for safety
-                if sys.platform == "win32":
-                    shell_cmd = ["cmd.exe", "/c", cmd]
-                else:
-                    shell_cmd = ["/bin/sh", "-c", cmd]
-                process = await asyncio.create_subprocess_exec(
-                    *shell_cmd,
+                # The system's shell. Its command cannot be an argument of
+                # create_subprocess_exec, which escapes quotes unlike cmd.exe
+                process = await asyncio.create_subprocess_shell(
+                    cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT if self._capture_stderr else None,
                     cwd=request.working_directory,
