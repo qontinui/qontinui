@@ -7,6 +7,7 @@ The tab is driven without the library's own code, which could hide its faults.
 
 import asyncio
 import base64
+import contextlib
 import io
 import itertools
 import json
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
+import psutil
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -124,7 +126,8 @@ class DevTools:
         self._due: dict[int, asyncio.Future[dict[str, Any]]] = {}
         # The page itself, then the frames of other sites
         self.processes: list[str | None] = [None]
-        self.crashed = asyncio.Event()  # a frame, once the browser tells of it
+        # Of a frame, once the browser tells that its process is gone
+        self.gone: asyncio.Queue[str | None] = asyncio.Queue()
         self._listening = asyncio.create_task(self._listen())
 
     async def begin(self) -> None:
@@ -162,7 +165,7 @@ class DevTools:
             elif data.get("method") == "Target.detachedFromTarget":
                 self.processes.remove(data["params"]["sessionId"])
             elif data.get("method") == "Inspector.targetCrashed":
-                self.crashed.set()
+                self.gone.put_nowait(data.get("sessionId"))
 
 
 class Tab:
@@ -706,16 +709,67 @@ async def test_a_frame_that_died_does_not_hold_up_the_page(
     assert await run("VANISH", "Nowhere", maxWaitTime=30_000)
 
 
-async def crash_the_frame(tab: Tab) -> None:
-    """Crash the frame of the page, and wait until the browser tells of it.
+async def renderers(tab: Tab) -> list[psutil.Process]:
+    """Get the processes that show pages, as told by the browser of this test itself."""
+    async with aiohttp.ClientSession() as session:
+        async with session.get(f"http://127.0.0.1:{tab.port}/json/version") as answer:
+            address = (await answer.json())["webSocketDebuggerUrl"]
+        browser = DevTools(await session.ws_connect(address, max_msg_size=0))
+        try:
+            told = await browser.command("SystemInfo.getProcessInfo")
+        finally:
+            await browser.end()
+    pids = {process["id"]: process["type"] for process in told["processInfo"]}
+    [own] = [pid for pid, kind in pids.items() if kind == "browser"]
+    # Only children of that browser, as a pid may already belong to a stranger
+    return [
+        process
+        for process in psutil.Process(own).children(recursive=True)
+        if pids.get(process.pid) == "renderer"
+    ]
 
-    That can take seconds, in which the frame only does not answer.
+
+async def answers_while_stopped(
+    tab: Tab, session: str, stopped: list[psutil.Process], patience: float
+) -> bool:
+    """Tell whether a frame answers while these processes stand still."""
+    try:
+        for process in stopped:
+            process.suspend()
+        async with asyncio.timeout(patience):
+            while any(process.status() != psutil.STATUS_STOPPED for process in stopped):
+                await asyncio.sleep(0.01)
+            await tab.devtools.command("Runtime.evaluate", {"expression": "1"}, session)
+        return True
+    except (TimeoutError, psutil.NoSuchProcess):
+        return False
+    finally:
+        for process in stopped:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                process.resume()
+
+
+async def process_of(tab: Tab, session: str) -> psutil.Process:
+    """Find the process of a frame: it answers while all others stand still."""
+    for patience in (0.5 * 2**i for i in itertools.count()):
+        processes = await renderers(tab)
+        for process in processes:
+            others = [other for other in processes if other != process]
+            if await answers_while_stopped(tab, session, others, patience):
+                return process
+    raise AssertionError
+
+
+async def crash_the_frame(tab: Tab) -> None:
+    """End the process of the frame, and wait until the browser tells of it.
+
+    It is killed: of a process that crashed by itself, GitHub's runner told nothing.
     """
-    [process] = tab.devtools.processes[1:]
-    crashing = asyncio.create_task(tab.devtools.command("Page.crash", process=process))
+    [session] = tab.devtools.processes[1:]
+    assert session
     async with asyncio.timeout(60):
-        await tab.devtools.crashed.wait()
-    crashing.cancel()  # nothing answers it
+        (await process_of(tab, session)).kill()
+        assert await tab.devtools.gone.get() == session
 
 
 async def test_a_frame_that_crashed_is_not_waited_for(
