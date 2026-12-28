@@ -67,7 +67,7 @@ services:
     environment:
       # OMNIPARSER_YOLO_MODEL is baked into the Dockerfile as the
       # pre-downloaded local path.
-      - OMNIPARSER_CAPTION_MODEL=microsoft/Florence-2-base
+      - OMNIPARSER_CAPTION_MODEL=florence-community/Florence-2-base
     volumes:
       - ai-proxy-omniparser-hf-cache:/root/.cache/huggingface
       - ai-proxy-omniparser-easyocr-cache:/root/.EasyOCR

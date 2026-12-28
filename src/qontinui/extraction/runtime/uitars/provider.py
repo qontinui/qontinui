@@ -517,7 +517,7 @@ class LocalTransformersProvider(UITARSProviderBase):
                 torch_dtype = torch.float32
 
             # Load processor
-            self._processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
+            self._processor = AutoProcessor.from_pretrained(model_id)
 
             # Load model with quantization if configured
             if self.settings.quantization == "int4":
@@ -534,7 +534,6 @@ class LocalTransformersProvider(UITARSProviderBase):
                         model_id,
                         quantization_config=quantization_config,
                         device_map="auto",
-                        trust_remote_code=True,
                     )
                 except ImportError:
                     logger.warning(
@@ -545,7 +544,6 @@ class LocalTransformersProvider(UITARSProviderBase):
                         model_id,
                         torch_dtype=torch_dtype,
                         device_map="auto",
-                        trust_remote_code=True,
                     )
 
             elif self.settings.quantization == "int8":
@@ -557,7 +555,6 @@ class LocalTransformersProvider(UITARSProviderBase):
                         model_id,
                         quantization_config=quantization_config,
                         device_map="auto",
-                        trust_remote_code=True,
                     )
                 except ImportError:
                     logger.warning("bitsandbytes not installed, falling back to float16")
@@ -565,7 +562,6 @@ class LocalTransformersProvider(UITARSProviderBase):
                         model_id,
                         torch_dtype=torch_dtype,
                         device_map="auto",
-                        trust_remote_code=True,
                     )
             else:
                 # No quantization
@@ -573,7 +569,6 @@ class LocalTransformersProvider(UITARSProviderBase):
                     model_id,
                     torch_dtype=torch_dtype,
                     device_map="auto" if self._device == "cuda" else None,
-                    trust_remote_code=True,
                 )
                 if self._device != "cuda":
                     self._model = self._model.to(self._device)
@@ -689,7 +684,7 @@ class VLLMProvider(UITARSProviderBase):
     Requires vLLM server to be running with UI-TARS model loaded.
 
     Start server with:
-        vllm serve ByteDance-Seed/UI-TARS-2B-SFT --trust-remote-code
+        vllm serve ByteDance-Seed/UI-TARS-2B-SFT
     """
 
     def __init__(self, settings: UITARSSettings) -> None:

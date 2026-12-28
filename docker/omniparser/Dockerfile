@@ -15,20 +15,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip install --no-cache-dir --break-system-packages \
     "ultralytics>=8.3" \
     "easyocr>=1.7" \
-    "transformers>=4.46,<4.50" \
-    "accelerate>=1.0,<1.5" \
-    "einops>=0.8" \
-    "timm>=1.0" \
+    "transformers>=5.25,<6" \
+    "accelerate>=1.1" \
     "fastapi>=0.115" \
     "uvicorn[standard]>=0.32" \
     "python-multipart>=0.0.9" \
     "pillow>=11"
 # Every specifier is quoted: unquoted, the shell reads ``>=8.3`` as a
 # redirection, so pip gets the bare name and no lower bound.
-# transformers upper bound: Florence-2's trust_remote_code files use
-# ``config.forced_bos_token_id`` without a default, which raises
-# AttributeError on transformers 4.50+. 4.49.x is the last compatible
-# release. accelerate is bounded in lockstep for compatibility.
+# Florence-2 comes from florence-community, in the format built into
+# transformers. microsoft/Florence-2-base runs Python from its own repo,
+# which fails to load on transformers 5.
 
 # Pre-download model weights at build time.
 # OmniParser V2 YOLO weights: ultralytics' YOLO() needs a local .pt path;
@@ -44,9 +41,9 @@ RUN python -c "import os; from huggingface_hub import hf_hub_download; \
 RUN python -c "from ultralytics import YOLO; YOLO('/app/weights/icon_detect.pt')"
 
 # Florence-2 captioning model (~500MB)
-RUN python -c "from transformers import AutoProcessor, AutoModelForCausalLM; \
-    AutoProcessor.from_pretrained('microsoft/Florence-2-base', trust_remote_code=True); \
-    AutoModelForCausalLM.from_pretrained('microsoft/Florence-2-base', trust_remote_code=True)"
+RUN python -c "from transformers import AutoProcessor, AutoModelForImageTextToText; \
+    AutoProcessor.from_pretrained('florence-community/Florence-2-base'); \
+    AutoModelForImageTextToText.from_pretrained('florence-community/Florence-2-base')"
 
 # EasyOCR models (~100MB)
 RUN python -c "import easyocr; easyocr.Reader(['en'], gpu=False, verbose=False)"
