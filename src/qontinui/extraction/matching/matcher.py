@@ -11,19 +11,16 @@ import logging
 import uuid
 from typing import TYPE_CHECKING
 
-from ..models.correlated import CorrelatedState, InferredTransition, VerifiedTransition
+from ..models.correlated import CorrelatedState
 from ..models.static import StaticAnalysisResult
 from .component_matcher import ComponentMatcher
 from .confidence import (
     compute_state_confidence,
-    compute_transition_confidence,
     filter_weak_evidence,
 )
 from .state_matcher import StateVariableMatcher
-from .transition_verifier import TransitionVerifier
 
 if TYPE_CHECKING:
-    from ..runtime.base import RuntimeExtractor
     from ..runtime.types import RuntimeExtractionSession
 
 
@@ -216,82 +213,6 @@ class DefaultStateMatcher:
 
         logger.info(f"Correlation complete: {len(correlated_states)} correlated states")
         return correlated_states
-
-    async def verify_transitions(
-        self,
-        transitions: list[InferredTransition],
-        runtime_extractor: RuntimeExtractor,
-    ) -> list[VerifiedTransition]:
-        """Verify inferred transitions by executing them at runtime.
-
-        Process:
-        1. For each inferred transition:
-           a. Get current state
-           b. Execute the transition
-           c. Capture new state
-           d. Compare expected vs actual changes
-        2. Return verified transitions with confidence scores
-
-        Args:
-            transitions: List of transitions inferred from static analysis.
-            runtime_extractor: Connected runtime extractor for verification.
-
-        Returns:
-            List of verified transitions with results.
-        """
-        logger.info(f"Verifying {len(transitions)} transitions...")
-        verified: list[VerifiedTransition] = []
-
-        verifier = TransitionVerifier(runtime_extractor)
-
-        for transition in transitions:
-            logger.debug(f"Verifying transition: {transition.id}")
-
-            try:
-                # Get current state
-                current_state = await runtime_extractor.extract_current_state()
-
-                # Verify the transition
-                result = await verifier.verify_transition(transition, current_state)
-
-                # Compute confidence
-                result.confidence = compute_transition_confidence(result)
-
-                logger.info(
-                    f"Verified transition: {transition.id} "
-                    f"(verified: {result.verified}, "
-                    f"confidence: {result.confidence:.2f})"
-                )
-
-                verified.append(result)
-
-            except Exception as e:
-                logger.error(
-                    f"Error verifying transition {transition.id}: {e}", exc_info=True
-                )
-                # Add failed verification
-                from ..models.correlated import VerificationDiscrepancy
-
-                verified.append(
-                    VerifiedTransition(
-                        id=f"verified_{transition.id}",
-                        inferred=transition.id,
-                        verified=False,
-                        verification_method="error",
-                        confidence=0.0,
-                        discrepancies=[
-                            VerificationDiscrepancy(
-                                discrepancy_type="execution_error",
-                                description=str(e),
-                            )
-                        ],
-                    )
-                )
-
-        logger.info(
-            f"Verification complete: {sum(1 for v in verified if v.verified)}/{len(verified)} verified"
-        )
-        return verified
 
     def compute_confidence(self, state: CorrelatedState, evidence: list) -> float:
         """Compute confidence score for a state.

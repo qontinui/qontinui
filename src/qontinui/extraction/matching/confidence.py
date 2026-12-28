@@ -1,13 +1,13 @@
 """
 Confidence scoring for state matching.
 
-Computes confidence scores for correlated states and verified transitions
+Computes confidence scores for correlated states
 based on the quality and quantity of evidence.
 """
 
 import logging
 
-from ..models.correlated import CorrelatedState, EvidenceType, MatchingEvidence, VerifiedTransition
+from ..models.correlated import CorrelatedState, EvidenceType, MatchingEvidence
 
 logger = logging.getLogger(__name__)
 
@@ -82,61 +82,6 @@ def compute_state_confidence(
         combined_score *= 0.8
 
     return min(1.0, max(0.0, combined_score))
-
-
-def compute_transition_confidence(transition: VerifiedTransition) -> float:
-    """Compute confidence for a verified transition.
-
-    Factors:
-    - Was it verified at runtime?
-    - Did actual changes match expected?
-    - Number of discrepancies
-
-    Args:
-        transition: Verified transition to score.
-
-    Returns:
-        Confidence score between 0.0 and 1.0.
-    """
-    # If not verified at all
-    if not transition.verified:
-        # Check if we at least have observed data (has discrepancies means we tried)
-        if len(transition.discrepancies) > 0:
-            # Something happened, just not what we expected
-            return 0.3
-        return 0.0
-
-    # Base confidence on number of discrepancies
-    num_discrepancies = len(transition.discrepancies)
-
-    if num_discrepancies == 0:
-        # Perfect match - very high confidence
-        confidence = 1.0
-    elif num_discrepancies == 1:
-        # One discrepancy - still good
-        confidence = 0.8
-    elif num_discrepancies == 2:
-        # Two discrepancies - moderate confidence
-        confidence = 0.6
-    elif num_discrepancies == 3:
-        # Three discrepancies - lower confidence
-        confidence = 0.4
-    else:
-        # Many discrepancies - low confidence
-        confidence = 0.2
-
-    # Adjust based on whether we have effects recorded
-    expected_count = len(transition.causes_appear) + len(transition.causes_disappear)
-
-    if expected_count > 0:
-        # Bonus if we have effects recorded (indicates successful verification)
-        confidence = min(1.0, confidence + 0.1)
-
-    # Bonus if we have both inferred and observed transitions
-    if transition.inferred and transition.observed:
-        confidence = min(1.0, confidence + 0.05)
-
-    return min(1.0, max(0.0, confidence))
 
 
 def get_evidence_summary(evidence: list[MatchingEvidence]) -> dict[str, int]:

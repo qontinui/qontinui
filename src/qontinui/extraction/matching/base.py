@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from ..runtime.base import RuntimeExtractionResult, RuntimeExtractor
+from ..runtime.base import RuntimeExtractionResult
 from ..static.models import StaticAnalysisResult
 
 if TYPE_CHECKING:
@@ -39,33 +39,6 @@ class CorrelatedState:
     runtime_state_id: str | None = None
     evidence: list[MatchingEvidence] = field(default_factory=list)
     confidence: float = 0.0
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class InferredTransition:
-    """A transition inferred from static analysis that needs verification."""
-
-    id: str
-    from_state_id: str | None
-    to_state_id: str | None
-    trigger_type: str  # click, hover, focus, etc.
-    trigger_element_id: str | None
-    predicted_changes: dict[str, Any] = field(default_factory=dict)
-    confidence: float = 0.5
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class VerifiedTransition:
-    """A transition that has been verified at runtime."""
-
-    inferred: InferredTransition
-    verified: bool = False
-    actual_changes: dict[str, Any] = field(default_factory=dict)
-    matches_prediction: bool = False
-    confidence: float = 0.0
-    error_message: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -123,56 +96,6 @@ class StateMatcher(ABC):
             - Observed at runtime as a dialog region with login form elements
             - Matched based on the component name, element IDs, and visual
               structure
-        """
-        pass
-
-    @abstractmethod
-    async def verify_transitions(
-        self,
-        transitions: list[InferredTransition],
-        runtime_extractor: RuntimeExtractor,
-    ) -> list[VerifiedTransition]:
-        """
-        Verify inferred transitions by executing them at runtime.
-
-        Static analysis can infer potential transitions (e.g., "clicking this
-        button should open this modal"), but we need runtime verification to
-        confirm:
-        1. The transition actually works as expected
-        2. The predicted state changes actually occur
-        3. There are no unexpected side effects
-        4. The transition is reliably reproducible
-
-        This method:
-        1. Takes a list of transitions inferred from static analysis
-        2. Uses the runtime extractor to execute each transition
-        3. Observes the actual state changes
-        4. Compares predicted vs. actual outcomes
-        5. Returns verified transitions with confidence scores
-
-        Args:
-            transitions: List of transitions inferred from static analysis
-                        that need runtime verification.
-            runtime_extractor: Connected runtime extractor to use for executing
-                             transitions and observing state changes.
-
-        Returns:
-            List of VerifiedTransition objects containing:
-            - The original inferred transition
-            - Whether it was successfully executed
-            - Actual vs. predicted state changes
-            - Confidence score based on verification results
-            - Any unexpected behaviors observed
-
-        Example:
-            An inferred transition might predict:
-            - Clicking "Login" button opens login modal
-            - Verification executes the click
-            - Observes that login modal does appear
-            - Returns VerifiedTransition with high confidence (0.95)
-
-        Raises:
-            VerificationError: If unable to execute transitions for verification.
         """
         pass
 
