@@ -159,7 +159,7 @@ class ShellActionExecutor(ActionExecutorBase):
         try:
             # Execute command
             result = subprocess.run(
-                [shell_executable, shell_flag, command],
+                self._command_line(shell_executable, shell_flag, command),
                 capture_output=True,
                 text=True,
                 timeout=timeout_seconds,
@@ -278,15 +278,22 @@ class ShellActionExecutor(ActionExecutorBase):
                 os.chmod(script_path, 0o755)
 
             # Build shell command to execute script
-            shell_executable, _ = self._get_shell_executable(shell)
+            shell_executable, shell_flag = self._get_shell_executable(shell)
             timeout_seconds = (typed_config.timeout or 60000) / 1000.0
             env = self._build_environment(typed_config.environment)
             # Normalize working directory path for current platform
             cwd = self._normalize_path(typed_config.working_directory)
 
+            # cmd.exe runs a file only after its flag, and otherwise waits for input
+            command_line: str | list[str] = [shell_executable, script_path]
+            if shell == "cmd":
+                command_line = self._command_line(
+                    shell_executable, shell_flag, f'"{script_path}"'
+                )
+
             # Execute script
             result = subprocess.run(
-                [shell_executable, script_path],
+                command_line,
                 capture_output=True,
                 text=True,
                 timeout=timeout_seconds,
@@ -389,6 +396,18 @@ class ShellActionExecutor(ActionExecutorBase):
         }
 
         return shell_map.get(shell, ("/bin/sh", "-c"))
+
+    @staticmethod
+    def _command_line(executable: str, flag: str, command: str) -> str | list[str]:
+        """What to start, so that the shell gets the command as it was written.
+
+        Windows joins a list into one line and puts a backslash before each quote.
+        cmd.exe does not know that notation: it takes the rest of its line as it
+        stands, and with /s removes only the outer quotes.
+        """
+        if executable == "cmd.exe" and platform.system() == "Windows":
+            return f'{executable} /s {flag} "{command}"'
+        return [executable, flag, command]
 
     def _get_script_extension(self, shell: str) -> str:
         """Get file extension for script based on shell.

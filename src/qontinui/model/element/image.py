@@ -68,10 +68,10 @@ class Image:
         """
         path = Path(filename)
         try:
-            pil_image: PILImage.Image = PILImage.open(path)  # type: ignore[assignment]
-            # Convert to RGB if necessary
-            if pil_image.mode != "RGB":
-                pil_image = pil_image.convert("RGB")
+            # Read the pixels now. An image that is only opened keeps its file open,
+            # and Windows does not delete an open file.
+            with PILImage.open(path) as opened:
+                pil_image = opened.convert("RGB")
 
             # Extract name without extension
             name = path.stem
