@@ -20,10 +20,12 @@ def instructions(dockerfile: str) -> list[str]:
     each backslash continuation, trailing spaces or tabs allowed, is joined to
     the next line with nothing between them.
     """
-    assert not re.search(r"(?im)^\s*#\s*escape\s*=", dockerfile), (
-        "an escape directive is not modelled"
-    )
-    assert not re.search(r"<<-?\s*[\"']?\w", dockerfile), "a heredoc is not modelled"
+    assert not re.search(
+        r"(?im)^\s*#\s*escape\s*=", dockerfile
+    ), "an escape directive is not modelled"
+    assert not re.search(
+        r"(?<!<)<<-?\s*[\"']?[A-Za-z_]", dockerfile
+    ), "a heredoc is not modelled"
     kept = "\n".join(
         line
         for line in dockerfile.splitlines()

@@ -53,16 +53,17 @@ def _substitutions(text: str) -> list[str]:
 
 
 def _shell_scripts(tokens: list[str]) -> list[str]:
-    """The strings that ``sh -c`` or ``bash -c`` runs, whatever options precede it."""
+    """The strings a shell's ``-c`` runs, whatever options precede it."""
     scripts = []
     in_shell = False
-    for token, following in pairwise(tokens):
-        if token.rsplit("/", 1)[-1] in ("sh", "bash"):
+    for index, token in enumerate(tokens):
+        if token.rsplit("/", 1)[-1] in ("sh", "bash", "ash", "dash"):
             in_shell = True
         elif set(token) <= set("();<>|&"):
             in_shell = False
-        elif in_shell and re.fullmatch(r"-[a-z]*c", token):
-            scripts.append(following)
+        elif in_shell and re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", token):
+            rest = tokens[index + 1 :]
+            scripts.extend(rest[1:2] if rest[:1] == ["--"] else rest[:1])
             in_shell = False
     return scripts
 
@@ -145,6 +146,13 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
         ('RUN bash -ec "pip install x>=1"', ["=1"]),
         ('RUN bash -euo pipefail -c "pip install x>=1"', ["=1"]),
         ('RUN sh build.sh && python -c "assert 2 >= 1"', []),
+        ('RUN bash -Eeuc "pip install x>=1"', ["=1"]),
+        ('RUN sh -ce "pip install x>=1"', ["=1"]),
+        ('RUN sh -c -- "pip install x>=1"', ["=1"]),
+        ('RUN /bin/ash -c "pip install x>=1"', ["=1"]),
+        ('RUN ["dash", "-c", "pip install x>=1"]', ["=1"]),
+        ('RUN python3 -c "print(1<<20)" && pip install x>=1', ["=1"]),
+        ('RUN cat <<<"hi" && pip install x>=1', ["=1"]),
         ('RUN ["sh", "-c", "pip install x>=1"]', ["=1"]),
         ('RUN ["/bin/bash", "-euo", "pipefail", "-c", "pip install x>=1"]', ["=1"]),
         ('RUN --network=none ["sh", "-c", "pip install x>=1"]', ["=1"]),
