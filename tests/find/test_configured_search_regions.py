@@ -1196,6 +1196,28 @@ async def test_each_image_of_a_state_image_keeps_to_its_own_monitors(draw):
     assert sorted(places) == [CAPTURED_ON_LEFT, (1900, 300)]
 
 
+@pytest.mark.parametrize("captured", ["one-monitor", "all-monitors", "picture"])
+async def test_the_best_image_wins_whichever_monitors_each_is_on(draw, captured):
+    screen = draw(monitors=THREE_MONITORS)
+    noise = np.random.default_rng(1).integers(-60, 60, ICON.shape)
+    screen.draw(300, 300, np.clip(ICON + noise, 0, 255).astype(np.uint8))
+    screen.draw(600, 600, OTHER_ICON)
+    registry.get_image_metadata("icon")["monitors"] = [PRIMARY]
+    registry.get_image_metadata("other")["monitors"] = [PRIMARY, LEFT]
+    options = FindOptions(
+        similarity=0.6,
+        monitor_index=PRIMARY if captured == "one-monitor" else None,
+        image=screen.desktop if captured == "picture" else None,
+    )
+    icon, other = {"imageId": "icon"}, {"imageId": "other"}
+
+    [(x, y)] = await _state_image_places(options, patterns=[icon, other])
+
+    assert (x, y) == (600 if captured == "one-monitor" else 1400, 600)
+    # The noisy one is found too, if the best one is not looked for
+    assert len(await _state_image_places(options, patterns=[icon])) == 1
+
+
 @pytest.mark.parametrize("negative", [(-1,), (PRIMARY, -1)], ids=str)
 def test_find_options_refuse_a_monitor_without_an_index(negative):
     with pytest.raises(ValueError, match=r"only_monitors holds \[-1\]"):
