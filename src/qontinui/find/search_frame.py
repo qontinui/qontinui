@@ -7,6 +7,7 @@ frame, whether or not a search region was given.
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
@@ -90,7 +91,8 @@ def crop_to_search_regions(
             regions belong to a monitor that does not exist. A monitor to
             search that does not exist fails the search as well: the image is
             not looked for on the others. One that exists but is not on the
-            frame is left out with a warning, as long as another one is.
+            frame is left out, as long as another one is, with a warning the
+            first time.
     """
     limits: list[Region] | None = None
     on_monitors = ""
@@ -105,17 +107,10 @@ def crop_to_search_regions(
                 missing.append(monitor)
             else:
                 shown[monitor] = cropped
+        if missing and not shown:
+            raise ValueError(_not_shown(missing))
         if missing:
-            not_shown = (
-                "The captured screen does not show monitors "
-                f"{', '.join(map(str, missing))}"
-            )
-            if not shown:
-                raise ValueError(not_shown)
-            logger.warning(
-                f"{not_shown}: searching only monitors "
-                f"{', '.join(map(str, shown))}"
-            )
+            _warn_not_shown(tuple(missing), tuple(shown))
         if not regions:
             return list(shown.values())
         limits = [area for _, area in shown.values()]
@@ -169,6 +164,19 @@ def crop_to_search_regions(
     if limits is not None:
         searched = f"part of the captured screen that shows {on_monitors}"
     raise ValueError(f"Search region {tried} does not overlap the {searched}")
+
+
+def _not_shown(missing: Sequence[int]) -> str:
+    return f"The captured screen does not show monitors {', '.join(map(str, missing))}"
+
+
+@functools.cache
+def _warn_not_shown(missing: tuple[int, ...], shown: tuple[int, ...]) -> None:
+    """Say once which monitors are left out. Every crop of every look would
+    repeat it."""
+    logger.warning(
+        f"{_not_shown(missing)}: searching only monitors {', '.join(map(str, shown))}"
+    )
 
 
 def _parts(region: Region, limits: list[Region]) -> list[Region]:

@@ -42,7 +42,10 @@ async def find_state_images(
             on its own monitors only, which replace only_monitors; one on every
             monitor, or without monitors, is searched on only_monitors. On a
             capture of one monitor (monitor_index), neither has an effect: that
-            monitor is searched, whichever ones the StateImage is on
+            monitor is searched, whichever ones the StateImage is on. So on a
+            capture of all monitors a StateImage on one monitor is searched only
+            there, and the search fails, with debug_data["error"], if a monitor
+            of the StateImage does not exist or none of them is captured
 
     Returns:
         One result per StateImage, in order. Where several of its images match

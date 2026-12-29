@@ -43,7 +43,7 @@ from qontinui.configured_search import SearchedMonitors, monitor_to_search
 from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find import Find as FluentFind
-from qontinui.find import FindImage
+from qontinui.find import FindImage, search_frame
 from qontinui.hal import config as hal_config
 from qontinui.hal.config import HALConfig
 from qontinui.hal.factory import HALFactory
@@ -1119,6 +1119,31 @@ async def test_the_find_of_state_images_keeps_to_the_one_monitor_of_each(draw):
     assert await _state_image_places(options, monitors=[RIGHT]) == [CAPTURED_ON_RIGHT]
 
 
+@pytest.mark.parametrize(
+    "monitors, multi_monitor, cause",
+    [
+        ([5], True, "Monitor 5 does not exist: there are 3"),
+        ([LEFT], False, "The captured screen does not show monitors 1"),
+    ],
+    ids=["no-such-monitor", "not-captured"],
+)
+async def test_the_find_of_state_images_fails_without_the_monitor_of_one(
+    draw, monitors, multi_monitor, cause
+):
+    """It is neither called absent nor searched for on the other monitors."""
+    screen = draw(ON_PRIMARY, ON_LEFT, ON_RIGHT, monitors=THREE_MONITORS)
+    screen.config.enable_multi_monitor = multi_monitor
+    load(button(monitors=monitors))
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+
+    options = FindOptions(similarity=0.8)
+    [found] = await find_state_images(FindAction(), [state_image], options)
+
+    assert not found.found
+    assert cause in (found.debug_data or {})["error"]
+
+
 async def test_the_monitors_of_a_state_image_replace_those_of_the_options(draw):
     options = FindOptions(similarity=0.8, only_monitors=(RIGHT,))
     draw(ON_RIGHT, monitors=THREE_MONITORS)
@@ -1176,11 +1201,22 @@ def test_a_monitor_that_is_not_captured_is_left_out_with_a_warning(
     state_image = button(monitors=[PRIMARY, LEFT])
     screen = draw(ON_LEFT, ON_PRIMARY, monitors=THREE_MONITORS)
     screen.config.enable_multi_monitor = False
-
-    assert finds(state_image, None) is True
-    assert locate(state_image) == [ON_PRIMARY]
     warning = "The captured screen does not show monitors 1: searching only monitors 0"
-    assert warning in caplog.text
+    search_frame._warn_not_shown.cache_clear()  # It is said once per process
+
+    caplog.clear()
+    assert finds(state_image, None) is True
+    assert caplog.text.count(warning) == 1
+
+    caplog.clear()
+    assert locate(state_image) == [ON_PRIMARY]
+    assert finds(state_image, None) is True
+    assert warning not in caplog.text
+
+    # Other monitors are another warning
+    caplog.clear()
+    assert finds(button(monitors=[PRIMARY, RIGHT]), None) is True
+    assert caplog.text.count("does not show monitors 2: searching only monitors 0") == 1
 
     screen = draw(ON_LEFT, monitors=THREE_MONITORS)
     screen.config.enable_multi_monitor = False

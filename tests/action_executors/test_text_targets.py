@@ -95,7 +95,7 @@ class Screen:
 
     def monitor_area(self, monitor: int) -> Region:
         if monitor not in AREAS:
-            raise ValueError(f"Monitor {monitor} does not exist")
+            raise ValueError(f"the rig has no monitor {monitor}")
         return Region(*AREAS[monitor])
 
     # The OCR packages
@@ -1113,7 +1113,11 @@ def test_a_string_on_a_monitor_that_does_not_exist_is_not_absent(
 ):
     strings(SAVE | {"monitors": [0, 5]})
     screen.write("Save", 300, 800)
-    assert "Monitor 5 does not exist" in why_not(rig, state_string("save"))
+    # The search fails with what the provider says, and the text is not absent
+    reason = why_not(rig, state_string("save"))
+    assert "Could not tell whether the text 'Save' is on screen" in reason
+    assert "the rig has no monitor 5" in reason
+    assert screen.images == []
 
 
 def test_a_monitor_that_cannot_be_read(
