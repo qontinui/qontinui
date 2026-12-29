@@ -38,18 +38,19 @@ async def find_state_images(
         options: Find configuration for every image. Without search regions, each
             image is searched in its own, else in those of its StateImage. A region
             that is linked to a StateImage of the loaded configuration is where that
-            one is found. On a capture of all monitors, a StateImage is searched
-            on its own monitors only, which replace only_monitors; one on every
-            monitor, or without monitors, is searched on only_monitors. On a
-            capture of one monitor (monitor_index), neither has an effect: that
-            monitor is searched, whichever ones the StateImage is on. So on a
-            capture of all monitors a StateImage on one monitor is searched only
-            there, and the search fails, with debug_data["error"], if a monitor
-            of the StateImage does not exist or none of them is captured
+            one is found. On a capture of all monitors, an image is searched on
+            the monitors of its StateImage only, else on those registered with the
+            image. They replace only_monitors, which applies to an image on every
+            monitor, or without monitors. The search for an image fails, with
+            debug_data["error"], if one of its monitors does not exist or none of
+            them is captured. On a capture of one monitor (monitor_index) or in an
+            image, none of these has an effect: all of it is searched
 
     Returns:
-        One result per StateImage, in order. Where several of its images match
-        the same place the best match is kept. If nothing was found and an image
+        One result per StateImage, in order. Without find_all it holds the best
+        match of those of its images that share the first search regions with a
+        match; the monitors that each is on make no difference. Where several of
+        its images match the same place the best match is kept. If nothing was found and an image
         could not be searched, debug_data["error"] says why, and the reason is
         logged. limit_reached is set if the search for any image stopped at its
         limit.
@@ -79,16 +80,19 @@ async def _find_state_image(
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
     options = replace(options, any_match=True)
-    # Each pattern with the regions and the monitors to search
-    places: list[tuple[Pattern, tuple[CascadedRegions | None, tuple[int, ...]]]] = []
+    whole_desktop = options.monitor_index is None and options.image is None
+    # Each pattern with the monitors to search, and the regions on them
+    places: list[tuple[tuple[Pattern, tuple[int, ...]], CascadedRegions | None]] = []
     for pattern, image_id in patterns:
-        # Only the limit: the caller chose the monitor to capture, and with it the
-        # coordinates of the matches
-        searched = monitor_to_search(state_image.monitors, image_id, default=None)
-        only = searched.only
-        if not only and searched.capture is not None:
-            only = (searched.capture,)
-        only = only or options.only_monitors
+        only: tuple[int, ...] = ()
+        if whole_desktop:
+            # Only the limit: the caller chose the capture, and with it the
+            # coordinates of the matches
+            searched = monitor_to_search(state_image.monitors, image_id, default=None)
+            only = searched.only
+            if not only and searched.capture is not None:
+                only = (searched.capture,)
+            only = tuple(sorted(only or options.only_monitors))
         regions = None
         if not options.search_regions:
             where = await where_to_search(
@@ -104,24 +108,19 @@ async def _find_state_image(
             if where.regions is None:
                 continue
             regions = where.regions
-        places.append((pattern, (regions, only)))
-    groups = [
-        (
-            group,
-            replace(
-                options if regions is None else regions.apply_to(options),
-                only_monitors=only,
-            ),
-        )
-        for group, (regions, only) in group_by_place(places)
-    ]
+        places.append(((pattern, only), regions))
     results: list[FindResult] = []
     duration_ms = 0.0
-    for group, group_options in groups:
-        found = await find_action.find(group, group_options)
-        results += found
-        duration_ms += max((result.duration_ms for result in found), default=0.0)
-        if not options.find_all and any(result.found for result in found):
+    for limited, regions in group_by_place(places):
+        group_options = options if regions is None else regions.apply_to(options)
+        # The regions are the same, so the best match is the best of all monitors
+        for group, only in group_by_place(limited):
+            found = await find_action.find(
+                group, replace(group_options, only_monitors=only)
+            )
+            results += found
+            duration_ms += max((result.duration_ms for result in found), default=0.0)
+        if not options.find_all and any(result.found for result in results):
             break
     if len(patterns) == 1 and len(results) == 1 and not errors:
         return results[0]

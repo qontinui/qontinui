@@ -16,7 +16,8 @@ def joined_areas(monitors: Sequence[Region]) -> list[Region]:
     """Every largest rectangle that lies wholly on the monitors.
 
     A rectangle on the monitors, such as a match across the edge where two of them
-    touch, lies in at least one of these. They can overlap each other. Monitors that
+    touch, lies in at least one of these. They can overlap each other, so searching
+    them all covers more pixels than the monitors have. Monitors that
     do not touch, or only at a corner, each keep their own area, and one that lies
     inside another adds none.
 
