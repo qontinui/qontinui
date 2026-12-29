@@ -521,10 +521,11 @@ def _optimize_helper_workflow(
     """Optimize helper workflows by converting sequential IF checks into a single FIND action.
 
     Helper workflows like "Find Any Image: StateName" typically have multiple IF actions
-    that check if individual images exist. This is inefficient because it searches sequentially.
+    that check if individual images exist. This is inefficient because it goes on after a find.
 
     This function transforms such workflows into a single FIND action with multiple images
-    and FIRST strategy, which allows parallel/asynchronous searching.
+    and FIRST strategy, which succeeds at the first image that is found. A workflow that does
+    anything besides these checks is left as it is.
 
     Args:
         actions: List of actions from the inline workflow
@@ -540,13 +541,18 @@ def _optimize_helper_workflow(
     # Extract all image IDs from IF actions
     image_ids = []
     for action in actions:
-        if action.get("type") == "IF":
-            config = action.get("config", {})
-            condition = config.get("condition", {})
-            if condition.get("type") == "image_exists":
-                image_id = condition.get("imageId")
-                if image_id:
-                    image_ids.append(image_id)
+        config = action.get("config") or {}
+        condition = config.get("condition") or {}
+        image_id = condition.get("imageId")
+        if (
+            action.get("type") != "IF"
+            or condition.get("type") != "image_exists"
+            or not image_id
+            or config.get("thenActions")
+            or config.get("elseActions")
+        ):
+            return actions  # The FIND would leave this out
+        image_ids.append(image_id)
 
     # If we found multiple image checks, create an optimized FIND action
     if len(image_ids) > 1:
@@ -560,10 +566,12 @@ def _optimize_helper_workflow(
             "id": f"optimized-find-{actions[0].get('id', 'unknown')}",
             "type": "FIND",
             "config": {
-                "imageIds": image_ids,
-                "findStrategy": "FIRST",  # Search all images asynchronously, stop at first match
-                "saveToState": False,  # Don't save results
-                "optional": False,  # Verification should fail if no images found
+                "target": {
+                    "type": "image",
+                    "imageIds": image_ids,
+                    # Stop at the first image that is found
+                    "searchOptions": {"searchStrategy": "FIRST"},
+                },
             },
         }
 
