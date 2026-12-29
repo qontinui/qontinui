@@ -64,7 +64,8 @@ def _drop_comparison(match: re.Match[str]) -> str:
     """``((`` may also open two subshells. A command has words side by side, which
     arithmetic does not, and is left to the lexer."""
     text = match.group()
-    words = re.sub(r"\$\([^()<>]*\)", "0", text)  # a substitution is one operand
+    # A substitution is one operand, unless it opens the span and may name a command.
+    words = re.sub(r"(?<!\(\()\$\([^()<>]*\)", "0", text)
     command = text.startswith("((") and re.search(r"""[A-Za-z_]\w*\s+[\w"'./]""", words)
     return text if command else "true"
 
@@ -198,6 +199,7 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
         ('RUN bash -c "(( a > 1 && b > 0 ))"', []),
         ('RUN bash -c "for ((i=3; i>0; i--)); do :; done"', []),
         ('RUN bash -c "(( $(getconf _NPROCESSORS_ONLN) > 1 ))"', []),
+        ("RUN (($(which pip) x>=1))", ["=1"]),
         ("RUN echo $'it\\'s' && pip install x>=${V}", ["=${V}"]),
         ('RUN sh build.sh -march ">=1"', []),
         ('RUN ["sh", "-c", "pip install x>=1"]', ["=1"]),
