@@ -60,7 +60,7 @@ from qontinui.navigation_visibility import (
 from qontinui.wrappers.find_wrapper import FindWrapper
 from qontinui.wrappers.mouse import Mouse
 
-from .test_search_region_applied_once import ICON, OTHER_ICON, FakeScreen, _noise
+from .test_search_region_applied_once import ICON, OTHER_ICON, FakeScreen, W, _noise
 
 PRIMARY = 0
 LEFT = 1  # its top-left is at (-800, 100)
@@ -928,6 +928,19 @@ def test_an_image_on_several_monitors_is_found_where_it_is_on_them(
 
 
 @EVERY_SEARCH
+@SEVERAL
+def test_an_image_across_two_of_its_monitors_is_on_neither(draw, finds, monitors):
+    """The decided behaviour: a match has to lie wholly on one monitor of the
+    image. Finding one that spans two of them is a recorded follow-up."""
+    across = (-W // 2, 400)  # half on LEFT, half on PRIMARY
+    draw(across, monitors=THREE_MONITORS)
+
+    assert finds(button(monitors=monitors), None) is False
+    # It is there: an image on every monitor is found, on the capture from -800
+    assert locate(button(monitors=[-1])) == [(800 - W // 2, 400)]
+
+
+@EVERY_SEARCH
 @pytest.mark.parametrize(
     "monitors",
     [[-1], None, [PRIMARY, -1], [-1, PRIMARY], [PRIMARY, LEFT, -1]],
@@ -1000,8 +1013,19 @@ def test_a_region_is_cut_to_the_monitors_of_its_image(draw, finds, monitors):
             False,
             "The captured screen does not show monitors 1, 2",
         ),
+        (
+            button(box((1300, 350, 200, 200)), monitors=[LEFT, RIGHT]),
+            False,
+            "The captured screen does not show monitors 1, 2",
+        ),
     ],
-    ids=["no-such-monitor", "region-and-no-such-monitor", "region", "not-captured"],
+    ids=[
+        "no-such-monitor",
+        "region-and-no-such-monitor",
+        "region",
+        "not-captured",
+        "region-and-not-captured",
+    ],
 )
 def test_nothing_to_search_on_the_monitors_of_an_image_is_not_an_absent_image(
     draw, finds, state_image, multi_monitor, cause
@@ -1044,6 +1068,24 @@ async def test_a_picture_is_searched_beyond_the_monitors_of_an_image(monkeypatch
     region = result.best_match.get_region()
     assert (region.x, region.y) == CAPTURED_ON_RIGHT
     assert unplaced == []
+
+
+@pytest.mark.parametrize("monitors", [[PRIMARY, LEFT], [LEFT, PRIMARY]], ids=str)
+async def test_the_find_of_state_images_keeps_to_the_monitors_of_each(draw, monitors):
+    load(button(monitors=monitors))
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+    options = FindOptions(similarity=0.8)
+
+    draw(ON_RIGHT, monitors=THREE_MONITORS)
+    [found] = await find_state_images(FindAction(), [state_image], options)
+    assert not found.found
+    assert not (found.debug_data or {}).get("error")
+
+    draw(ON_RIGHT, ON_LEFT, monitors=THREE_MONITORS)
+    [found] = await find_state_images(FindAction(), [state_image], options)
+    places = [(m.get_region().x, m.get_region().y) for m in found.matches]
+    assert places == [CAPTURED_ON_LEFT]
 
 
 @pytest.mark.parametrize(

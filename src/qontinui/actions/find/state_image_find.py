@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from ...configured_search import monitor_to_search
 from ...model.element import Pattern
 from ...model.state.state_image import StateImage
 from .find_action import FindAction
@@ -37,7 +38,8 @@ async def find_state_images(
         options: Find configuration for every image. Without search regions, each
             image is searched in its own, else in those of its StateImage. A region
             that is linked to a StateImage of the loaded configuration is where that
-            one is found
+            one is found. On a capture of all monitors, a StateImage on several
+            monitors is searched on those only
 
     Returns:
         One result per StateImage, in order. Where several of its images match
@@ -70,7 +72,16 @@ async def _find_state_image(
     searcher: ImageSearcher,
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
-    options = replace(options, any_match=True)
+    # Only the limit: the caller chose the monitor to capture, and with it the
+    # coordinates of the matches
+    searched = monitor_to_search(
+        state_image.monitors, None, default=options.monitor_index
+    )
+    options = replace(
+        options,
+        any_match=True,
+        only_monitors=searched.only or options.only_monitors,
+    )
     groups = [(patterns, options)] if patterns else []
     if not options.search_regions:
         places: list[tuple[Pattern, CascadedRegions]] = []

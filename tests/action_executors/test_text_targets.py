@@ -34,7 +34,9 @@ from .test_mouse_targets import HERE, LAST, PRIMARY, Rig, desktop, rig, state_mo
 __all__ = ["desktop", "rig", "state_model"]
 
 TEXT_SEARCH = "qontinui.action_executors.text_search"
-FRAME = (1000, 1500)  # height and width of every captured frame
+# Height and width of every captured frame. A capture of all monitors shows the
+# top left of the desktop fixture, with a strip of monitor 1 from x = 1920
+FRAME = (1000, 2500)
 ORIGINS = {None: (-1920, 0), 0: (-1920, 700), 1: (0, 0)}  # of the desktop fixture
 # The monitors of the desktop fixture, and one above the left one that it lacks
 AREAS = {0: (-1920, 700, 1920, 1080), 1: (0, 0, 3840, 2160), 2: (-1920, 0, 1920, 700)}
@@ -1064,6 +1066,26 @@ def test_a_string_on_several_monitors_is_not_found_on_another_one(
 
     screen.write("Save", 300, 800)  # on monitor 0
     assert found(rig, state_string("save")) == [("Save", 320, 810)]
+
+
+@pytest.mark.parametrize("monitors", [[0, 1], [1, 0]], ids=str)
+def test_a_string_is_found_on_the_second_of_its_monitors(
+    rig: Rig, screen: Screen, strings: Any, monitors: list[int]
+):
+    strings(SAVE | {"monitors": monitors})
+    screen.write("Save", 2000, 400)  # on monitor 1
+    assert found(rig, state_string("save")) == [("Save", 2020, 410)]
+
+
+def test_strings_on_the_same_monitors_share_a_reading(
+    rig: Rig, screen: Screen, strings: Any
+):
+    strings(SAVE | {"monitors": [0, 1]}, QUIT | {"monitors": [1, 0]})
+    screen.write("Save", 300, 800)  # on monitor 0
+    screen.write("Quit", 2000, 400)  # on monitor 1
+    target = state_string("save", "quit", useAll=True)
+    assert found(rig, target) == [("Save", 320, 810), ("Quit", 2020, 410)]
+    assert screen.captured == [None]
 
 
 @pytest.mark.parametrize("monitors", [[-1], [0, -1], [-1, 0]], ids=str)

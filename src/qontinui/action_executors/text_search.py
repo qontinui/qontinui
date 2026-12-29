@@ -406,7 +406,8 @@ class TextSearch:
             return [FindMatch(match_object=match) for match in matches]
 
         readings = {} if readings is None else readings
-        read = SearchedMonitors(monitor, only_monitors)
+        # The same monitors are read whatever order they are named in
+        read = SearchedMonitors(monitor, tuple(sorted(only_monitors)))
         try:
             if read not in readings:
                 readings[read] = await asyncio.to_thread(

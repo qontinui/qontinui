@@ -83,8 +83,10 @@ def crop_to_search_regions(
 
     Raises:
         ValueError: If no search region overlaps the frame, or the monitors to
-            search on it, if the regions belong to a monitor that does not
-            exist, or if one of the monitors to search does not exist
+            search on it, if the frame shows none of those monitors, or if the
+            regions belong to a monitor that does not exist. A monitor to
+            search that does not exist fails the search as well: the image is
+            not looked for on the others.
     """
     limits: list[Region] | None = None
     if only_monitors and screenshot_provider and monitor_index is None:
@@ -94,14 +96,16 @@ def crop_to_search_regions(
             for monitor in dict.fromkeys(only_monitors)
         ]
     on_monitors = f"monitors {', '.join(map(str, only_monitors))}"
+    if limits is not None:
+        shown = [crop_to_region(frame, limit) for limit in limits]
+        whole: list[Crop] = [cropped for cropped in shown if cropped is not None]
+        if not whole:
+            raise ValueError(f"The captured screen does not show {on_monitors}")
+        if not regions:
+            return whole
 
     if not regions:
-        if limits is None:
-            return [(frame, None)]
-        whole = [crop_to_region(frame, limit) for limit in limits]
-        if any(whole):
-            return [cropped for cropped in whole if cropped is not None]
-        raise ValueError(f"The captured screen does not show {on_monitors}")
+        return [(frame, None)]
 
     if regions_monitor is None and not regions_are_absolute:
         regions_monitor = monitor_index
