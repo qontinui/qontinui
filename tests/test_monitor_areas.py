@@ -2,11 +2,14 @@
 
 import random
 from types import SimpleNamespace
+from typing import Any
 
+import numpy as np
 import pytest
 
 from qontinui import linked_regions
 from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
+from qontinui.find.search_frame import crop_to_search_regions
 from qontinui.linked_regions import captured_areas
 from qontinui.model.element import Region
 from qontinui.monitor_areas import joined_areas, shared_area
@@ -122,3 +125,26 @@ def test_the_areas_of_a_capture(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(linked_regions, "_is_mock", lambda: True)
     assert captured_areas(None, (0, 2)) is None
+
+
+def test_a_region_is_searched_once_where_areas_overlap():
+    monitors = [Region(0, 0, 100, 100), Region(100, 20, 100, 100)]
+    provider: Any = SimpleNamespace(
+        frame_origin=lambda monitor: (0, 0), monitor_area=monitors.__getitem__
+    )
+    frame = np.zeros((120, 200, 3), dtype=np.uint8)
+
+    def searched(*regions: Region) -> list[Region | None]:
+        crops = crop_to_search_regions(
+            frame,
+            list(regions),
+            provider,
+            None,
+            regions_are_absolute=True,
+            only_monitors=(0, 1),
+        )
+        return [area for _, area in crops]
+
+    assert len(searched()) == 3  # Each monitor, and the rows that both show
+    # In those rows, so all three areas hold it
+    assert searched(Region(90, 40, 20, 20)) == [Region(90, 40, 20, 20)]

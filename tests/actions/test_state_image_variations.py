@@ -291,6 +291,16 @@ async def test_a_variation_that_is_no_image_is_reported():
     assert len(errors) == 1 and errors[0].startswith("image 'str':")
 
 
+async def test_an_unusable_image_does_not_shift_the_ids_of_the_others():
+    state_image = _state_image("first", "good")
+    state_image.image = "bad.png"  # type: ignore[assignment]
+    state_image.image_ids = ["bad-id", "good-id"]
+
+    patterns, _ = state_image.build_patterns()
+
+    assert [(p.name, image_id) for p, image_id in patterns] == [("good", "good-id")]
+
+
 async def test_single_colour_variations_report_why_they_cannot_match(
     monkeypatch: pytest.MonkeyPatch,
 ):
