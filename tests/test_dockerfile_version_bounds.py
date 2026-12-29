@@ -11,6 +11,7 @@ normally does not exist, so that build fails where it can be seen.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import shlex
 from itertools import pairwise
@@ -87,6 +88,21 @@ def _redirections(command: str) -> list[str]:
     return found
 
 
+def _exec_form_scripts(command: str) -> list[str] | None:
+    """For an exec-form ``RUN ["sh", "-c", ...]``, the strings a shell runs; no
+    shell reads the other elements. ``None`` for a shell-form command."""
+    start = re.match(r"(?:--\S+\s+)*(?=\[)", command)
+    if not start:
+        return None
+    try:
+        argv = json.loads(command[start.end() :])
+    except ValueError:
+        return None  # ``[ -f x ] && ...`` is shell form
+    if not all(isinstance(word, str) for word in argv):
+        return None
+    return _shell_scripts(argv)
+
+
 def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
     """The filename each unquoted ``>=X`` or ``>X`` in a RUN instruction writes."""
     found: list[str] = []
@@ -94,8 +110,12 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
         keyword, _, command = instruction.partition(" ")
         if keyword.upper() == "ONBUILD":
             keyword, _, command = command.strip().partition(" ")
-        if keyword.upper() == "RUN":
-            found.extend(_redirections(command))
+        if keyword.upper() != "RUN":
+            continue
+        command = command.strip()
+        scripts = _exec_form_scripts(command)
+        for script in [command] if scripts is None else scripts:
+            found.extend(_redirections(script))
     return found
 
 
@@ -125,6 +145,12 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
         ('RUN bash -ec "pip install x>=1"', ["=1"]),
         ('RUN bash -euo pipefail -c "pip install x>=1"', ["=1"]),
         ('RUN sh build.sh && python -c "assert 2 >= 1"', []),
+        ('RUN ["sh", "-c", "pip install x>=1"]', ["=1"]),
+        ('RUN ["/bin/bash", "-euo", "pipefail", "-c", "pip install x>=1"]', ["=1"]),
+        ('RUN --network=none ["sh", "-c", "pip install x>=1"]', ["=1"]),
+        ('RUN ["pip", "install", "x>=1"]', []),
+        ('RUN ["echo", ">", "1"]', []),
+        ("RUN [ -f x ] && pip install x>=1", ["=1"]),
     ],
 )
 def test_detection(dockerfile: str, expected: list[str]) -> None:
