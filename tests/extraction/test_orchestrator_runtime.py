@@ -130,9 +130,30 @@ def test_components_are_found_on_the_pages_that_show_them(project: Path, url: st
     assert about.correlation_score == about.confidence > 0.8
 
 
-@pytest.mark.parametrize(("name", "score"), [("x", "0.00"), ("home", "0.4")])
+def test_a_page_whose_url_fits_no_route_is_named(
+    project: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    # The site is served under a base path
+    monkeypatch.setitem(PAGES, "/", "<button data-testid='home'>Hi</button><a href='/en/about'>")
+    monkeypatch.setitem(PAGES, "/en/about", PAGES["/about"])
+
+    result = _extract(project, url)
+
+    assert [state.name for state in result.states] == ["Home"]
+    assert result.errors == []
+    assert result.warnings == ["No state was found for these routes: /about"]
+
+
+@pytest.mark.parametrize(
+    ("name", "score", "missing"), [("x", "0.00", "/, /about"), ("home", "0.4", "/about")]
+)
 def test_without_correlation_the_static_states_stay_beside_the_error(
-    project: Path, monkeypatch: pytest.MonkeyPatch, url: str, name: str, score: str
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    name: str,
+    score: str,
+    missing: str,
 ) -> None:
     monkeypatch.setitem(PAGES, "/", f"<title>Other</title><button class='{name}'>X</button>")
 
@@ -142,7 +163,8 @@ def test_without_correlation_the_static_states_stay_beside_the_error(
         ("/", "static_only"),
         ("/about", "static_only"),
     ]
-    [warning] = result.warnings
+    routes, warning = result.warnings
+    assert routes == f"No state was found for these routes: {missing}"
     assert warning.startswith(f"Low correlation score ({score}")
     assert result.errors == ["Correlation threshold not met and require_correlation=True"]
 

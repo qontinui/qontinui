@@ -750,6 +750,19 @@ class ExtractionOrchestrator:
             result.states = correlated_states
             logger.info(f"Correlated {len(correlated_states)} states")
 
+            # Such a page may not have been visited, or its URL may not fit its route, as
+            # with a base path that the source does not show
+            shown = {state.route_path for state in correlated_states}
+            missing = [
+                route["path"]
+                for route in result.static_analysis.routes
+                if route["path"] not in shown
+            ]
+            if missing:
+                warning = f"No state was found for these routes: {', '.join(missing)}"
+                logger.warning(warning)
+                result.warnings.append(warning)
+
             # Calculate average correlation score, which is 0 if nothing correlates
             avg_score = sum(s.correlation_score for s in correlated_states) / max(
                 1, len(correlated_states)
