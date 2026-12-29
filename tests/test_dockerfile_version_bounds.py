@@ -52,6 +52,20 @@ def _substitutions(text: str) -> list[str]:
     return commands
 
 
+# A ``[[ ]]`` or ``(( ))`` comparison, where ``>`` redirects nothing. One that
+# holds a substitution with its own ``<`` or ``>`` is left to the lexer.
+_COMPARISON = re.compile(
+    r"""(?<![^\s;&|])(?:\[\[(?=\s)(?:\$\([^()<>]*\)|(?!\$\(|\]\])[^\n])*\]\]"""
+    r"""|\(\((?:\$\([^()<>]*\)|(?!\$\(|\)\))[^\n])*\)\))"""
+)
+
+
+def _keep(match: re.Match[str]) -> str:
+    """Drop a comment. A quoted or escaped ``<`` or ``>`` alone is a plain word."""
+    text = match.group(1) or ""
+    return "word" if re.fullmatch(r"""\\[<>]|(["'])[<>]+\1""", text) else text
+
+
 # A cluster of shell flags that includes ``c``; not ``-rcfile`` or ``-march``.
 _DASH_C = re.compile(r"-[aefhiluvxE]*c[aefhiluvxEc]*")
 
@@ -75,11 +89,16 @@ def _shell_scripts(tokens: list[str]) -> list[str]:
 def _redirections(command: str) -> list[str]:
     """The ``=X`` or ``X`` filenames that unquoted ``>`` writes in a shell command,
     including one passed to ``sh -c`` or substituted with ``"$(...)"``."""
-    command = _SHELL_COMMENT.sub(lambda match: match.group(1) or "", command)
+    command = _COMPARISON.sub("true", _SHELL_COMMENT.sub(_keep, command))
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
-    tokens = list(lexer)
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        # Quoting that shlex cannot follow: report every bound-like ``>``, so
+        # that nothing passes unread.
+        return re.findall(r">(=?\d[\w.]*)", command)
     found = [
         target
         for operator, target in pairwise(tokens)
@@ -156,6 +175,15 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
         ('RUN /bin/ash -c "pip install x>=1"', ["=1"]),
         ('RUN ["dash", "-c", "pip install x>=1"]', ["=1"]),
         ('RUN bash -rcfile f -c "pip install x>=1"', ["=1"]),
+        ('RUN [ a ">" 1 ]', []),
+        ("RUN expr 2 \\> 1", []),
+        ("RUN [[ 2 > 1 ]] && pip install x>=1", ["=1"]),
+        ("RUN (( $(nproc) > 1 )) && make", []),
+        ("RUN echo '$(it\"s)'", []),
+        ("RUN echo \"$(echo ')')\"", []),
+        ("RUN echo $'it\\'s' && pip install x>=1", ["=1"]),
+        ('RUN python3 -c "print(1<<20)" && pip install x>=1', ["=1"]),
+        ('RUN cat <<<"hi" && pip install x>=1', ["=1"]),
         ('RUN sh build.sh -march ">=1"', []),
         ('RUN ["sh", "-c", "pip install x>=1"]', ["=1"]),
         ('RUN ["/bin/bash", "-euo", "pipefail", "-c", "pip install x>=1"]', ["=1"]),
@@ -167,6 +195,13 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
 )
 def test_detection(dockerfile: str, expected: list[str]) -> None:
     assert _bounds_read_as_redirections(dockerfile) == expected
+
+
+@pytest.mark.parametrize("delimiter", ["EOF", "1", '"123"', "'END-1'", "\\EOF"])
+def test_a_heredoc_is_refused(delimiter: str) -> None:
+    end = delimiter.strip("\"'\\")
+    with pytest.raises(AssertionError, match="heredoc"):
+        instructions(f"RUN <<{delimiter}\npip install x>=1\n{end}\n")
 
 
 def test_no_docker_run_line_redirects_a_version_bound() -> None:
