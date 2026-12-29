@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from qontinui import navigation_api, registry
+from qontinui.config import Action, SearchStrategy, get_typed_config
 from qontinui.config_exceptions import NavigationConfigurationError
 
 
@@ -301,6 +302,45 @@ def test_reloading_links_each_workflow_once():
     assert _linked() == [["x"]]
     navigation_api.load_configuration(config)
     assert _linked() == [["x"]]
+
+
+def _when(image_id: str, **branches: list[str]) -> dict[str, Any]:
+    config = {"condition": {"type": "image_exists", "imageId": image_id}}
+    return {
+        "id": image_id,
+        "type": "IF",
+        "config": {**config, "thenActions": [], "elseActions": [], **branches},
+    }
+
+
+def _loaded_helper(*actions: dict[str, Any]) -> list[dict[str, Any]]:
+    helper = {"id": "x", "name": "Find Any Image: Other", "actions": list(actions)}
+    navigation_api.load_configuration(_two_states(inlineWorkflows=[helper]))
+    return registry.get_workflow("x")
+
+
+def test_a_find_any_image_workflow_becomes_a_valid_find():
+    [action] = _loaded_helper(_when("one"), _when("two"))
+
+    assert action["type"] == "FIND"
+    target = get_typed_config(Action(**action)).target
+    assert target.image_ids == ["one", "two"]
+    assert target.search_options.strategy == SearchStrategy.FIRST
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        _when("three", thenActions=["click"]),
+        _when("three", elseActions=["click"]),
+        {"id": "click", "type": "CLICK", "config": {}},
+    ],
+    ids=["then", "else", "other-action"],
+)
+def test_a_find_any_image_workflow_keeps_what_a_find_would_leave_out(extra):
+    actions = [_when("one"), _when("two"), extra]
+
+    assert _loaded_helper(*actions) == actions
 
 
 def test_a_reference_is_an_id_before_it_is_a_name():
