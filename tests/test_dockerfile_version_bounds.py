@@ -53,10 +53,11 @@ def _substitutions(text: str) -> list[str]:
 
 
 # A ``[[ ]]`` or ``(( ))`` comparison, where ``>`` redirects nothing. One that
-# holds a substitution with its own ``<`` or ``>`` is left to the lexer.
+# holds a substitution with its own ``<`` or ``>`` is left to the lexer, as is a
+# ``((`` with ``&``, ``;`` or ``|``, which may open two subshells.
 _COMPARISON = re.compile(
     r"""(?<![^\s;&|])(?:\[\[(?=\s)(?:\$\([^()<>]*\)|(?!\$\(|\]\])[^\n])*\]\]"""
-    r"""|\(\((?:\$\([^()<>]*\)|(?!\$\(|\)\))[^\n])*\)\))"""
+    r"""|\(\((?:\$\([^()<>]*\)|(?!\$\(|\)\))[^\n&;|])*\)\))"""
 )
 
 
@@ -98,7 +99,7 @@ def _redirections(command: str) -> list[str]:
     except ValueError:
         # Quoting that shlex cannot follow: report every bound-like ``>``, so
         # that nothing passes unread.
-        return re.findall(r">(=?\d[\w.]*)", command)
+        return re.findall(r">(=[^\s;&|\"']*|\d[\w.]*)", command)
     found = [
         target
         for operator, target in pairwise(tokens)
@@ -184,6 +185,8 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
         ("RUN echo $'it\\'s' && pip install x>=1", ["=1"]),
         ('RUN python3 -c "print(1<<20)" && pip install x>=1', ["=1"]),
         ('RUN cat <<<"hi" && pip install x>=1', ["=1"]),
+        ("RUN ((cd /a && pip install x>=1) && (echo ok))", ["=1"]),
+        ("RUN echo $'it\\'s' && pip install x>=${V}", ["=${V}"]),
         ('RUN sh build.sh -march ">=1"', []),
         ('RUN ["sh", "-c", "pip install x>=1"]', ["=1"]),
         ('RUN ["/bin/bash", "-euo", "pipefail", "-c", "pip install x>=1"]', ["=1"]),
