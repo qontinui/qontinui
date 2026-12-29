@@ -46,6 +46,8 @@ class CascadeContext:
         recognition: Recognition settings of the configuration being run (priority 5)
         project_config: Project-level settings (priority 6)
         monitor_index: Target monitor index for screenshot capture (from ExecutionContext)
+        only_monitors: The monitors to search on a capture of all monitors,
+            empty for all of them
 
     Note: Priority 1 (explicit FindOptions params) is handled by caller.
     Priority 7 (library defaults) is handled by factory functions.
@@ -57,6 +59,7 @@ class CascadeContext:
     project_config: QontinuiSettings | None = None
     recognition: RecognitionSettings | None = field(default=None, kw_only=True)
     monitor_index: int | None = None  # From ExecutionContext for multi-monitor support
+    only_monitors: tuple[int, ...] = ()
 
 
 def build_find_options(
@@ -108,6 +111,7 @@ def build_find_options(
         find_all=_cascade_find_all(ctx, explicit_find_all),
         collect_debug=_cascade_debug(ctx, explicit_debug),
         monitor_index=ctx.monitor_index,  # Pass through from ExecutionContext
+        only_monitors=ctx.only_monitors,
         grayscale=_cascade_grayscale(ctx),
         edge_detection=_cascade_edge_detection(ctx),
         scale_invariant=_cascade_scale_invariant(ctx),

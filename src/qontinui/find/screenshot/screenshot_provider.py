@@ -46,3 +46,15 @@ class ScreenshotProvider(ABC):
             Tuple of (x, y)
         """
         return 0, 0
+
+    def monitor_area(self, monitor: int) -> Region:
+        """Get the rectangle of a monitor, in absolute screen coordinates.
+
+        Args:
+            monitor: 0-based monitor index
+
+        Raises:
+            ValueError: If there is no such monitor, or the provider does not
+                know where the monitors are
+        """
+        raise ValueError(f"{type(self).__name__} does not know where monitor {monitor} is")

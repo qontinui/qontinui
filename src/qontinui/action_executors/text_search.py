@@ -43,7 +43,7 @@ from ..actions.find.mock_find_implementation import MockFindImplementation
 from ..config import StateStringTarget, TextTarget
 from ..config.framework_settings import FrameworkSettings
 from ..config.models.search import SearchOptions, TextSearchOptions
-from ..configured_search import monitor_to_search
+from ..configured_search import SearchedMonitors, monitor_to_search
 from ..coordinates import CoordinateService
 from ..exceptions import OCRUnavailableError, PermanentSearchError, VisualSearchError
 from ..execution.variable_utils import substitute_variables
@@ -68,6 +68,8 @@ _PSM_MODES_WITHOUT_TEXT = (0, 2)
 
 type _Reading = list[list[OCRResult]]
 """The lines read in each searched area, in the coordinates of the frame."""
+type _Readings = dict[SearchedMonitors, _Reading]
+"""What was read, by the monitor that was captured and the monitors read on it."""
 
 
 @cache
@@ -255,7 +257,12 @@ class _ScreenReader:
         self._preprocessor = settings.preprocessor()
 
     def read(
-        self, monitor: int | None, regions: list[Region], *, are_absolute: bool = False
+        self,
+        monitor: int | None,
+        regions: list[Region],
+        *,
+        are_absolute: bool = False,
+        only_monitors: tuple[int, ...] = (),
     ) -> _Reading:
         """Capture the screen and read the lines of text in it.
 
@@ -263,11 +270,18 @@ class _ScreenReader:
             monitor: Monitor to capture (None = all monitors)
             regions: Where to read, everywhere if there are none
             are_absolute: Whether the regions are absolute, even on a monitor
+            only_monitors: The monitors to read on a capture of all monitors,
+                empty for all of them
         """
         provider = PureActionsScreenshotProvider()
         frame = to_bgr(provider.capture(monitor=monitor))
         crops = crop_to_search_regions(
-            frame, regions, provider, monitor, regions_are_absolute=are_absolute
+            frame,
+            regions,
+            provider,
+            monitor,
+            regions_are_absolute=are_absolute,
+            only_monitors=only_monitors,
         )
         return [
             self._read_area(image, area.x if area else 0, area.y if area else 0)
@@ -361,14 +375,20 @@ class TextSearch:
         return [Region(r.x, r.y, r.width, r.height) for r in regions]
 
     async def find(
-        self, monitor: int | None, readings: dict[int | None, _Reading] | None = None
+        self,
+        monitor: int | None,
+        readings: _Readings | None = None,
+        only_monitors: tuple[int, ...] = (),
     ) -> list[FindMatch]:
         """Find every occurrence of the text on a monitor.
 
         Args:
             monitor: Monitor to search (None = all monitors)
-            readings: What was already read, by monitor. Searches that differ
-                only in the text and how it is matched can share it.
+            readings: What was already read, by where it was read. Searches
+                that differ only in the text and how it is matched can share it.
+            only_monitors: The monitors to search on a capture of all monitors,
+                empty for all of them. Not applied in mock mode, which has no
+                screen.
 
         Returns:
             Matches in the coordinates of the captured monitor, the best first,
@@ -386,10 +406,14 @@ class TextSearch:
             return [FindMatch(match_object=match) for match in matches]
 
         readings = {} if readings is None else readings
+        read = SearchedMonitors(monitor, only_monitors)
         try:
-            if monitor not in readings:
-                readings[monitor] = await asyncio.to_thread(
-                    self._reader.read, monitor, self._regions
+            if read not in readings:
+                readings[read] = await asyncio.to_thread(
+                    self._reader.read,
+                    monitor,
+                    self._regions,
+                    only_monitors=only_monitors,
                 )
         except Exception as e:
             is_permanent = isinstance(e, OCRUnavailableError)
@@ -401,7 +425,7 @@ class TextSearch:
         found = merge_areas(
             [
                 [place for line in lines for place in self._places(line)]
-                for lines in readings[monitor]
+                for lines in readings[read]
             ],
             find_all=True,
         )
@@ -554,14 +578,15 @@ async def locate_state_strings(
         for string_id in dict.fromkeys(target.string_ids)
     ]
 
-    readings: dict[int | None, _Reading] = {}
+    readings: _Readings = {}
     found: list[tuple[int | None, list[FindMatch]]] = []
     missing: list[str] = []
     errors: list[str] = []
     can_succeed = False  # whether a later look can still find a string
-    for string_id, search, searched_monitor in searches:
+    for string_id, search, searched in searches:
+        searched_monitor = searched.capture
         try:
-            matches = await search.find(searched_monitor, readings)
+            matches = await search.find(searched_monitor, readings, searched.only)
         except VisualSearchError as e:
             errors.append(f"string '{string_id}': {e}")
             can_succeed |= not isinstance(e, PermanentSearchError)
@@ -610,8 +635,8 @@ def _state_string_search(
     monitor: int | None,
     variables: Mapping[str, Any],
     search_options: SearchOptions | None,
-) -> tuple[str, TextSearch, int | None]:
-    """Prepare the search for one string: its ID, the search and its monitor."""
+) -> tuple[str, TextSearch, SearchedMonitors]:
+    """Prepare the search for one string: its ID, the search and its monitors."""
     string = next((s for s in state.state_strings if s.id == string_id), None)
     if string is None:
         raise ValueError(f"State '{state.name}' has no string '{string_id}'")

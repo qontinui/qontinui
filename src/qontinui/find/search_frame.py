@@ -7,6 +7,7 @@ frame, whether or not a search region was given.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import cv2
@@ -49,11 +50,16 @@ def crop_to_search_regions(
     *,
     regions_are_absolute: bool = False,
     regions_monitor: int | None = None,
+    only_monitors: Sequence[int] = (),
 ) -> list[Crop]:
     """Crop a captured frame, or an image, to every search region that overlaps it.
 
     A region that has its centre on the frame, or covers the centre of the
     frame, comes before one that only reaches onto it from another monitor.
+
+    A capture of all monitors can be limited to some of them. Each region is
+    then cut to its part on each of those monitors, so that a match lies
+    wholly on one of them.
 
     Args:
         frame: Whole captured frame, or image
@@ -66,17 +72,36 @@ def crop_to_search_regions(
         monitor_index: Monitor that was captured (None = all monitors)
         regions_are_absolute: Whether the regions are absolute on a monitor too
         regions_monitor: Monitor the regions belong to, whichever one was captured
+        only_monitors: Monitors to search on a capture of all monitors, empty
+            for all of them. It has no effect on a capture of one monitor, nor
+            on an image.
 
     Returns:
         One crop per region on the frame, or the whole frame if there are
-        no regions.
+        no regions. With only_monitors, one crop per part of a region on one of
+        those monitors, or one per monitor if there are no regions.
 
     Raises:
-        ValueError: If no search region overlaps the frame, or the regions
-            belong to a monitor that does not exist
+        ValueError: If no search region overlaps the frame, or the monitors to
+            search on it, if the regions belong to a monitor that does not
+            exist, or if one of the monitors to search does not exist
     """
+    limits: list[Region] | None = None
+    if only_monitors and screenshot_provider and monitor_index is None:
+        frame_x, frame_y = screenshot_provider.frame_origin(None)
+        limits = [
+            screenshot_provider.monitor_area(monitor).offset(-frame_x, -frame_y)
+            for monitor in dict.fromkeys(only_monitors)
+        ]
+    on_monitors = f"monitors {', '.join(map(str, only_monitors))}"
+
     if not regions:
-        return [(frame, None)]
+        if limits is None:
+            return [(frame, None)]
+        whole = [crop_to_region(frame, limit) for limit in limits]
+        if any(whole):
+            return [cropped for cropped in whole if cropped is not None]
+        raise ValueError(f"The captured screen does not show {on_monitors}")
 
     if regions_monitor is None and not regions_are_absolute:
         regions_monitor = monitor_index
@@ -111,15 +136,30 @@ def crop_to_search_regions(
     on_frame = [region.offset(-origin_x, -origin_y) for region in regions]
     crops: list[Crop] = []
     for region in sorted(on_frame, key=only_reaches_over):
-        cropped = crop_to_region(frame, region)
-        if cropped is not None:
-            crops.append(cropped)
+        for part in [region] if limits is None else _parts(region, limits):
+            cropped = crop_to_region(frame, part)
+            if cropped is not None:
+                crops.append(cropped)
     if crops:
         return crops
 
     tried = " or ".join(str(region) for region in regions)
     searched = "captured screen" if screenshot_provider else "image"
+    if limits is not None:
+        searched = f"part of the captured screen that shows {on_monitors}"
     raise ValueError(f"Search region {tried} does not overlap the {searched}")
+
+
+def _parts(region: Region, limits: list[Region]) -> list[Region]:
+    """The part of a region inside each of the limits that it overlaps."""
+    parts: list[Region] = []
+    for limit in limits:
+        left, top = max(region.x, limit.x), max(region.y, limit.y)
+        right = min(region.x + region.width, limit.x + limit.width)
+        bottom = min(region.y + region.height, limit.y + limit.height)
+        if left < right and top < bottom:
+            parts.append(Region(left, top, right - left, bottom - top))
+    return parts
 
 
 def crop_to_region(frame: Any, region: Region) -> tuple[Any, Region] | None:

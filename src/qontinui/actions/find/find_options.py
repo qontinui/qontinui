@@ -98,6 +98,10 @@ class FindOptions:
     monitor_index: int | None = (
         None  # Target monitor for screenshot capture (None = all monitors)
     )
+    only_monitors: tuple[int, ...] = ()
+    """The monitors a match has to be on when all monitors are captured, empty if
+    it can be on any. Search regions are cut to them. No effect on a capture of
+    one monitor, on an image to search, or in mock mode."""
     image: Any = None
     """Image to search instead of the screen, also in mock mode: a qontinui or PIL
     Image or a BGR numpy array. Search regions and matches are relative to its top

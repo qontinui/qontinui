@@ -91,6 +91,10 @@ class CachedScreenshotProvider(ScreenshotProvider):
         """Get the frame origin of the wrapped provider."""
         return self.provider.frame_origin(monitor)
 
+    def monitor_area(self, monitor: int) -> Region:
+        """Get the rectangle of a monitor from the wrapped provider."""
+        return self.provider.monitor_area(monitor)
+
     def _is_cache_valid(self, current_time: float, region: Region | None) -> bool:
         """Check if cached screenshot is still valid.
 

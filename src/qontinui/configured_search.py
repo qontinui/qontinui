@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from . import registry
@@ -45,10 +46,21 @@ def state_image_monitors(
     return _registered_monitors(state_image_id) or configured or []
 
 
+@dataclass(frozen=True)
+class SearchedMonitors:
+    """Where one image of a StateImage is looked for."""
+
+    capture: int | None
+    """0-based index of the monitor to capture, None for all monitors."""
+    only: tuple[int, ...] = ()
+    """The monitors a match has to be on when all of them are captured, empty if
+    it can be on any. Each is a 0-based index, and no monitor is named twice."""
+
+
 def monitor_to_search(
     monitors: list[int], image_id: str | None, default: int | None
-) -> int | None:
-    """Choose the monitor to capture when looking for one image of a StateImage.
+) -> SearchedMonitors:
+    """Choose where to look for one image of a StateImage.
 
     Args:
         monitors: What state_image_monitors gives for the StateImage
@@ -57,13 +69,17 @@ def monitor_to_search(
         default: Monitor to use if neither names one, or None for all monitors
 
     Returns:
-        0-based monitor index, or None for all monitors, which is also what an
-        image on several monitors is searched on
+        The monitor to capture and the monitors to search on it. An image on
+        one monitor is searched on a capture of that monitor. One on several
+        monitors is searched on a capture of all monitors, and only on its own
+        ones, unless an entry is negative: that means every monitor.
     """
     monitors = monitors or _registered_monitors(image_id)
-    if len(set(monitors)) > 1:
-        return None
-    return first_monitor(monitors) if monitors else default
+    distinct = tuple(dict.fromkeys(monitors))
+    if len(distinct) > 1:
+        everywhere = any(monitor < 0 for monitor in distinct)
+        return SearchedMonitors(None, () if everywhere else distinct)
+    return SearchedMonitors(first_monitor(monitors) if monitors else default)
 
 
 def _registered_monitors(image_id: str | None) -> list[int]:

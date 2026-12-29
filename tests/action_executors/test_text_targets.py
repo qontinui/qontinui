@@ -36,6 +36,8 @@ __all__ = ["desktop", "rig", "state_model"]
 TEXT_SEARCH = "qontinui.action_executors.text_search"
 FRAME = (1000, 1500)  # height and width of every captured frame
 ORIGINS = {None: (-1920, 0), 0: (-1920, 700), 1: (0, 0)}  # of the desktop fixture
+# The monitors of the desktop fixture, and one above the left one that it lacks
+AREAS = {0: (-1920, 700, 1920, 1080), 1: (0, 0, 3840, 2160), 2: (-1920, 0, 1920, 700)}
 
 
 @functools.cache
@@ -88,6 +90,11 @@ class Screen:
 
     def frame_origin(self, monitor: int | None = None) -> tuple[int, int]:
         return ORIGINS[monitor]
+
+    def monitor_area(self, monitor: int) -> Region:
+        if monitor not in AREAS:
+            raise ValueError(f"Monitor {monitor} does not exist")
+        return Region(*AREAS[monitor])
 
     # The OCR packages
 
@@ -196,6 +203,7 @@ def screen(monkeypatch: pytest.MonkeyPatch) -> Iterator[Screen]:
         "__init__": lambda self: None,
         "capture": lambda self, monitor=None: screen.capture(monitor),
         "frame_origin": lambda self, monitor=None: screen.frame_origin(monitor),
+        "monitor_area": lambda self, monitor: screen.monitor_area(monitor),
     }
     for name, method in provider.items():
         monkeypatch.setattr(PureActionsScreenshotProvider, name, method)
@@ -901,14 +909,15 @@ def test_click_lands_on_the_state_string(rig: Rig, screen: Screen, strings: Any)
 
 
 @pytest.mark.parametrize(
-    "monitors, searched, point",
+    "monitors, searched, top, point",
     [
-        (None, 1, (320, 410)),
-        ([], 1, (320, 410)),
-        ([0], 0, (320 - 1920, 1110)),
-        ([0, 1], None, (320 - 1920, 410)),
-        ([1, 0], None, (320 - 1920, 410)),
-        ([-1], None, (320 - 1920, 410)),
+        (None, 1, 400, (320, 410)),
+        ([], 1, 400, (320, 410)),
+        ([0], 0, 400, (320 - 1920, 1110)),
+        # On a capture of all monitors, monitor 0 starts at a height of 700
+        ([0, 1], None, 800, (320 - 1920, 810)),
+        ([1, 0], None, 800, (320 - 1920, 810)),
+        ([-1], None, 400, (320 - 1920, 410)),
     ],
 )
 def test_a_string_is_searched_where_it_is_configured(
@@ -917,11 +926,12 @@ def test_a_string_is_searched_where_it_is_configured(
     strings: Any,
     monitors: Any,
     searched: int | None,
+    top: int,
     point: tuple[int, int],
 ):
     rig.context.monitor_index = 1
     strings(SAVE if monitors is None else SAVE | {"monitors": monitors})
-    screen.write("Save", 300, 400, monitor=searched)
+    screen.write("Save", 300, top, monitor=searched)
     assert rig.run("CLICK", target=state_string("save")) is True
     assert screen.captured == [searched]
     assert rig.mouse.moves == [point]
@@ -1042,6 +1052,46 @@ def test_strings_on_two_monitors_are_in_one_result(
     quit_match = {"type": "resultIndex", "index": 1}
     assert rig.run("CLICK", target=quit_match) is True
     assert rig.mouse.moves == [(520 - 1920, 1110)]
+
+
+def test_a_string_on_several_monitors_is_not_found_on_another_one(
+    rig: Rig, screen: Screen, strings: Any
+):
+    strings(SAVE | {"monitors": [0, 1]})
+    screen.write("Save", 300, 400)  # on monitor 2
+    assert found(rig, state_string("save")) == []
+    assert screen.captured == [None]
+
+    screen.write("Save", 300, 800)  # on monitor 0
+    assert found(rig, state_string("save")) == [("Save", 320, 810)]
+
+
+@pytest.mark.parametrize("monitors", [[-1], [0, -1], [-1, 0]], ids=str)
+def test_a_string_on_every_monitor_is_found_on_any(
+    rig: Rig, screen: Screen, strings: Any, monitors: list[int]
+):
+    strings(SAVE | {"monitors": monitors})
+    screen.write("Save", 300, 400)  # on monitor 2
+    assert found(rig, state_string("save")) == [("Save", 320, 410)]
+
+
+@pytest.mark.parametrize("string_ids", [("save", "quit"), ("quit", "save")])
+def test_strings_share_no_reading_of_other_monitors(
+    rig: Rig, screen: Screen, strings: Any, string_ids: tuple[str, str]
+):
+    strings(SAVE | {"monitors": [0, 1]}, QUIT | {"monitors": [-1]})
+    screen.write("Save", 300, 400)  # both on monitor 2
+    screen.write("Quit", 500, 400)
+    target = state_string(*string_ids, useAll=True)
+    assert found(rig, target) == [("Quit", 520, 410)]
+
+
+def test_a_string_on_a_monitor_that_does_not_exist_is_not_absent(
+    rig: Rig, screen: Screen, strings: Any
+):
+    strings(SAVE | {"monitors": [0, 5]})
+    screen.write("Save", 300, 800)
+    assert "Monitor 5 does not exist" in why_not(rig, state_string("save"))
 
 
 def test_a_monitor_that_cannot_be_read(

@@ -88,3 +88,17 @@ class PureActionsScreenshotProvider(ScreenshotProvider):
             min((m.x for m in monitors), default=0),
             min((m.y for m in monitors), default=0),
         )
+
+    def monitor_area(self, monitor: int) -> Region:
+        """Get the rectangle of a monitor, in absolute screen coordinates.
+
+        Raises:
+            ValueError: If there is no such monitor
+        """
+        monitors = self.screen.get_monitors()
+        if not 0 <= monitor < len(monitors):
+            raise ValueError(
+                f"Monitor {monitor} does not exist: there are {len(monitors)}"
+            )
+        found = monitors[monitor]
+        return Region(found.x, found.y, found.width, found.height)

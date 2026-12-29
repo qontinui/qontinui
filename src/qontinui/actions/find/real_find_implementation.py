@@ -151,6 +151,7 @@ class RealFindImplementation:
             options.monitor_index,
             regions_are_absolute=options.search_regions_are_absolute,
             regions_monitor=options.search_regions_monitor,
+            only_monitors=options.only_monitors,
         )
 
     def _preprocess_image(self, image: np.ndarray, options: FindOptions) -> np.ndarray:

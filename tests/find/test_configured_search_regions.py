@@ -38,6 +38,7 @@ from qontinui.config import Action, ImageTarget, get_typed_config
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.config.models.search import SearchOptions
 from qontinui.config_exceptions import NavigationConfigurationError
+from qontinui.configured_search import SearchedMonitors, monitor_to_search
 from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find import Find as FluentFind
@@ -51,7 +52,11 @@ from qontinui.mock import MockModeManager
 from qontinui.model.element import Image, Location, Pattern, Region
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
-from qontinui.navigation_visibility import ImageSearcher, VisualSearchError
+from qontinui.navigation_visibility import (
+    ImageSearcher,
+    VisualSearchError,
+    loaded_image_searches,
+)
 from qontinui.wrappers.find_wrapper import FindWrapper
 from qontinui.wrappers.mouse import Mouse
 
@@ -61,7 +66,9 @@ PRIMARY = 0
 LEFT = 1  # its top-left is at (-800, 100)
 type Images = Sequence[dict]
 
+RIGHT = 2  # its top-left is at (1000, 0)
 MONITORS = ((0, 0, 1000, 900), (-800, 100, 800, 700))
+THREE_MONITORS = (*MONITORS, (1000, 0, 800, 900))
 
 PANEL = _noise(150, 120, seed=7)  # an image with room for the icon
 
@@ -69,6 +76,7 @@ FRAME = _noise(450, 400, seed=8)  # and one with room for that
 
 ON_PRIMARY = (600, 550)
 ON_LEFT = (-200, 550)
+ON_RIGHT = (1400, 550)
 
 AROUND = (500, 450, 200, 200)  # around ON_PRIMARY, or ON_LEFT on its monitor
 AROUND_ON_LEFT = (-300, 500, 200, 200)  # around ON_LEFT, absolute
@@ -119,8 +127,11 @@ def images(tmp_path):
 def draw(monkeypatch):
     """Put a screen with these icons in front of every find."""
 
-    def draw(*icons: tuple[int, int]) -> FakeScreen:
-        screen = FakeScreen(icons, MONITORS)
+    def draw(
+        *icons: tuple[int, int],
+        monitors: tuple[tuple[int, int, int, int], ...] = MONITORS,
+    ) -> FakeScreen:
+        screen = FakeScreen(icons, monitors)
         monkeypatch.setattr(HALFactory, "get_screen_capture", lambda *a, **k: screen)
         monkeypatch.setattr(
             RealFindImplementation, "_create_cascade_detector", lambda *a: None
@@ -870,6 +881,184 @@ def test_an_image_on_several_monitors_is_searched_on_all(draw, finds, monitors, 
     draw(place)
 
     assert finds(button(monitors=monitors), PRIMARY) is True
+
+
+@EVERY_SEARCH
+def test_an_image_on_several_monitors_is_not_found_on_another_one(draw, finds):
+    draw(ON_RIGHT, monitors=THREE_MONITORS)
+
+    assert finds(button(monitors=[PRIMARY, LEFT]), PRIMARY) is False
+
+
+# Where an icon is on a capture of THREE_MONITORS, which starts at (-800, 0)
+CAPTURED_ON_PRIMARY = (1400, 550)
+CAPTURED_ON_LEFT = (600, 550)
+CAPTURED_ON_RIGHT = (2200, 550)
+
+SEVERAL = pytest.mark.parametrize(
+    "monitors", [[PRIMARY, LEFT], [LEFT, PRIMARY]], ids=["0-1", "1-0"]
+)
+
+
+@SEVERAL
+@pytest.mark.parametrize(
+    "icons, places",
+    [
+        ((ON_PRIMARY,), [CAPTURED_ON_PRIMARY]),
+        ((ON_LEFT,), [CAPTURED_ON_LEFT]),
+        ((ON_RIGHT, ON_LEFT), [CAPTURED_ON_LEFT]),
+        ((ON_RIGHT,), []),
+    ],
+    ids=["on-the-first", "on-the-second", "on-another-and-the-second", "on-another"],
+)
+def test_an_image_on_several_monitors_is_found_where_it_is_on_them(
+    draw, monitors, icons, places
+):
+    draw(*icons, monitors=THREE_MONITORS)
+
+    assert locate(button(monitors=monitors), PRIMARY) == places
+    for finds in (find_state_finds, navigation_finds):
+        assert finds(button(monitors=monitors), PRIMARY) is bool(places)
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize(
+    "monitors",
+    [[-1], None, [PRIMARY, -1], [-1, PRIMARY], [PRIMARY, LEFT, -1]],
+    ids=str,
+)
+def test_an_image_on_every_monitor_is_found_on_any(draw, finds, monitors):
+    draw(ON_RIGHT, monitors=THREE_MONITORS)
+    state_image = button() if monitors is None else button(monitors=monitors)
+
+    assert finds(state_image, None) is True
+    assert locate(state_image) == [CAPTURED_ON_RIGHT]
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize(
+    "monitors, on_it, off_it, place",
+    [
+        ([RIGHT], ON_RIGHT, ON_PRIMARY, (400, 550)),
+        ([PRIMARY, PRIMARY], ON_PRIMARY, ON_RIGHT, (600, 550)),
+    ],
+    ids=["one", "one-twice"],
+)
+def test_an_image_on_one_monitor_is_searched_on_a_capture_of_it(
+    draw, finds, monitors, on_it, off_it, place
+):
+    """Its matches are relative to that monitor, as before."""
+    draw(on_it, monitors=THREE_MONITORS)
+    assert finds(button(monitors=monitors), None) is True
+    assert locate(button(monitors=monitors)) == [place]
+
+    draw(off_it, monitors=THREE_MONITORS)
+    assert finds(button(monitors=monitors), None) is False
+
+
+@EVERY_SEARCH
+@SEVERAL
+def test_a_region_is_cut_to_the_monitors_of_its_image(draw, finds, monitors):
+    # Relative to the first monitor of the image, and from PRIMARY onto RIGHT
+    across = {PRIMARY: (500, 450, 1100, 200), LEFT: (1300, 350, 1100, 200)}
+    state_image = button(box(across[monitors[0]]), monitors=monitors)
+
+    draw(ON_RIGHT, monitors=THREE_MONITORS)
+    assert finds(state_image, None) is False
+    # Without the monitors, the same place is in the region
+    assert finds(button(box((500, 450, 1100, 200))), None) is True
+
+    draw(ON_PRIMARY, monitors=THREE_MONITORS)
+    assert finds(state_image, None) is True
+    assert locate(state_image) == [CAPTURED_ON_PRIMARY]
+
+
+@pytest.mark.parametrize("finds", [find_state_finds, open_state])
+@pytest.mark.parametrize(
+    "state_image, multi_monitor, cause",
+    [
+        (button(monitors=[PRIMARY, 5]), True, "Monitor 5 does not exist"),
+        (
+            button(box(AROUND), monitors=[PRIMARY, 5]),
+            True,
+            "Monitor 5 does not exist",
+        ),
+        (
+            button(box((1300, 350, 200, 200)), monitors=[LEFT, RIGHT]),
+            True,
+            "does not overlap the part of the captured screen that shows "
+            "monitors 1, 2",
+        ),
+        (
+            button(monitors=[LEFT, RIGHT]),
+            False,
+            "The captured screen does not show monitors 1, 2",
+        ),
+    ],
+    ids=["no-such-monitor", "region-and-no-such-monitor", "region", "not-captured"],
+)
+def test_nothing_to_search_on_the_monitors_of_an_image_is_not_an_absent_image(
+    draw, finds, state_image, multi_monitor, cause
+):
+    """The region of the image on LEFT and RIGHT is on PRIMARY. Without
+    multi-monitor capture, only PRIMARY is captured."""
+    screen = draw(ON_PRIMARY, monitors=THREE_MONITORS)
+    screen.config.enable_multi_monitor = multi_monitor
+
+    with pytest.raises((ActionExecutionError, VisualSearchError), match=cause):
+        finds(state_image, None)
+
+
+def test_an_action_does_not_call_an_image_absent_if_a_monitor_of_it_does_not_exist(
+    draw,
+):
+    draw(ON_PRIMARY, monitors=THREE_MONITORS)
+
+    with pytest.raises(VisualSearchError, match="Monitor 5 does not exist"):
+        locate(button(monitors=[PRIMARY, 5]))
+
+
+async def test_a_picture_is_searched_beyond_the_monitors_of_an_image(monkeypatch):
+    def no_screen(*_: Any, **__: Any) -> None:
+        raise AssertionError("the screen was asked")
+
+    monkeypatch.setattr(HALFactory, "get_screen_capture", no_screen)
+    monkeypatch.setattr(
+        RealFindImplementation, "_create_cascade_detector", lambda *_: None
+    )
+    load(button(monitors=[PRIMARY, LEFT]))
+    [search] = loaded_image_searches("button")
+    assert search.monitors == [PRIMARY, LEFT]
+    picture = FakeScreen([ON_RIGHT], THREE_MONITORS).desktop
+
+    [pattern] = search.patterns()
+    result, unplaced = await ImageSearcher(picture=picture).look(search, pattern)
+
+    assert result is not None and result.best_match is not None
+    region = result.best_match.get_region()
+    assert (region.x, region.y) == CAPTURED_ON_RIGHT
+    assert unplaced == []
+
+
+@pytest.mark.parametrize(
+    "monitors, default, searched",
+    [
+        ([], None, SearchedMonitors(None)),
+        ([], LEFT, SearchedMonitors(LEFT)),
+        ([-1], LEFT, SearchedMonitors(None)),
+        ([RIGHT], LEFT, SearchedMonitors(RIGHT)),
+        ([PRIMARY, PRIMARY], LEFT, SearchedMonitors(PRIMARY)),
+        ([PRIMARY, LEFT], RIGHT, SearchedMonitors(None, (PRIMARY, LEFT))),
+        ([LEFT, PRIMARY, LEFT], RIGHT, SearchedMonitors(None, (LEFT, PRIMARY))),
+        ([PRIMARY, -1], RIGHT, SearchedMonitors(None)),
+        ([-1, PRIMARY], RIGHT, SearchedMonitors(None)),
+    ],
+    ids=str,
+)
+def test_the_monitors_of_an_image_say_what_to_capture_and_where_to_search(
+    monitors, default, searched
+):
+    assert monitor_to_search(monitors, None, default=default) == searched
 
 
 @EVERY_SEARCH

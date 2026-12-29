@@ -315,14 +315,16 @@ class ImageSearcher:
             The result, None if it was not searched for, and the regions that were
             left out
         """
-        monitor = monitor_to_search(
+        searched = monitor_to_search(
             search.monitors, search.image_id, default=self._monitor_index
         )
         unplaced: list[UnplacedRegion] = []
         own_regions = search_options is not None and search_options.search_regions
         if pattern.search_regions.unplaced_links and not own_regions and is_wanted():
             # Not while holding a slot, which the search for a linked image needs
-            placed = await self.place(pattern.search_regions, pattern, monitor)
+            placed = await self.place(
+                pattern.search_regions, pattern, searched.capture
+            )
             unplaced = placed.unplaced
             if placed.regions.is_empty():
                 return None, unplaced
@@ -337,11 +339,15 @@ class ImageSearcher:
                     state_image=search.state_image,
                     recognition=self._recognition,
                     project_config=self._project_config,
-                    monitor_index=monitor,
+                    monitor_index=searched.capture,
+                    only_monitors=searched.only,
                 )
             )
             if self._picture is not None:
-                options = replace(options, image=self._picture, monitor_index=None)
+                # A picture shows no monitors
+                options = replace(
+                    options, image=self._picture, monitor_index=None, only_monitors=()
+                )
             result = await asyncio.wait_for(
                 self._find_action.find(pattern, options), SEARCH_TIMEOUT_SECONDS
             )
@@ -400,10 +406,10 @@ class ImageSearcher:
             raise LinkedImageUnknownError("found no region")
         if self._picture is not None:
             return region
-        monitor = monitor_to_search(
+        searched = monitor_to_search(
             search.monitors, search.image_id, default=self._monitor_index
         )
-        return on_screen(region, monitor)
+        return on_screen(region, searched.capture)
 
 
 def _could_not_build(error: Exception) -> str:

@@ -34,6 +34,7 @@ from ..config import (
     TextTarget,
 )
 from ..configured_search import (
+    SearchedMonitors,
     configured_search_regions,
     first_monitor,
     linked_state_images,
@@ -161,7 +162,7 @@ class _SearchedPattern(NamedTuple):
     """A pattern to search for."""
 
     pattern: Pattern
-    monitor: int | None  # None for all monitors
+    searched: SearchedMonitors  # the monitor to capture and those to search on it
     image_id: str  # of the target, which can stand for several patterns
 
 
@@ -566,7 +567,8 @@ class TargetResolver:
         unplaced = False
         linked_images = linked_images or self._linked_images()
         own_regions = search_options is not None and search_options.search_regions
-        for pattern, monitor, image_id in patterns:
+        for pattern, searched, image_id in patterns:
+            monitor = searched.capture
             if pattern.search_regions.unplaced_links and not own_regions:
                 placed = await linked_images.place(
                     pattern.search_regions, pattern, partial(captured_area, monitor)
@@ -583,6 +585,7 @@ class TargetResolver:
                 recognition=recognition,
                 project_config=project_config,
                 monitor_index=monitor,
+                only_monitors=searched.only,
             )
             options = build_find_options(ctx, explicit_find_all=find_all)
             logger.debug(
@@ -734,7 +737,7 @@ class TargetResolver:
                     logger.warning(f"No image file for '{pattern_id}', skipping it")
                     errors.append(f"image '{pattern_id}': no image file")
                     continue
-                monitor = monitor_to_search(
+                searched = monitor_to_search(
                     monitors,
                     pattern_id,
                     default=getattr(self.context, "monitor_index", None),
@@ -752,7 +755,7 @@ class TargetResolver:
                     pattern.search_regions = configured_search_regions(
                         configured, owner
                     )
-                patterns.append(_SearchedPattern(pattern, monitor, image_id))
+                patterns.append(_SearchedPattern(pattern, searched, image_id))
 
         return patterns, errors
 
