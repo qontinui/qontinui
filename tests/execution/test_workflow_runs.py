@@ -527,14 +527,9 @@ def test_the_monitor_is_that_of_the_run(load: Load, monkeypatch: pytest.MonkeyPa
     runner = load(workflow("wf", a=ok()))
     info = SimpleNamespace(width=8, height=6, x=-8, y=0)
     monkeypatch.setattr(runner.monitor_manager, "get_monitor_info", lambda _i: info)
-    capture = SimpleNamespace(get_monitors=lambda: [info], close=lambda: None)
-    monkeypatch.setattr(
-        "qontinui.hal.implementations.mss_capture.MSSScreenCapture", lambda: capture
-    )
     before = runner.state_executor
 
-    with pytest.warns(DeprecationWarning):
-        assert runner.run("wf", monitor_index=1)
+    assert runner.run("wf", monitor_index=1)
 
     assert runner.state_executor is not None
     assert runner.state_executor is not before

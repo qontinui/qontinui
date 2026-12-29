@@ -127,27 +127,6 @@ vd = service.get_virtual_desktop()
 
 ## Integration with Existing Code
 
-### Replacing Manual Offset Calculations
-
-**Before:**
-```python
-# Manual offset calculation (error-prone)
-offset_x = getattr(context, "monitor_offset_x", 0)
-offset_y = getattr(context, "monitor_offset_y", 0)
-final_x = match.x + offset_x
-final_y = match.y + offset_y
-```
-
-**After:**
-```python
-# Clean, typed conversion
-from qontinui.coordinates import CoordinateService
-
-service = CoordinateService.get_instance()
-screen_point = service.match_to_screen(match.x, match.y)
-final_x, final_y = screen_point.x, screen_point.y
-```
-
 ### In Mouse Action Executor
 
 ```python
@@ -271,31 +250,6 @@ assert virtual_point.x == match_x
 assert virtual_point.y == match_y
 print("Round-trip conversion test passed!")
 ```
-
-## Migration Guide
-
-### Step 1: Replace Manual Offset Access
-
-Find all instances of:
-```python
-offset_x = getattr(self.context, "monitor_offset_x", 0)
-offset_y = getattr(self.context, "monitor_offset_y", 0)
-```
-
-Replace with:
-```python
-from qontinui.coordinates import CoordinateService
-service = CoordinateService.get_instance()
-# Use service.match_to_screen() instead
-```
-
-### Step 2: Update Mouse Action Executor
-
-Update `_get_target_location()` to use CoordinateService for all coordinate conversions.
-
-### Step 3: Remove Redundant Offset Propagation
-
-Once all code uses CoordinateService, you can remove the offset propagation from context if desired.
 
 ## Future Enhancements
 

@@ -169,14 +169,8 @@ class ExecutionContext:
     # Project configuration
     project_root: Path | None = field(default=None)  # Root directory for code loading
 
-    # Multi-monitor support - tracks monitor offset for coordinate conversion
-    # When automation targets a specific monitor, found coordinates need to be
-    # adjusted to absolute screen coordinates for mouse operations
+    # Multi-monitor support
     monitor_index: int | None = field(default=None)  # Current target monitor (0-based)
-    monitor_offset_x: int = field(
-        default=0
-    )  # Monitor's left position in virtual screen
-    monitor_offset_y: int = field(default=0)  # Monitor's top position in virtual screen
 
     # time.monotonic() after which no action starts, however deeply nested
     deadline: float | None = field(default=None)
