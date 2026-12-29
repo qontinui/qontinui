@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image as PILImage
 
 from ..model.element import Image, Region
+from ..monitor_areas import joined_areas, outermost, shared_area
 
 if TYPE_CHECKING:
     from .screenshot.pure_actions_provider import PureActionsScreenshotProvider
@@ -62,8 +63,8 @@ def crop_to_search_regions(
     frame, comes before one that only reaches onto it from another monitor.
 
     A capture of all monitors can be limited to some of them. Each region is
-    then cut to its part on each of those monitors, so that a match lies
-    wholly on one of them.
+    then cut to its parts on those monitors, so that no match reaches onto another
+    one. A match can lie across the edge where two of those monitors touch.
 
     Args:
         frame: Whole captured frame, or image
@@ -82,8 +83,9 @@ def crop_to_search_regions(
 
     Returns:
         One crop per region on the frame, or the whole frame if there are
-        no regions. With only_monitors, one crop per part of a region on one of
-        those monitors, or one per monitor if there are no regions.
+        no regions. With only_monitors, one crop per part of a region in each of
+        the areas those monitors make up together, or one per area if there are
+        no regions. Such crops can overlap, and show the same match twice.
 
     Raises:
         ValueError: If no search region overlaps the frame, or the monitors to
@@ -111,9 +113,9 @@ def crop_to_search_regions(
             raise ValueError(_not_shown(missing))
         if missing:
             _warn_not_shown(tuple(missing), tuple(shown))
+        limits = joined_areas([area for _, area in shown.values()])
         if not regions:
-            return list(shown.values())
-        limits = [area for _, area in shown.values()]
+            return [crop for area in limits if (crop := crop_to_region(frame, area))]
         on_monitors = f"monitors {', '.join(map(str, shown))}"
 
     if not regions:
@@ -180,15 +182,8 @@ def _warn_not_shown(missing: tuple[int, ...], shown: tuple[int, ...]) -> None:
 
 
 def _parts(region: Region, limits: list[Region]) -> list[Region]:
-    """The part of a region inside each of the limits that it overlaps."""
-    parts: list[Region] = []
-    for limit in limits:
-        left, top = max(region.x, limit.x), max(region.y, limit.y)
-        right = min(region.x + region.width, limit.x + limit.width)
-        bottom = min(region.y + region.height, limit.y + limit.height)
-        if left < right and top < bottom:
-            parts.append(Region(left, top, right - left, bottom - top))
-    return parts
+    """The parts of a region inside the limits, without those inside another part."""
+    return outermost([part for limit in limits if (part := shared_area(region, limit))])
 
 
 def crop_to_region(frame: Any, region: Region) -> tuple[Any, Region] | None:
@@ -221,13 +216,3 @@ def crop_to_region(frame: Any, region: Region) -> tuple[Any, Region] | None:
         else frame.crop((left, top, right, bottom))
     )
     return cropped, Region(left, top, right - left, bottom - top)
-
-
-def is_inside(inner: Region, outer: Region) -> bool:
-    """Whether a region lies completely inside another one."""
-    return (
-        inner.x >= outer.x
-        and inner.y >= outer.y
-        and inner.x + inner.width <= outer.x + outer.width
-        and inner.y + inner.height <= outer.y + outer.height
-    )

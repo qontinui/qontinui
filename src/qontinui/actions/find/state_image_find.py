@@ -16,7 +16,7 @@ from .find_options import FindOptions
 from .find_options_builder import CascadeContext, CascadedRegions
 from .find_result import FindResult
 from .matches import Matches
-from .where_to_search import group_by_regions, where_to_search
+from .where_to_search import group_by_place, where_to_search
 
 if TYPE_CHECKING:
     from ...navigation_visibility import ImageSearcher
@@ -78,34 +78,43 @@ async def _find_state_image(
     searcher: ImageSearcher,
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
-    # Only the limit: the caller chose the monitor to capture, and with it the
-    # coordinates of the matches
-    searched = monitor_to_search(state_image.monitors, None, default=None)
-    only = searched.only
-    if not only and searched.capture is not None:
-        only = (searched.capture,)
-    options = replace(
-        options, any_match=True, only_monitors=only or options.only_monitors
-    )
-    groups = [(patterns, options)] if patterns else []
-    if not options.search_regions:
-        places: list[tuple[Pattern, CascadedRegions]] = []
-        for pattern in patterns:
+    options = replace(options, any_match=True)
+    # Each pattern with the regions and the monitors to search
+    places: list[tuple[Pattern, tuple[CascadedRegions | None, tuple[int, ...]]]] = []
+    for pattern, image_id in patterns:
+        # Only the limit: the caller chose the monitor to capture, and with it the
+        # coordinates of the matches
+        searched = monitor_to_search(state_image.monitors, image_id, default=None)
+        only = searched.only
+        if not only and searched.capture is not None:
+            only = (searched.capture,)
+        only = only or options.only_monitors
+        regions = None
+        if not options.search_regions:
             where = await where_to_search(
                 CascadeContext(
                     pattern=pattern,
                     state_image=state_image,
                     monitor_index=options.monitor_index,
+                    only_monitors=only,
                 ),
                 searcher,
             )
             errors += where.causes
-            if where.regions is not None:
-                places.append((pattern, where.regions))
-        groups = [
-            (group, regions.apply_to(options))
-            for group, regions in group_by_regions(places)
-        ]
+            if where.regions is None:
+                continue
+            regions = where.regions
+        places.append((pattern, (regions, only)))
+    groups = [
+        (
+            group,
+            replace(
+                options if regions is None else regions.apply_to(options),
+                only_monitors=only,
+            ),
+        )
+        for group, (regions, only) in group_by_place(places)
+    ]
     results: list[FindResult] = []
     duration_ms = 0.0
     for group, group_options in groups:

@@ -19,6 +19,7 @@ from .coordinates import CoordinateService
 from .hal.config import get_config
 from .model.element import Pattern, Region
 from .model.search_regions import SearchRegions
+from .monitor_areas import joined_areas, shared_area
 from .vision_exceptions import VisualSearchError
 
 
@@ -90,7 +91,7 @@ class LinkedImages:
         self,
         search_regions: SearchRegions,
         pattern: Pattern,
-        area_of: Callable[[], Region | None],
+        areas_of: Callable[[], list[Region] | None],
         *,
         in_picture: bool = False,
     ) -> PlacedRegions:
@@ -99,9 +100,9 @@ class LinkedImages:
         Args:
             search_regions: Regions, some of them linked to an image
             pattern: What will be searched for in them
-            area_of: Gives what will be searched, in the coordinates that find
-                returns, or None if nothing will be. A linked region must hold the
-                pattern inside it. If this raises, no region can be searched
+            areas_of: Gives the areas that will be searched, in the coordinates that
+                find returns, or None if nothing will be. A linked region must hold
+                the pattern inside one of them. If this raises, no region can be searched
             in_picture: Whether a picture is searched instead of the screen. All
                 regions are then relative to its top left
 
@@ -110,7 +111,7 @@ class LinkedImages:
             missing
         """
         try:
-            area = area_of()
+            areas = areas_of()
         except Exception as e:
             cause = f"nothing to search: {type(e).__name__}: {e}"
             return PlacedRegions(SearchRegions(), [UnplacedRegion(cause)])
@@ -125,7 +126,7 @@ class LinkedImages:
 
         linked = await asyncio.gather(
             *(
-                self._place_link(image_id, search_regions.linked_from, pattern, area)
+                self._place_link(image_id, search_regions.linked_from, pattern, areas)
                 for image_id in dict.fromkeys(search_regions.unplaced_links)
             )
         )
@@ -137,7 +138,11 @@ class LinkedImages:
         return PlacedRegions(SearchRegions(placed), unplaced)
 
     async def _place_link(
-        self, image_id: str, owner: str | None, pattern: Pattern, area: Region | None
+        self,
+        image_id: str,
+        owner: str | None,
+        pattern: Pattern,
+        areas: list[Region] | None,
     ) -> Region | UnplacedRegion:
         region_name = f"the search region linked to image '{image_id}' has no place"
         # First, since a link that is followed in a circle would wait for itself
@@ -158,10 +163,10 @@ class LinkedImages:
             return UnplacedRegion(
                 f"{region_name}: the image is not on screen", frozenset([image_id])
             )
-        if area is not None and not _can_hold(found, pattern, area):
+        if areas is not None and not any(_can_hold(found, pattern, a) for a in areas):
             return UnplacedRegion(
                 f"{region_name}: where the image is, {found}, the searched "
-                f"{area} has no room for '{pattern.name}'"
+                f"{' or '.join(map(str, areas))} has no room for '{pattern.name}'"
             )
         return found
 
@@ -205,27 +210,51 @@ def on_screen(region: Region, monitor_index: int | None) -> Region:
     return Region(corner.x, corner.y, region.width, region.height)
 
 
-def captured_area(monitor_index: int | None) -> Region | None:
-    """What a capture shows, in absolute screen coordinates, None in mock mode.
+def captured_areas(
+    monitor_index: int | None, only_monitors: tuple[int, ...] = ()
+) -> list[Region] | None:
+    """What is searched of a capture, in absolute screen coordinates.
 
     Args:
         monitor_index: The monitor to capture, None for all of them
+        only_monitors: The monitors to search on a capture of all of them, empty for
+            the whole capture. It has no effect on a capture of one monitor.
+
+    Returns:
+        The areas that a match can lie in, None in mock mode
 
     Raises:
-        ValueError: If there is no such monitor
+        ValueError: If one of these monitors does not exist, or the capture shows
+            none of those to search
     """
     if _is_mock():
         return None
-    desktop = CoordinateService.get_instance().get_virtual_desktop()
-    if monitor_index is None:
-        if get_config().enable_multi_monitor:
-            return Region(
-                desktop.origin_x, desktop.origin_y, desktop.width, desktop.height
-            )
-        monitor_index = 0  # All that is captured then
-    monitor = desktop.get_monitor(monitor_index)
+    if monitor_index is not None:
+        return [_monitor_area(monitor_index)]
+    if get_config().enable_multi_monitor:
+        desktop = CoordinateService.get_instance().get_virtual_desktop()
+        captured = Region(
+            desktop.origin_x, desktop.origin_y, desktop.width, desktop.height
+        )
+    else:
+        captured = _monitor_area(0)
+    if not only_monitors:
+        return [captured]
+    on_capture = [shared_area(_monitor_area(m), captured) for m in only_monitors]
+    shown = [area for area in on_capture if area is not None]
+    if not shown:
+        raise ValueError(
+            f"the captured screen does not show monitors "
+            f"{', '.join(map(str, only_monitors))}"
+        )
+    return joined_areas(shown)
+
+
+def _monitor_area(index: int) -> Region:
+    """Where a monitor is, in absolute screen coordinates."""
+    monitor = CoordinateService.get_instance().get_virtual_desktop().get_monitor(index)
     if monitor is None:
-        raise ValueError(f"Monitor {monitor_index} does not exist")
+        raise ValueError(f"Monitor {index} does not exist")
     return Region(monitor.x, monitor.y, monitor.width, monitor.height)
 
 

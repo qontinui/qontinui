@@ -370,10 +370,11 @@ without `useAll` for each string. VANISH ignores it: a target is gone when it ha
 `pattern` says how images are compared, with `useGrayscale`, `useEdges`
 and `scaleInvariant`.
 
-An image is searched for on the `monitors` of its state image, else on its own, and a
-string of a state on its own. More than one, or `-1`, means the whole desktop, and none the
-monitor that the run selects. A place that is linked to an image is where the image is,
-whatever its own `monitors` say.
+An image is searched for on the `monitors` of its state image, else on its own, and a string
+of a state on its own. More than one means those monitors, together: a match may lie across
+the edge where two of them touch, never on another monitor. `-1` means the whole desktop,
+and none the monitor that the run selects. A place that is linked to an image is where the
+image is, whatever its own `monitors` say.
 
 An image is searched for only in the `searchRegions` of the action, else of its pattern,
 else of its state image, wherever a workflow or navigation looks for it. Those of a pattern

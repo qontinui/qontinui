@@ -9,6 +9,7 @@ import copy
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any
 
 from ..element import Image, Pattern, Region
@@ -366,15 +367,19 @@ class StateImage:
         """
         return self.name or ""
 
-    def build_patterns(self) -> tuple[list[Pattern], list[str]]:
+    def build_patterns(self) -> tuple[list[tuple[Pattern, str | None]], list[str]]:
         """Get a pattern for each image that has one, and why the others do not.
+
+        Each comes with the ID of its image, None if the image has none.
 
         For searches where one unusable variation must not hide the others.
         """
-        patterns, errors = [], []
-        for image in self.variations:
+        patterns: list[tuple[Pattern, str | None]] = []
+        errors: list[str] = []
+        images = self.variations
+        for image, image_id in zip_longest(images, self.image_ids[: len(images)]):
             try:
-                patterns.append(self.to_pattern(image))
+                patterns.append((self.to_pattern(image), image_id))
             except Exception as e:
                 errors.append(f"image '{image_name(image)}': {type(e).__name__}: {e}")
         return patterns, errors

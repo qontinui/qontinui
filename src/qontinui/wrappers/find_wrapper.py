@@ -26,7 +26,7 @@ from ..actions.find.find_result import FindResult
 from ..actions.find.undecided import look_until, undecided_search
 from ..actions.find.where_to_search import (
     WhereToSearch,
-    group_by_regions,
+    group_by_place,
     where_to_search,
 )
 from ..find.match_list import MatchList
@@ -268,7 +268,7 @@ class FindWrapper(BaseWrapper):
         options = _find_options(similarity, find_all=False)
         places = await self._places(patterns, search_region, max_concurrent)
         found: dict[int, FindResult] = {}
-        for group, regions in group_by_regions(
+        for group, regions in group_by_place(
             (index, where.regions)
             for index, where in enumerate(places)
             if where.regions is not None
