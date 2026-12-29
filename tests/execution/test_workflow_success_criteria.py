@@ -9,7 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from qontinui.action_executors.base import ActionOutcome
-from qontinui.cli.main import main
+from qontinui.cli.main import execute_workflow, main
 from qontinui.config import Workflow
 from qontinui.execution.graph_traverser import GraphTraverser
 from qontinui.json_executor import JSONRunner
@@ -96,7 +96,7 @@ def test_the_summary_of_a_run_says_that_its_criterion_was_missed(load: Load):
     runner: JSONRunner = load(expecting(workflow("wf", a=ok()), type="min_matches", min_matches=1))
     assert runner.config is not None
 
-    summary = runner.execute_workflow(runner.config.workflow_map["wf"])
+    summary = execute_workflow(runner, runner.config.workflow_map["wf"])
 
     assert summary["success"] is False
 
