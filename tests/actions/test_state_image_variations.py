@@ -504,3 +504,21 @@ def test_an_adjusted_target_keeps_its_place_in_the_region(x: int, adjusted_x: in
 
 def test_the_package_exports_the_options_that_a_find_takes():
     assert qontinui.FindOptions is FindOptions
+
+
+async def test_images_on_different_monitors_share_one_search(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """So that a mock find, and its chance, is one look for each image."""
+    monitors = {"a": [0], "b": [2]}
+    monkeypatch.setattr(
+        "qontinui.configured_search.registry.get_image_metadata",
+        lambda image_id: {"monitors": monitors[image_id]},
+    )
+    state_image = _state_image("light", "dark")
+    state_image.image_ids = ["a", "b"]
+    find_action = _FindAction()
+
+    await find_state_images(find_action, [state_image], FindOptions())
+
+    assert find_action.calls == [["light", "dark"]]

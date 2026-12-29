@@ -261,6 +261,8 @@ class RealFindImplementation:
                 options, monitor_index=None, use_cache=False, store_in_cache=False
             )
 
+        searches = list(zip(patterns, options.of_each(patterns), strict=True))
+
         logger.info(f"Executing find for {len(patterns)} patterns")
 
         # Try batch matching for multi-pattern searches
@@ -272,7 +274,7 @@ class RealFindImplementation:
                 return batch_results
 
         # Fallback: sequential per-pattern matching
-        results = await self._execute_singles(patterns, options, max_concurrent)
+        results = await self._execute_singles(searches, max_concurrent)
 
         # Convert exceptions to empty FindResults
         final_results = []
@@ -295,24 +297,24 @@ class RealFindImplementation:
 
     async def _execute_singles(
         self,
-        patterns: list[Pattern],
-        options: FindOptions,
+        searches: list[tuple[Pattern, FindOptions]],
         max_concurrent: int,
     ) -> list[FindResult | BaseException]:
         """Run single finds, at most max_concurrent at a time.
 
-        Returns one result or raised exception per pattern, in order.
+        Returns one result or raised exception per search, in order.
         """
         import asyncio
 
         limit = asyncio.Semaphore(max_concurrent)
 
-        async def find(pattern: Pattern) -> FindResult:
+        async def find(pattern: Pattern, options: FindOptions) -> FindResult:
             async with limit:
                 return await asyncio.to_thread(self._execute_single, pattern, options)
 
         return await asyncio.gather(
-            *(find(pattern) for pattern in patterns), return_exceptions=True
+            *(find(pattern, options) for pattern, options in searches),
+            return_exceptions=True,
         )
 
     async def _try_batch_execute(
@@ -359,6 +361,7 @@ class RealFindImplementation:
             return None
 
         start_time = time.time()
+        searches = list(zip(patterns, options.of_each(patterns), strict=True))
 
         try:
             # Capture screenshot once
@@ -367,12 +370,26 @@ class RealFindImplementation:
 
             # Converted here, so that the matcher does not do it for every area
             screenshot_array = to_bgr(screenshot)
-            areas = [
-                area
-                for _, area in self._apply_search_regions(screenshot_array, options)
-                # The matcher also tries smaller patterns if scale_invariant is set
-                if options.scale_invariant or any(_fits(p, area) for p in patterns)
-            ]
+            groups: dict[tuple[int, ...], list[tuple[Pattern, FindOptions]]] = {}
+            for search in searches:
+                groups.setdefault(search[1].only_monitors, []).append(search)
+            areas: list[tuple[Region | None, list[Pattern]]] = []
+            for group in groups.values():
+                try:
+                    crops = self._apply_search_regions(screenshot_array, group[0][1])
+                except ValueError as e:
+                    if len(groups) == 1:
+                        raise
+                    # The others are searched, and the single finds say why not these
+                    logger.debug(f"Batch matching left out some patterns: {_cause(e)}")
+                    continue
+                members = [pattern for pattern, _ in group]
+                areas += [
+                    (area, members)
+                    for _, area in crops
+                    # The matcher also tries smaller patterns if scale_invariant is set
+                    if options.scale_invariant or any(_fits(p, area) for p in members)
+                ]
 
             # Run batch matching in a thread to avoid blocking
             batch_matcher = BatchTemplateMatcher(
@@ -393,13 +410,13 @@ class RealFindImplementation:
                 await asyncio.to_thread(
                     find_batch,
                     screenshot_array,
-                    patterns,
+                    members,
                     similarity=options.similarity,
                     search_region=(
                         (area.x, area.y, area.width, area.height) if area else None
                     ),
                 )
-                for area in areas
+                for area, members in areas
             ]
 
             total_ms = (time.time() - start_time) * 1000
@@ -485,7 +502,7 @@ class RealFindImplementation:
                 missed = []
 
             singles = await self._execute_singles(
-                [patterns[i] for i in missed], options, max_concurrent
+                [searches[i] for i in missed], max_concurrent
             )
             for i, single in zip(missed, singles, strict=True):
                 if isinstance(single, BaseException):

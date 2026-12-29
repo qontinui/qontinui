@@ -20,10 +20,11 @@ These would all follow the same cascade priority as similarity.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from ...model.element import Region
+from ...model.element import Pattern, Region
 
 
 def _get_default_similarity() -> float:
@@ -103,8 +104,11 @@ class FindOptions:
     it can be on any. Each entry is a 0-based monitor index. A negative entry is
     not allowed here: it means every monitor only in the monitors of a StateImage.
     A match can lie across the edge where two of them touch, and search regions are
-    cut to the areas they make up together. No effect on a capture of one monitor, on an
-    image to search, or in mock mode."""
+    cut to the areas they make up together. No effect on a capture of one monitor, on
+    an image to search, or in mock mode."""
+    only_monitors_by_pattern: tuple[tuple[int, ...], ...] = ()
+    """The only_monitors of each pattern of a find, in order, where they differ. They
+    replace only_monitors. Empty if that one is for all patterns."""
     image: Any = None
     """Image to search instead of the screen, also in mock mode: a qontinui or PIL
     Image or a BGR numpy array. Search regions and matches are relative to its top
@@ -160,8 +164,27 @@ class FindOptions:
     Set to False when patterns need different preprocessing options."""
 
     def __post_init__(self) -> None:
-        if negative := [m for m in self.only_monitors if m < 0]:
+        for monitors in (self.only_monitors, *self.only_monitors_by_pattern):
+            if negative := [m for m in monitors if m < 0]:
+                raise ValueError(
+                    f"only_monitors holds {negative}, but a monitor has an index from "
+                    "0. Leave it empty for every monitor"
+                )
+
+    def of_each(self, patterns: Sequence[Pattern]) -> list[FindOptions]:
+        """The options to search for each of the patterns alone.
+
+        Raises:
+            ValueError: If only_monitors_by_pattern is for another number of patterns
+        """
+        if not self.only_monitors_by_pattern:
+            return [self] * len(patterns)
+        if len(self.only_monitors_by_pattern) != len(patterns):
             raise ValueError(
-                f"only_monitors holds {negative}, but a monitor has an index from 0. "
-                "Leave it empty for every monitor"
+                f"only_monitors_by_pattern is for {len(self.only_monitors_by_pattern)} "
+                f"patterns, not {len(patterns)}"
             )
+        return [
+            replace(self, only_monitors=monitors, only_monitors_by_pattern=())
+            for monitors in self.only_monitors_by_pattern
+        ]
