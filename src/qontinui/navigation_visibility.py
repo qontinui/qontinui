@@ -344,10 +344,8 @@ class ImageSearcher:
                 )
             )
             if self._picture is not None:
-                # A picture shows no monitors
-                options = replace(
-                    options, image=self._picture, monitor_index=None, only_monitors=()
-                )
+                # A picture shows no monitors: the crop applies no limit to it
+                options = replace(options, image=self._picture, monitor_index=None)
             result = await asyncio.wait_for(
                 self._find_action.find(pattern, options), SEARCH_TIMEOUT_SECONDS
             )

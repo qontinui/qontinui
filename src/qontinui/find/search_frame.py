@@ -7,6 +7,7 @@ frame, whether or not a search region was given.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,8 @@ from ..model.element import Image, Region
 
 if TYPE_CHECKING:
     from .screenshot.pure_actions_provider import PureActionsScreenshotProvider
+
+logger = logging.getLogger(__name__)
 
 type Crop = tuple[np.ndarray, Region | None]
 """Image to search, and the part of the captured frame it covers (None for all)."""
@@ -86,23 +89,37 @@ def crop_to_search_regions(
             search on it, if the frame shows none of those monitors, or if the
             regions belong to a monitor that does not exist. A monitor to
             search that does not exist fails the search as well: the image is
-            not looked for on the others.
+            not looked for on the others. One that exists but is not on the
+            frame is left out with a warning, as long as another one is.
     """
     limits: list[Region] | None = None
+    on_monitors = ""
     if only_monitors and screenshot_provider and monitor_index is None:
         frame_x, frame_y = screenshot_provider.frame_origin(None)
-        limits = [
-            screenshot_provider.monitor_area(monitor).offset(-frame_x, -frame_y)
-            for monitor in dict.fromkeys(only_monitors)
-        ]
-    on_monitors = f"monitors {', '.join(map(str, only_monitors))}"
-    if limits is not None:
-        shown = [crop_to_region(frame, limit) for limit in limits]
-        whole: list[Crop] = [cropped for cropped in shown if cropped is not None]
-        if not whole:
-            raise ValueError(f"The captured screen does not show {on_monitors}")
+        shown: dict[int, tuple[Any, Region]] = {}
+        missing: list[int] = []
+        for monitor in dict.fromkeys(only_monitors):
+            area = screenshot_provider.monitor_area(monitor)
+            cropped = crop_to_region(frame, area.offset(-frame_x, -frame_y))
+            if cropped is None:
+                missing.append(monitor)
+            else:
+                shown[monitor] = cropped
+        if missing:
+            not_shown = (
+                "The captured screen does not show monitors "
+                f"{', '.join(map(str, missing))}"
+            )
+            if not shown:
+                raise ValueError(not_shown)
+            logger.warning(
+                f"{not_shown}: searching only monitors "
+                f"{', '.join(map(str, shown))}"
+            )
         if not regions:
-            return whole
+            return list(shown.values())
+        limits = [area for _, area in shown.values()]
+        on_monitors = f"monitors {', '.join(map(str, shown))}"
 
     if not regions:
         return [(frame, None)]

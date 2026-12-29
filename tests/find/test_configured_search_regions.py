@@ -34,6 +34,7 @@ from qontinui.actions.find.real_find_implementation import RealFindImplementatio
 from qontinui.actions.find.state_image_find import find_state_images
 from qontinui.actions.find.where_to_search import where_to_search
 from qontinui.actions.object_collection import ObjectCollectionBuilder
+from qontinui.actions.screen_points import find_on_screen
 from qontinui.config import Action, ImageTarget, get_typed_config
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.config.models.search import SearchOptions
@@ -60,7 +61,14 @@ from qontinui.navigation_visibility import (
 from qontinui.wrappers.find_wrapper import FindWrapper
 from qontinui.wrappers.mouse import Mouse
 
-from .test_search_region_applied_once import ICON, OTHER_ICON, FakeScreen, W, _noise
+from .test_search_region_applied_once import (
+    ICON,
+    OTHER_ICON,
+    FakeScreen,
+    H,
+    W,
+    _noise,
+)
 
 PRIMARY = 0
 LEFT = 1  # its top-left is at (-800, 100)
@@ -931,7 +939,7 @@ def test_an_image_on_several_monitors_is_found_where_it_is_on_them(
 @SEVERAL
 def test_an_image_across_two_of_its_monitors_is_on_neither(draw, finds, monitors):
     """The decided behaviour: a match has to lie wholly on one monitor of the
-    image. Finding one that spans two of them is a recorded follow-up."""
+    image."""
     across = (-W // 2, 400)  # half on LEFT, half on PRIMARY
     draw(across, monitors=THREE_MONITORS)
 
@@ -1086,6 +1094,97 @@ async def test_the_find_of_state_images_keeps_to_the_monitors_of_each(draw, moni
     [found] = await find_state_images(FindAction(), [state_image], options)
     places = [(m.get_region().x, m.get_region().y) for m in found.matches]
     assert places == [CAPTURED_ON_LEFT]
+
+
+async def _state_image_places(
+    options: FindOptions, **button_config: Any
+) -> list[tuple[int, int]]:
+    """Where find_state_images finds the button, on what was captured."""
+    load(button(**button_config))
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+    [found] = await find_state_images(FindAction(), [state_image], options)
+    assert not (found.debug_data or {}).get("error")
+    return [(m.get_region().x, m.get_region().y) for m in found.matches]
+
+
+async def test_the_find_of_state_images_keeps_to_the_one_monitor_of_each(draw):
+    options = FindOptions(similarity=0.8)
+
+    draw(ON_PRIMARY, monitors=THREE_MONITORS)
+    assert await _state_image_places(options, monitors=[RIGHT]) == []
+
+    draw(ON_PRIMARY, ON_RIGHT, monitors=THREE_MONITORS)
+    # The capture is the caller's, of all monitors, and so are the coordinates
+    assert await _state_image_places(options, monitors=[RIGHT]) == [CAPTURED_ON_RIGHT]
+
+
+async def test_the_monitors_of_a_state_image_replace_those_of_the_options(draw):
+    options = FindOptions(similarity=0.8, only_monitors=(RIGHT,))
+    draw(ON_RIGHT, monitors=THREE_MONITORS)
+    assert await _state_image_places(options, monitors=[PRIMARY, LEFT]) == []
+    assert await _state_image_places(options, monitors=[LEFT]) == []
+
+    draw(ON_LEFT, monitors=THREE_MONITORS)
+    assert await _state_image_places(options, monitors=[PRIMARY, LEFT]) == [
+        CAPTURED_ON_LEFT
+    ]
+    assert await _state_image_places(options, monitors=[LEFT]) == [CAPTURED_ON_LEFT]
+
+
+@pytest.mark.parametrize("monitors", [None, [-1], [PRIMARY, -1]], ids=str)
+async def test_a_state_image_on_every_monitor_keeps_the_monitors_of_the_options(
+    draw, monitors
+):
+    options = FindOptions(similarity=0.8, only_monitors=(RIGHT,))
+    config = {} if monitors is None else {"monitors": monitors}
+
+    draw(ON_LEFT, monitors=THREE_MONITORS)
+    assert await _state_image_places(options, **config) == []
+
+    draw(ON_LEFT, ON_RIGHT, monitors=THREE_MONITORS)
+    assert await _state_image_places(options, **config) == [CAPTURED_ON_RIGHT]
+
+
+async def test_the_search_for_state_images_to_act_on_keeps_to_their_monitors(
+    draw, pointer
+):
+    """Through find_on_screen, which the actions on StateImages use."""
+    load(button(monitors=[PRIMARY, LEFT]))
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+
+    draw(ON_RIGHT, monitors=THREE_MONITORS)
+    found, failures = await find_on_screen(FindAction(), [state_image], 0.8)
+    assert found == []
+    assert failures == ["Could not find 'button': not on the screen"]
+
+    draw(ON_RIGHT, ON_LEFT, monitors=THREE_MONITORS)
+    found, failures = await find_on_screen(FindAction(), [state_image], 0.8)
+    # The centre of the icon, in absolute screen coordinates
+    assert [(match.x, match.y) for match in found] == [
+        (ON_LEFT[0] + W // 2, ON_LEFT[1] + H // 2)
+    ]
+    assert failures == []
+
+
+@EVERY_SEARCH
+def test_a_monitor_that_is_not_captured_is_left_out_with_a_warning(
+    draw, finds, caplog
+):
+    """Without multi-monitor capture, only PRIMARY is captured."""
+    state_image = button(monitors=[PRIMARY, LEFT])
+    screen = draw(ON_LEFT, ON_PRIMARY, monitors=THREE_MONITORS)
+    screen.config.enable_multi_monitor = False
+
+    assert finds(state_image, None) is True
+    assert locate(state_image) == [ON_PRIMARY]
+    warning = "The captured screen does not show monitors 1: searching only monitors 0"
+    assert warning in caplog.text
+
+    screen = draw(ON_LEFT, monitors=THREE_MONITORS)
+    screen.config.enable_multi_monitor = False
+    assert finds(state_image, None) is False
 
 
 @pytest.mark.parametrize(

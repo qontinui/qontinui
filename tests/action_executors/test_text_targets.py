@@ -38,8 +38,8 @@ TEXT_SEARCH = "qontinui.action_executors.text_search"
 # top left of the desktop fixture, with a strip of monitor 1 from x = 1920
 FRAME = (1000, 2500)
 ORIGINS = {None: (-1920, 0), 0: (-1920, 700), 1: (0, 0)}  # of the desktop fixture
-# The monitors of the desktop fixture, and one above the left one that it lacks
-AREAS = {0: (-1920, 700, 1920, 1080), 1: (0, 0, 3840, 2160), 2: (-1920, 0, 1920, 700)}
+# The monitors of the desktop fixture. Above the left one there is none
+AREAS = {0: (-1920, 700, 1920, 1080), 1: (0, 0, 3840, 2160)}
 
 
 @functools.cache
@@ -1060,7 +1060,7 @@ def test_a_string_on_several_monitors_is_not_found_on_another_one(
     rig: Rig, screen: Screen, strings: Any
 ):
     strings(SAVE | {"monitors": [0, 1]})
-    screen.write("Save", 300, 400)  # on monitor 2
+    screen.write("Save", 300, 400)  # above monitor 0, on none
     assert found(rig, state_string("save")) == []
     assert screen.captured == [None]
 
@@ -1093,7 +1093,7 @@ def test_a_string_on_every_monitor_is_found_on_any(
     rig: Rig, screen: Screen, strings: Any, monitors: list[int]
 ):
     strings(SAVE | {"monitors": monitors})
-    screen.write("Save", 300, 400)  # on monitor 2
+    screen.write("Save", 300, 400)  # above monitor 0, on none
     assert found(rig, state_string("save")) == [("Save", 320, 410)]
 
 
@@ -1102,7 +1102,7 @@ def test_strings_share_no_reading_of_other_monitors(
     rig: Rig, screen: Screen, strings: Any, string_ids: tuple[str, str]
 ):
     strings(SAVE | {"monitors": [0, 1]}, QUIT | {"monitors": [-1]})
-    screen.write("Save", 300, 400)  # both on monitor 2
+    screen.write("Save", 300, 400)  # both above monitor 0, on none
     screen.write("Quit", 500, 400)
     target = state_string(*string_ids, useAll=True)
     assert found(rig, target) == [("Quit", 520, 410)]

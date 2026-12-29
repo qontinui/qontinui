@@ -38,8 +38,11 @@ async def find_state_images(
         options: Find configuration for every image. Without search regions, each
             image is searched in its own, else in those of its StateImage. A region
             that is linked to a StateImage of the loaded configuration is where that
-            one is found. On a capture of all monitors, a StateImage on several
-            monitors is searched on those only
+            one is found. On a capture of all monitors, a StateImage is searched
+            on its own monitors only, which replace only_monitors; one on every
+            monitor, or without monitors, is searched on only_monitors. On a
+            capture of one monitor (monitor_index), neither has an effect: that
+            monitor is searched, whichever ones the StateImage is on
 
     Returns:
         One result per StateImage, in order. Where several of its images match
@@ -74,13 +77,12 @@ async def _find_state_image(
     patterns, errors = state_image.build_patterns()
     # Only the limit: the caller chose the monitor to capture, and with it the
     # coordinates of the matches
-    searched = monitor_to_search(
-        state_image.monitors, None, default=options.monitor_index
-    )
+    searched = monitor_to_search(state_image.monitors, None, default=None)
+    only = searched.only
+    if not only and searched.capture is not None:
+        only = (searched.capture,)
     options = replace(
-        options,
-        any_match=True,
-        only_monitors=searched.only or options.only_monitors,
+        options, any_match=True, only_monitors=only or options.only_monitors
     )
     groups = [(patterns, options)] if patterns else []
     if not options.search_regions:
