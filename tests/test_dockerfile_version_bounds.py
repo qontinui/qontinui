@@ -53,12 +53,19 @@ def _substitutions(text: str) -> list[str]:
 
 
 # A ``[[ ]]`` or ``(( ))`` comparison, where ``>`` redirects nothing. One that
-# holds a substitution with its own ``<`` or ``>`` is left to the lexer, as is a
-# ``((`` with ``&``, ``;`` or ``|``, which may open two subshells.
+# holds a substitution with its own ``<`` or ``>`` is left to the lexer.
 _COMPARISON = re.compile(
     r"""(?<![^\s;&|])(?:\[\[(?=\s)(?:\$\([^()<>]*\)|(?!\$\(|\]\])[^\n])*\]\]"""
-    r"""|\(\((?:\$\([^()<>]*\)|(?!\$\(|\)\))[^\n&;|])*\)\))"""
+    r"""|\(\((?:\$\([^()<>]*\)|(?!\$\(|\)\))[^\n])*\)\))"""
 )
+
+
+def _drop_comparison(match: re.Match[str]) -> str:
+    """``((`` may also open two subshells. A command has words side by side, which
+    arithmetic does not, and is left to the lexer."""
+    text = match.group()
+    command = text.startswith("((") and re.search(r"""[A-Za-z_]\w*\s+[\w"'./]""", text)
+    return text if command else "true"
 
 
 def _keep(match: re.Match[str]) -> str:
@@ -90,7 +97,7 @@ def _shell_scripts(tokens: list[str]) -> list[str]:
 def _redirections(command: str) -> list[str]:
     """The ``=X`` or ``X`` filenames that unquoted ``>`` writes in a shell command,
     including one passed to ``sh -c`` or substituted with ``"$(...)"``."""
-    command = _COMPARISON.sub("true", _SHELL_COMMENT.sub(_keep, command))
+    command = _COMPARISON.sub(_drop_comparison, _SHELL_COMMENT.sub(_keep, command))
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -186,6 +193,9 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
         ('RUN python3 -c "print(1<<20)" && pip install x>=1', ["=1"]),
         ('RUN cat <<<"hi" && pip install x>=1', ["=1"]),
         ("RUN ((cd /a && pip install x>=1) && (echo ok))", ["=1"]),
+        ("RUN ((pip install x>=1))", ["=1"]),
+        ('RUN bash -c "(( a > 1 && b > 0 ))"', []),
+        ('RUN bash -c "for ((i=3; i>0; i--)); do :; done"', []),
         ("RUN echo $'it\\'s' && pip install x>=${V}", ["=${V}"]),
         ('RUN sh build.sh -march ">=1"', []),
         ('RUN ["sh", "-c", "pip install x>=1"]', ["=1"]),
