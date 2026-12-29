@@ -806,7 +806,7 @@ def find_on(monkeypatch):
         monkeypatch.setattr(HALFactory, "get_screen_capture", lambda *_, **__: shown)
         (result,) = asyncio.run(
             RealFindImplementation()._execute_singles(
-                [_pattern(image)], FindOptions(**options), max_concurrent=1
+                [(_pattern(image), FindOptions(**options))], max_concurrent=1
             )
         )
         return result

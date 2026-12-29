@@ -74,11 +74,13 @@ class FindWrapper:
             List of FindResults (identical format from both implementations)
 
         Raises:
-            ValueError: If max_concurrent is less than 1
+            ValueError: If max_concurrent is less than 1, or the options are for
+                another number of patterns
         """
         # Checked here too so a mock run fails like a real one
         if max_concurrent < 1:
             raise ValueError(f"max_concurrent must be at least 1, not {max_concurrent}")
+        options.of_each(patterns)
 
         settings = FrameworkSettings.get_instance()
         is_mock = settings.core.mock

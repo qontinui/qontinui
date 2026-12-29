@@ -51,6 +51,7 @@ from qontinui.json_executor.config_parser import State as ConfigState
 from qontinui.linked_regions import UnplacedRegionError
 from qontinui.mock import MockModeManager
 from qontinui.model.element import Image, Location, Pattern, Region
+from qontinui.model.match import Match as ModelMatch
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
 from qontinui.navigation_visibility import (
@@ -1218,10 +1219,74 @@ async def test_the_best_image_wins_whichever_monitors_each_is_on(draw, captured)
     assert len(await _state_image_places(options, patterns=[icon])) == 1
 
 
+@pytest.mark.parametrize("seen", [True, False], ids=["seen", "not-seen"])
+@pytest.mark.parametrize("seen_first", [True, False], ids=["first", "last"])
+async def test_the_fallback_is_for_an_image_on_none_of_its_monitors(
+    draw, monkeypatch, seen, seen_first
+):
+    """A match on one monitor makes it needless on the others."""
+    tried: list[str] = []
+
+    def fall_back(self, pattern, image, options, area=None):
+        tried.append(pattern.name)
+        place = Region(area.x + 10, 10, W, H)
+        target = Location(x=place.x, y=place.y, region=place)
+        return [ModelMatch(score=0.99, target=target, name=pattern.name)]
+
+    screen = draw(monitors=THREE_MONITORS)
+    monkeypatch.setattr(
+        RealFindImplementation, "_create_cascade_detector", lambda *_: 1
+    )
+    monkeypatch.setattr(RealFindImplementation, "_try_cascade_fallback", fall_back)
+    if seen:
+        noise = np.random.default_rng(1).integers(-60, 60, ICON.shape)
+        screen.draw(600, 600, np.clip(ICON + noise, 0, 255).astype(np.uint8))
+    registry.get_image_metadata("icon")["monitors"] = [PRIMARY]
+    registry.get_image_metadata("other")["monitors"] = [RIGHT]
+    patterns = [{"imageId": "icon"}, {"imageId": "other"}]
+    if not seen_first:
+        patterns.reverse()
+
+    places = await _state_image_places(FindOptions(similarity=0.6), patterns=patterns)
+
+    if seen:
+        assert (places, tried) == ([(1400, 600)], [])
+    else:
+        assert len(places) == 1 and places[0] in [(810, 10), (1810, 10)]
+        assert len(tried) == 2
+
+
+async def test_an_image_without_its_monitor_does_not_hide_the_others(draw, monkeypatch):
+    draw(ON_PRIMARY, monitors=THREE_MONITORS).draw(1100, 300, OTHER_ICON)
+    singles: list[Any] = []
+    monkeypatch.setattr(
+        RealFindImplementation, "_execute_single", lambda *args: singles.append(args)
+    )
+    registry.get_image_metadata("icon")["monitors"] = [5]
+    registry.get_image_metadata("other")["monitors"] = [RIGHT]
+    patterns = [{"imageId": "icon"}, {"imageId": "other"}]
+
+    places = await _state_image_places(FindOptions(similarity=0.8), patterns=patterns)
+
+    assert places == [(1900, 300)]
+    assert singles == []  # One batch did it
+
+
+@pytest.mark.parametrize("mock", [True, False])
+async def test_the_monitors_by_pattern_must_be_one_entry_for_each(monkeypatch, mock):
+    monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", mock)
+    pattern = Pattern.from_image(Image.from_numpy(ICON.copy(), name="icon"))
+    options = FindOptions(only_monitors_by_pattern=((LEFT,), (RIGHT,)))
+    with pytest.raises(ValueError, match="is for 2 patterns, not 1"):
+        await FindAction().find([pattern], options)
+
+
 @pytest.mark.parametrize("negative", [(-1,), (PRIMARY, -1)], ids=str)
 def test_find_options_refuse_a_monitor_without_an_index(negative):
     with pytest.raises(ValueError, match=r"only_monitors holds \[-1\]"):
         FindOptions(only_monitors=negative)
+    with pytest.raises(ValueError, match=r"only_monitors holds \[-1\]"):
+        FindOptions(only_monitors_by_pattern=((LEFT,), negative))
 
 
 @pytest.mark.parametrize(
