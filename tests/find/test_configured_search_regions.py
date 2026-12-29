@@ -890,6 +890,12 @@ def test_an_image_on_several_monitors_is_not_found_on_another_one(draw, finds):
     assert finds(button(monitors=[PRIMARY, LEFT]), PRIMARY) is False
 
 
+def test_an_action_locates_nothing_for_an_image_drawn_only_on_another_monitor(draw):
+    draw(ON_RIGHT, monitors=THREE_MONITORS)
+
+    assert locate(button(monitors=[PRIMARY, LEFT]), PRIMARY) == []
+
+
 # Where an icon is on a capture of THREE_MONITORS, which starts at (-800, 0)
 CAPTURED_ON_PRIMARY = (1400, 550)
 CAPTURED_ON_LEFT = (600, 550)
