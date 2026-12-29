@@ -50,10 +50,10 @@ async def find_state_images(
         One result per StateImage, in order. Without find_all it holds the best
         match of those of its images that share the first search regions with a
         match; the monitors that each is on make no difference. Where several of
-        its images match the same place the best match is kept. If nothing was found and an image
-        could not be searched, debug_data["error"] says why, and the reason is
-        logged. limit_reached is set if the search for any image stopped at its
-        limit.
+        its images match the same place the best match is kept. If nothing was
+        found and an image could not be searched, debug_data["error"] says why, and
+        the reason is logged. limit_reached is set if the search for any image
+        stopped at its limit.
     """
     from ...navigation_visibility import ImageSearcher
 
@@ -113,14 +113,17 @@ async def _find_state_image(
     duration_ms = 0.0
     for limited, regions in group_by_place(places):
         group_options = options if regions is None else regions.apply_to(options)
-        # The regions are the same, so the best match is the best of all monitors
-        for group, only in group_by_place(limited):
-            found = await find_action.find(
-                group, replace(group_options, only_monitors=only)
-            )
-            results += found
-            duration_ms += max((result.duration_ms for result in found), default=0.0)
-        if not options.find_all and any(result.found for result in results):
+        # One find, so that the best match is the best on any of the monitors
+        found = await find_action.find(
+            [pattern for pattern, _ in limited],
+            replace(
+                group_options,
+                only_monitors_by_pattern=tuple(only for _, only in limited),
+            ),
+        )
+        results += found
+        duration_ms += max((result.duration_ms for result in found), default=0.0)
+        if not options.find_all and any(result.found for result in found):
             break
     if len(patterns) == 1 and len(results) == 1 and not errors:
         return results[0]

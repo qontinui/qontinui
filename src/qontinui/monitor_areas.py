@@ -17,9 +17,9 @@ def joined_areas(monitors: Sequence[Region]) -> list[Region]:
 
     A rectangle on the monitors, such as a match across the edge where two of them
     touch, lies in at least one of these. They can overlap each other, so searching
-    them all covers more pixels than the monitors have. Monitors that
-    do not touch, or only at a corner, each keep their own area, and one that lies
-    inside another adds none.
+    them all covers more pixels than the monitors have. Monitors that do not touch,
+    or only at a corner, each keep their own area, and one that lies inside another
+    adds none.
 
     Args:
         monitors: The rectangles of the monitors, all in the same coordinates
