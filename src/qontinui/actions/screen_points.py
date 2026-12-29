@@ -85,7 +85,7 @@ async def find_on_screen(
         best = result.best_match
         if best is None:
             patterns, _ = state_image.build_patterns()
-            limited = any(not p.search_regions.is_empty() for p in patterns)
+            limited = any(not p.search_regions.is_empty() for p, _ in patterns)
             absent = "not in its search regions" if limited else "not on the screen"
             reason = (result.debug_data or {}).get("error", absent)
             failures.append(f"Could not find {state_image.name!r}: {reason}")

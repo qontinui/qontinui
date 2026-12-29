@@ -24,9 +24,10 @@ from ...find.filters import merge_areas
 from ...find.match_list import MatchList, is_cut_short
 from ...find.matchers.template_matcher import TemplateMatcher
 from ...find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
-from ...find.search_frame import Crop, crop_to_search_regions, is_inside, to_bgr
+from ...find.search_frame import Crop, crop_to_search_regions, to_bgr
 from ...model.element import Pattern, Region
 from ...model.match import Match as ModelMatch
+from ...monitor_areas import is_inside
 from ...reporting.events import EventType, emit_event
 from .find_options import FindOptions
 from .find_result import FindResult

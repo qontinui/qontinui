@@ -13,12 +13,13 @@ from typing import TYPE_CHECKING, Any
 from ..model.element import Location, Pattern, Region
 from ..model.match import Match as MatchObject
 from ..model.search_regions import SearchRegions
+from ..monitor_areas import is_inside
 from .filters import MatchFilter, merge_areas
 from .match import Match
 from .match_list import MatchList, is_cut_short
 from .matchers.image_matcher import ImageMatcher
 from .screenshot.screenshot_provider import ScreenshotProvider
-from .search_frame import crop_to_region, is_inside
+from .search_frame import crop_to_region
 
 if TYPE_CHECKING:
     from .backends.cascade import CascadeDetector, MatchSettings

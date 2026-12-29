@@ -1093,6 +1093,15 @@ def test_a_string_is_found_on_the_second_of_its_monitors(
     assert found(rig, state_string("save")) == [("Save", 2020, 410)]
 
 
+@pytest.mark.parametrize("monitors", [[0, 1], [1, 0]], ids=str)
+def test_a_string_across_two_of_its_monitors_is_found(
+    rig: Rig, screen: Screen, strings: Any, monitors: list[int]
+):
+    strings(SAVE | {"monitors": monitors})
+    screen.write("Save", 1900, 800)  # monitor 1 starts at 1920
+    assert found(rig, state_string("save")) == [("Save", 1920, 810)]
+
+
 def test_strings_on_the_same_monitors_share_a_reading(
     rig: Rig, screen: Screen, strings: Any
 ):

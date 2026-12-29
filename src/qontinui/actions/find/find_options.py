@@ -102,7 +102,8 @@ class FindOptions:
     """The monitors a match has to be on when all monitors are captured, empty if
     it can be on any. Each entry is a 0-based monitor index. A negative entry is
     not allowed here: it means every monitor only in the monitors of a StateImage.
-    Search regions are cut to them. No effect on a capture of one monitor, on an
+    A match can lie across the edge where two of them touch, and search regions are
+    cut to the areas they make up together. No effect on a capture of one monitor, on an
     image to search, or in mock mode."""
     image: Any = None
     """Image to search instead of the screen, also in mock mode: a qontinui or PIL
@@ -157,3 +158,10 @@ class FindOptions:
     use_batch_matching: bool = True
     """Use batch multi-template matching when searching for multiple patterns.
     Set to False when patterns need different preprocessing options."""
+
+    def __post_init__(self) -> None:
+        if negative := [m for m in self.only_monitors if m < 0]:
+            raise ValueError(
+                f"only_monitors holds {negative}, but a monitor has an index from 0. "
+                "Leave it empty for every monitor"
+            )

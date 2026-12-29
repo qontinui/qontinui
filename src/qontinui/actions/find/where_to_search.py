@@ -52,8 +52,8 @@ async def where_to_search(
     The pattern is not changed, so a later look can follow a linked image that moves.
 
     Args:
-        context: The pattern, its StateImage if there is one, and the monitor that
-            will be captured
+        context: The pattern, its StateImage if there is one, the monitor that will
+            be captured, and the monitors to search on it
         searcher: Searches for the linked images, or None to make one if there are
             links. Pass one to search only once for an image that several patterns
             are linked to
@@ -80,17 +80,19 @@ async def where_to_search(
         from ...navigation_visibility import ImageSearcher
 
         searcher = ImageSearcher(picture=picture, find_action=find_action)
-    placed = await searcher.place(regions, pattern, context.monitor_index)
+    placed = await searcher.place(
+        regions, pattern, context.monitor_index, context.only_monitors
+    )
     if placed.regions.is_empty():
         return WhereToSearch(None, placed.unplaced)
     return WhereToSearch(CascadedRegions.stored(placed.regions), placed.unplaced)
 
 
-def group_by_regions[T](
-    items: Iterable[tuple[T, CascadedRegions]],
-) -> list[tuple[list[T], CascadedRegions]]:
-    """Group what is searched for in the same regions, in order of appearance."""
-    groups: list[tuple[list[T], CascadedRegions]] = []
+def group_by_place[T, P](
+    items: Iterable[tuple[T, P]],
+) -> list[tuple[list[T], P]]:
+    """Group what is searched for in the same place, in order of appearance."""
+    groups: list[tuple[list[T], P]] = []
     for item, regions in items:
         for group, group_regions in groups:
             if group_regions == regions:
