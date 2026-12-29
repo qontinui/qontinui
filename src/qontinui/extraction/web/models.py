@@ -150,7 +150,8 @@ class InteractiveElement:
     # Shadow DOM context (if extracted from shadow root)
     shadow_path: str | None = None  # e.g., "shadow >> shadow" for nested
 
-    # What names the element, apart from its selector
+    # What names the element, apart from its selector; extraction across frames leaves
+    # these empty
     name: str | None = None  # Accessible name
     attributes: dict[str, str] = field(default_factory=dict)  # id and data-testid
     class_names: list[str] = field(default_factory=list)

@@ -61,9 +61,10 @@ class DefaultStateMatcher(StateMatcher):
         A component shows if its name is found in what identifies an element, such as its
         test ID or ARIA label. An anonymous component has no name to look for.
 
-        The runtime state of a page component is that of its route, because links to a
-        page often carry its name elsewhere. For another component, it is the one that
-        has the most of the elements.
+        The runtime state of a page component is one of its route, because links to a page
+        often carry its name elsewhere. For another component, it is the one that has the
+        most of the elements. Only the evidence in that runtime state counts, and a
+        component without any has no state.
 
         Args:
             static: Results from static code analysis
@@ -73,7 +74,7 @@ class DefaultStateMatcher(StateMatcher):
             List of correlated states, with the confidence that the evidence gives them
         """
         paths = {route["component"]: route["path"] for route in static.routes}
-        states_by_path: dict[str | None, list[Any]] = {}
+        states_by_path: dict[str, list[Any]] = {}
         for state in runtime.states:
             path = self._route_of(state.source_url, [route["path"] for route in static.routes])
             if path is not None:
@@ -95,13 +96,16 @@ class DefaultStateMatcher(StateMatcher):
 
             matched = {item.runtime_reference for item in evidence}
             route_path = paths.get(component["id"])
-            own_states = states_by_path.get(route_path, [])
-            runtime_state = self._find_best_runtime_state(own_states, matched) or (
-                own_states[0]
-                if own_states
-                else self._find_best_runtime_state(runtime.states, matched)
+            runtime_state = self._find_best_runtime_state(
+                runtime.states if route_path is None else states_by_path.get(route_path, []),
+                matched,
             )
-            shown = matched.intersection(runtime_state.element_ids) if runtime_state else matched
+            if runtime_state is None:
+                logger.debug(f"No runtime state shows component: {component['name']}")
+                continue
+
+            shown = matched.intersection(runtime_state.element_ids)
+            evidence = [item for item in evidence if item.runtime_reference in shown]
             confidence = compute_state_confidence(evidence)
             states.append(
                 CorrelatedState(
@@ -117,9 +121,9 @@ class DefaultStateMatcher(StateMatcher):
                     ],
                     source_file=component["file_path"],
                     line_number=component["line"],
-                    runtime_state_id=runtime_state.id if runtime_state else None,
-                    screenshot_id=runtime_state.screenshot_id if runtime_state else None,
-                    url=runtime_state.source_url if runtime_state else None,
+                    runtime_state_id=runtime_state.id,
+                    screenshot_id=runtime_state.screenshot_id,
+                    url=runtime_state.source_url,
                     visible_elements=[e.id for e in runtime.elements if e.id in shown],
                     correlation_score=confidence,
                     metadata={"evidence": get_evidence_summary(evidence)},

@@ -17,7 +17,11 @@ from qontinui.extraction import (
     ExtractionTarget,
 )
 from qontinui.extraction.matching import ComponentMatcher, DefaultStateMatcher
-from qontinui.extraction.models.base import FrameworkType, RuntimeExtractionResult
+from qontinui.extraction.models.base import (
+    CorrelatedState,
+    FrameworkType,
+    RuntimeExtractionResult,
+)
 from qontinui.extraction.models.base import StaticAnalysisResult as StaticAnalysis
 from qontinui.extraction.models.static import (
     ComponentDefinition,
@@ -148,6 +152,20 @@ def _element(number: int, selector: str = "button", **more: Any) -> ExtractedEle
     return ExtractedElement(f"e{number}", box, ElementType.BUTTON, selector, **more)
 
 
+def _match(
+    routes: list[dict[str, str]],
+    elements: list[ExtractedElement],
+    states: list[ExtractedState],
+) -> list[CorrelatedState]:
+    static = StaticAnalysis(
+        FrameworkType.REACT,
+        components=[{"id": "item", "name": "Item", "file_path": "Item.tsx", "line": 1}],
+        routes=routes,
+    )
+    runtime = RuntimeExtractionResult(elements=elements, states=states)
+    return asyncio.run(DefaultStateMatcher().match(static, runtime))
+
+
 def _state(number: int, url: str, elements: list[str]) -> ExtractedState:
     box = BoundingBox(0, 0, 10, 10)
     return ExtractedState(
@@ -164,35 +182,49 @@ def _state(number: int, url: str, elements: list[str]) -> ExtractedState:
         ("/docs/[[...rest]]", "s4"),
         # /about has a route of its own, so it is no page of this one
         ("/[slug]", "s5"),
-        # No page was visited
-        ("/gone", "s1"),
+        # No page of it was visited
+        ("/gone", None),
         (None, "s1"),
     ],
 )
-def test_a_page_component_is_on_the_page_of_its_route(route: str | None, state: str) -> None:
+def test_a_page_component_is_on_the_page_of_its_route(
+    route: str | None, state: str | None
+) -> None:
     routes = [{"path": "/", "component": "home"}, {"path": "/about", "component": "other"}]
     if route:
         routes.insert(0, {"path": route, "component": "item"})
-    static = StaticAnalysis(
-        FrameworkType.REACT,
-        components=[{"id": "item", "name": "Item", "file_path": "Item.tsx", "line": 1}],
-        routes=routes,
-    )
     urls = ["", "/about/?a=1#b", "/users/7", "/docs/a/b", "/imprint"]
-    runtime = RuntimeExtractionResult(
-        # The first page has the name twice, the others once
-        elements=[_element(n, "#nav-item") for n in range(6)],
-        states=[
-            _state(n, f"http://a{path}", [f"e{n}"] + ["e0"] * (n == 1))
-            for n, path in enumerate(urls, start=1)
-        ],
-    )
+    # The first page has the name twice, the others once
+    elements = [_element(n, "#nav-item") for n in range(6)]
+    states = [
+        _state(n, f"http://a{path}", [f"e{n}"] + ["e0"] * (n == 1))
+        for n, path in enumerate(urls, start=1)
+    ]
 
-    [item] = asyncio.run(DefaultStateMatcher().match(static, runtime))
+    found = _match(routes, elements, states)
 
+    if state is None:
+        assert found == []
+        return
+    [item] = found
     assert (item.runtime_state_id, item.route_path) == (state, route)
     assert item.screenshot_id == f"shot{state[1:]}"
     assert item.visible_elements == (["e0", "e1"] if state == "s1" else [f"e{state[1:]}"])
+
+
+def test_only_the_evidence_on_the_page_counts() -> None:
+    routes = [{"path": "/", "component": "home"}, {"path": "/item", "component": "item"}]
+    link = _element(1, attributes={"data-testid": "item"})
+    states = [_state(1, "http://a/", ["e1"]), _state(2, "http://a/item", ["e2"])]
+
+    # The page of the item was visited, but only a link on another page has its name
+    assert _match(routes, [link, _element(2)], states) == []
+
+    [item] = _match(routes, [link, _element(2, class_names=["item"])], states)
+    [alone] = _match(routes, [_element(2, class_names=["item"])], states)
+    assert item.visible_elements == ["e2"]
+    assert item.confidence == item.correlation_score == alone.confidence < 0.8
+    assert item.metadata["evidence"] == alone.metadata["evidence"]
 
 
 @pytest.mark.parametrize(
@@ -241,15 +273,26 @@ def test_elements_carry_what_names_them(url: str, monkeypatch: pytest.MonkeyPatc
     assert [e.name for e in others] == ["Your name", "Your name", "Title", "Send", "Search"]
 
 
+@pytest.mark.parametrize(
+    ("others", "script", "appeared", "disappeared"),
+    [
+        (["A", "B"], "this.innerText = 'Confirm'", ["elem_000010"], ["elem_000007"]),
+        (["A", "B"], "this.remove()", [], ["elem_000007"]),
+        # Of two equal buttons, the last one counts as gone
+        (["Delete", "B"], "this.remove()", [], ["elem_000008"]),
+    ],
+)
 def test_an_interaction_reports_only_what_changed(
-    url: str, monkeypatch: pytest.MonkeyPatch
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    others: list[str],
+    script: str,
+    appeared: list[str],
+    disappeared: list[str],
 ) -> None:
-    monkeypatch.setitem(
-        PAGES,
-        "/",
-        "<button>A</button><button>B</button><button id='gone' onclick=\"this.outerHTML="
-        "'<button>C</button>'\">Go</button>",
-    )
+    page = f'<button onclick="{script}">Delete</button>'
+    page += "".join(f"<button>{name}</button>" for name in others)
+    monkeypatch.setitem(PAGES, "/", page)
 
     async def interact() -> list[StateChange]:
         extractor = PlaywrightExtractor()
@@ -258,7 +301,7 @@ def test_an_interaction_reports_only_what_changed(
             return [
                 await extractor.simulate_interaction(InteractionAction("scroll")),
                 await extractor.simulate_interaction(
-                    InteractionAction("click", target_selector="#gone")
+                    InteractionAction("click", target_selector="button")
                 ),
             ]
         finally:
@@ -267,11 +310,7 @@ def test_an_interaction_reports_only_what_changed(
     scroll, click = asyncio.run(interact())
     assert (scroll.appeared_elements, scroll.disappeared_elements) == ([], [])
     assert (scroll.appeared_states, scroll.disappeared_states) == ([], [])
-    # The third button has no name of its own, so it is the third of its selector
-    assert (click.appeared_elements, click.disappeared_elements) == (
-        ["elem_000012"],
-        ["elem_000009"],
-    )
+    assert (click.appeared_elements, click.disappeared_elements) == (appeared, disappeared)
 
 
 async def _raise(*_: object) -> RuntimeExtractionResult:

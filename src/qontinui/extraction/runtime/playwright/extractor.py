@@ -31,24 +31,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _only_in(items: list[Any], others: list[Any], name: Callable[[Any], str]) -> list[str]:
+def _only_in(items: list[Any], others: list[Any], key: Callable[[Any], Any]) -> list[str]:
     """
     Give the ids of the items that have no counterpart among the others.
 
-    Each capture gives ids of its own, so the counterpart is the item of the same name
-    and, among several of that name, of the same position.
+    Each capture gives ids of its own, so the counterpart is the item with the same key
+    and, among several with that key, at the same position.
     """
 
-    def keys(of: list[Any]) -> list[tuple[str, int]]:
-        count: Counter[str] = Counter()
-        found = []
-        for item in of:
-            found.append((name(item), count[name(item)]))
-            count[name(item)] += 1
-        return found
-
-    known = set(keys(others))
-    return [item.id for item, key in zip(items, keys(items), strict=True) if key not in known]
+    left = Counter(map(key, others))
+    only = []
+    for item in items:
+        if left[key(item)]:
+            left[key(item)] -= 1
+        else:
+            only.append(item.id)
+    return only
 
 
 class PlaywrightExtractor(RuntimeExtractor):
@@ -448,12 +446,12 @@ class PlaywrightExtractor(RuntimeExtractor):
             after_url = self.page.url
 
             before, after = before_capture, after_capture
-            by_selector = attrgetter("selector")
+            by_name = attrgetter("selector", "name")
             by_url = attrgetter("source_url")
 
             state_change = StateChange(
-                appeared_elements=_only_in(after.elements, before.elements, by_selector),
-                disappeared_elements=_only_in(before.elements, after.elements, by_selector),
+                appeared_elements=_only_in(after.elements, before.elements, by_name),
+                disappeared_elements=_only_in(before.elements, after.elements, by_name),
                 modified_elements=[],
                 appeared_states=_only_in(after.states, before.states, by_url),
                 disappeared_states=_only_in(before.states, after.states, by_url),

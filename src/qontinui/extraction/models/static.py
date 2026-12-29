@@ -215,7 +215,7 @@ class RouteDefinition:
 
         A layout, a loading view and an API route are none. Nor is an intercepting route,
         which shows only on the way from another page, or a page in a parallel slot if
-        it shows beside another page, as with the path of that page or as a catch-all.
+        it is a catch-all or has the path of another page, beside which it shows.
         """
         return (
             self.route_type == RouteType.PAGE
