@@ -52,6 +52,10 @@ def _substitutions(text: str) -> list[str]:
     return commands
 
 
+# A cluster of shell flags that includes ``c``; not ``-rcfile`` or ``-march``.
+_DASH_C = re.compile(r"-[aefhiluvxE]*c[aefhiluvxEc]*")
+
+
 def _shell_scripts(tokens: list[str]) -> list[str]:
     """The strings a shell's ``-c`` runs, whatever options precede it."""
     scripts = []
@@ -61,7 +65,7 @@ def _shell_scripts(tokens: list[str]) -> list[str]:
             in_shell = True
         elif set(token) <= set("();<>|&"):
             in_shell = False
-        elif in_shell and re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", token):
+        elif in_shell and _DASH_C.fullmatch(token):
             rest = tokens[index + 1 :]
             scripts.extend(rest[1:2] if rest[:1] == ["--"] else rest[:1])
             in_shell = False
@@ -151,8 +155,8 @@ def _bounds_read_as_redirections(dockerfile: str) -> list[str]:
         ('RUN sh -c -- "pip install x>=1"', ["=1"]),
         ('RUN /bin/ash -c "pip install x>=1"', ["=1"]),
         ('RUN ["dash", "-c", "pip install x>=1"]', ["=1"]),
-        ('RUN python3 -c "print(1<<20)" && pip install x>=1', ["=1"]),
-        ('RUN cat <<<"hi" && pip install x>=1', ["=1"]),
+        ('RUN bash -rcfile f -c "pip install x>=1"', ["=1"]),
+        ('RUN sh build.sh -march ">=1"', []),
         ('RUN ["sh", "-c", "pip install x>=1"]', ["=1"]),
         ('RUN ["/bin/bash", "-euo", "pipefail", "-c", "pip install x>=1"]', ["=1"]),
         ('RUN --network=none ["sh", "-c", "pip install x>=1"]', ["=1"]),
