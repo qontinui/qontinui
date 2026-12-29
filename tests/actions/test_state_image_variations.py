@@ -287,7 +287,7 @@ async def test_a_variation_that_is_no_image_is_reported():
 
     patterns, errors = state_image.build_patterns()
 
-    assert [p.name for p in patterns] == ["good"]
+    assert [(p.name, image_id) for p, image_id in patterns] == [("good", None)]
     assert len(errors) == 1 and errors[0].startswith("image 'str':")
 
 

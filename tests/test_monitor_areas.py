@@ -1,0 +1,124 @@
+"""The largest rectangles that lie wholly on some monitors."""
+
+import random
+from types import SimpleNamespace
+
+import pytest
+
+from qontinui import linked_regions
+from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
+from qontinui.linked_regions import captured_areas
+from qontinui.model.element import Region
+from qontinui.monitor_areas import joined_areas, shared_area
+
+FIRST = Region(0, 0, 100, 80)
+
+
+@pytest.mark.parametrize(
+    "monitors, areas",
+    [
+        ([], []),
+        ([FIRST], [FIRST]),
+        ([FIRST, Region(100, 0, 50, 80)], [Region(0, 0, 150, 80)]),
+        ([FIRST, Region(110, 0, 50, 80)], [FIRST, Region(110, 0, 50, 80)]),
+        ([FIRST, Region(100, 80, 50, 80)], [FIRST, Region(100, 80, 50, 80)]),
+        ([FIRST, FIRST], [FIRST]),
+        ([Region(10, 10, 50, 50), FIRST], [FIRST]),
+        (
+            [Region(200, 0, 100, 80), FIRST, Region(100, 0, 100, 80)],
+            [Region(0, 0, 300, 80)],
+        ),
+        # The second one is lower: the rows that both have go across the edge
+        (
+            [FIRST, Region(-60, 20, 60, 80)],
+            [FIRST, Region(-60, 20, 60, 80), Region(-60, 20, 160, 60)],
+        ),
+        (
+            [Region(-60, 20, 60, 80), FIRST],
+            [Region(-60, 20, 60, 80), FIRST, Region(-60, 20, 160, 60)],
+        ),
+    ],
+    ids=[
+        "none",
+        "one",
+        "side-by-side",
+        "gap",
+        "corner",
+        "mirrored",
+        "inside",
+        "three-in-a-row",
+        "lower",
+        "lower-listed-first",
+    ],
+)
+def test_the_areas_of_a_layout(monitors: list[Region], areas: list[Region]):
+    assert joined_areas(monitors) == areas
+
+
+def _pixels(region: Region) -> set[tuple[int, int]]:
+    return {
+        (x, y)
+        for x in range(region.x, region.x + region.width)
+        for y in range(region.y, region.y + region.height)
+    }
+
+
+def test_a_rectangle_is_in_an_area_exactly_if_it_is_on_the_monitors():
+    rng = random.Random(1)
+    size = 8
+    rectangles = [
+        _pixels(Region(x, y, width, height))
+        for x in range(size)
+        for y in range(size)
+        for width in range(1, size + 1 - x)
+        for height in range(1, size + 1 - y)
+    ]
+    for _ in range(100):
+        monitors = [
+            Region(
+                rng.randrange(5), rng.randrange(5), rng.randint(1, 3), rng.randint(1, 3)
+            )
+            for _ in range(rng.randint(1, 4))
+        ]
+        on_monitors = set().union(*map(_pixels, monitors))
+        areas = [_pixels(area) for area in joined_areas(monitors)]
+        for rectangle in rectangles:
+            in_an_area = any(rectangle <= area for area in areas)
+            assert in_an_area == (rectangle <= on_monitors), monitors
+
+
+def test_regions_that_only_touch_share_nothing():
+    assert shared_area(FIRST, Region(100, 0, 50, 80)) is None
+    assert shared_area(FIRST, Region(200, 0, 50, 80)) is None
+    assert shared_area(FIRST, Region(90, 70, 50, 80)) == Region(90, 70, 10, 10)
+
+
+def test_the_areas_of_a_capture(monkeypatch: pytest.MonkeyPatch):
+    bounds = [(-800, 0, 2600, 900), (0, 0, 1000, 900), (-800, 100, 800, 700)]
+    bounds.append((1000, 0, 800, 900))
+    keys = ("left", "top", "width", "height")
+    service = CoordinateService.__new__(CoordinateService)
+    service._virtual_desktop = VirtualDesktopInfo.from_mss_monitors(
+        [dict(zip(keys, bound, strict=True)) for bound in bounds]
+    )
+    monkeypatch.setattr(CoordinateService, "_instance", service)
+    config = SimpleNamespace(enable_multi_monitor=True)
+    monkeypatch.setattr(linked_regions, "get_config", lambda: config)
+    monkeypatch.setattr(linked_regions, "_is_mock", lambda: False)
+
+    desktop, primary, _, right = (Region(*bound) for bound in bounds)
+    assert captured_areas(None) == [desktop]
+    assert captured_areas(None, (0, 2)) == [Region(0, 0, 1800, 900)]
+    # No effect on a capture of one monitor
+    assert captured_areas(2, (0,)) == [right]
+    with pytest.raises(ValueError, match="Monitor 5 does not exist"):
+        captured_areas(None, (0, 5))
+
+    config.enable_multi_monitor = False
+    # Only the first is captured, and the third touches it
+    assert captured_areas(None, (0, 2)) == [primary]
+    with pytest.raises(ValueError, match="does not show monitors 2"):
+        captured_areas(None, (2,))
+
+    monkeypatch.setattr(linked_regions, "_is_mock", lambda: True)
+    assert captured_areas(None, (0, 2)) is None

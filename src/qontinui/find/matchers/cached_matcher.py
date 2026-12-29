@@ -14,10 +14,10 @@ import numpy as np
 
 from ...cache import ActionCache, get_action_cache
 from ...model.element import Pattern, Region
+from ...monitor_areas import is_inside
 from ...reporting.events import EventType, emit_event
 from ...reporting.schemas import HealingCacheEventData
 from ..match import Match
-from ..search_frame import is_inside
 from .image_matcher import ImageMatcher
 from .template_matcher import TemplateMatcher
 

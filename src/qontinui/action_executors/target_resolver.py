@@ -48,7 +48,7 @@ from ..hal.services.accessibility_session import TreeUnsettledError
 from ..linked_regions import (
     LinkedImages,
     UnplacedRegionError,
-    captured_area,
+    captured_areas,
     on_screen,
 )
 from ..model.element import Location, MatchAdjustmentOptions, Pattern, Position, Region
@@ -664,7 +664,9 @@ class TargetResolver:
                 placed = await linked_images.place(
                     pattern.search_regions,
                     pattern,
-                    (lambda: None) if defined else partial(captured_area, monitor),
+                    (lambda: None)
+                    if defined
+                    else partial(captured_areas, monitor, searched.only),
                 )
                 unplaced = unplaced or bool(placed.unplaced)
                 errors += [f"image '{pattern.name}': {c}" for c in placed.causes]

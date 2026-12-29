@@ -506,6 +506,47 @@ def test_a_link_that_leads_nowhere_is_reported(draw, pointer, finds):
     assert isinstance(why, str) and "linked to image 'panel'" in why
 
 
+def test_a_linked_region_off_the_monitors_of_its_image_has_no_place(
+    draw, three_monitors
+):
+    put(draw(monitors=THREE_MONITORS), (1300, 500))  # on RIGHT
+    for more in ((), (box(ELSEWHERE),)):
+        state_image = button(link(), *more, monitors=[PRIMARY, LEFT])
+        for finds in (action_finds, find_state_finds, navigation_finds):
+            why = outcome(finds, state_image, other_state=[panel()])
+            assert isinstance(why, str) and "has no room" in why
+
+
+@pytest.mark.parametrize("more", [(), (box(ELSEWHERE),)], ids=["alone", "and-more"])
+async def test_the_find_of_state_images_reports_a_link_off_their_monitors(
+    draw, three_monitors, more
+):
+    load(button(link(), *more, monitors=[PRIMARY, LEFT]), panel())
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+    options = FindOptions(similarity=0.8)
+
+    put(draw(monitors=THREE_MONITORS), (1300, 500))  # on RIGHT
+    [found] = await find_state_images(FindAction(), [state_image], options)
+    assert not found.found
+    assert "has no room" in (found.debug_data or {})["error"]
+
+    put(draw(monitors=THREE_MONITORS), (300, 500))  # on PRIMARY
+    [found] = await find_state_images(FindAction(), [state_image], options)
+    assert found.found
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize("corner", [(-75, 500), (-30, 500)], ids=["across", "on-one"])
+def test_a_linked_region_can_lie_across_two_monitors_of_its_image(
+    draw, three_monitors, finds, corner
+):
+    """The panel does both times. The icon in it does only the first time."""
+    put(draw(monitors=THREE_MONITORS), corner)
+    state_image = button(link(), monitors=[PRIMARY, LEFT])
+    assert outcome(finds, state_image, other_state=[panel()]) is True
+
+
 @EVERY_SEARCH
 @pytest.mark.parametrize("more", [(), (box(ELSEWHERE),)], ids=["alone", "and-more"])
 def test_a_place_that_cannot_hold_the_image_is_no_place(draw, pointer, finds, more):
@@ -936,17 +977,31 @@ def test_an_image_on_several_monitors_is_found_where_it_is_on_them(
         assert finds(button(monitors=monitors), PRIMARY) is bool(places)
 
 
+def test_an_image_across_two_of_its_monitors_is_found(draw):
+    draw((-W // 2, 400), monitors=THREE_MONITORS)  # half on LEFT, half on PRIMARY
+
+    for monitors in ([PRIMARY, LEFT], [LEFT, PRIMARY]):
+        state_image = button(monitors=monitors)
+        # Once, although it lies in more than one of the searched areas
+        assert locate(state_image) == [(800 - W // 2, 400)]
+        for finds in (action_finds, find_state_finds, navigation_finds):
+            assert finds(state_image, None) is True
+
+
 @EVERY_SEARCH
 @SEVERAL
-def test_an_image_across_two_of_its_monitors_is_on_neither(draw, finds, monitors):
-    """The decided behaviour: a match has to lie wholly on one monitor of the
-    image."""
-    across = (-W // 2, 400)  # half on LEFT, half on PRIMARY
-    draw(across, monitors=THREE_MONITORS)
-
+@pytest.mark.parametrize(
+    "corner",
+    [(1000 - W // 2, 400), (-400, 100 - H // 2)],
+    ids=["another-monitor", "no-monitor"],
+)
+def test_an_image_that_reaches_off_its_monitors_is_not_found(
+    draw, finds, monitors, corner
+):
+    draw(corner, monitors=THREE_MONITORS)
     assert finds(button(monitors=monitors), None) is False
-    # It is there: an image on every monitor is found, on the capture from -800
-    assert locate(button(monitors=[-1])) == [(800 - W // 2, 400)]
+    # It is there
+    assert len(locate(button(monitors=[-1]))) == 1
 
 
 @EVERY_SEARCH
@@ -1014,8 +1069,7 @@ def test_a_region_is_cut_to_the_monitors_of_its_image(draw, finds, monitors):
         (
             button(box((1300, 350, 200, 200)), monitors=[LEFT, RIGHT]),
             True,
-            "does not overlap the part of the captured screen that shows "
-            "monitors 1, 2",
+            "does not overlap the part of the captured screen that shows monitors 1, 2",
         ),
         (
             button(monitors=[LEFT, RIGHT]),
@@ -1120,6 +1174,34 @@ async def test_the_find_of_state_images_keeps_to_the_one_monitor_of_each(draw):
     assert await _state_image_places(options, monitors=[RIGHT]) == [CAPTURED_ON_RIGHT]
 
 
+async def test_the_find_of_state_images_keeps_to_the_monitors_of_the_image(draw):
+    options = FindOptions(similarity=0.8, find_all=True)
+    draw(ON_RIGHT, ON_LEFT, monitors=THREE_MONITORS)
+    registry.get_image_metadata("icon")["monitors"] = [LEFT]
+    assert await _state_image_places(options) == [CAPTURED_ON_LEFT]
+    # Those of the StateImage win
+    assert await _state_image_places(options, monitors=[RIGHT]) == [CAPTURED_ON_RIGHT]
+
+
+async def test_each_image_of_a_state_image_keeps_to_its_own_monitors(draw):
+    screen = draw(ON_LEFT, ON_RIGHT, monitors=THREE_MONITORS)
+    screen.draw(-500, 300, OTHER_ICON)
+    screen.draw(1100, 300, OTHER_ICON)
+    registry.get_image_metadata("icon")["monitors"] = [LEFT]
+    registry.get_image_metadata("other")["monitors"] = [RIGHT]
+    places = await _state_image_places(
+        FindOptions(similarity=0.8, find_all=True),
+        patterns=[{"imageId": "icon"}, {"imageId": "other"}],
+    )
+    assert sorted(places) == [CAPTURED_ON_LEFT, (1900, 300)]
+
+
+@pytest.mark.parametrize("negative", [(-1,), (PRIMARY, -1)], ids=str)
+def test_find_options_refuse_a_monitor_without_an_index(negative):
+    with pytest.raises(ValueError, match=r"only_monitors holds \[-1\]"):
+        FindOptions(only_monitors=negative)
+
+
 @pytest.mark.parametrize(
     "monitors, multi_monitor, cause",
     [
@@ -1195,9 +1277,7 @@ async def test_the_search_for_state_images_to_act_on_keeps_to_their_monitors(
 
 
 @EVERY_SEARCH
-def test_a_monitor_that_is_not_captured_is_left_out_with_a_warning(
-    draw, finds, caplog
-):
+def test_a_monitor_that_is_not_captured_is_left_out_with_a_warning(draw, finds, caplog):
     """Without multi-monitor capture, only PRIMARY is captured."""
     state_image = button(monitors=[PRIMARY, LEFT])
     screen = draw(ON_LEFT, ON_PRIMARY, monitors=THREE_MONITORS)
@@ -1393,6 +1473,17 @@ async def test_the_basic_find_uses_the_regions_of_a_state_image(draw):
     assert await _basic_find(state_image)
 
 
+async def test_the_basic_find_keeps_to_the_monitors_of_a_state_image(draw):
+    load(button(monitors=[PRIMARY, LEFT]))
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+
+    draw(ON_RIGHT, monitors=THREE_MONITORS)
+    assert not await _basic_find(state_image)
+    draw(ON_LEFT, monitors=THREE_MONITORS)
+    assert await _basic_find(state_image)
+
+
 @pytest.mark.parametrize("size", [(0, 0), (0, 50), (50, 0), (-5, 50)], ids=str)
 def test_a_region_without_an_area_is_not_the_whole_screen(size: tuple[int, int]):
     region = {"x": 1, "y": 2, "width": size[0], "height": size[1]}
@@ -1424,16 +1515,28 @@ def pointer(monkeypatch):
         def __getattr__(self, name: str) -> Any:
             return lambda x, y, *_args, **_kwargs: not log.append((name, x, y))
 
-    bounds = ((-800, 0, 1800, 900), *MONITORS)
+    _set_desktop(monkeypatch, (-800, 0, 1800, 900), *MONITORS)
+    monkeypatch.setattr(MockModeManager, "is_mock_mode", lambda: False)
+    monkeypatch.setattr(Mouse, "_get_controller", lambda: Controller())
+    return log
+
+
+@pytest.fixture
+def three_monitors(pointer, monkeypatch):
+    """As pointer, on THREE_MONITORS."""
+    _set_desktop(monkeypatch, (-800, 0, 2600, 900), *THREE_MONITORS)
+
+
+def _set_desktop(
+    monkeypatch: pytest.MonkeyPatch, *bounds: tuple[int, int, int, int]
+) -> None:
+    """Set the place of the desktop, and of each of its monitors."""
     keys = ("left", "top", "width", "height")
     service = CoordinateService.__new__(CoordinateService)
     service._virtual_desktop = VirtualDesktopInfo.from_mss_monitors(
         [dict(zip(keys, monitor, strict=True)) for monitor in bounds]
     )
     monkeypatch.setattr(CoordinateService, "_instance", service)
-    monkeypatch.setattr(MockModeManager, "is_mock_mode", lambda: False)
-    monkeypatch.setattr(Mouse, "_get_controller", lambda: Controller())
-    return log
 
 
 def _limited(monitor: int | None, bounds: tuple[int, int, int, int]) -> StateImage:

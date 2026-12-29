@@ -36,7 +36,7 @@ from qontinui.linked_regions import (
     LinkedImageUnknownError,
     PlacedRegions,
     UnplacedRegion,
-    captured_area,
+    captured_areas,
     on_screen,
 )
 from qontinui.model.element import Image, Pattern, Region
@@ -273,6 +273,7 @@ class ImageSearcher:
         search_regions: SearchRegions,
         pattern: Pattern,
         monitor_index: int | None = None,
+        only_monitors: tuple[int, ...] = (),
     ) -> PlacedRegions:
         """Find the images that search regions are linked to.
 
@@ -280,19 +281,21 @@ class ImageSearcher:
             search_regions: Regions, some of them linked to an image
             pattern: What will be searched for in them
             monitor_index: Monitor that will be captured, None for all of them
+            only_monitors: Monitors that will be searched on a capture of all of
+                them, empty for every one
 
         Returns:
             The regions without links, and why others are missing
         """
 
-        def area() -> Region | None:
+        def areas() -> list[Region] | None:
             if self._picture is None:
-                return captured_area(monitor_index)
+                return captured_areas(monitor_index, only_monitors)
             height, width = to_bgr(self._picture).shape[:2]
-            return Region(0, 0, width, height)
+            return [Region(0, 0, width, height)]
 
         return await self._linked_images.place(
-            search_regions, pattern, area, in_picture=self._picture is not None
+            search_regions, pattern, areas, in_picture=self._picture is not None
         )
 
     async def look(
@@ -323,7 +326,7 @@ class ImageSearcher:
         if pattern.search_regions.unplaced_links and not own_regions and is_wanted():
             # Not while holding a slot, which the search for a linked image needs
             placed = await self.place(
-                pattern.search_regions, pattern, searched.capture
+                pattern.search_regions, pattern, searched.capture, searched.only
             )
             unplaced = placed.unplaced
             if placed.regions.is_empty():

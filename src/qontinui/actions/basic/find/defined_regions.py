@@ -45,7 +45,7 @@ async def _regions_of(
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
     regions: list[Region] = []
-    for pattern in patterns:
+    for pattern, _ in patterns:
         search_regions = pattern.search_regions
         fixed = search_regions.fixed_region
         if search_regions.is_empty():
