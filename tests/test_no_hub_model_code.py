@@ -42,7 +42,7 @@ def _hub_loads(tree: ast.Module) -> list[ast.Call]:
     return [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and ast.unparse(node.func) == "torch.hub.load"
+        if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("hub.load")
     ]
 
 
@@ -61,7 +61,10 @@ def test_every_torch_hub_load_names_a_commit():
         for call in _hub_loads(tree):
             repo = call.args[0]
             value = constants.get(repo.id) if isinstance(repo, ast.Name) else None
-            found.append((path.name, value))
+            keywords = {k.arg: ast.unparse(k.value) for k in call.keywords}
+            found.append((path.name, value, keywords.get("skip_validation")))
     assert found, "the check no longer sees DINOv2Embedder's load"
-    for name, value in found:
+    for name, value, skip_validation in found:
         assert re.fullmatch(r"[\w.-]+/[\w.-]+:[0-9a-f]{40}", str(value)), (name, value)
+        # Without it torch refuses a commit that is no longer a branch or tag head.
+        assert skip_validation == "True", name
