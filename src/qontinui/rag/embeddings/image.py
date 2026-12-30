@@ -160,14 +160,19 @@ class CLIPEmbedder:
         return self._model_name
 
 
+# torch.hub.load runs the repository's hubconf.py. Without a commit it runs whatever
+# the default branch holds at the time of the download.
+_DINOV2_REPO = "facebookresearch/dinov2:7764ea0f912e53c92e82eb78a2a1631e92725fc8"
+
+
 class DINOv2Embedder:
     """DINOv2-based image embedder for visual similarity search."""
 
     _MODEL_CONFIGS = {
-        "dinov2_vits14": {"embed_dim": 384, "repo": "facebookresearch/dinov2"},
-        "dinov2_vitb14": {"embed_dim": 768, "repo": "facebookresearch/dinov2"},
-        "dinov2_vitl14": {"embed_dim": 1024, "repo": "facebookresearch/dinov2"},
-        "dinov2_vitg14": {"embed_dim": 1536, "repo": "facebookresearch/dinov2"},
+        "dinov2_vits14": {"embed_dim": 384},
+        "dinov2_vitb14": {"embed_dim": 768},
+        "dinov2_vitl14": {"embed_dim": 1024},
+        "dinov2_vitg14": {"embed_dim": 1536},
     }
 
     def __init__(
@@ -203,9 +208,12 @@ class DINOv2Embedder:
         try:
             # Load DINOv2 from torch hub
             self._model = torch.hub.load(
-                self._config["repo"],
+                _DINOV2_REPO,
                 model_name,
                 pretrained=True,
+                # torch's check accepts only a branch or tag head, so it would
+                # refuse the pinned commit as soon as the branch moves on.
+                skip_validation=True,
                 verbose=False,
             ).to(self._device)
             self._model.eval()
