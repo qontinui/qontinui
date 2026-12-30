@@ -7,9 +7,11 @@ structural shape.
 
 The outline of a button is mostly its frame, which it shares with the other
 buttons of a toolbar. So each match is compared once more inside the frame,
-part by part, and the worst part counts. That refuses another label, unless it
-differs only in a small or similar character, such as "Item 3" and "Item 8",
-or in text too faint to have edges.
+part by part, and the worst part counts. That refuses most other labels, but not
+all: some differ only in a small or similar character ("Item 3" and "Item 8"), some
+short ones look alike in some fonts ("On" and "Off", "Edit" and "Exit"), and faint
+text has no edges. In the same way it refuses most, but not all, boxes that are
+checked instead of unchecked; small and round ones are the hardest.
 
 Slots into the cascade between raw template matching (~20ms) and
 feature matching (~100ms) at ~40ms estimated cost.
@@ -59,11 +61,12 @@ def _blur(gray: np.ndarray) -> np.ndarray:
     return cv2.convertScaleAbs(summed, alpha=1 / 256, beta=1 / 1024)  # beta rounds halves up
 
 
-def _without_frame(edges: np.ndarray) -> np.ndarray:
+def _without_frame(edges: np.ndarray) -> tuple[np.ndarray, bool]:
     """The edges of the content, without those of the frame around it.
 
     A thick border has an outer and an inner contour, so the outermost contour is
-    taken away until it is no frame, or until almost nothing would be left.
+    taken away until it is no frame, or until almost nothing would be left. Then that
+    contour is the content, and the second value says that it is empty inside.
     """
     height, width = edges.shape
     while True:
@@ -75,11 +78,13 @@ def _without_frame(edges: np.ndarray) -> np.ndarray:
                 frames.append(contour)
                 sizes.append((w, h))
         if not frames:
-            return edges
+            return edges, False
+        # Drawing with thickness 3 would leave out the corners of the line
+        line = cv2.drawContours(np.zeros_like(edges), frames, -1, 255)
         inside = edges.copy()
-        cv2.drawContours(inside, frames, -1, 0, thickness=3)
+        inside[cv2.dilate(line, np.ones((3, 3), np.uint8)) > 0] = 0
         if np.count_nonzero(inside) < _MIN_EDGE_PIXELS:
-            return edges
+            return edges, True
         width, height = max(w for w, _ in sizes), max(h for _, h in sizes)
         edges = inside
 
@@ -136,7 +141,8 @@ class _Content:
 
     def __init__(self, edges: np.ndarray) -> None:
         height, width = edges.shape
-        content = _without_corners(_without_frame(edges))
+        content, empty = _without_frame(edges)
+        content = _without_corners(content)
         frame = (edges > 0) & (content == 0)
         top, bottom, left, right = _extent(content > 0, by=2)
 
@@ -151,9 +157,16 @@ class _Content:
         inside[top:bottom, left:right] = True
         self._inside = inside
 
+        # The frame of an empty field or an unchecked box agrees so well that it would hide
+        # what the screen shows inside it
+        self._blank = np.zeros(edges.shape, bool)
+        if empty:
+            self._blank[top:bottom, left:right] = True
+            self._blank[cv2.dilate(edges, np.ones((7, 7), np.uint8)) > 0] = False
+
         # The parts are a little higher than the lowest word. With the height of an icon or
         # of two lines, what agrees would hide a word that does not. They are narrower than
-        # high, or the O would hide that "On" is not "Off"
+        # high, because the O could hide that "On" is not "Off"
         side = min(_lowest_height(content) + 4, bottom - top, right - left)
         self._rows = _cuts((0, top, bottom, height), side)
         self._columns = _cuts((0, left, right, width), max(_MIN_WORD_HEIGHT, side * 3 // 4))
@@ -183,6 +196,8 @@ class _Content:
 
     def _worst_part(self, edges: np.ndarray) -> float:
         """Correlation of the edges in the part where it is lowest."""
+        if np.count_nonzero(edges[self._blank]) >= _MIN_EDGE_PIXELS:
+            return 0.0
         seen = (edges > 0) & self._inside
         n, a, b = self._size, self._expected, self._count(seen)
         both = self._count(seen & self._edges)
@@ -204,7 +219,8 @@ class EdgeTemplateMatchBackend(DetectionBackend):
     ``min_confidence`` applies to the whole image, frame included. A match must also
     have the content of the image inside the frame, whatever ``min_confidence`` is;
     the confidence of a result does not say how well that agreed. Something drawn
-    over the button on the screen, such as a mouse pointer, can refuse it too.
+    over the button on the screen, such as a mouse pointer, can refuse it too. So can
+    a changed neighbour in the image's margin: cut the image out close to the button.
 
     Args:
         canny_low: Canny edge detection low threshold.
