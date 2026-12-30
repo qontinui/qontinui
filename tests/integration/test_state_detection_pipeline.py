@@ -275,21 +275,50 @@ class TestDifferentialConsistencyDetection:
         assert np.max(consistency_map) <= 1.0
 
     def test_detector_with_different_thresholds(self, synthetic_transition_pairs):
-        """Test that different consistency thresholds affect region detection."""
+        """A stricter threshold finds nothing outside what a looser one finds."""
+        self._assert_stricter_regions_lie_inside_looser_ones(synthetic_transition_pairs)
+
+    def test_a_stricter_threshold_can_split_a_region(self):
+        """The number of regions may grow with the threshold; their extent may not.
+
+        Background circles behind the menu in a few pairs make a band of less
+        consistent pixels across its corner. The looser threshold keeps the band
+        and finds one region, the stricter one drops it and finds two.
+        """
+        pairs = []
+        for i in range(15):
+            before = np.full((600, 800, 3), 50, dtype=np.uint8)
+            if i < 4:
+                for center in [(562, 450), (562, 428), (570, 410), (588, 404), (600, 404)]:
+                    cv2.circle(before, center, 15, (100, 100, 255), -1)
+            after = before.copy()
+            cv2.rectangle(after, (200, 150), (600, 450), (180, 180, 180), -1)
+            pairs.append((before, after))
+
+        regions_low, regions_high = self._assert_stricter_regions_lie_inside_looser_ones(pairs)
+
+        assert len(regions_low) == 1
+        assert len(regions_high) == 2
+
+    @staticmethod
+    def _assert_stricter_regions_lie_inside_looser_ones(pairs):
         detector = DifferentialConsistencyDetector()
-
-        # Lower threshold - should detect more regions
-        regions_low = detector.detect_state_regions(
-            synthetic_transition_pairs, consistency_threshold=0.5, min_region_area=500
+        regions_low, regions_high = (
+            detector.detect_state_regions(
+                pairs, consistency_threshold=threshold, min_region_area=500
+            )
+            for threshold in (0.5, 0.8)
         )
 
-        # Higher threshold - should detect fewer regions
-        regions_high = detector.detect_state_regions(
-            synthetic_transition_pairs, consistency_threshold=0.8, min_region_area=500
-        )
+        def contains(outer, inner):
+            ox, oy, ow, oh = outer.bbox
+            ix, iy, iw, ih = inner.bbox
+            return ox <= ix and oy <= iy and ix + iw <= ox + ow and iy + ih <= oy + oh
 
-        # Higher threshold should be more selective
-        assert len(regions_high) <= len(regions_low)
+        assert regions_high, "the menu changes consistently enough for the stricter threshold"
+        for region in regions_high:
+            assert any(contains(low, region) for low in regions_low), (region, regions_low)
+        return regions_low, regions_high
 
 
 class TestStateBuilderIntegration:
@@ -763,7 +792,7 @@ def test_integration_suite_summary():
     print("=" * 80)
     print("Location: tests/integration/test_state_detection_pipeline.py")
     print("\nTest Classes: 10")
-    print("  - TestDifferentialConsistencyDetection (5 tests)")
+    print("  - TestDifferentialConsistencyDetection (6 tests)")
     print("  - TestStateBuilderIntegration (6 tests)")
     print("  - TestCompleteStatePipeline (3 tests)")
     print("  - TestOCRNamingIntegration (3 tests)")
@@ -772,7 +801,7 @@ def test_integration_suite_summary():
     print("  - TestSyntheticCaptureSession (2 tests)")
     print("  - TestStateObjectProperties (3 tests)")
     print("  - TestErrorHandling (3 tests)")
-    print("\nTotal Test Methods: 30")
+    print("\nTotal Test Methods: 31")
     print("\nKey Features:")
     print("  - Synthetic screenshot generation for reproducible testing")
     print("  - Synthetic transition pair generation")
