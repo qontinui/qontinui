@@ -249,7 +249,7 @@ def test_assertions_keep_polling_until_the_frame_can_be_searched(
     small = SCREEN[:10, :10]
     if method == "to_be_hidden":
         assertion = VisibilityAssertion(ImageLocator(path))
-        # It polls until the deadline, and must have searched the full frame by then
+        # The search of the full frame must start before the deadline
         call = assertion.to_be_hidden(small, full_frame, timeout_ms=2000)
         expected = AssertionStatus.FAILED  # it is on the full frame
     else:

@@ -277,6 +277,56 @@ def test_a_short_label_is_not_taken_for_another(label: str, other: str) -> None:
     assert len(_find(image, _shown(HOVERED, _button(HOVERED, label)))) == 1
 
 
+def test_an_image_with_edges_of_its_own_in_an_empty_frame_is_found() -> None:
+    def draw(style) -> np.ndarray:
+        """A small box in a larger one; their edges are too close to tell apart."""
+        pixels = np.full((33, 34, 3), style[0], np.uint8)
+        cv2.rectangle(pixels, (5, 21), (24, 11), style[2], 1)
+        cv2.rectangle(pixels, (4, 8), (29, 26), style[2], 1)
+        return pixels
+
+    assert len(_find(draw(LIGHT), _shown(LIGHT, draw(LIGHT)))) == 1
+    assert len(_find(draw(LIGHT), _shown(GREEN_ON_DARK, draw(GREEN_ON_DARK)))) == 1
+
+
+def _field(style, content: str) -> np.ndarray:
+    """A text field, or a small box with or without a tick."""
+    _, face, text, border = style
+    height, width = (20, 20) if content in ("tick", "no tick") else (36, 220)
+    pixels = np.full((height, width, 3), face, np.uint8)
+    cv2.rectangle(pixels, (0, 0), (width - 1, height - 1), border, 1)
+    if content == "tick":
+        cv2.polylines(pixels, [np.array([(5, 10), (9, 14), (15, 6)])], False, text, 2)
+    elif content != "no tick":
+        cv2.putText(pixels, content, (10, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.5, text, 1, cv2.LINE_AA)
+    return pixels
+
+
+@pytest.mark.parametrize(
+    ("content", "other"), [("no tick", "tick"), ("tick", "no tick"), ("", "john smith")]
+)
+def test_an_empty_frame_is_not_taken_for_a_filled_one(content: str, other: str) -> None:
+    margin = ((4, 4), (4, 4), (0, 0))
+    image = np.pad(_field(LIGHT, content), margin, constant_values=LIGHT[0][0])
+    screen = _shown(HOVERED, _field(HOVERED, other))
+    place = (PLACE[0] - 4, PLACE[1] - 4)
+    assert _score_at(screen, image, place) >= THRESHOLD
+
+    assert _find(image, screen) == []
+    assert len(_find(image, _shown(HOVERED, _field(HOVERED, content)))) == 1
+
+
+def test_the_corners_of_an_inner_outline_do_not_hide_a_missing_tick() -> None:
+    white = ((255, 255, 255), (255, 255, 255), (30, 30, 30), (120, 120, 120))
+    margin = ((4, 4), (4, 4), (0, 0))
+    image = np.pad(_field(white, "tick"), margin, constant_values=255)
+    screen = _shown(white, _field(white, "no tick"))
+    assert _score_at(screen, image, (PLACE[0] - 4, PLACE[1] - 4)) >= THRESHOLD
+
+    assert _find(image, screen) == []
+    assert len(_find(image, _shown(white, _field(white, "tick")))) == 1
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.uint16])
 def test_pixels_of_another_type_are_an_error_and_not_a_miss(dtype) -> None:
     image = _button(LIGHT, "Save")
