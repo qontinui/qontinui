@@ -32,7 +32,7 @@ pytestmark = pytest.mark.live_e2e
 class SyntheticCandidateBackend(DetectionBackend):
     """Returns a predetermined list of candidates regardless of input.
 
-    Used in test 3 to feed the InteractabilityFilter a mix of real and
+    Used to feed the InteractabilityFilter a mix of real and
     fake candidates and verify it drops the non-interactive ones.
     """
 
