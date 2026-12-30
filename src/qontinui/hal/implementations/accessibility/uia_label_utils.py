@@ -1,4 +1,4 @@
-"""Shared spatial label inference utilities for UIA accessibility trees.
+"""Spatial label inference for UIA accessibility trees.
 
 Provides :func:`infer_spatial_labels`, a preprocessing step that assigns
 inferred labels to unlabeled interactive controls by inspecting adjacent
