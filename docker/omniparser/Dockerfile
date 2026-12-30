@@ -53,6 +53,10 @@ RUN pip install --no-cache-dir --break-system-packages "setuptools>=84.1.0"
 
 COPY server.py .
 
+# transformers can swap model layers for kernels it downloads from the Hugging Face Hub, most
+# of them with no commit hash. Off here, as in the other model servers.
+ENV USE_HUB_KERNELS=0
+
 # Default the server to the pre-downloaded weights path. Overridable via
 # the OMNIPARSER_YOLO_MODEL env var in docker-compose.
 ENV OMNIPARSER_YOLO_MODEL=/app/weights/icon_detect.pt
