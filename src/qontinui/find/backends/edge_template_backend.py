@@ -84,6 +84,24 @@ def _without_frame(edges: np.ndarray) -> np.ndarray:
         edges = inside
 
 
+def _without_corners(edges: np.ndarray) -> np.ndarray:
+    """The edges without the arcs of a rounded frame in the corners of the image.
+
+    In an image cut out right at the frame only its corners give edges, so there is no
+    contour that _without_frame could take away.
+    """
+    height, width = edges.shape
+    reach = min(height, width) // 3
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(edges)
+    x, y, w, h = stats[:, :4].T
+    beside = (x < _BORDER) | (x + w > width - _BORDER)
+    above = (y < _BORDER) | (y + h > height - _BORDER)
+    arcs = beside & above & (w <= reach) & (h <= reach)
+    arcs[0] = False  # the background
+    inside = np.where(arcs[labels], 0, edges).astype(np.uint8)
+    return inside if np.count_nonzero(inside) >= _MIN_EDGE_PIXELS else edges
+
+
 def _extent(mask: np.ndarray, by: int = 0) -> tuple[int, int, int, int]:
     """First row, last row + 1, first column, last column + 1 of the set pixels."""
     rows, columns = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
@@ -118,7 +136,7 @@ class _Content:
 
     def __init__(self, edges: np.ndarray) -> None:
         height, width = edges.shape
-        content = _without_frame(edges)
+        content = _without_corners(_without_frame(edges))
         frame = (edges > 0) & (content == 0)
         top, bottom, left, right = _extent(content > 0, by=2)
 
@@ -133,11 +151,12 @@ class _Content:
         inside[top:bottom, left:right] = True
         self._inside = inside
 
-        # The parts are squares a little higher than the lowest word. With the height of an
-        # icon or of two lines, what agrees would hide a word that does not
+        # The parts are a little higher than the lowest word. With the height of an icon or
+        # of two lines, what agrees would hide a word that does not. They are narrower than
+        # high, or the O would hide that "On" is not "Off"
         side = min(_lowest_height(content) + 4, bottom - top, right - left)
         self._rows = _cuts((0, top, bottom, height), side)
-        self._columns = _cuts((0, left, right, width), side)
+        self._columns = _cuts((0, left, right, width), max(_MIN_WORD_HEIGHT, side * 3 // 4))
         self._edges = (edges > 0) & inside
         self._size = self._count(np.ones(edges.shape, bool))
         self._expected = self._count(self._edges)
@@ -222,6 +241,8 @@ class EdgeTemplateMatchBackend(DetectionBackend):
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         else:
             gray = image
+        if gray.dtype != np.uint8:
+            raise TypeError(f"EdgeTemplateMatchBackend cannot search {gray.dtype} pixels")
 
         blurred = _blur(gray)
         return cv2.Canny(blurred, self._canny_low, self._canny_high)

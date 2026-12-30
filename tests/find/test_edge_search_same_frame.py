@@ -84,6 +84,11 @@ def test_the_same_button_in_another_look_is_found(before, after) -> None:
     assert abs(match.x - PLACE[0]) <= 1 and abs(match.y - PLACE[1]) <= 1
 
 
+def test_a_label_whose_edges_agree_only_in_part_is_found() -> None:
+    """Faint text gives other edges; the worst part agrees between 0.5 and 0.6."""
+    assert len(_find(_button(DISABLED, "Print"), _screen(BLUE, Print=PLACE))) == 1
+
+
 @pytest.mark.parametrize("find_all", [False, True])
 def test_only_the_searched_one_of_two_buttons_is_returned(find_all: bool) -> None:
     save = _button(GREEN, "Save")
@@ -230,6 +235,54 @@ def test_rounded_corners_do_not_refuse_the_match() -> None:
     image = _thick(LIGHT, "Save")
 
     assert len(_find(image, _shown(HOVERED, _thick(HOVERED, "Save")))) == 1
+
+
+def _rounded(style, label: str) -> np.ndarray:
+    """A button with a thin border and round corners, cut out right at its edge."""
+    background, face, text, border = style
+    big = np.full((128, 400, 3), background, np.uint8)  # drawn larger to smooth the corners
+    for inset, color in ((0, border), (4, face)):
+        for x in (24, 375):
+            for y in (24, 103):
+                cv2.circle(big, (x, y), 24 - inset, color, -1)
+        cv2.rectangle(big, (24, inset), (375, 127 - inset), color, -1)
+        cv2.rectangle(big, (inset, 24), (399 - inset, 103), color, -1)
+    pixels = cv2.resize(big, (100, 32), interpolation=cv2.INTER_AREA)
+    cv2.putText(pixels, label, (30, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.5, text, 1, cv2.LINE_AA)
+    return pixels
+
+
+def test_a_round_button_cut_out_at_its_edge_is_found() -> None:
+    screen = _shown(BLUE, _rounded(BLUE, "Open"))
+
+    assert len(_find(_rounded(LIGHT, "Open"), screen)) == 1
+
+
+def test_an_icon_in_the_corner_of_the_image_is_no_rounded_corner() -> None:
+    edges = np.zeros((40, 120), np.uint8)
+    cv2.rectangle(edges, (60, 12), (90, 28), 255)
+    seen = edges.copy()
+    cv2.rectangle(edges, (1, 1), (24, 30), 255)
+
+    assert not edge_template_backend._Content(edges).is_at(seen, 0, 0)
+
+
+@pytest.mark.parametrize(("label", "other"), [("On", "Off"), ("OK", "On"), ("OK", "Off")])
+def test_a_short_label_is_not_taken_for_another(label: str, other: str) -> None:
+    image = _button(LIGHT, label)
+    screen = _shown(HOVERED, _button(HOVERED, other))
+    assert _score_at(screen, image, PLACE) >= THRESHOLD
+
+    assert _find(image, screen) == []
+    assert len(_find(image, _shown(HOVERED, _button(HOVERED, label)))) == 1
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.uint16])
+def test_pixels_of_another_type_are_an_error_and_not_a_miss(dtype) -> None:
+    image = _button(LIGHT, "Save")
+
+    with pytest.raises(TypeError, match="cannot search"):
+        _find(image, _screen(HOVERED, Save=PLACE).astype(dtype))
 
 
 def test_edges_on_the_border_of_the_image_do_not_refuse_the_match() -> None:
