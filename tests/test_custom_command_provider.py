@@ -59,11 +59,7 @@ def build(monkeypatch):
 
         # Only the module's own view: asyncio and subprocess read the real one
         monkeypatch.setattr(custom, "sys", SimpleNamespace(platform=platform))
-        monkeypatch.setattr(
-            custom,
-            "subprocess",
-            SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired),
-        )
+        monkeypatch.setattr(custom, "run_command", run)
         monkeypatch.setattr(custom, "shell_command_line", lambda executable, flag, command: command)
         provider = CustomCommandProvider(template, shell=shell)
         result = provider.analyze(make_request(prompt, results))
@@ -275,7 +271,7 @@ def test_posix_shell_refuses_a_place_for_every_value(build, template):
 
 
 @pytest.mark.parametrize("script", ["/opt/my tools/run.py", "C:\\my dir\\run.py", "/opt/it's.py"])
-def test_the_script_provider_keeps_paths_whole(build, script):
+def test_the_script_provider_keeps_paths_whole(build, monkeypatch, script):
     build("linux", "tool")
     started = {}
 
@@ -283,7 +279,7 @@ def test_the_script_provider_keeps_paths_whole(build, script):
         started["args"] = args
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    custom.subprocess.run = run
+    monkeypatch.setattr(custom, "run_command", run)
     provider = CustomScriptProvider(script, "/opt/my python", "--prompt {prompt}")
     provider.analyze(make_request("two words"))
     assert started["args"] == ["/opt/my python", script, "--prompt", "two words"]

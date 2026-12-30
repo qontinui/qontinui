@@ -50,6 +50,7 @@ import sys
 import warnings
 from collections.abc import AsyncIterator
 
+from ..util.process_tree import END_LIMIT_SECONDS, kill_process_tree, run_command
 from ..util.shell_command import shell_command_line
 from .base import AIProvider, AnalysisRequest, AnalysisResult
 
@@ -319,6 +320,25 @@ def _check_cmd_arguments(
             _refuse_characters(match[1], values[match[1]], refused, advice)
 
 
+async def _end_process(process: asyncio.subprocess.Process) -> None:
+    """End a command that still runs and close its output."""
+    try:
+        if process.returncode is None:
+            kill_process_tree(process.pid)
+            async with asyncio.timeout(END_LIMIT_SECONDS):
+                # Unlike wait(), this also reads what is left of the output
+                await process.communicate()
+    except TimeoutError:
+        logger.warning("A program that was not found still holds the output")
+    except Exception:
+        # Raised, it would replace a cancellation or the closing of the stream
+        logger.warning("Could not end the command cleanly", exc_info=True)
+    finally:
+        # asyncio closes it only at the end of the output, which does not come
+        # when lines are left unread or a background program holds it
+        process._transport.close()  # type: ignore[attr-defined]
+
+
 class CustomCommandProvider(AIProvider):
     """AI provider that executes a user-defined command.
 
@@ -434,21 +454,15 @@ class CustomCommandProvider(AIProvider):
                     shell_cmd = shell_command_line("cmd.exe", "/c", command)
                 else:
                     shell_cmd = shell_command_line("/bin/sh", "-c", command)
-                proc = subprocess.run(
+                proc = run_command(
                     shell_cmd,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
                     timeout=request.timeout_seconds,
                     cwd=request.working_directory,
                     env=env,
                 )
             else:
-                proc = subprocess.run(
+                proc = run_command(
                     command,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
                     timeout=request.timeout_seconds,
                     cwd=request.working_directory,
                 )
@@ -479,6 +493,20 @@ class CustomCommandProvider(AIProvider):
     async def stream_analyze(self, request: AnalysisRequest) -> AsyncIterator[str]:
         """Stream analysis output asynchronously.
 
+        The time limit is for the command, and ends it also while the caller
+        does something else between two lines, unless the caller blocks the
+        event loop. The lines of a command that ended in time can be read after
+        the limit too, unless something blocked the event loop at the limit
+        during a read. The reads after the limit wait END_LIMIT_SECONDS at most
+        in total for what is then still in the pipe.
+
+        When the stream stops early, the command and the programs that it
+        started are ended. A program whose own parent has already ended is not
+        found: it keeps running, and if it holds the output, the stream waits
+        for it until the limit. To stop early, close the stream
+        (contextlib.aclosing). Leaving the loop is not enough: Python closes
+        the stream only when it collects it.
+
         Args:
             request: The analysis request
 
@@ -494,6 +522,8 @@ class CustomCommandProvider(AIProvider):
                 return
 
             logger.info("Starting streaming custom AI command")
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + request.timeout_seconds
 
             if isinstance(command, str):
                 # The system's shell. Its command cannot be an argument of
@@ -514,15 +544,43 @@ class CustomCommandProvider(AIProvider):
                     cwd=request.working_directory,
                 )
 
-            # Stream output
-            if process.stdout:
-                while True:
-                    line = await process.stdout.readline()
-                    if not line:
-                        break
-                    yield line.decode("utf-8", errors="replace")
+            expired = False
 
-            await process.wait()
+            def expire() -> None:
+                # timeout_at below counts only while the caller reads
+                nonlocal expired
+                if process.returncode is None:
+                    # First True, in case the kill raises an exception
+                    expired = True
+                    expired = kill_process_tree(process.pid)
+
+            timer = loop.call_at(deadline, expire)
+            # The caller may be late. If the command ended in time, its last
+            # output is still wanted, so reads after the deadline get this time
+            time_left = END_LIMIT_SECONDS
+            try:
+                if process.stdout:
+                    while True:
+                        if expired:
+                            raise TimeoutError
+                        began = loop.time()
+                        late = began >= deadline
+                        async with asyncio.timeout_at(began + time_left if late else deadline):
+                            line = await process.stdout.readline()
+                        if late:
+                            time_left -= loop.time() - began
+                        if not line:
+                            break
+                        yield line.decode("utf-8", errors="replace")
+
+                async with asyncio.timeout_at(max(deadline, loop.time() + time_left)):
+                    await process.wait()
+                if expired:
+                    # The kill looks like an ordinary end of the output
+                    raise TimeoutError
+            finally:
+                timer.cancel()
+                await _end_process(process)
 
         except TimeoutError:
             yield f"\n[ERROR: Command timed out after {request.timeout_seconds}s]\n"
