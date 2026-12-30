@@ -440,9 +440,11 @@ class Pattern:
         If the image has a fixed location and has already been found, the region
         where it was found is returned. If there are multiple regions, returns
         a random selection.
+        A fixed region is also returned for an image without a fixed location
+        if the regions have links.
 
         Returns:
-            A region
+            A region, the whole screen if there is none to choose from
 
         Raises:
             VisualSearchError: If a region is linked to an image and not placed yet
