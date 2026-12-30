@@ -5,8 +5,11 @@ overlaps, so a plain edge repeated over the screen kept it busy for the better
 part of a minute or longer.
 """
 
+from unittest.mock import MagicMock
+
 import numpy as np
 import pytest
+from PIL import Image as PILImage
 
 from qontinui.action_executors.code_executor import CodeExecutor
 from qontinui.actions.action_result import ActionResultBuilder
@@ -26,9 +29,12 @@ from qontinui.find.filters import SimilarityFilter
 from qontinui.find.find_executor import FindExecutor
 from qontinui.find.matchers import CachedTemplateMatcher, TemplateMatcher, template_matcher
 from qontinui.find.screenshot import PureActionsScreenshotProvider
+from qontinui.hal.factory import HALFactory
+from qontinui.hal.implementations import opencv_matcher
 from qontinui.model.element import Image, Pattern, Region
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
+from qontinui.screen import capture
 from qontinui.wrappers.find_wrapper import FindWrapper
 
 from .._work_counter import count_calls
@@ -286,6 +292,27 @@ class TestLimit:
 
         assert matches.limit_reached
         assert len(matches) == template_matcher.MAX_MATCHES
+
+    @pytest.mark.parametrize("rows", [2, 1080 // 15])
+    def test_a_search_of_the_screen_warns(self, monkeypatch, rows: int) -> None:
+        columns = 1920 // 15
+        tile = ICON[:15, :15]
+        shown = MagicMock()
+        shown.capture_screen.return_value = PILImage.fromarray(
+            np.tile(tile, (rows, columns, 1))
+        )
+        monkeypatch.setattr(HALFactory, "get_screen_capture", lambda *_, **__: shown)
+        logger = MagicMock()
+        monkeypatch.setattr(capture, "logger", logger)
+
+        found = capture.ScreenCapture().find_all_on_screen(
+            PILImage.fromarray(tile), confidence=0.95
+        )
+
+        limit = opencv_matcher.MAX_MATCHES
+        assert len(found) == min(rows * columns, limit)
+        warnings = [call.args[0] for call in logger.warning.call_args_list]
+        assert warnings == (["more_images_than_returned"] if rows * columns > limit else [])
 
     def test_exactly_the_limit_is_not_reported(self, monkeypatch) -> None:
         monkeypatch.setattr(template_matcher, "MAX_MATCHES", len(COPIES))

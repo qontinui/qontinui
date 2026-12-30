@@ -9,7 +9,6 @@ from typing import cast
 
 from PIL import Image
 
-from ..config import get_settings
 from ..exceptions import ScreenCaptureException
 from ..find.match_list import is_cut_short
 from ..hal import HALFactory
@@ -32,17 +31,11 @@ class ScreenCapture:
 
     def __init__(self) -> None:
         """Initialize screen capture using HAL."""
-        self.settings = get_settings()
-
         # Get HAL components
         self.hal_capture = HALFactory.get_screen_capture()
         self.hal_matcher = HALFactory.get_pattern_matcher()
 
-        logger.info(
-            "screen_capture_initialized",
-            backend="HAL",
-            multi_monitor=self.settings.multi_monitor,  # type: ignore[attr-defined]
-        )
+        logger.info("screen_capture_initialized", backend="HAL")
 
     @property
     def monitors(self) -> list[Monitor]:
