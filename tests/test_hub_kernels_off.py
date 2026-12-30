@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -44,3 +45,13 @@ def test_transformers_reads_the_flag() -> None:
     pytest.importorskip("transformers")
     assert "enabled=False" in _run(_PRINT_ENABLED, None)
     assert "enabled=True" in _run(_PRINT_ENABLED, "1")
+
+
+def test_the_omniparser_image_switches_hub_kernels_off() -> None:
+    """Its server does not import qontinui, so the image sets the flag itself."""
+    dockerfile = (
+        Path(__file__).resolve().parents[1] / "docker" / "omniparser" / "Dockerfile"
+    )
+    assert (
+        "ENV USE_HUB_KERNELS=0" in dockerfile.read_text(encoding="utf-8").splitlines()
+    )
