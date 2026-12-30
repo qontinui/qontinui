@@ -410,9 +410,14 @@ class Pattern:
 
         If the image has a fixed location and has already been found, the region
         where it was found is returned. Otherwise, all regions are returned.
+        A fixed region is also returned for an image without a fixed location
+        if the regions have links.
 
         Returns:
-            All usable regions
+            All usable regions, empty for the whole screen
+
+        Raises:
+            VisualSearchError: If a region is linked to an image and not placed yet
         """
         return self.search_regions.get_regions(self.fixed)
 
@@ -423,6 +428,9 @@ class Pattern:
 
         Returns:
             Regions for searching (never empty)
+
+        Raises:
+            VisualSearchError: If a region is linked to an image and not placed yet
         """
         return self.search_regions.get_regions_for_search()
 
@@ -435,6 +443,9 @@ class Pattern:
 
         Returns:
             A region
+
+        Raises:
+            VisualSearchError: If a region is linked to an image and not placed yet
         """
         return self.search_regions.get_fixed_if_defined_or_random_region(self.fixed)
 
