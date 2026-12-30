@@ -589,7 +589,9 @@ class CascadeDetector(DetectionBackend):
         except ImportError:
             logger.warning("CascadeDetector: FeatureMatchBackend unavailable")
 
-        # Invariant template matching (~120ms) — scale/rotation-tolerant fallback.
+        # Invariant template matching — scale/rotation-tolerant fallback.
+        # Its estimated_cost_ms only sets the order here; the measured times are in
+        # invariant_match_backend.py.
         try:
             from .invariant_match_backend import InvariantMatchBackend
 

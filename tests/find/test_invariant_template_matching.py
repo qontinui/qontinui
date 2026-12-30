@@ -503,6 +503,26 @@ class TestFindAllTemplateInvariant:
         for i in range(len(matches) - 1):
             assert matches[i].confidence >= matches[i + 1].confidence
 
+    @pytest.mark.parametrize("shown", [True, False])
+    def test_keeps_only_score_maps_with_a_match(self, monkeypatch, shown: bool):
+        # One of them takes 32 MB on a 3840x2160 screen
+        matcher = self._get_matcher()
+        kept = []
+        monkeypatch.setattr(matcher, "_best_matches", lambda maps, *_: kept.extend(maps) or [])
+        haystack = np.random.default_rng(1).integers(50, 100, (400, 600, 3), np.uint8)
+        patch = _make_checkerboard(30, 30)
+        if shown:
+            _place(haystack, 50, 50, patch)
+
+        matcher.find_all_template_invariant(
+            PILImage.fromarray(haystack),
+            PILImage.fromarray(patch),
+            scales=[1.0, 1.5, 2.0],
+            confidence=0.95,
+        )
+
+        assert [(m.width, m.height) for m in kept] == ([(30, 30)] if shown else [])
+
 
 # ===========================================================================
 # InvariantMatchBackend judges in colour
@@ -524,6 +544,14 @@ def _button(face: tuple[int, int, int], label: str, border=DARK) -> np.ndarray:
     corner = ((180 - width) // 2, (56 + height) // 2)
     cv2.putText(pixels, label, corner, cv2.FONT_HERSHEY_SIMPLEX, 0.5, WHITE, 1, cv2.LINE_AA)
     return pixels
+
+
+def _grainy() -> np.ndarray:
+    """A 180x56 image of two light rectangles, faint compared with its grain."""
+    gray = np.full((56, 180, 1), 190)
+    gray[14:42, 20:100] = gray[8:48, 130:160] = 215
+    gray += np.random.default_rng(1).integers(-30, 31, gray.shape)
+    return np.repeat(gray.astype(np.uint8), 3, axis=2)
 
 
 def _light_screen(**placed: tuple[int, int, np.ndarray]) -> np.ndarray:
@@ -832,14 +860,21 @@ class TestSizeTolerantFindAction:
         (match,) = result.matches.to_list()
         assert (match.target.region.x, match.target.region.y) == (300, 200)
 
-    @pytest.mark.parametrize("options", [{"grayscale": True}, {"color_tolerance": 50}])
-    def test_a_larger_button_with_preprocessing(self, find_on, options):
-        save = _button(YELLOW, "Save")
-        larger = cv2.resize(save, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_LINEAR)
+    @pytest.mark.parametrize(
+        ("image", "options"),
+        [
+            (_button(YELLOW, "Save"), {"grayscale": True}),
+            (_grainy(), {"color_tolerance": 250}),
+        ],
+        ids=["grayscale", "color_tolerance"],
+    )
+    def test_a_larger_button_with_preprocessing(self, find_on, image, options):
+        larger = cv2.resize(image, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_LINEAR)
         screen = _light_screen(save=(300, 200, larger))
 
-        # In colour the image scores 0.71 on the grey screen, so it has to be grey too
-        result = find_on(screen, save, similarity=0.9, **options)
+        # The image has to be preprocessed too: in colour it scores 0.71 on the grey
+        # screen, and with its grain 0.85 on the blurred one
+        result = find_on(screen, image, similarity=0.9, **options)
 
         (match,) = result.matches.to_list()
         region = match.target.region
