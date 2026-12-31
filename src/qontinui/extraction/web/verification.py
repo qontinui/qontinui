@@ -181,6 +181,11 @@ class ClickableVerifier:
         Returns:
             VerificationResult with match details
         """
+        # Forget what an earlier check found
+        clickable.is_verified = False
+        clickable.match_confidence = 0.0
+        clickable.match_location = None
+
         if clickable.screenshot is None:
             return VerificationResult(
                 element_id=clickable.element_id,
@@ -289,9 +294,6 @@ class ClickableVerifier:
                 )
             else:
                 # No match found
-                clickable.is_verified = False
-                clickable.match_confidence = 0.0
-
                 return VerificationResult(
                     element_id=clickable.element_id,
                     is_verified=False,

@@ -27,7 +27,7 @@ def _page(*places: tuple[int, int], size: tuple[int, int] = (400, 300)) -> np.nd
     return page
 
 
-def _clickable(element: np.ndarray, page: np.ndarray, x: int = 100, y: int = 80):
+def _clickable(element: np.ndarray, page: np.ndarray | None, x: int = 100, y: int = 80):
     """An element that the page says is at (x, y)."""
     height, width = element.shape[:2]
     return ExtractedClickable(
@@ -40,7 +40,12 @@ def _clickable(element: np.ndarray, page: np.ndarray, x: int = 100, y: int = 80)
         # What an earlier check left
         is_verified=True,
         match_confidence=0.5,
+        match_location=(1, 1),
     )
+
+
+def _checked(clickable: ExtractedClickable) -> tuple:
+    return clickable.is_verified, clickable.match_confidence, clickable.match_location
 
 
 def _verify(clickable: ExtractedClickable) -> VerificationResult:
@@ -84,21 +89,25 @@ def test_a_missing_element_is_not_found() -> None:
     assert (result.is_verified, result.match_confidence) == (False, 0.0)
     assert result.match_location is None
     assert result.error_message == "Pattern not found in page screenshot"
-    assert (clickable.is_verified, clickable.match_confidence) == (False, 0.0)
+    assert _checked(clickable) == (False, 0.0, None)
 
 
 @pytest.mark.parametrize(
     "element, page",
     [
         pytest.param(ELEMENT, ELEMENT[:20, :50], id="larger than its page"),
+        pytest.param(ELEMENT, None, id="no page"),
         pytest.param(np.full((H, W, 3), 105, np.uint8), _page((100, 80)), id="a single colour"),
     ],
 )
 def test_an_element_that_cannot_be_searched_is_not_verified(
-    element: np.ndarray, page: np.ndarray
+    element: np.ndarray, page: np.ndarray | None
 ) -> None:
-    result = _verify(_clickable(element, page))
+    clickable = _clickable(element, page)
+
+    result = _verify(clickable)
 
     assert (result.is_verified, result.match_confidence) == (False, 0.0)
     assert result.match_location is None
     assert result.error_message
+    assert _checked(clickable) == (False, 0.0, None)
