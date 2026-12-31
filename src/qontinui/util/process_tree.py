@@ -5,6 +5,7 @@ import locale
 import logging
 import subprocess
 import tempfile
+import time
 from typing import Any
 
 import psutil
@@ -48,6 +49,47 @@ def kill_process_tree(pid: int) -> bool:
             with contextlib.suppress(psutil.Error):
                 process.kill()
     return bool(found)
+
+
+def stop_process_tree(process: subprocess.Popen[Any]) -> None:
+    """Stop a program that runs on, such as a server, and what it started.
+
+    `npm run dev` runs the server as a descendant, which goes on serving after
+    npm alone is ended. Each one is first asked to stop, so that it can also
+    stop what is not its descendant, as `docker compose up` does with its
+    containers, and what then still runs after END_LIMIT_SECONDS is killed. On
+    Windows there is no such request: they are ended at once. Of a program that
+    already ended, what it started is not found.
+    """
+    # Once its exit status is read, its number can belong to another program
+    if process.poll() is not None:
+        return
+    started: list[psutil.Process] = []
+    try:
+        # Listed first: once a parent ends, its children are not found
+        started = psutil.Process(process.pid).children(recursive=True)
+    except psutil.Error as e:
+        logger.warning(f"Could not find the programs that process {process.pid} started: {e}")
+    for child in started:
+        with contextlib.suppress(psutil.Error):
+            child.terminate()
+    process.terminate()
+
+    limit = time.monotonic() + END_LIMIT_SECONDS
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=END_LIMIT_SECONDS)
+    _, running = psutil.wait_procs(started, timeout=max(0.0, limit - time.monotonic()))
+
+    for child in running:
+        # psutil would refuse a number that now belongs to another program
+        if child.is_running():
+            kill_process_tree(child.pid)
+    if process.poll() is None:
+        kill_process_tree(process.pid)
+        try:
+            process.wait(timeout=END_LIMIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            logger.warning(f"Process {process.pid} did not end")
 
 
 def run_command(
