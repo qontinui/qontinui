@@ -186,7 +186,7 @@ class EmbeddingGenerator:
 
                 # Generate embeddings
                 with torch.no_grad():
-                    image_features = self.model.get_image_features(**inputs)
+                    image_features = self.model.get_image_features(**inputs).pooler_output
 
                 # Normalize if requested
                 if normalize:
@@ -281,7 +281,7 @@ class EmbeddingGenerator:
 
                 # Generate embeddings
                 with torch.no_grad():
-                    text_features = self.model.get_text_features(**inputs)
+                    text_features = self.model.get_text_features(**inputs).pooler_output
 
                 # Normalize if requested
                 if normalize:

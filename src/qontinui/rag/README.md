@@ -16,10 +16,11 @@ This module provides a local, file-based vector database using Qdrant for storin
 RAG Module
 ├── vector_db.py        # Qdrant wrapper and RAG index
 ├── models.py           # Data models (GUIElementChunk, SearchResult)
-├── embeddings/
-│   ├── text.py         # Text embedding generation (sentence-transformers)
-│   └── image.py        # Image embeddings (CLIP, DINOv2)
-└── example_usage.py    # Usage examples
+├── export.py           # Embed a config's elements into a project database
+├── runtime.py          # Find exported elements on a screenshot
+└── embeddings/
+    ├── text.py         # Text embedding generation (sentence-transformers)
+    └── image.py        # Image embeddings (CLIP, DINOv2)
 ```
 
 ## Quick Start
@@ -56,20 +57,20 @@ await index.initialize()
 ### 3. Index GUI Elements
 
 ```python
-from qontinui.rag import GUIElementChunk
+from qontinui.rag import BoundingBox, ElementType, GUIElementChunk
 
 # Create element with embeddings
 element = GUIElementChunk(
     id="btn_login",
     state_id="login_screen",
-    element_type="button",
-    text="Sign In",
-    bbox=[100, 200, 120, 40],
+    element_type=ElementType.BUTTON,
+    ocr_text="Sign In",
+    bounding_box=BoundingBox(x=100, y=200, width=120, height=40),
     text_embedding=text_embedder.encode("blue sign in button"),
-    clip_embedding=clip_embedder.encode_image(button_screenshot),
+    image_embedding=clip_embedder.encode_image(button_screenshot),
     dinov2_embedding=dinov2_embedder.encode(button_screenshot),
-    screenshot_path="./screenshots/signin_btn.png",
-    metadata={"role": "primary", "color": "blue"}
+    source_screenshot_id="signin_btn.png",
+    semantic_role="primary",
 )
 
 # Index elements
@@ -107,6 +108,27 @@ results = await index.search_hybrid(
     limit=10
 )
 ```
+
+### 5. Export a config and find its elements
+
+```python
+from qontinui.rag import ConfigExportPipeline, RuntimeElementFinder
+
+# Screenshots are read from {config_dir}/{project_id}/screenshots/
+pipeline = ConfigExportPipeline(config_dir)
+await pipeline.export(
+    {"elements": [{"id": "btn_login", "element_type": "button", "text": "Sign In",
+                   "bbox": [100, 200, 120, 40], "screenshot_path": "login.png"}]},
+    project_id="my_app",
+)
+
+# Writes {config_dir}/my_app/embeddings.qvdb, which the finder opens
+finder = RuntimeElementFinder(config_dir, "my_app")
+found = await finder.find_element("sign in button", screenshot)
+```
+
+Exporting again embeds only new and changed elements, and deletes removed ones.
+A change of embedding model embeds everything again.
 
 ## API Reference
 
@@ -147,19 +169,18 @@ High-level interface for GUI element indexing and search.
 
 Data model for indexed GUI elements.
 
-**Fields:**
-- `id` - Unique identifier
+**Fields** (the main ones; see `models.py`):
+- `id` - Unique identifier, any string
 - `state_id` - Parent state ID
-- `element_type` - Type (button, input, text, etc.)
-- `text` - Text content
-- `ocr_text` - OCR extracted text
-- `bbox` - Bounding box [x, y, width, height]
-- `screenshot_path` - Path to screenshot
+- `element_type` - `ElementType`
+- `ocr_text` - Text content
+- `bounding_box` - `BoundingBox(x, y, width, height)`
+- `source_screenshot_id` - Screenshot the element comes from
 - `text_embedding` - Text embedding vector (384-dim)
-- `clip_embedding` - CLIP embedding (512-dim)
+- `image_embedding` - CLIP embedding (512-dim)
 - `dinov2_embedding` - DINOv2 embedding (768-dim)
-- `metadata` - Additional metadata dict
-- `timestamp` - Indexing timestamp
+- `similarity_threshold` - Match threshold, or `None` for the finder's default
+- `created_at`, `updated_at` - Timestamps
 
 **Methods:**
 - `to_qdrant_point()` - Convert to Qdrant format
@@ -270,7 +291,7 @@ results = await index.search_by_text(
 ```python
 elements = await index.get_elements_by_state("login_screen")
 for elem in elements:
-    print(f"{elem.element_type}: {elem.text}")
+    print(f"{elem.element_type}: {elem.ocr_text}")
 ```
 
 ## Error Handling
@@ -320,12 +341,12 @@ for state in discovered_states:
             id=element.id,
             state_id=state.id,
             element_type=element.type,
-            text=element.text,
-            bbox=element.bbox,
+            ocr_text=element.text,
+            bounding_box=BoundingBox(*element.bbox),
             text_embedding=text_emb,
-            clip_embedding=clip_emb,
+            image_embedding=clip_emb,
             dinov2_embedding=dinov2_emb,
-            screenshot_path=str(element.screenshot_path)
+            source_screenshot_id=str(element.screenshot_path)
         )
 
         await index.index_elements([chunk])
@@ -362,10 +383,8 @@ results = await index.search_by_image(
 
 ## Testing
 
-Run the example script:
-
 ```bash
-python -m qontinui.rag.example_usage
+pytest tests/test_rag_*.py
 ```
 
 ## Limitations
@@ -373,12 +392,11 @@ python -m qontinui.rag.example_usage
 - **Hybrid search**: Client-side merging (not true vector fusion)
 - **Filters**: Simple key-value matching (no complex queries)
 - **Scalability**: Optimized for local use (millions of vectors)
-- **Updates**: No partial updates (full re-indexing required)
+- **Updates**: A changed element is embedded and written whole
 
 ## Future Enhancements
 
 - [ ] True hybrid search using Qdrant query API
-- [ ] Incremental updates for element properties
 - [ ] Advanced filtering (range queries, nested conditions)
 - [ ] Compressed vectors for storage optimization
 - [ ] Distributed deployment support

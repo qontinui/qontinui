@@ -13,16 +13,14 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from PIL import Image
 
 from ..exceptions import OCRError
 from ..logging import get_logger
-from .embeddings import CLIPEmbedder, DINOv2Embedder
 from .embeddings.text import TextEmbedder
 from .models import BoundingBox, SearchResult
 from .segment_vectorizer import MatchingStrategy, RAGMatch, SegmentVector, SegmentVectorizer
-from .vector_db import QdrantLocalDB, RAGIndex
+from .vector_db import QdrantLocalDB, RAGIndex, project_db_path
 
 logger = get_logger(__name__)
 
@@ -149,130 +147,14 @@ class FoundElement:
         return self.visual_similarity
 
 
-@dataclass
-class ScreenSegment:
-    """A candidate region from screen segmentation.
-
-    Attributes:
-        bounding_box: Location of segment on screen
-        image: Cropped image of the segment
-        metadata: Additional metadata about the segment
-    """
-
-    bounding_box: BoundingBox
-    image: Image.Image
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-class ScreenSegmenter:
-    """Segment screen into candidate regions for element matching.
-
-    This is a placeholder implementation using grid-based segmentation.
-    Will be replaced with more sophisticated region proposal in the future.
-    """
-
-    def __init__(
-        self,
-        grid_size: int = 16,
-        overlap: float = 0.2,
-        min_size: int = 32,
-    ) -> None:
-        """Initialize screen segmenter.
-
-        Args:
-            grid_size: Number of grid cells in each dimension
-            overlap: Overlap between adjacent segments (0.0-0.5)
-            min_size: Minimum size in pixels for a segment
-        """
-        self.grid_size = grid_size
-        self.overlap = overlap
-        self.min_size = min_size
-        logger.info(
-            "initialized_screen_segmenter",
-            grid_size=grid_size,
-            overlap=overlap,
-            min_size=min_size,
-        )
-
-    async def segment(self, screenshot: Image.Image) -> list[ScreenSegment]:
-        """Segment screen into candidate regions.
-
-        Currently uses simple grid-based segmentation as placeholder.
-        Future versions will use adaptive segmentation based on visual features.
-
-        Args:
-            screenshot: Screenshot to segment
-
-        Returns:
-            List of screen segments
-        """
-        width, height = screenshot.size
-        segments: list[ScreenSegment] = []
-
-        # Calculate step size with overlap
-        step_x = int(width / self.grid_size * (1 - self.overlap))
-        step_y = int(height / self.grid_size * (1 - self.overlap))
-        segment_width = int(width / self.grid_size)
-        segment_height = int(height / self.grid_size)
-
-        # Ensure minimum size
-        if segment_width < self.min_size or segment_height < self.min_size:
-            logger.warning(
-                "segment_too_small",
-                segment_width=segment_width,
-                segment_height=segment_height,
-                min_size=self.min_size,
-            )
-            # Fall back to single segment
-            segments.append(
-                ScreenSegment(
-                    bounding_box=BoundingBox(x=0, y=0, width=width, height=height),
-                    image=screenshot,
-                    metadata={"type": "full_screen"},
-                )
-            )
-            return segments
-
-        # Generate grid segments
-        for row in range(self.grid_size):
-            for col in range(self.grid_size):
-                x = col * step_x
-                y = row * step_y
-
-                # Ensure we don't go out of bounds
-                x = min(x, width - segment_width)
-                y = min(y, height - segment_height)
-
-                # Crop segment
-                segment_img = screenshot.crop(
-                    (x, y, x + segment_width, y + segment_height)
-                )
-
-                segments.append(
-                    ScreenSegment(
-                        bounding_box=BoundingBox(
-                            x=x, y=y, width=segment_width, height=segment_height
-                        ),
-                        image=segment_img,
-                        metadata={"grid_row": row, "grid_col": col},
-                    )
-                )
-
-        logger.debug("screen_segmented", segment_count=len(segments))
-        return segments
-
-
 class RuntimeEmbedder:
-    """Lightweight embedder wrapper optimized for runtime speed.
-
-    Uses cached models and provides batch encoding for efficiency.
-    """
+    """Embeds the text queries of the finder, loading the model on first use."""
 
     def __init__(self, cache_dir: Path | None = None) -> None:
-        """Initialize runtime embedder with cached models.
+        """Initialize runtime embedder.
 
         Args:
-            cache_dir: Directory for cached text and CLIP model weights
+            cache_dir: Directory for cached text model weights
         """
         self.cache_dir = cache_dir
         logger.info(
@@ -280,10 +162,7 @@ class RuntimeEmbedder:
             cache_dir=str(cache_dir) if cache_dir else "default",
         )
 
-        # Initialize embedders lazily
         self._text_embedder: TextEmbedder | None = None
-        self._clip_embedder: CLIPEmbedder | None = None
-        self._dinov2_embedder: DINOv2Embedder | None = None
 
     @property
     def text_embedder(self) -> TextEmbedder:
@@ -292,22 +171,6 @@ class RuntimeEmbedder:
             logger.info("loading_text_embedder")
             self._text_embedder = TextEmbedder(cache_dir=self.cache_dir)
         return self._text_embedder
-
-    @property
-    def clip_embedder(self) -> CLIPEmbedder:
-        """Get CLIP embedder, initializing if needed."""
-        if self._clip_embedder is None:
-            logger.info("loading_clip_embedder")
-            self._clip_embedder = CLIPEmbedder(cache_dir=self.cache_dir)
-        return self._clip_embedder
-
-    @property
-    def dinov2_embedder(self) -> DINOv2Embedder:
-        """Get DINOv2 embedder, initializing if needed."""
-        if self._dinov2_embedder is None:
-            logger.info("loading_dinov2_embedder")
-            self._dinov2_embedder = DINOv2Embedder()
-        return self._dinov2_embedder
 
     def encode_query(self, query: str) -> list[float]:
         """Encode text query to embedding.
@@ -319,18 +182,6 @@ class RuntimeEmbedder:
             Text embedding vector
         """
         return self.text_embedder.encode(query)
-
-    def batch_encode_segments(self, segments: list[ScreenSegment]) -> list[list[float]]:
-        """Batch encode segment images using DINOv2.
-
-        Args:
-            segments: List of screen segments to encode
-
-        Returns:
-            List of embedding vectors
-        """
-        images = [seg.image for seg in segments]
-        return self.dinov2_embedder.batch_encode(images, batch_size=16)
 
 
 class SearchSession:
@@ -441,10 +292,11 @@ class RuntimeElementFinder:
         """Initialize runtime element finder.
 
         Args:
-            config_dir: Directory containing project configuration and vector DB
+            config_dir: The ``config_dir`` the project was exported to by
+                ``ConfigExportPipeline``
             project_id: Project identifier
             project_defaults: Project-level default settings (lowest priority)
-            cache_dir: Optional cache directory for text and CLIP model weights
+            cache_dir: Optional cache directory for text model weights
             enable_ocr: Whether to enable OCR text extraction
         """
         self.config_dir = Path(config_dir)
@@ -453,15 +305,15 @@ class RuntimeElementFinder:
         self.project_defaults = project_defaults or ProjectDefaults()
 
         # Initialize vector database
-        db_path = self.config_dir / f"{project_id}.qvdb"
+        db_path = project_db_path(self.config_dir, project_id)
         self.db = QdrantLocalDB(db_path)
         self.index = RAGIndex(self.db)
 
-        # Initialize segment vectorizer (replaces old segmenter + embedder)
+        # Initialize segment vectorizer lazily
         self._segment_vectorizer: SegmentVectorizer | None = None
         self._enable_ocr = enable_ocr
 
-        # Keep legacy embedder for backward compatibility
+        # Embeds the text queries
         self.embedder = RuntimeEmbedder(cache_dir=cache_dir)
 
         # Optional session for temporal context
@@ -885,170 +737,6 @@ class RuntimeElementFinder:
             score += match.visual_similarity * 0.05
 
         return min(score, 1.0)
-
-    def _extract_metadata(
-        self, segment: ScreenSegment, screenshot: Image.Image
-    ) -> dict[str, Any]:
-        """Extract metadata from a screen segment.
-
-        Currently extracts basic visual features. Can be extended to include
-        OCR, color analysis, edge detection, etc.
-
-        Args:
-            segment: Screen segment to analyze
-            screenshot: Full screenshot for context
-
-        Returns:
-            Metadata dictionary
-        """
-        metadata: dict[str, Any] = {
-            "position": {
-                "x": segment.bounding_box.x,
-                "y": segment.bounding_box.y,
-                "width": segment.bounding_box.width,
-                "height": segment.bounding_box.height,
-            },
-            "area": segment.bounding_box.width * segment.bounding_box.height,
-        }
-
-        # Calculate relative position (normalized to 0-1)
-        screen_width, screen_height = screenshot.size
-        metadata["relative_position"] = {
-            "x": segment.bounding_box.x / screen_width,
-            "y": segment.bounding_box.y / screen_height,
-        }
-
-        # Add grid metadata if available
-        if "grid_row" in segment.metadata:
-            metadata["grid_row"] = segment.metadata["grid_row"]
-            metadata["grid_col"] = segment.metadata["grid_col"]
-
-        return metadata
-
-    def _apply_filters(
-        self,
-        segments: list[ScreenSegment],
-        metadata: list[dict[str, Any]],
-        filters: dict[str, Any],
-    ) -> tuple[list[ScreenSegment], list[dict[str, Any]]]:
-        """Apply spatial or visual filters to segments.
-
-        Currently supports basic position filters. Can be extended for
-        color, size, or other visual filters.
-
-        Args:
-            segments: List of screen segments
-            metadata: List of metadata dicts (parallel to segments)
-            filters: Filter criteria
-
-        Returns:
-            Filtered segments and metadata
-        """
-        filtered_segments: list[ScreenSegment] = []
-        filtered_metadata: list[dict[str, Any]] = []
-
-        for seg, meta in zip(segments, metadata, strict=False):
-            keep = True
-
-            # Position filters
-            if "min_x" in filters and seg.bounding_box.x < filters["min_x"]:
-                keep = False
-            if "max_x" in filters and seg.bounding_box.x > filters["max_x"]:
-                keep = False
-            if "min_y" in filters and seg.bounding_box.y < filters["min_y"]:
-                keep = False
-            if "max_y" in filters and seg.bounding_box.y > filters["max_y"]:
-                keep = False
-
-            # Size filters
-            if "min_area" in filters and meta["area"] < filters["min_area"]:
-                keep = False
-            if "max_area" in filters and meta["area"] > filters["max_area"]:
-                keep = False
-
-            if keep:
-                filtered_segments.append(seg)
-                filtered_metadata.append(meta)
-
-        logger.debug(
-            "applied_filters",
-            original_count=len(segments),
-            filtered_count=len(filtered_segments),
-        )
-
-        return filtered_segments, filtered_metadata
-
-    def _find_matching_segment(
-        self,
-        indexed_embedding: list[float],
-        segment_embeddings: list[list[float]],
-        segments: list[ScreenSegment],
-    ) -> ScreenSegment | None:
-        """Find the segment that best matches the indexed element.
-
-        Uses cosine similarity between indexed embedding and segment embeddings.
-
-        Args:
-            indexed_embedding: Embedding from indexed element
-            segment_embeddings: Embeddings of screen segments
-            segments: Screen segments (parallel to segment_embeddings)
-
-        Returns:
-            Best matching segment, or None if no good match
-        """
-        if not segment_embeddings:
-            return None
-
-        # Calculate similarities
-        similarities = [
-            self._cosine_similarity(indexed_embedding, seg_emb)
-            for seg_emb in segment_embeddings
-        ]
-
-        # Find best match
-        best_idx = int(np.argmax(similarities))
-        best_score = similarities[best_idx]
-
-        # Threshold for accepting a match
-        threshold = 0.5
-        if best_score < threshold:
-            logger.debug(
-                "no_good_segment_match",
-                best_score=best_score,
-                threshold=threshold,
-            )
-            return None
-
-        logger.debug(
-            "found_segment_match",
-            segment_idx=best_idx,
-            similarity=best_score,
-        )
-
-        return segments[best_idx]
-
-    @staticmethod
-    def _cosine_similarity(vec1: list[float], vec2: list[float]) -> float:
-        """Calculate cosine similarity between two vectors.
-
-        Args:
-            vec1: First vector
-            vec2: Second vector
-
-        Returns:
-            Cosine similarity (0.0-1.0)
-        """
-        a = np.array(vec1)
-        b = np.array(vec2)
-
-        dot_product = np.dot(a, b)
-        norm_a = np.linalg.norm(a)
-        norm_b = np.linalg.norm(b)
-
-        if norm_a == 0 or norm_b == 0:
-            return 0.0
-
-        return float(dot_product / (norm_a * norm_b))
 
     def enable_temporal_context(self, max_history: int = 50) -> SearchSession:
         """Enable temporal context tracking for this finder.

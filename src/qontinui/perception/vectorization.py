@@ -92,7 +92,7 @@ class ObjectVectorizer:
 
         # Get image features
         with torch.no_grad():
-            image_features = self.clip_model.get_image_features(**inputs)
+            image_features = self.clip_model.get_image_features(**inputs).pooler_output
 
         # Normalize and convert to numpy
         image_features = image_features / image_features.norm(dim=-1, keepdim=True)
