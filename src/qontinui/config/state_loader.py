@@ -305,8 +305,9 @@ def _load_single_state(
                 config_id=None if si_id is None else str(si_id),
             )
             state_image.set_shared(shared)
-            if si.get("threshold") is not None:
-                state_image.set_similarity(si["threshold"])
+            threshold = registry.limit_similarity(registered[0][0], si.get("threshold"))
+            if threshold is not None:
+                state_image.set_similarity(threshold)
 
             # Apply matchSettings from config if present
             match_settings_dict = si.get("matchSettings")

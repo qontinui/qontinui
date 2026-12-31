@@ -809,6 +809,15 @@ def test_every_search_asks_for_the_monitor_registered_for_an_image(
     assert options == [expected] * len(options)
 
 
+@EVERY_SEARCH
+def test_a_threshold_that_is_not_a_number_is_refused(draw, asked, finds):
+    """It would look like a valid one and find nothing."""
+    draw(ON_PRIMARY)
+    with pytest.raises(Exception, match="image 'icon' is not a number: nan"):
+        finds(button(threshold=float("nan")), None)
+    assert asked == []
+
+
 DEFECT_22 = pytest.mark.xfail(
     strict=True,
     reason="Defect 22 of 2026-12-30-defects-found-by-the-ten-repo-srp-audit",

@@ -25,9 +25,8 @@ from qontinui.actions.find.find_options_builder import (
     build_find_options,
 )
 from qontinui.configured_search import (
-    configured_search_regions,
+    image_settings,
     monitor_to_search,
-    state_image_monitors,
 )
 from qontinui.exceptions import VisualSearchError
 from qontinui.find.search_frame import to_bgr
@@ -131,35 +130,28 @@ def config_image_searches(
     The patterns carry owner_state_name, the name of the state that lists the
     StateImage.
     """
+    key = state_image.id or state_image.name or None
     registered, missing = registry.resolve_state_image(
-        state_image.id or state_image.name or None,
-        [p.image_id for p in state_image.patterns],
-    )
-    monitors = state_image_monitors(
-        state_image.id or state_image.name or None, state_image.monitors
+        key, [p.image_id for p in state_image.patterns]
     )
     searches = [unregistered_image_search(f"{label} '{i}'") for i in missing]
-    owners = registry.resolve_configured_patterns(
-        state_image.id or state_image.name or None,
-        [image_id for image_id, _ in registered],
-        [(p.image_id, p) for p in state_image.patterns],
-    )
+    settings = image_settings(key, state_image, [image_id for image_id, _ in registered])
     # One search per image, so that an unusable one does not hide the others
-    for (image_id, image), owner in zip(registered, owners, strict=True):
-        similarity = registry.limit_similarity(
-            image_id, owner.similarity if owner is not None else None
-        )
-        if similarity is None and state_image.threshold is not None:
-            similarity = max(0.0, min(1.0, state_image.threshold))
-        regions = configured_search_regions(state_image, owner)
+    for (image_id, image), configured in zip(registered, settings, strict=True):
+        regions = configured.search_regions
         patterns = partial(
-            _build_patterns, image_id, image, similarity, regions, owner_state_name
+            _build_patterns,
+            image_id,
+            image,
+            configured.similarity,
+            regions,
+            owner_state_name,
         )
         searches.append(
             ImageSearch(
                 label=f"{label} ({image_id})",
                 patterns=patterns,
-                monitors=monitors,
+                monitors=configured.monitors,
                 image_id=image_id,
                 state_image_id=state_image.id or None,
                 links=regions.linked_images,
