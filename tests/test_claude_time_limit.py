@@ -1,4 +1,4 @@
-"""Tests that the native Claude Code calls end its programs at the time limit.
+"""Tests that the Claude Code calls end its programs at the time limit.
 
 A stand-in for the claude program starts a child that sleeps far longer than any
 test waits, so a child that is gone was ended by the call.
@@ -8,13 +8,14 @@ import contextlib
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import psutil
 import pytest
 
 from qontinui.integrations import claude
 
-pytestmark = pytest.mark.skipif(
+needs_a_script = pytest.mark.skipif(
     sys.platform == "win32", reason="the stand-in is a script with a #! line"
 )
 
@@ -77,6 +78,7 @@ def all_gone(processes):
         time.sleep(0.05)
 
 
+@needs_a_script
 def test_a_run_ends_claude_and_its_child_at_the_limit(stand_in, started, tmp_path):
     with pytest.raises(subprocess.TimeoutExpired):
         claude._run_native_claude(stand_in, "hello", tmp_path, 1, "text", "plan", None)
@@ -85,6 +87,7 @@ def test_a_run_ends_claude_and_its_child_at_the_limit(stand_in, started, tmp_pat
     all_gone(started)
 
 
+@needs_a_script
 def test_a_streamed_run_ends_claude_and_its_child_at_the_limit(stand_in, started, tmp_path):
     with pytest.raises(subprocess.TimeoutExpired):
         claude._run_native_claude_streaming(
@@ -93,3 +96,24 @@ def test_a_streamed_run_ends_claude_and_its_child_at_the_limit(stand_in, started
 
     assert len(started) == 2
     all_gone(started)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_a_wsl_script_limits_claude_inside_wsl(monkeypatch, tmp_path, streamed):
+    scripts = []
+
+    def read_the_script(command, **options):
+        scripts.append(Path(command[2]).read_text())
+        raise OSError("no WSL here")
+
+    monkeypatch.setattr(claude, "to_wsl_path", str)
+    monkeypatch.setattr(claude, "run_command", read_the_script)
+    monkeypatch.setattr(subprocess, "Popen", read_the_script)
+
+    with pytest.raises(OSError, match="no WSL here"):
+        if streamed:
+            claude._run_wsl_claude_streaming("hello", tmp_path, 7, "stream-json", "plan", None, None)
+        else:
+            claude._run_wsl_claude("hello", tmp_path, 7, "text", "plan", None)
+
+    assert "\ntimeout -k 5 7 claude -p " in scripts[0]

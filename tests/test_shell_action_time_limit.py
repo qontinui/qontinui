@@ -163,3 +163,14 @@ def test_shell_keeps_output_that_is_not_utf_8(program):
     assert executor._execute_shell(MagicMock(), config)
 
     context.variable_context.set.assert_called_once_with("output", "a\ufffdb")
+
+
+def test_input_is_given_in_a_file():
+    """A pipe would let a program that reads nothing block the call on Windows."""
+    result = run_command(
+        [sys.executable, "-c", "import os, stat; print(stat.S_ISREG(os.fstat(0).st_mode))"],
+        timeout=60,
+        input="hello",
+    )
+
+    assert result.stdout.strip() == "True"

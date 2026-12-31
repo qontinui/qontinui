@@ -407,7 +407,8 @@ PROMPT=$(cat <<'ENDOFPROMPT'
 {prompt}
 ENDOFPROMPT
 )
-claude -p "$PROMPT" --output-format {output_format} --permission-mode {permission_mode} {extra_args_str} 2>&1
+# The limit inside WSL: ending wsl.exe may not reach the programs in here
+timeout -k 5 {timeout_seconds} claude -p "$PROMPT" --output-format {output_format} --permission-mode {permission_mode} {extra_args_str} 2>&1
 """
 
     # Write script to temp file with Unix line endings
@@ -785,7 +786,8 @@ PROMPT=$(cat <<'ENDOFPROMPT'
 {prompt}
 ENDOFPROMPT
 )
-claude -p "$PROMPT" --output-format stream-json --include-partial-messages --verbose --permission-mode {permission_mode} {extra_args_str} 2>&1
+# The limit inside WSL: ending wsl.exe may not reach the programs in here
+timeout -k 5 {timeout_seconds} claude -p "$PROMPT" --output-format stream-json --include-partial-messages --verbose --permission-mode {permission_mode} {extra_args_str} 2>&1
 """
 
     # Write script to temp file with Unix line endings
