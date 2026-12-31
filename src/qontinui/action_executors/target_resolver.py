@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import registry
 from ..actions.action_result import ActionResult, ActionResultBuilder
+from ..actions.find import FindAction
 from ..actions.result_mergers import add_matches
 from ..config import (
     AccessibilityTarget,
@@ -82,11 +83,9 @@ from ..config.models.targets import (
     ResultIndexTarget,
 )
 from ..configured_search import (
-    SearchedMonitors,
     first_monitor,
     image_settings,
     linked_state_images,
-    monitor_to_search,
 )
 from ..coordinates import CoordinateService, ScreenPoint
 from ..exceptions import PermanentSearchError, VisualSearchError
@@ -96,12 +95,12 @@ from ..hal.services.accessibility_session import TreeUnsettledError
 from ..linked_regions import (
     LinkedImages,
     UnplacedRegionError,
-    captured_areas,
     on_screen,
 )
 from ..model.element import Location, MatchAdjustmentOptions, Pattern, Position, Region
 from ..model.match import Match as ModelMatch
 from ..model.match import MatchMetadata
+from ..navigation_visibility import ImageSearch, ImageSearcher
 from .accessibility_action import first_element
 from .base import TargetNotFoundError
 from .search_options import (
@@ -222,14 +221,6 @@ def _is_searched_for(target: Any) -> bool:
         | StateStringTarget
         | AccessibilityTarget,
     )
-
-
-class _SearchedPattern(NamedTuple):
-    """A pattern to search for."""
-
-    pattern: Pattern
-    searched: SearchedMonitors  # the monitor to capture and those to search on it
-    image_id: str  # of the target, which can stand for several patterns
 
 
 class TargetResolver:
@@ -835,27 +826,9 @@ class TargetResolver:
         """
         logger.debug("_resolve_image_target() called")
 
-        from ..actions.find import FindAction
-        from ..actions.find.find_options_builder import (
-            CascadeContext,
-            build_find_options,
-        )
-        from ..config.settings import QontinuiSettings
-
         image_ids = target.image_ids
         logger.debug(f"  image_ids: {image_ids}")
         logger.debug(f"  target.search_options: {target.search_options}")
-
-        # Get project config for cascade
-        try:
-            project_config = QontinuiSettings()
-        except Exception:
-            project_config = None
-            logger.debug("  Could not load project config, using defaults")
-
-        recognition = getattr(
-            getattr(self.context, "config", None), "recognition_settings", None
-        )
 
         search_options = target.search_options
         strategy = search_options and search_options.strategy or SearchStrategy.FIRST
@@ -878,42 +851,37 @@ class TargetResolver:
         action = FindAction()
         found: list[ActionResult] = []
         unplaced = False
-        linked_images = linked_images or self._linked_images()
+        searcher = ImageSearcher(
+            monitor_index=getattr(self.context, "monitor_index", None),
+            recognition=getattr(
+                getattr(self.context, "config", None), "recognition_settings", None
+            ),
+            find_action=action,
+            linked_images=linked_images or self._linked_images(),
+        )
         own_regions = search_options is not None and search_options.search_regions
-        defined = search_options is not None and search_options.use_defined_region
+        defined = bool(search_options and search_options.use_defined_region)
         if defined and not own_regions:
-            without = [p.name for p, _, _ in patterns if p.search_regions.is_empty()]
+            without = [p.name for _, _, p in patterns if p.search_regions.is_empty()]
             errors += [f"image '{name}': it has no region" for name in without]
-            patterns = [p for p in patterns if not p.pattern.search_regions.is_empty()]
+            patterns = [p for p in patterns if not p[2].search_regions.is_empty()]
             if not patterns:
                 raise PermanentSearchError(
                     f"No defined region to use for {image_ids}: {'; '.join(errors)}"
                 )
-        for pattern, searched, image_id in patterns:
-            monitor = searched.capture
-            if (pattern.search_regions.unplaced_links or defined) and not own_regions:
-                placed = await linked_images.place(
-                    pattern.search_regions,
-                    pattern,
-                    (lambda: None)
-                    if defined
-                    else partial(captured_areas, monitor, searched.only),
-                )
-                unplaced = unplaced or bool(placed.unplaced)
-                errors += [f"image '{pattern.name}': {c}" for c in placed.causes]
-                if placed.regions.is_empty():
-                    continue
-                pattern.search_regions = placed.regions
-            ctx = CascadeContext(
-                search_options=search_options,
-                pattern=pattern,
-                state_image=None,  # Not available in this context
-                recognition=recognition,
-                project_config=project_config,
-                monitor_index=monitor,
-                only_monitors=searched.only,
+        for image_id, search, pattern in patterns:
+            placed = await searcher.place_regions(
+                search, pattern, search_options=search_options, are_defined=defined
             )
-            options = build_find_options(ctx, explicit_find_all=find_all)
+            unplaced = unplaced or bool(placed.unplaced)
+            errors += [f"{search.label}: {cause}" for cause in placed.causes]
+            if placed.leave_nothing_to_search:
+                continue
+            pattern.search_regions = placed.regions
+            options = searcher.options_for(
+                search, pattern, search_options=search_options, find_all=find_all
+            )
+            monitor = options.monitor_index
             logger.debug(
                 f"    Searching for '{pattern.name}' with similarity={options.similarity}, monitor={options.monitor_index}"
             )
@@ -937,7 +905,7 @@ class TargetResolver:
             find_result = await action.find(pattern, options)
             if not (find_result.found and find_result.matches):
                 if cause := (find_result.debug_data or {}).get("error"):
-                    errors.append(f"image '{pattern.name}': {cause}")
+                    errors.append(f"{search.label}: {cause}")
                 continue
 
             # The monitor tells which system the coordinates are in
@@ -1055,11 +1023,11 @@ class TargetResolver:
 
     def _load_patterns(
         self, image_ids: list[str], owner_state_name: str | None
-    ) -> tuple[list[_SearchedPattern], list[str]]:
+    ) -> tuple[list[tuple[str, ImageSearch, Pattern]], list[str]]:
         """Load the patterns to search for, in the order they are configured.
 
         A StateImage ID stands for all patterns of that StateImage, each at the
-        similarity, in the regions and on the monitor configured for it. Images
+        similarity, in the regions and on the monitors configured for it. Images
         come from the registry, else from the configuration, since not every
         executor registers them.
 
@@ -1068,12 +1036,12 @@ class TargetResolver:
             owner_state_name: Name of the state the images identify, if any
 
         Returns:
-            Each pattern with the monitor to search it on: that of its StateImage,
-            else of the image, else of the context.
+            For each pattern the ID in the target, which can stand for several
+            patterns, the search it belongs to and the pattern.
             And why each of the other images cannot be searched for
         """
         image_map = self._config_map("image_map")
-        patterns: list[_SearchedPattern] = []
+        patterns: list[tuple[str, ImageSearch, Pattern]] = []
         errors: list[str] = []
 
         for image_id in image_ids:
@@ -1095,12 +1063,6 @@ class TargetResolver:
                     logger.warning(f"No image file for '{pattern_id}', skipping it")
                     errors.append(f"image '{pattern_id}': no image file")
                     continue
-                searched = monitor_to_search(
-                    settings.monitors,
-                    pattern_id,
-                    default=getattr(self.context, "monitor_index", None),
-                )
-
                 name = metadata.get("name") or getattr(asset, "name", None)
                 pattern = Pattern.from_file(
                     img_path=str(file_path), name=name or pattern_id
@@ -1109,7 +1071,13 @@ class TargetResolver:
                 if configured is not None:
                     pattern.similarity = settings.similarity
                     pattern.search_regions = settings.search_regions
-                patterns.append(_SearchedPattern(pattern, searched, image_id))
+                search = ImageSearch(
+                    label=f"image '{pattern.name}'",
+                    patterns=partial(list, (pattern,)),
+                    monitors=settings.monitors,
+                    image_id=pattern_id,
+                )
+                patterns.append((image_id, search, pattern))
 
         return patterns, errors
 

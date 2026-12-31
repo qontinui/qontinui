@@ -55,13 +55,20 @@ class PlacedRegions:
     """Search regions without links."""
 
     regions: SearchRegions
-    """Empty if none can be searched, which is not the whole screen."""
+    """Empty if none can be searched, which is not the whole screen. See
+    leave_nothing_to_search."""
 
     unplaced: list[UnplacedRegion] = field(default_factory=list)
 
     @property
     def causes(self) -> list[str]:
         return [region.cause for region in self.unplaced]
+
+    @property
+    def leave_nothing_to_search(self) -> bool:
+        """Whether every region is unplaced. Without any region, the whole screen is
+        searched."""
+        return bool(self.unplaced) and self.regions.is_empty()
 
 
 class LinkedImages:
