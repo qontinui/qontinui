@@ -43,12 +43,22 @@ logger = logging.getLogger(__name__)
 _SMALLEST_HEALED_SCALE = 0.8
 
 
-def _fits(pattern: Pattern, area: Region | None, scale: float = 1.0) -> bool:
-    """Whether a searched area can hold the pattern at a scale."""
-    if area is None or pattern.pixel_data is None:
+def _fits(pattern: Pattern, image: np.ndarray, scale: float = 1.0) -> bool:
+    """Whether a searched image can hold the pattern at a scale."""
+    if pattern.pixel_data is None:
         return True
-    height, width = pattern.pixel_data.shape[:2]
-    return bool(area.width >= int(width * scale) and area.height >= int(height * scale))
+    height, width = (int(side * scale) for side in pattern.pixel_data.shape[:2])
+    return bool(image.shape[0] >= height and image.shape[1] >= width)
+
+
+def _smallest_searched_scale(options: FindOptions) -> float:
+    """The smallest size that the cascade tries, relative to the pattern."""
+    if not options.scale_invariant:
+        return 1.0
+
+    from ...hal.implementations.opencv_matcher import OpenCVMatcher
+
+    return min(OpenCVMatcher.dpi_aware_scales())
 
 
 def _cause(error: BaseException) -> str:
@@ -386,9 +396,9 @@ class RealFindImplementation:
                 members = [pattern for pattern, _ in group]
                 areas += [
                     (area, members)
-                    for _, area in crops
+                    for image, area in crops
                     # The matcher also tries smaller patterns if scale_invariant is set
-                    if options.scale_invariant or any(_fits(p, area) for p in members)
+                    if options.scale_invariant or any(_fits(p, image) for p in members)
                 ]
 
             # Run batch matching in a thread to avoid blocking
@@ -617,16 +627,18 @@ class RealFindImplementation:
             # ================================================================
             if not cache_hit:
                 # The matcher fails on a crop that cannot hold the pattern, which
-                # must not end the search of the others. If another crop can,
-                # the fallbacks get such a crop too, last, if a smaller copy
-                # could be in it.
-                healable = [
+                # must not end the search of the others. The fallbacks get such
+                # a crop too, last, if a smaller copy could be in it.
+                smallest_scale = _smallest_searched_scale(options)
+                usable = [
                     crop
                     for crop in crops
-                    if _fits(pattern, crop[1], _SMALLEST_HEALED_SCALE)
+                    if _fits(
+                        pattern, crop[0], min(smallest_scale, _SMALLEST_HEALED_SCALE)
+                    )
                 ]
-                healable.sort(key=lambda crop: not _fits(pattern, crop[1]))
-                crops = healable or crops[:1]
+                usable.sort(key=lambda crop: not _fits(pattern, crop[0]))
+                crops = usable or crops[:1]
 
                 # Apply image preprocessing if any variant options are enabled
                 searched_crops = crops
@@ -648,17 +660,23 @@ class RealFindImplementation:
                     ]
                     searched_pattern = self._preprocess_pattern(pattern, options)
 
-                # If no crop can hold the pattern, the matcher says so
                 fitting_crops = [
-                    crop for crop in searched_crops if _fits(pattern, crop[1])
-                ] or searched_crops[:1]
+                    crop for crop in searched_crops if _fits(pattern, crop[0])
+                ]
+                # Whether there can only be a smaller copy, which the cascade finds
+                only_smaller = not fitting_crops and bool(usable) and smallest_scale < 1
 
                 # Perform template matching with debug support
                 matching_start_time = time.time()
-                matches, debug_data = self._match_crops(
-                    searched_pattern, fitting_crops, options, collect_debug
-                )
-                limit_reached = is_cut_short(matches)
+                if not only_smaller:
+                    # If no crop can hold the pattern, the matcher says so
+                    matches, debug_data = self._match_crops(
+                        searched_pattern,
+                        fitting_crops or searched_crops[:1],
+                        options,
+                        collect_debug,
+                    )
+                    limit_reached = is_cut_short(matches)
                 matching_end_time = time.time()
                 matching_duration = matching_end_time - matching_start_time
 
@@ -697,6 +715,13 @@ class RealFindImplementation:
                             f"[FIND] Cascade fallback succeeded for {pattern.name}"
                         )
 
+                if only_smaller and not matches:
+                    # As without scale_invariant, this fails before healing is tried:
+                    # the matcher says that no crop can hold the pattern
+                    self._match_crops(
+                        searched_pattern, searched_crops[:1], options, collect_debug
+                    )
+
                 # ================================================================
                 # STEP 3: Self-healing fallback (if template matching failed)
                 # ================================================================
@@ -707,6 +732,8 @@ class RealFindImplementation:
                     # One crop at a time, as each try can be a model call
                     healed_matches: list[ModelMatch] = []
                     for image, area in crops:
+                        if not _fits(pattern, image, _SMALLEST_HEALED_SCALE):
+                            continue
                         healed_matches = self._try_healing(
                             pattern, image, options, area
                         )

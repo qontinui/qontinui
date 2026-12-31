@@ -629,18 +629,7 @@ class TestSeveralRegions:
 
         assert backend.sizes == [(200, 200), (16, 24)]
 
-    @pytest.mark.parametrize(
-        "path",
-        [
-            pytest.param(
-                PATHS[0],
-                marks=pytest.mark.xfail(
-                    strict=True, reason="a find of one image refuses the region"
-                ),
-            ),
-            PATHS[1],
-        ],
-    )
+    @pytest.mark.parametrize("path", PATHS)
     def test_finds_a_smaller_copy_in_a_region_smaller_than_the_image(
         self, make_find, pattern, monkeypatch, path
     ):
@@ -655,6 +644,73 @@ class TestSeveralRegions:
         result = find_one(find, pattern, options, path)
 
         assert _boxes(result) == [(702, 102, 24, 16)]
+
+    @pytest.mark.parametrize("scale_invariant", [False, True])
+    @pytest.mark.parametrize(
+        "scales, small, sizes",
+        [
+            pytest.param([0.5, 1.0], (18, 12), [(12, 18)], id="holds a smaller copy"),
+            pytest.param([0.5, 1.0], (10, 10), [], id="holds no copy"),
+            pytest.param([1.0], (24, 16), [], id="no smaller size is tried"),
+        ],
+    )
+    def test_a_region_smaller_than_the_image_without_a_match_is_an_error(
+        self, make_find, pattern, monkeypatch, scales, small, sizes, scale_invariant
+    ):
+        monkeypatch.setattr(OpenCVMatcher, "dpi_aware_scales", lambda *_: scales)
+        backend = FixedBackend()
+        find = make_find(FakeScreen([]), CascadeDetector(backends=[backend]))
+        options = FindOptions(
+            search_regions=[Region(700, 100, *small)], scale_invariant=scale_invariant
+        )
+
+        result = find_one(find, pattern, options)
+
+        assert not result.found
+        assert "larger than the search area" in result.debug_data["error"]
+        assert backend.sizes == (sizes if scale_invariant else [])
+
+    @pytest.mark.parametrize("path", PATHS)
+    @pytest.mark.parametrize("scale_invariant", [True, False])
+    def test_finds_a_smaller_copy_on_a_screen_smaller_than_the_image(
+        self, make_find, pattern, monkeypatch, path, scale_invariant
+    ):
+        monkeypatch.setattr(OpenCVMatcher, "dpi_aware_scales", lambda *_: [0.8, 1.0])
+        find = make_find(FakeScreen([]), CascadeDetector())
+        image = np.full((H - 2, W - 2, 3), 105, np.uint8)
+        image[1:17, 1:25] = cv2.resize(ICON, (24, 16))
+        options = FindOptions(image=image, scale_invariant=scale_invariant)
+
+        result = find_one(find, pattern, options, path)
+
+        assert _boxes(result) == ([(1, 1, 24, 16)] if scale_invariant else [])
+        if not scale_invariant:
+            assert "larger than the search area" in result.debug_data["error"]
+
+    def test_healing_gets_no_region_that_only_the_cascade_can_use(
+        self, make_find, pattern, monkeypatch
+    ):
+        monkeypatch.setattr(OpenCVMatcher, "dpi_aware_scales", lambda *_: [0.5, 1.0])
+        backend = FixedBackend()
+        find = make_find(FakeScreen([]), CascadeDetector(backends=[backend]))
+        healed: list[tuple[int, ...]] = []
+        monkeypatch.setattr(
+            find,
+            "_try_healing",
+            lambda _pattern, image, *_: healed.append(image.shape[:2]) or [],
+        )
+        regions = [Region(700, 100, 18, 12), Region(700, 100, 24, 16), REGION]
+
+        find_one(
+            find,
+            pattern,
+            FindOptions(
+                search_regions=regions, scale_invariant=True, enable_healing=True
+            ),
+        )
+
+        assert backend.sizes == [(200, 200), (12, 18), (16, 24)]
+        assert healed == [(200, 200), (16, 24)]
 
     def test_healing_finds_a_smaller_copy_in_a_region_smaller_than_the_image(
         self, make_find, pattern, monkeypatch
