@@ -22,6 +22,10 @@ pytestmark = pytest.mark.filterwarnings("ignore:Using shell=True")
 SLEEP = 300
 # Only so that a defect fails a test and does not hang it
 PATIENCE = 60
+# So much output that the reader, which pauses above 128 KiB, does not see the
+# end, and so little that the pipe holds the rest and the command ends. A pipe
+# can be as small as 8 KiB, or 4 KiB on an older Linux, for a user with many pipes.
+JUST_PAUSES_THE_READER = 128 * 1024 + 1428
 
 SLEEPER = f'[sys.executable, "-c", "import time; time.sleep({SLEEP})"]'
 TALKER = """[sys.executable, "-c",
@@ -147,7 +151,7 @@ time.sleep({SLEEP})
 
 
 # With the second size, the reader pauses, and the end is still in the pipe
-@pytest.mark.parametrize("count", [3, 1500])
+@pytest.mark.parametrize("count", [3, JUST_PAUSES_THE_READER // 100])
 async def test_a_command_that_ended_in_time_did_not_time_out(stream, commands, monkeypatch, count):
     lines = stream(
         f"import sys; sys.stdout.buffer.write((b'x' * 99 + b'\\n') * {count})", limit=1000
@@ -276,9 +280,7 @@ async def test_a_line_that_is_too_long_ends_the_command(stream, started):
 
 
 async def test_unread_output_does_not_keep_the_pipe_open(stream, commands):
-    # So much that the reader pauses and does not see the end, and so little
-    # that the pipe holds the rest and the command ends
-    lines = stream("import sys; sys.stdout.buffer.write(b'x\\n' * 75_000)")
+    lines = stream(f"import sys; sys.stdout.buffer.write(b'x\\n' * {JUST_PAUSES_THE_READER // 2})")
     async with asyncio.timeout(PATIENCE):
         await anext(lines)
         await until(lambda: commands[0].returncode is not None)
