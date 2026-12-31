@@ -137,7 +137,9 @@ def config_image_searches(
         key, [p.image_id for p in state_image.patterns]
     )
     searches = [unregistered_image_search(f"{label} '{i}'") for i in missing]
-    settings = image_settings(key, state_image, [image_id for image_id, _ in registered])
+    settings = image_settings(
+        key, state_image, [image_id for image_id, _ in registered]
+    )
     # One search per image, so that an unusable one does not hide the others
     for (image_id, image), configured in zip(registered, settings, strict=True):
         regions = configured.search_regions
