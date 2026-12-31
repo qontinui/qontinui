@@ -6,6 +6,47 @@ state-owned variants of them) into ActionResult objects with match locations.
 Matches keep the coordinates they were found or configured in. The result says
 which space that is: ``in_screen_coordinates`` for absolute screen points,
 otherwise relative to ``monitor_index`` (None = the virtual desktop).
+TargetResolver.point() and screen_point() give the point on the screen to act on.
+
+# Multi-Monitor Coordinate System
+# ===============================
+#
+# When targeting FIND results on multi-monitor setups, coordinate translation is critical.
+#
+# ## The Problem
+#
+# FIND can capture screenshots in two modes:
+# 1. Virtual Desktop (monitor_index=None): Captures all monitors combined
+# 2. Specific Monitor (monitor_index=N): Captures only that monitor
+#
+# The coordinate system of match results differs based on capture mode:
+# - Virtual desktop capture: Coordinates are relative to (0,0) of combined screenshot
+# - Specific monitor capture: Coordinates are relative to (0,0) of that monitor
+#
+# ## The Solution
+#
+# screen_point() uses CoordinateService with proper coordinate translation based on
+# the coordinate space the ActionResult carries:
+#
+# - If in_screen_coordinates is set: Use the point as is (configured positions)
+# - If monitor_index is None: Use match_to_screen() to add virtual desktop origin
+# - If monitor_index is set: Use monitor_to_screen() to add that monitor's offset
+#
+# ## Example: Virtual Desktop Capture
+#
+# Monitor layout:
+#     Left: (-1920, 702), 1920x1080
+#     Primary: (0, 0), 3840x2160
+#
+# Virtual desktop origin: (-1920, 0)
+# FIND captures virtual desktop, finds image at (65, 1372)
+# After conversion: match_to_screen(65, 1372) -> ScreenPoint(-1855, 1372)
+#
+# ## Example: Specific Monitor Capture
+#
+# FIND captures monitor 1 (primary at 0,0), finds image at (1126, 141)
+# After conversion: monitor_to_screen(1126, 141, monitor=1) -> ScreenPoint(1126, 141)
+# (No offset needed since primary monitor is at 0,0)
 """
 
 from __future__ import annotations
@@ -31,7 +72,14 @@ from ..config import (
     StateLocationTarget,
     StateRegionTarget,
     StateStringTarget,
+    TargetConfig,
     TextTarget,
+)
+from ..config.models.targets import (
+    AllResultsTarget,
+    CurrentPositionTarget,
+    ResultByImageTarget,
+    ResultIndexTarget,
 )
 from ..configured_search import (
     SearchedMonitors,
@@ -41,6 +89,7 @@ from ..configured_search import (
     monitor_to_search,
     state_image_monitors,
 )
+from ..coordinates import CoordinateService, ScreenPoint
 from ..exceptions import PermanentSearchError, VisualSearchError
 from ..find.filters import NMSFilter
 from ..find.match import Match as FindMatch
@@ -54,7 +103,14 @@ from ..linked_regions import (
 from ..model.element import Location, MatchAdjustmentOptions, Pattern, Position, Region
 from ..model.match import Match as ModelMatch
 from ..model.match import MatchMetadata
-from .search_options import adjustment_of, enough_matches, options_without_effect
+from .accessibility_action import first_element
+from .base import TargetNotFoundError
+from .search_options import (
+    adjustment_of,
+    enough_matches,
+    matches_to_act_on,
+    options_without_effect,
+)
 
 if TYPE_CHECKING:
     from ..json_executor.config_parser import Pattern as ConfigPattern
@@ -63,6 +119,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_POLL_INTERVAL_MS = 500
+
+type _PreviousResultTarget = (
+    LastFindResultTarget | ResultIndexTarget | AllResultsTarget | ResultByImageTarget
+)
+_PREVIOUS_RESULT = (
+    LastFindResultTarget,
+    ResultIndexTarget,
+    AllResultsTarget,
+    ResultByImageTarget,
+)
 
 
 def _name(target: Any) -> str:
@@ -197,6 +263,7 @@ class TargetResolver:
     - Retrieve cached ActionResult for "Last Find Result"
     - Find ImageTarget images through FindAction
     - Find TextTarget texts and the strings of a StateStringTarget through text_search
+    - Tell which point of the screen an action on a target acts on
     """
 
     def __init__(self, context: Any):
@@ -398,6 +465,192 @@ class TargetResolver:
             find_all,
             vanishing=vanishing,
         )
+
+    async def point(self, target: TargetConfig | None) -> tuple[int, int] | None:
+        """Get the screen point that an action on a target acts on.
+
+        The last action result does not change.
+
+        Args:
+            target: Target configuration. The previous-result targets name a match of
+                the last action result. Any other is looked for as wait_for() does
+
+        Returns:
+            The point, or None where the mouse is to stay (no target, or
+            currentPosition) and if the target was not found, which is logged
+
+        Raises:
+            As wait_for() and screen_point()
+        """
+        if target is None or isinstance(target, CurrentPositionTarget):
+            return None
+        found: ActionResult | None
+        if isinstance(target, _PREVIOUS_RESULT):
+            found = self.context.last_action_result
+            match = self._previous_match(target, found)
+        else:
+            found = await self.wait_for(target)
+            match = found.matches[0] if found and found.matches else None
+            if match is None:
+                logger.error(f"{target.type} target was not found")
+        if found is None or match is None:
+            return None
+        place = await self.screen_point(found, match)
+        return (place.x, place.y)
+
+    @staticmethod
+    def _previous_match(
+        target: _PreviousResultTarget, last: ActionResult | None
+    ) -> FindMatch | None:
+        """Pick the match of the last action result that a target names, or log why
+        there is none."""
+        name = type(target).__name__
+        if last is None and isinstance(target, ResultIndexTarget | ResultByImageTarget):
+            logger.error(f"{name} requested but no last_action_result available")
+            return None
+        if last is None or not last.matches:
+            logger.error(f"{name} requested but no matches in last_action_result")
+            return None
+        matches = last.matches
+        if isinstance(target, ResultIndexTarget):
+            if 0 <= target.index < len(matches):
+                return matches[target.index]
+            logger.error(
+                f"{name} index {target.index} out of bounds "
+                f"(available: 0-{len(matches) - 1})"
+            )
+            return None
+        if isinstance(target, ResultByImageTarget):
+            for match in matches:
+                metadata = getattr(match.match_object, "metadata", None)
+                if getattr(metadata, "source_image_id", None) == target.image_id:
+                    return match
+            logger.error(
+                f"{name}: no match found with source_image_id='{target.image_id}'"
+            )
+            return None
+        if isinstance(target, AllResultsTarget):
+            logger.warning(
+                f"{name} not supported for single-location actions, using first match: "
+                f"({matches[0].x}, {matches[0].y})"
+            )
+        return matches[0]
+
+    async def screen_point(
+        self, result: ActionResult, match: FindMatch
+    ) -> ScreenPoint:
+        """Convert a match to absolute screen coordinates.
+
+        The coordinate space belongs to the result the match came from:
+        - in_screen_coordinates: the match is already an absolute screen point
+        - monitor_index set: the match is relative to that monitor
+        - otherwise: the match is relative to the virtual desktop
+
+        An accessibility element is where it is now, when its capture can tell.
+
+        Args:
+            result: ActionResult that holds the match
+            match: Match to convert
+
+        Returns:
+            ScreenPoint with absolute screen coordinates
+
+        Raises:
+            ValueError: If the result names a monitor that does not exist
+            RuntimeError: If the match is an element in a browser page, on no
+                monitor, gone, or covered by another window
+        """
+        point = result.to_screen(match)
+        element = first_element(replace(result, matches=(match,)))
+        if element is None or not result.in_screen_coordinates:
+            logger.debug(
+                f"Translated ({match.x}, {match.y}) with "
+                f"monitor_index={result.monitor_index} to screen {point}"
+            )
+            return point
+        # The mouse would stop at the edge of the desktop and click there
+        monitor_at = CoordinateService.get_instance().get_monitor_at_point
+        if monitor_at(point.x, point.y) is not None:
+            if self.context.accessibility is not None:
+                now = await self.context.accessibility.point(element)
+                if now is not None:
+                    point = ScreenPoint(*now)
+        if monitor_at(point.x, point.y) is None:
+            raise RuntimeError(
+                f"The element at ({point.x}, {point.y}) is on no monitor; "
+                "its window may be minimized"
+            )
+        return point
+
+    async def element_result(self, target: TargetConfig | None) -> ActionResult | None:
+        """Get the result whose first match is the accessibility element meant.
+
+        Args:
+            target: Target configuration; None means the element last found or
+                clicked, until the mouse goes elsewhere
+
+        Returns:
+            The result, or None when the target names no accessibility element
+
+        Raises:
+            TargetNotFoundError: If an accessibility target is not on screen
+        """
+        if isinstance(target, AccessibilityTarget):
+            located = await self.wait_for(target)
+            if located is None:
+                raise TargetNotFoundError(target)
+            return located
+        index = 0
+        last: ActionResult | None = self.context.last_action_result
+        if target is None:
+            last = self.context.pointed_at
+        elif isinstance(target, ResultIndexTarget):
+            index = target.index
+        elif target.type not in ("lastFindResult", "allResults"):
+            return None
+        if last is None or not 0 <= index < len(last.matches):
+            return None
+        meant = replace(last, matches=(last.matches[index],)) if index else last
+        return meant if first_element(meant) is not None else None
+
+    async def several_results(
+        self, target: TargetConfig | None
+    ) -> list[ActionResult] | None:
+        """Look for a target of which the action is to act on several matches.
+
+        Args:
+            target: Target configuration
+
+        Returns:
+            A result for each match to act on, the best first, or None if the action
+            acts on one match only
+
+        Raises:
+            TargetNotFoundError: If the target was not found
+            ValueError: If more matches are to be acted on than a search returns, and
+                there are more
+        """
+        options = getattr(target, "search_options", None)
+        limit = matches_to_act_on(options)
+        if target is None or options is None or limit == 1:
+            return None
+        found = await self.wait_for(
+            target, find_all=True, acts_on_several=True
+        )
+        if found is None:
+            raise TargetNotFoundError(target)
+        count = len(found.matches)
+        most = options.max_matches
+        if (
+            (limit is None or limit > count)
+            and found.limit_reached
+            and (not most or most > count)
+        ):
+            raise ValueError(
+                f"the target has more than the {count} matches that a search returns; "
+                f"raise its similarity or limit maxMatchesToActOn to {count}"
+            )
+        return [replace(found, matches=(match,)) for match in found.matches[:limit]]
 
     def _name_ignored(
         self,

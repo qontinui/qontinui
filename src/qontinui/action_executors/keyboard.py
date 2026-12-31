@@ -24,6 +24,7 @@ from .accessibility_action import first_element
 from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
 from .mouse import MouseActionExecutor
 from .registry import register_executor
+from .target_resolver import TargetResolver
 
 logger = logging.getLogger(__name__)
 
@@ -548,7 +549,9 @@ class KeyboardActionExecutor(ActionExecutorBase):
                         )
                 else:
                     mouse = MouseActionExecutor(self.context)
-                    element = await mouse.element_result(typed_config.click_target)
+                    element = await TargetResolver(self.context).element_result(
+                        typed_config.click_target
+                    )
                     if element is not None:
                         await mouse.click_result(element)
                     else:

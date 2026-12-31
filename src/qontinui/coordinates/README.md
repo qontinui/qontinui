@@ -127,25 +127,23 @@ vd = service.get_virtual_desktop()
 
 ## Integration with Existing Code
 
-### In Mouse Action Executor
+### In Action Executors
+
+`TargetResolver` (`action_executors/target_resolver.py`) gives the screen point that an
+action on a target acts on. It converts matches with `ActionResult.to_screen`, which
+uses this service.
 
 ```python
-from qontinui.coordinates import CoordinateService
+from qontinui.action_executors.target_resolver import TargetResolver
 
-class MouseActionExecutor:
-    def __init__(self):
-        self.coord_service = CoordinateService.get_instance()
+resolver = TargetResolver(context)
 
-    def _get_target_location(self, target):
-        # ... existing logic ...
+# The point of any target, None if there is none
+location = await resolver.point(target)
 
-        if isinstance(target, LastFindResultTarget):
-            if self.context.last_action_result and self.context.last_action_result.matches:
-                match = self.context.last_action_result.matches[0]
-
-                # Clean conversion using coordinates service
-                screen_point = self.coord_service.match_to_screen(match.x, match.y)
-                return (screen_point.x, screen_point.y)
+# The point of one match of a result
+found = await resolver.wait_for(target)
+screen_point = await resolver.screen_point(found, found.matches[0])
 ```
 
 ## API Reference
