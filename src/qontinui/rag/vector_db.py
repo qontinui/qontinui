@@ -297,8 +297,8 @@ class QdrantLocalDB:
         return Filter(must=conditions) if conditions else None
 
     def close(self) -> None:
-        """Close the database connection."""
-        # Qdrant client doesn't need explicit close in local mode
+        """Close the database, which releases its lock."""
+        self.client.close()
         logger.info("Closed Qdrant local database")
 
 

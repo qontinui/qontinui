@@ -157,10 +157,10 @@ async def test_a_missing_screenshot_keeps_what_is_indexed(pipeline, tmp_path: Pa
     screenshot = tmp_path / "project" / "screenshots" / "s.png"
     screenshot.unlink()
 
-    result = await run(pipeline, element("a"), element("new"))
+    await run(pipeline, element("a", semantic_action="submit"), element("new"))
     elements = await indexed(tmp_path)
 
-    assert (result.elements_embedded, result.elements_unchanged) == (1, 1)
+    assert elements["a"].semantic_action == "submit"
     assert elements["a"].image_embedding is not None
     assert elements["new"].image_embedding is None
     assert elements["new"].text_embedding is not None
@@ -206,13 +206,43 @@ async def test_a_removed_element_leaves_the_index(pipeline, tmp_path: Path):
     assert list(await indexed(tmp_path)) == ["a"]
 
 
-async def test_duplicate_element_ids_are_refused(pipeline):
+async def test_vectors_of_another_model_are_not_kept(pipeline, tmp_path: Path):
+    await run(pipeline, element("a"))
+    (tmp_path / "project" / "screenshots" / "s.png").unlink()
+    pipeline.image_embedder.dinov2_version = "dinov2-2"
+
+    await run(pipeline, element("a"))
+
+    assert (await indexed(tmp_path))["a"].image_embedding is None
+
+
+async def test_exporting_while_a_finder_is_open_changes_nothing(
+    pipeline, tmp_path: Path
+):
+    await run(pipeline, element("a"))
+    finder = RuntimeElementFinder(tmp_path, "project")
+
+    refused = await pipeline.export({"elements": [element("a")]}, "project")
+    finder.db.close()
+
+    assert not refused.success
+    assert (await run(pipeline, element("a"))).elements_unchanged == 1
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [("a", "a"), ("0000000a-0000-0000-0000-000000000000",) * 2],
+    ids=["text", "uuid"],
+)
+async def test_duplicate_element_ids_are_refused(pipeline, ids: tuple[str, str]):
+    first, second = ids
     result = await pipeline.export(
-        {"elements": [element("a"), element("a")]}, "project"
+        {"elements": [element(first), element(second.upper() if "-" in second else second)]},
+        "project",
     )
 
     assert not result.success
-    assert "Duplicate element IDs: a" in result.error
+    assert "Duplicate element IDs" in result.error
 
 
 async def test_an_integer_id_is_exported_as_a_string(pipeline, tmp_path: Path):
