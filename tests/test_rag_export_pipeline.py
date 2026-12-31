@@ -206,14 +206,44 @@ async def test_a_removed_element_leaves_the_index(pipeline, tmp_path: Path):
     assert list(await indexed(tmp_path)) == ["a"]
 
 
-async def test_vectors_of_another_model_are_not_kept(pipeline, tmp_path: Path):
+@pytest.mark.parametrize("fail_first", [False, True], ids=["", "after failure"])
+async def test_only_vectors_of_unchanged_models_are_kept(
+    pipeline, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_first: bool
+):
     await run(pipeline, element("a"))
     (tmp_path / "project" / "screenshots" / "s.png").unlink()
     pipeline.image_embedder.dinov2_version = "dinov2-2"
 
-    await run(pipeline, element("a"))
+    if fail_first:
 
-    assert (await indexed(tmp_path))["a"].image_embedding is None
+        async def fail(*_: Any) -> None:
+            raise OSError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(RAGIndex, "index_elements", fail)
+            assert not (
+                await pipeline.export({"elements": [element("a")]}, "project")
+            ).success
+
+    await run(pipeline, element("a"))
+    kept = (await indexed(tmp_path))["a"]
+
+    assert kept.image_embedding is not None
+    assert kept.dinov2_embedding is None
+
+
+async def test_a_new_text_model_keeps_the_image_vectors(
+    pipeline, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    await run(pipeline, element("a"))
+    (tmp_path / "project" / "screenshots" / "s.png").unlink()
+    monkeypatch.setattr(pipeline.text_embedder, "model_version", "text-2")
+
+    await run(pipeline, element("a"))
+    kept = (await indexed(tmp_path))["a"]
+
+    assert kept.image_embedding is not None
+    assert kept.dinov2_embedding is not None
 
 
 async def test_exporting_while_a_finder_is_open_changes_nothing(
