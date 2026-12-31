@@ -253,10 +253,14 @@ class TestBatch:
     ):
         find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
         validator = VisualValidator()
+        validate = validator.validate
         checked = []
-        monkeypatch.setattr(
-            validator, "validate", lambda before, _: checked.append(before)
-        )
+
+        def count(before, after):
+            checked.append(before)
+            return validate(before, after)
+
+        monkeypatch.setattr(validator, "validate", count)
         monkeypatch.setattr(
             "qontinui.validation.get_visual_validator", lambda: validator
         )
@@ -268,6 +272,21 @@ class TestBatch:
         )
 
         assert [image is before for image in checked] == [True, True]
+
+    @pytest.mark.asyncio
+    async def test_the_debug_data_of_each_image_tells_of_the_change(self, make_find):
+        find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+
+        results = await find.execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
+            FindOptions(
+                collect_debug=True,
+                enable_validation=True,
+                pre_screenshot=np.zeros((900, 1000, 3), np.uint8),
+            ),
+        )
+
+        assert [r.debug_data["validation"]["success"] for r in results] == [True] * 2
 
     @pytest.mark.asyncio
     async def test_patterns_do_not_suppress_each_other(self, make_find):
