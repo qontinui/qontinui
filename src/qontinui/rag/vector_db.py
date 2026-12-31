@@ -523,6 +523,7 @@ class RAGIndex:
             collection_name=self.COLLECTION_NAME,
             scroll_filter=self.db._build_filter({"state_id": state_id}),
             limit=10000,  # Large limit to get all elements
+            with_vectors=True,
         )
 
         elements = [GUIElementChunk.from_qdrant_point(point) for point in points]
