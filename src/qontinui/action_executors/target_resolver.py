@@ -52,8 +52,8 @@ TargetResolver.point() and screen_point() give the point on the screen to act on
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -101,7 +101,7 @@ from ..model.element import Location, MatchAdjustmentOptions, Pattern, Position,
 from ..model.match import Match as ModelMatch
 from ..model.match import MatchMetadata
 from ..navigation_visibility import ImageSearch, ImageSearcher
-from .accessibility_action import first_element
+from .accessibility_action import first_element, locate_elements
 from .base import TargetNotFoundError
 from .search_options import (
     adjustment_of,
@@ -116,31 +116,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_POLL_INTERVAL_MS = 500
-
-type _PreviousResultTarget = (
-    LastFindResultTarget | ResultIndexTarget | AllResultsTarget | ResultByImageTarget
-)
-_PREVIOUS_RESULT = (
-    LastFindResultTarget,
-    ResultIndexTarget,
-    AllResultsTarget,
-    ResultByImageTarget,
-)
-
-
-def _name(target: Any) -> str:
-    """Name a target, for a message about its search options."""
-    if isinstance(target, TextTarget):
-        return f"Text '{target.text}'"
-    if isinstance(target, StateStringTarget):
-        return f"Strings {target.string_ids}"
-    if isinstance(target, StateRegionTarget):
-        return f"StateRegion '{target.region_id}'"
-    if isinstance(target, StateLocationTarget):
-        return f"StateLocation '{target.location_id}'"
-    if isinstance(target, ImageTarget | StateImageTarget):
-        return f"Images {target.image_ids}"
-    return f"FIND of a target of type {target.type}"
 
 
 class _Wait(NamedTuple):
@@ -209,18 +184,11 @@ def _adjusted(match: FindMatch, adjustment: MatchAdjustmentOptions) -> FindMatch
 
 def _is_searched_for(target: Any) -> bool:
     """Whether the matches of a target were found, and are not a given place."""
+    kind = _type_of(target)
     options = getattr(target, "search_options", None)
-    if options and options.use_defined_region:
-        if isinstance(target, ImageTarget | StateImageTarget):
-            return False
-    return isinstance(
-        target,
-        ImageTarget
-        | StateImageTarget
-        | TextTarget
-        | StateStringTarget
-        | AccessibilityTarget,
-    )
+    if options and options.use_defined_region and kind.options(target) == "image":
+        return False
+    return kind.is_searched_for
 
 
 class TargetResolver:
@@ -454,9 +422,9 @@ class TargetResolver:
         if target is None or isinstance(target, CurrentPositionTarget):
             return None
         found: ActionResult | None
-        if isinstance(target, _PREVIOUS_RESULT):
+        if pick := _type_of(target).pick:
             found = self.context.last_action_result
-            match = self._previous_match(target, found)
+            match = pick(target, found)
         else:
             found = await self.wait_for(target)
             match = found.matches[0] if found and found.matches else None
@@ -467,47 +435,7 @@ class TargetResolver:
         place = await self.screen_point(found, match)
         return (place.x, place.y)
 
-    @staticmethod
-    def _previous_match(
-        target: _PreviousResultTarget, last: ActionResult | None
-    ) -> FindMatch | None:
-        """Pick the match of the last action result that a target names, or log why
-        there is none."""
-        name = type(target).__name__
-        if last is None and isinstance(target, ResultIndexTarget | ResultByImageTarget):
-            logger.error(f"{name} requested but no last_action_result available")
-            return None
-        if last is None or not last.matches:
-            logger.error(f"{name} requested but no matches in last_action_result")
-            return None
-        matches = last.matches
-        if isinstance(target, ResultIndexTarget):
-            if 0 <= target.index < len(matches):
-                return matches[target.index]
-            logger.error(
-                f"{name} index {target.index} out of bounds "
-                f"(available: 0-{len(matches) - 1})"
-            )
-            return None
-        if isinstance(target, ResultByImageTarget):
-            for match in matches:
-                metadata = getattr(match.match_object, "metadata", None)
-                if getattr(metadata, "source_image_id", None) == target.image_id:
-                    return match
-            logger.error(
-                f"{name}: no match found with source_image_id='{target.image_id}'"
-            )
-            return None
-        if isinstance(target, AllResultsTarget):
-            logger.warning(
-                f"{name} not supported for single-location actions, using first match: "
-                f"({matches[0].x}, {matches[0].y})"
-            )
-        return matches[0]
-
-    async def screen_point(
-        self, result: ActionResult, match: FindMatch
-    ) -> ScreenPoint:
+    async def screen_point(self, result: ActionResult, match: FindMatch) -> ScreenPoint:
         """Convert a match to absolute screen coordinates.
 
         The coordinate space belongs to the result the match came from:
@@ -603,9 +531,7 @@ class TargetResolver:
         limit = matches_to_act_on(options)
         if target is None or options is None or limit == 1:
             return None
-        found = await self.wait_for(
-            target, find_all=True, acts_on_several=True
-        )
+        found = await self.wait_for(target, find_all=True, acts_on_several=True)
         if found is None:
             raise TargetNotFoundError(target)
         count = len(found.matches)
@@ -632,27 +558,16 @@ class TargetResolver:
         acts_on_several: bool = False,
     ) -> None:
         """Warn once of the search options that have no effect on this target."""
-        if isinstance(target, TextTarget | StateStringTarget):
-            kind = "text"
-        elif isinstance(target, ImageTarget | StateImageTarget):
-            kind = "image"
-        elif isinstance(target, AccessibilityTarget) and target.search_options:
-            kind = "element"
-        else:
-            kind = "place"
-            # The image that it is linked to is waited for, and so is an element
-            waits &= isinstance(
-                target, StateRegionTarget | StateLocationTarget | AccessibilityTarget
-            )
+        kind = _type_of(target)
         if ignored := options_without_effect(
             options,
-            kind,
-            waits=waits,
+            kind.options(target),
+            waits=waits and kind.is_waited_for,
             counts=counts,
             finds=finds,
             acts_on_several=acts_on_several,
         ):
-            self.context.warn_once(f"{_name(target)}: {ignored}")
+            self.context.warn_once(f"{kind.name(target)}: {ignored}")
 
     async def _look(
         self, target_config: Any, find_all: bool | None, *, vanishing: bool = False
@@ -686,104 +601,11 @@ class TargetResolver:
         self, target_config: Any, find_all: bool | None, vanishing: bool
     ) -> ActionResult | None:
         """Locate a target as locate() does, without the limit of maxMatches."""
-        logger.debug(f"locate() called with target_config type: {type(target_config)}")
-        logger.debug(f"  target_config value: {target_config}")
-
-        if isinstance(target_config, ImageTarget):
-            logger.debug("  Routing to _resolve_image_target()")
-            return await self._resolve_image_target(target_config, find_all=find_all)
-        elif isinstance(target_config, CoordinatesTarget):
-            logger.debug("  Routing to _resolve_coordinates_target()")
-            return self._resolve_coordinates_target(target_config)
-        elif isinstance(target_config, RegionTarget):
-            logger.debug("  Routing to _resolve_region_target()")
-            return self._resolve_region_target(target_config)
-        elif isinstance(target_config, LastFindResultTarget):
-            logger.debug("  Routing to _resolve_last_find_result()")
-            return self._resolve_last_find_result()
-        elif isinstance(target_config, StateRegionTarget):
-            logger.debug("  Routing to _resolve_state_region_target()")
-            return await self._resolve_state_region_target(
-                target_config, find_all=find_all
-            )
-        elif isinstance(target_config, StateLocationTarget):
-            logger.debug("  Routing to _resolve_state_location_target()")
-            return await self._resolve_state_location_target(
-                target_config, find_all=find_all
-            )
-        elif isinstance(target_config, StateImageTarget):
-            logger.debug("  Routing to _resolve_state_image_target()")
-            return await self._resolve_state_image_target(
-                target_config, find_all=find_all
-            )
-        elif isinstance(target_config, TextTarget):
-            from .text_search import locate_text
-
-            return await locate_text(
-                target_config,
-                getattr(self.context, "monitor_index", None),
-                self._variables(),
-            )
-        elif isinstance(target_config, StateStringTarget):
-            from .text_search import locate_state_strings
-
-            return await locate_state_strings(
-                target_config,
-                self._config_map("state_map"),
-                getattr(self.context, "monitor_index", None),
-                self._variables(),
-            )
-        elif isinstance(target_config, AccessibilityTarget):
-            return await self._resolve_accessibility_target(target_config, vanishing)
-        else:
+        logger.debug(f"Locating {type(target_config).__name__}: {target_config}")
+        locate = _type_of(target_config).locate
+        if locate is None:
             raise ValueError(f"Unsupported target type: {type(target_config)}")
-
-    async def _resolve_accessibility_target(
-        self, target: AccessibilityTarget, vanishing: bool
-    ) -> ActionResult | None:
-        """Resolve AccessibilityTarget to one match per element.
-
-        Args:
-            target: AccessibilityTarget with the ref, role or name to look for
-            vanishing: The caller waits for the element to disappear
-
-        Returns:
-            ActionResult whose matches carry the element they stand for, or None
-        """
-        found = await self.context.accessibility.find(target, vanishing=vanishing)
-        if not found.elements:
-            return None
-        builder = ActionResultBuilder().with_success(True)
-        if found.in_page:
-            builder.without_screen_position()
-        else:
-            builder.with_screen_coordinates()
-        for item in found.elements:
-            bounds = item.bounds
-            region = Region(bounds.x, bounds.y, bounds.width, bounds.height)
-            match = ModelMatch(
-                score=1.0,
-                target=Location(
-                    x=bounds.x + bounds.width // 2,
-                    y=bounds.y + bounds.height // 2,
-                    region=region,
-                ),
-                metadata=MatchMetadata(
-                    backend_metadata={
-                        "ref": item.element.ref,
-                        "role": item.element.role,
-                        "snapshot": item.element.snapshot,
-                        "identity": item.element.identity,
-                        "name": item.element.name,
-                        "target": item.element.target,
-                        "is_only_match": item.element.is_only_match,
-                    }
-                ),
-            )
-            builder.add_match(
-                FindMatch(match_object=match, in_screen_coordinates=not found.in_page)
-            )
-        return builder.build()
+        return await locate(self, target_config, find_all, vanishing)
 
     async def _resolve_image_target(
         self,
@@ -1105,7 +927,9 @@ class TargetResolver:
                     return state, state_image
         return None, None
 
-    def _resolve_coordinates_target(self, target: CoordinatesTarget) -> ActionResult:
+    async def _resolve_coordinates_target(
+        self, target: CoordinatesTarget
+    ) -> ActionResult:
         """Resolve CoordinatesTarget to ActionResult with single match.
 
         Args:
@@ -1137,7 +961,7 @@ class TargetResolver:
             .build()
         )
 
-    def _resolve_region_target(self, target: RegionTarget) -> ActionResult:
+    async def _resolve_region_target(self, target: RegionTarget) -> ActionResult:
         """Resolve RegionTarget to ActionResult with match at region center.
 
         Args:
@@ -1173,7 +997,7 @@ class TargetResolver:
             .build()
         )
 
-    def _resolve_last_find_result(self) -> ActionResult:
+    async def _resolve_last_find_result(self) -> ActionResult:
         """Retrieve cached ActionResult from previous FIND action.
 
         Returns:
@@ -1443,3 +1267,168 @@ class TargetResolver:
         return await self._resolve_image_target(
             image_target, owner_state_name=target.state_name, find_all=find_all
         )
+
+
+async def _locate_text(
+    resolver: TargetResolver, target: TextTarget, *_: Any
+) -> ActionResult | None:
+    from .text_search import locate_text
+
+    context = resolver.context
+    return await locate_text(
+        target, getattr(context, "monitor_index", None), resolver._variables()
+    )
+
+
+async def _locate_state_strings(
+    resolver: TargetResolver, target: StateStringTarget, *_: Any
+) -> ActionResult | None:
+    from .text_search import locate_state_strings
+
+    return await locate_state_strings(
+        target,
+        resolver._config_map("state_map"),
+        getattr(resolver.context, "monitor_index", None),
+        resolver._variables(),
+    )
+
+
+def _previous_match(target: Any, last: ActionResult | None) -> FindMatch | None:
+    """Pick the match of the last action result that a target names, or log why
+    there is none."""
+    name = type(target).__name__
+    if last is None and isinstance(target, ResultIndexTarget | ResultByImageTarget):
+        logger.error(f"{name} requested but no last_action_result available")
+        return None
+    if last is None or not last.matches:
+        logger.error(f"{name} requested but no matches in last_action_result")
+        return None
+    matches = last.matches
+    if isinstance(target, ResultIndexTarget):
+        if 0 <= target.index < len(matches):
+            return matches[target.index]
+        logger.error(
+            f"{name} index {target.index} out of bounds "
+            f"(available: 0-{len(matches) - 1})"
+        )
+        return None
+    if isinstance(target, ResultByImageTarget):
+        for match in matches:
+            metadata = getattr(match.match_object, "metadata", None)
+            if getattr(metadata, "source_image_id", None) == target.image_id:
+                return match
+        logger.error(f"{name}: no match found with source_image_id='{target.image_id}'")
+        return None
+    if isinstance(target, AllResultsTarget):
+        logger.warning(
+            f"{name} not supported for single-location actions, using first match: "
+            f"({matches[0].x}, {matches[0].y})"
+        )
+    return matches[0]
+
+
+@dataclass(frozen=True)
+class _TargetType:
+    """What is particular to one type of target."""
+
+    name: Callable[[Any], str] = lambda t: f"FIND of a target of type {t.type}"
+    """Names a target, for a message about its search options."""
+
+    options: Callable[[Any], str] = lambda _: "place"
+    """Which search options count, as a kind of options_without_effect()."""
+
+    is_searched_for: bool = False
+    """Whether its matches are found, and are not a given place."""
+
+    is_waited_for: bool = False
+    """Whether it, or the image that it is linked to, can appear later."""
+
+    locate: (
+        Callable[
+            [TargetResolver, Any, bool | None, bool], Awaitable[ActionResult | None]
+        ]
+        | None
+    ) = None
+    """Looks for it once, given find_all and vanishing. None if it cannot be looked
+    for, which FIND, EXISTS and FOREACH report."""
+
+    pick: Callable[[Any, ActionResult | None], FindMatch | None] | None = None
+    """Picks the match to act on from the last action result, if the target names one."""
+
+
+_TARGET_TYPES: dict[type, _TargetType] = {
+    ImageTarget: _TargetType(
+        name=lambda t: f"Images {t.image_ids}",
+        options=lambda _: "image",
+        is_searched_for=True,
+        is_waited_for=True,
+        locate=lambda resolver, t, find_all, _: resolver._resolve_image_target(
+            t, find_all=find_all
+        ),
+    ),
+    StateImageTarget: _TargetType(
+        name=lambda t: f"Images {t.image_ids}",
+        options=lambda _: "image",
+        is_searched_for=True,
+        is_waited_for=True,
+        locate=lambda resolver, t, find_all, _: resolver._resolve_state_image_target(
+            t, find_all
+        ),
+    ),
+    TextTarget: _TargetType(
+        name=lambda t: f"Text '{t.text}'",
+        options=lambda _: "text",
+        is_searched_for=True,
+        is_waited_for=True,
+        locate=_locate_text,
+    ),
+    StateStringTarget: _TargetType(
+        name=lambda t: f"Strings {t.string_ids}",
+        options=lambda _: "text",
+        is_searched_for=True,
+        is_waited_for=True,
+        locate=_locate_state_strings,
+    ),
+    AccessibilityTarget: _TargetType(
+        # The options of its action count as those of a place
+        options=lambda t: "element" if t.search_options else "place",
+        is_searched_for=True,
+        is_waited_for=True,
+        locate=lambda resolver, t, _, vanishing: locate_elements(
+            resolver.context, t, vanishing
+        ),
+    ),
+    StateRegionTarget: _TargetType(
+        name=lambda t: f"StateRegion '{t.region_id}'",
+        is_waited_for=True,
+        locate=lambda resolver, t, find_all, _: resolver._resolve_state_region_target(
+            t, find_all
+        ),
+    ),
+    StateLocationTarget: _TargetType(
+        name=lambda t: f"StateLocation '{t.location_id}'",
+        is_waited_for=True,
+        locate=lambda resolver, t, find_all, _: resolver._resolve_state_location_target(
+            t, find_all
+        ),
+    ),
+    CoordinatesTarget: _TargetType(
+        locate=lambda resolver, t, *_: resolver._resolve_coordinates_target(t)
+    ),
+    RegionTarget: _TargetType(
+        locate=lambda resolver, t, *_: resolver._resolve_region_target(t)
+    ),
+    LastFindResultTarget: _TargetType(
+        locate=lambda resolver, *_: resolver._resolve_last_find_result(),
+        pick=_previous_match,
+    ),
+    ResultIndexTarget: _TargetType(pick=_previous_match),
+    AllResultsTarget: _TargetType(pick=_previous_match),
+    ResultByImageTarget: _TargetType(pick=_previous_match),
+    CurrentPositionTarget: _TargetType(),
+}
+"""A row for each class in TargetConfig, none of which is a subclass of another."""
+
+
+def _type_of(target: Any) -> _TargetType:
+    return _TARGET_TYPES.get(type(target), _TargetType())

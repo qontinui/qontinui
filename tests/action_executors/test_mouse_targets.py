@@ -19,7 +19,7 @@ import pytest
 from PIL import Image as PILImage
 
 from qontinui import navigation_api, registry
-from qontinui.action_executors import highlight_overlay
+from qontinui.action_executors import highlight_overlay, target_resolver
 from qontinui.action_executors.code_executor import CodeExecutor
 from qontinui.action_executors.delegating_executor import DelegatingActionExecutor
 from qontinui.action_executors.find_state import FindStateExecutor
@@ -115,14 +115,17 @@ UNRESOLVED = [
     pytest.param(region("no-such-monitor"), id="invalid-monitor"),
     pytest.param(image(), id="no-images"),
     pytest.param(image("off-screen"), id="image-not-on-screen"),
-    pytest.param(region("linked-off-screen"), id="region-linked-to-an-image-not-on-screen"),
+    pytest.param(
+        region("linked-off-screen"), id="region-linked-to-an-image-not-on-screen"
+    ),
     pytest.param(
         location("linked-off-screen"), id="location-linked-to-an-image-not-on-screen"
     ),
     pytest.param(region("linked-unknown"), id="region-linked-to-an-unknown-image"),
     pytest.param(location("linked-unknown"), id="location-linked-to-an-unknown-image"),
     pytest.param(
-        {"type": "stateString", "stateId": "s", "stringIds": ["x"]}, id="unknown-state-string"
+        {"type": "stateString", "stateId": "s", "stringIds": ["x"]},
+        id="unknown-state-string",
     ),
 ]
 
@@ -264,9 +267,7 @@ def state_model(tmp_path: Path) -> Iterator[None]:
     link: dict[str, Any] = {"reference_image_id": "on-left", "monitors": [1]}
     link |= {"offset_x": 2, "offset_y": -3}
     registry.register_region("linked", 100, 200, 0, 0, **link)
-    registry.register_location(
-        "linked", 30, 40, position=Position(1.0, 0.0), **link
-    )
+    registry.register_location("linked", 30, 40, position=Position(1.0, 0.0), **link)
     link |= {"fixed": True}
     registry.register_region("linked-fixed", 100, 200, 40, 20, **link)
     registry.register_location("linked-fixed", 30, 40, **link)
@@ -446,9 +447,7 @@ class TestWhereEachTargetLeads:
         )
         monkeypatch.setattr(EasyOCREngine, "extract_text", lambda *_args: lines)
         quit_string = {"id": "quit", "value": "Quit", "regexPattern": False}
-        state = State.model_validate(
-            {"id": "s", "name": "S", "strings": [quit_string]}
-        )
+        state = State.model_validate({"id": "s", "name": "S", "strings": [quit_string]})
         rig.context.config = SimpleNamespace(state_map={"s": state}, image_map={})
         bounds = AccessibilityBounds(x=100, y=200, width=40, height=20)
         rig.elements = [FoundElement(ElementRef("e1", "s1", role="button"), bounds)]
@@ -533,6 +532,11 @@ def test_these_targets_cannot_be_looked_for(rig: Rig, target: Any):
     )
     with pytest.raises(ValueError, match="Unsupported target type"):
         asyncio.run(TargetResolver(rig.context).locate(target))
+
+
+def test_every_target_type_has_a_row():
+    kinds = set(get_args(targets.TargetConfig))
+    assert target_resolver._TARGET_TYPES.keys() == kinds
 
 
 def test_looking_for_the_last_result_gives_all_of_it(rig: Rig):
@@ -633,7 +637,9 @@ def test_an_image_target_is_searched_where_it_is_configured(
 def register_linked(kind: str, image_id: str, **settings: Any) -> dict[str, Any]:
     """Register a region or location linked to an image, and target it."""
     if kind == "region":
-        registry.register_region("r", 1, 2, 3, 4, reference_image_id=image_id, **settings)
+        registry.register_region(
+            "r", 1, 2, 3, 4, reference_image_id=image_id, **settings
+        )
         return region("r")
     registry.register_location("l", 1, 2, reference_image_id=image_id, **settings)
     return location("l")
@@ -755,7 +761,9 @@ def test_a_linked_item_is_simulated_only_while_its_state_is_shown(
     active = {"other"}
     states = MockStateManagement()
     states.set_active_state_source(lambda: active)
-    monkeypatch.setattr(mock_state_management, "get_mock_state_management", lambda: states)
+    monkeypatch.setattr(
+        mock_state_management, "get_mock_state_management", lambda: states
+    )
 
     async def find(_self: Any, pattern: Any, options: Any) -> Any:
         [result] = await MockFindImplementation().execute([pattern], options)
@@ -1059,7 +1067,9 @@ def test_the_first_of_two_patterns_naming_one_image_decides(rig: Rig, configure:
     assert rig.searches == [("light", 0.55)]
 
 
-@pytest.mark.parametrize("monitors, monitor", [([0], 0), ([-1], None), ([0, 1], None), ([], 1)])
+@pytest.mark.parametrize(
+    "monitors, monitor", [([0], 0), ([-1], None), ([0, 1], None), ([], 1)]
+)
 def test_an_unregistered_state_image_is_searched_on_its_configured_monitor(
     rig: Rig, configure: Any, monitors: list[int], monitor: int | None
 ):
@@ -1404,7 +1414,9 @@ def test_a_location_on_a_monitor_that_is_not_at_the_origin(
     monkeypatch: pytest.MonkeyPatch,
 ):
     clicks: list[tuple[int, int]] = []
-    monkeypatch.setattr(Mouse, "click", lambda x, y, *_args: clicks.append((x, y)) or True)
+    monkeypatch.setattr(
+        Mouse, "click", lambda x, y, *_args: clicks.append((x, y)) or True
+    )
     places = [
         StateLocation(Location(30, 40), monitors=[0]),
         StateLocation(Location(30, 40), monitors=[1]),
@@ -1435,7 +1447,9 @@ THREE = [match_at(65, 72), match_at(165, 72, score=0.8), match_at(265, 72, score
 
 
 @EITHER_TARGET
-def test_a_defined_region_is_clicked_without_a_search(rig: Rig, configure: Any, target: Any):
+def test_a_defined_region_is_clicked_without_a_search(
+    rig: Rig, configure: Any, target: Any
+):
     regions = [box(100, 200, 40, 20), box(300, 200, 40, 20)]
     configure(state_image("menu", "light", searchRegions=regions, monitors=[0]))
     chosen = target("menu") | {"searchOptions": {"useDefinedRegion": True}}
@@ -1465,10 +1479,13 @@ def test_the_regions_of_the_action_win_over_those_of_the_image(
     assert rig.mouse.moves == [point]
 
 
-def test_a_defined_region_that_is_linked_is_where_its_image_is(rig: Rig, configure: Any):
+def test_a_defined_region_that_is_linked_is_where_its_image_is(
+    rig: Rig, configure: Any
+):
     linked = box(0, 0, 0, 0, referenceImageId="panel")
     configure(
-        state_image("menu", "light", searchRegions=[linked]), state_image("panel", "dark")
+        state_image("menu", "light", searchRegions=[linked]),
+        state_image("panel", "dark"),
     )
     rig.on_screen = {"dark": match_at(300, 400)}
     target = plain_image("menu", useDefinedRegion=True)
@@ -1512,7 +1529,9 @@ def test_vanish_looks_at_the_screen_for_an_image_with_a_defined_region(
         (-1, [65, 165, 265]),
     ],
 )
-@pytest.mark.parametrize("action_type", ["CLICK", "DOUBLE_CLICK", "RIGHT_CLICK", "HIGHLIGHT"])
+@pytest.mark.parametrize(
+    "action_type", ["CLICK", "DOUBLE_CLICK", "RIGHT_CLICK", "HIGHLIGHT"]
+)
 def test_as_many_matches_are_acted_on_as_the_options_say(
     rig: Rig,
     caplog: pytest.LogCaptureFixture,
@@ -1564,7 +1583,10 @@ def test_an_action_at_one_place_names_the_limit_it_ignores(
     rig: Rig, caplog: pytest.LogCaptureFixture
 ):
     rig.on_screen = {"desktop": list(THREE)}
-    assert rig.run("MOUSE_MOVE", target=plain_image("desktop", maxMatchesToActOn=2)) is True
+    assert (
+        rig.run("MOUSE_MOVE", target=plain_image("desktop", maxMatchesToActOn=2))
+        is True
+    )
     assert rig.mouse.moves == [(-1855, 72)]
     assert "without effect: max_matches_to_act_on" in caplog.text
 
