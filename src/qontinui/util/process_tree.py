@@ -4,6 +4,7 @@ import contextlib
 import locale
 import logging
 import subprocess
+import tempfile
 from typing import Any
 
 import psutil
@@ -60,21 +61,28 @@ def run_command(
     Like subprocess.run, which at a timeout ends only the program itself and,
     on Windows, then waits for every program that still holds the output.
     """
+    stdin = None
     if input is not None:
-        # errors="replace" below is for the output only. Checked before the start,
-        # so that no program gets input other than what was given
-        input.encode(locale.getpreferredencoding(False))
-        options["stdin"] = subprocess.PIPE
-    process = subprocess.Popen(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        errors="replace",
-        **options,
-    )
+        # A file, not a pipe: on Windows communicate() writes a pipe before it
+        # starts to count the time, so a program that does not read its input
+        # would block it past the limit. Writing the file is strict, unlike the
+        # output, so no program gets input other than what was given
+        stdin = tempfile.TemporaryFile("w+", encoding=locale.getpreferredencoding(False))
+    with stdin or contextlib.nullcontext():
+        if stdin is not None and input is not None:
+            stdin.write(input)
+            stdin.seek(0)
+            options["stdin"] = stdin
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            **options,
+        )
     try:
-        stdout, stderr = process.communicate(input, timeout=timeout)
+        stdout, stderr = process.communicate(timeout=timeout)
     except BaseException:
         kill_process_tree(process.pid)
         try:

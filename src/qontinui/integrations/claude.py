@@ -38,6 +38,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
 
+from ..util.process_tree import kill_process_tree, run_command
+
 logger = logging.getLogger(__name__)
 
 # Module-level configured Claude path (set from runner UI settings or programmatically)
@@ -353,11 +355,9 @@ def _run_native_claude(
 
     # IMPORTANT: stdin=DEVNULL prevents Claude CLI from hanging waiting for input
     # when run as a subprocess (e.g., from Tauri/Rust IPC environment)
-    proc = subprocess.run(
+    proc = run_command(
         cmd,
         stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
         timeout=timeout_seconds,
         cwd=str(cwd),
     )
@@ -424,11 +424,9 @@ claude -p "$PROMPT" --output-format {output_format} --permission-mode {permissio
         cmd = ["wsl.exe", "bash", wsl_script]
 
         # stdin=DEVNULL prevents hanging on input
-        proc = subprocess.run(
+        proc = run_command(
             cmd,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
             timeout=timeout_seconds,
         )
 
@@ -715,7 +713,7 @@ def _run_native_claude_streaming(
         logger.info(f"Claude process finished with return code: {return_code}")
     except subprocess.TimeoutExpired:
         logger.error(f"Claude process timed out after {timeout_seconds}s")
-        proc.kill()
+        kill_process_tree(proc.pid)
         stdout_thread.join(timeout=1)
         stderr_thread.join(timeout=1)
         raise
@@ -899,7 +897,7 @@ claude -p "$PROMPT" --output-format stream-json --include-partial-messages --ver
         try:
             proc.wait(timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            kill_process_tree(proc.pid)
             stdout_thread.join(timeout=1)
             stderr_thread.join(timeout=1)
             raise
