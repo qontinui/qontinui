@@ -21,6 +21,7 @@ from ..config.models.shell_actions import (
 )
 from ..config.schema import Action
 from ..exceptions import ActionExecutionError
+from ..util.process_tree import run_command
 from ..util.shell_command import shell_command_line
 from .base import ActionExecutorBase
 from .registry import register_executor
@@ -159,10 +160,8 @@ class ShellActionExecutor(ActionExecutorBase):
 
         try:
             # Execute command
-            result = subprocess.run(
+            result = run_command(
                 shell_command_line(shell_executable, shell_flag, command),
-                capture_output=True,
-                text=True,
                 timeout=timeout_seconds,
                 env=env,
                 cwd=cwd,
@@ -293,10 +292,8 @@ class ShellActionExecutor(ActionExecutorBase):
                 )
 
             # Execute script
-            result = subprocess.run(
+            result = run_command(
                 command_line,
-                capture_output=True,
-                text=True,
                 timeout=timeout_seconds,
                 env=env,
                 cwd=cwd,

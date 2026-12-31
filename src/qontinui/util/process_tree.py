@@ -1,6 +1,7 @@
 """How to end a program together with the programs that it started."""
 
 import contextlib
+import locale
 import logging
 import subprocess
 from typing import Any
@@ -49,13 +50,21 @@ def kill_process_tree(pid: int) -> bool:
 
 
 def run_command(
-    command: str | list[str], timeout: float, **options: Any
+    command: str | list[str],
+    timeout: float,
+    input: str | None = None,
+    **options: Any,
 ) -> subprocess.CompletedProcess[str]:
     """Run a program and return its output as text.
 
     Like subprocess.run, which at a timeout ends only the program itself and,
     on Windows, then waits for every program that still holds the output.
     """
+    if input is not None:
+        # errors="replace" below is for the output only. Checked before the start,
+        # so that no program gets input other than what was given
+        input.encode(locale.getpreferredencoding(False))
+        options["stdin"] = subprocess.PIPE
     process = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
@@ -65,7 +74,7 @@ def run_command(
         **options,
     )
     try:
-        stdout, stderr = process.communicate(timeout=timeout)
+        stdout, stderr = process.communicate(input, timeout=timeout)
     except BaseException:
         kill_process_tree(process.pid)
         try:
