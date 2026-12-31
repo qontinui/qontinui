@@ -441,8 +441,20 @@ class TestFindApi:
         assert (single.match_count, single.limit_reached) == (1, False)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "find_all",
+        [
+            pytest.param(
+                True,
+                marks=pytest.mark.xfail(
+                    strict=True, reason="a search for several images has no limit"
+                ),
+            ),
+            False,
+        ],
+    )
     async def test_several_patterns_at_once_report_it_one_by_one(
-        self, make_find, real_mode, low_limit
+        self, make_find, real_mode, low_limit, find_all: bool
     ) -> None:
         pytest.importorskip("MTM")
         action = _action(make_find, COPIES)
@@ -451,12 +463,12 @@ class TestFindApi:
         masked, plain = _icon(mask=mask), _icon()
         masked.name = "masked"
 
-        for find_all in (True, False):
-            results = await action.find(
-                [masked, plain], FindOptions(similarity=0.99, find_all=find_all)
-            )
-            # Plain images are matched by another library, which has no limit
-            assert [r.limit_reached for r in results] == [find_all, False]
+        results = await action.find(
+            [masked, plain], FindOptions(similarity=0.99, find_all=find_all)
+        )
+
+        count = low_limit if find_all else 1
+        assert [(r.match_count, r.limit_reached) for r in results] == [(count, find_all)] * 2
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("masked", [False, True])

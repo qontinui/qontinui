@@ -27,13 +27,13 @@ from qontinui.find.backends.cascade import CascadeDetector
 from qontinui.find.filters import RegionFilter
 from qontinui.find.find_executor import FindExecutor
 from qontinui.find.matchers import CachedTemplateMatcher, TemplateMatcher
-from qontinui.find.matchers.batch_template_matcher import BatchTemplateMatcher
 from qontinui.find.screenshot import (
     CachedScreenshotProvider,
     PureActionsScreenshotProvider,
 )
 from qontinui.hal.config import HALConfig
 from qontinui.hal.factory import HALFactory
+from qontinui.hal.implementations.opencv_matcher import OpenCVMatcher
 from qontinui.hal.interfaces.screen_capture import Monitor
 from qontinui.healing import (
     ElementLocation,
@@ -48,6 +48,9 @@ from qontinui.model.state.state import State
 from qontinui.model.state.state_image import StateImage
 from qontinui.reporting.events import EventCollector, EventType
 from qontinui.vision_exceptions import VisualSearchError
+
+# An image is searched for alone, or with another one in the same find
+PATHS = ["alone", "with another image"]
 
 W, H = 30, 20
 REGION = Region(500, 500, 200, 200)
@@ -174,6 +177,14 @@ def _boxes(result):
     )
 
 
+def find_one(find, pattern, options, path="alone"):
+    """The result of a pattern that is searched for alone or with another image."""
+    patterns = [pattern]
+    if path != "alone":
+        patterns.append(Pattern.from_image(OTHER_ICON.copy(), name="other"))
+    return asyncio.run(find.execute(patterns, options))[0]
+
+
 def _search_options(*regions):
     fields = ("x", "y", "width", "height")
     return SearchOptions.model_validate(
@@ -194,7 +205,7 @@ class TestRealFind:
     def test_finds_image_inside_region_in_screen_coordinates(self, make_find, pattern):
         find = make_find(FakeScreen([(600, 550)]))
 
-        result = find._execute_single(pattern, FindOptions(search_regions=[REGION]))
+        result = find_one(find, pattern, FindOptions(search_regions=[REGION]))
 
         assert _boxes(result) == [(600, 550, W, H)]
         target = result.matches.to_list()[0].target
@@ -203,10 +214,8 @@ class TestRealFind:
     def test_same_location_with_and_without_region(self, make_find, pattern):
         find = make_find(FakeScreen([(600, 550)]))
 
-        with_region = find._execute_single(
-            pattern, FindOptions(search_regions=[REGION])
-        )
-        without = find._execute_single(pattern, FindOptions())
+        with_region = find_one(find, pattern, FindOptions(search_regions=[REGION]))
+        without = find_one(find, pattern, FindOptions())
 
         assert _boxes(with_region) == _boxes(without) == [(600, 550, W, H)]
 
@@ -215,8 +224,8 @@ class TestRealFind:
         icons = [(510, 510), (660, 670), (690, 600), (100, 100)]
         find = make_find(FakeScreen(icons))
 
-        result = find._execute_single(
-            pattern, FindOptions(search_regions=[REGION], find_all=True)
+        result = find_one(
+            find, pattern, FindOptions(search_regions=[REGION], find_all=True)
         )
 
         assert _boxes(result) == [(510, 510, W, H), (660, 670, W, H)]
@@ -227,18 +236,18 @@ class TestRealFind:
         find = make_find(FakeScreen([(60, 20)]))
         options = FindOptions(search_regions=[Region(*region)])
 
-        assert _boxes(find._execute_single(pattern, options)) == []
+        assert _boxes(find_one(find, pattern, options)) == []
 
         find.screenshot_provider.screen.draw(5, 10, ICON)
         find.screenshot_provider.screen.draw(960, 870, ICON)
-        found = _boxes(find._execute_single(pattern, options))
+        found = _boxes(find_one(find, pattern, options))
         assert found == [(5, 10, W, H) if region[0] < 0 else (960, 870, W, H)]
 
     def test_region_off_the_screen_says_so(self, make_find, pattern):
         find = make_find(FakeScreen([(600, 550)]))
 
-        result = find._execute_single(
-            pattern, FindOptions(search_regions=[Region(5000, 5000, 100, 100)])
+        result = find_one(
+            find, pattern, FindOptions(search_regions=[Region(5000, 5000, 100, 100)])
         )
 
         assert not result.found
@@ -250,8 +259,8 @@ class TestRealFind:
     def test_preprocessing_variants(self, make_find, pattern, variant):
         find = make_find(FakeScreen([(600, 550)]))
 
-        result = find._execute_single(
-            pattern, FindOptions(search_regions=[REGION], **variant)
+        result = find_one(
+            find, pattern, FindOptions(search_regions=[REGION], **variant)
         )
 
         assert _boxes(result) == [(600, 550, W, H)]
@@ -268,7 +277,7 @@ class TestMonitors:
             search_regions=[Region(500, 400, 200, 200)], monitor_index=1
         )
 
-        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+        assert _boxes(find_one(find, pattern, options)) == [(600, 450, W, H)]
 
     @pytest.mark.parametrize("source", ["state_image", "pattern"])
     def test_configured_region_is_absolute_on_a_monitor_search(
@@ -288,7 +297,7 @@ class TestMonitors:
             CascadeContext(None, pattern, state_image, None, monitor_index=1)
         )
 
-        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+        assert _boxes(find_one(find, pattern, options)) == [(600, 450, W, H)]
 
     def test_region_from_action_config_is_relative_to_the_monitor(
         self, make_find, pattern
@@ -302,7 +311,7 @@ class TestMonitors:
             CascadeContext(search_options, pattern, None, None, monitor_index=1)
         )
 
-        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+        assert _boxes(find_one(find, pattern, options)) == [(600, 450, W, H)]
 
     def test_absolute_region_when_frame_starts_left_of_the_primary(
         self, make_find, pattern
@@ -314,8 +323,8 @@ class TestMonitors:
         left = FindOptions(search_regions=[Region(-800, 100, 800, 700)])
         primary = FindOptions(search_regions=[REGION])
 
-        assert _boxes(find._execute_single(pattern, left)) == [(600, 550, W, H)]
-        assert _boxes(find._execute_single(pattern, primary)) == [(1400, 550, W, H)]
+        assert _boxes(find_one(find, pattern, left)) == [(600, 550, W, H)]
+        assert _boxes(find_one(find, pattern, primary)) == [(1400, 550, W, H)]
 
     def test_absolute_region_when_only_the_primary_is_captured(
         self, make_find, pattern
@@ -324,7 +333,7 @@ class TestMonitors:
         screen.config.enable_multi_monitor = False
         find = make_find(screen)
 
-        result = find._execute_single(pattern, FindOptions(search_regions=[REGION]))
+        result = find_one(find, pattern, FindOptions(search_regions=[REGION]))
 
         assert _boxes(result) == [(600, 550, W, H)]
 
@@ -352,10 +361,9 @@ class TestRegionsOnSeveralMonitors:
         )
 
     @pytest.mark.parametrize("count", [1, 2])
-    @pytest.mark.parametrize("path", ["single", "batch", "execute"])
     @pytest.mark.parametrize("source", ["state_image", "pattern"])
     def test_region_on_another_monitor_is_skipped(
-        self, make_find, pattern, source, path, count
+        self, make_find, pattern, source, count
     ):
         # Icons at (600, 450) and (100, 200) on the left monitor
         screen = FakeScreen([(-200, 550)], self.MONITORS)
@@ -367,13 +375,7 @@ class TestRegionsOnSeveralMonitors:
             pattern, SearchRegions([self.PRIMARY, self.LEFT]), source
         )
 
-        if path == "single":
-            results = [find._execute_single(p, options) for p in patterns]
-        elif path == "batch":
-            results = asyncio.run(find._try_batch_execute(patterns, options))
-            assert results is not None
-        else:
-            results = asyncio.run(find.execute(patterns, options))
+        results = asyncio.run(find.execute(patterns, options))
 
         expected = [[(600, 450, W, H)], [(100, 200, W, H)]]
         assert [_boxes(result) for result in results] == expected[:count]
@@ -409,7 +411,7 @@ class TestRegionsOnSeveralMonitors:
         backend = FixedBackend()
         find = make_find(FakeScreen([], monitors), CascadeDetector(backends=[backend]))
 
-        find._execute_single(pattern, self._options(pattern, SearchRegions(regions)))
+        find_one(find, pattern, self._options(pattern, SearchRegions(regions)))
 
         assert backend.sizes == sizes
 
@@ -420,7 +422,7 @@ class TestRegionsOnSeveralMonitors:
         reaching = Region(-300, 500, 1000, 200)
         options = self._options(pattern, SearchRegions([reaching]))
 
-        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+        assert _boxes(find_one(find, pattern, options)) == [(600, 450, W, H)]
 
     @pytest.mark.parametrize("source", ["state_image", "pattern"])
     def test_only_missing_regions_search_the_whole_monitor(
@@ -430,7 +432,7 @@ class TestRegionsOnSeveralMonitors:
         options = self._options(pattern, SearchRegions([None]), source)
 
         assert options.search_regions == []
-        assert _boxes(find._execute_single(pattern, options)) == [(600, 450, W, H)]
+        assert _boxes(find_one(find, pattern, options)) == [(600, 450, W, H)]
 
     def test_missing_regions_are_skipped(self, pattern):
         regions = SearchRegions([None, self.PRIMARY, None, self.LEFT])
@@ -445,7 +447,7 @@ class TestRegionsOnSeveralMonitors:
         regions = SearchRegions([self.LEFT])
         regions.fixed_region = self.PRIMARY
 
-        result = find._execute_single(pattern, self._options(pattern, regions))
+        result = find_one(find, pattern, self._options(pattern, regions))
 
         assert not result.found
         assert "does not overlap the captured screen" in result.debug_data["error"]
@@ -455,7 +457,7 @@ class TestRegionsOnSeveralMonitors:
         elsewhere = Region(200, 200, 100, 100)
         options = self._options(pattern, SearchRegions([self.PRIMARY, elsewhere]))
 
-        result = find._execute_single(pattern, options)
+        result = find_one(find, pattern, options)
 
         assert not result.found
         assert result.debug_data["error"] == (
@@ -470,7 +472,7 @@ class TestRegionsOnSeveralMonitors:
 
         options = self._options(pattern, regions, monitor_index=None)
 
-        assert _boxes(find._execute_single(pattern, options)) == [(600, 550, W, H)]
+        assert _boxes(find_one(find, pattern, options)) == [(600, 550, W, H)]
 
     def test_explicit_and_json_regions_are_relative_to_the_monitor(self, pattern):
         pattern.search_regions = SearchRegions([self.PRIMARY, self.LEFT])
@@ -492,14 +494,6 @@ class TestSeveralRegions:
 
     FIRST = Region(50, 50, 200, 200)
     SLIVER = Region(700, 100, 8, 400)
-
-    @staticmethod
-    def _run(find, pattern, options, path):
-        if path == "single":
-            return find._execute_single(pattern, options)
-        results = asyncio.run(find._try_batch_execute([pattern], options))
-        assert results is not None
-        return results[0]
 
     def test_an_image_only_in_a_later_region_is_found(self, monkeypatch, pattern):
         screen = FakeScreen([(600, 550)])
@@ -531,7 +525,7 @@ class TestSeveralRegions:
         assert visibility.found == {0}
         assert visibility.not_found == {1}
 
-    @pytest.mark.parametrize("path", ["single", "batch"])
+    @pytest.mark.parametrize("path", PATHS)
     @pytest.mark.parametrize("source", ["state_image", "pattern"])
     def test_each_path_finds_an_image_in_a_later_region_of_a_monitor(
         self, make_find, pattern, source, path
@@ -543,14 +537,14 @@ class TestSeveralRegions:
         )
         options = TestRegionsOnSeveralMonitors._options(pattern, regions, source)
 
-        result = self._run(find, pattern, options, path)
+        result = find_one(find, pattern, options, path)
 
         assert _boxes(result) == [(600, 450, W, H)]
         target = result.matches.to_list()[0].target
         assert (target.x, target.y) == (615, 460)
         assert "error" not in (result.debug_data or {})
 
-    @pytest.mark.parametrize("path", ["single", "batch"])
+    @pytest.mark.parametrize("path", PATHS)
     def test_an_image_only_in_a_later_json_region_is_found(
         self, make_find, pattern, path
     ):
@@ -559,18 +553,18 @@ class TestSeveralRegions:
         search_options = _search_options(self.FIRST, Region(500, 400, 200, 200))
         ctx = CascadeContext(search_options, pattern, None, None, monitor_index=1)
 
-        result = self._run(find, pattern, build_find_options(ctx), path)
+        result = find_one(find, pattern, build_find_options(ctx), path)
 
         assert _boxes(result) == [(600, 450, W, H)]
 
-    @pytest.mark.parametrize("path", ["single", "batch"])
+    @pytest.mark.parametrize("path", PATHS)
     def test_an_image_between_the_regions_is_not_found(self, make_find, pattern, path):
         find = make_find(FakeScreen([(400, 400)]))
         options = FindOptions(search_regions=[self.FIRST, REGION])
 
-        assert not self._run(find, pattern, options, path).found
+        assert not find_one(find, pattern, options, path).found
 
-    @pytest.mark.parametrize("path", ["single", "batch"])
+    @pytest.mark.parametrize("path", PATHS)
     def test_an_image_in_two_overlapping_regions_is_reported_once(
         self, make_find, pattern, path
     ):
@@ -580,11 +574,11 @@ class TestSeveralRegions:
             search_regions=[REGION, overlapping, self.FIRST], find_all=True
         )
 
-        result = self._run(find, pattern, options, path)
+        result = find_one(find, pattern, options, path)
 
         assert _boxes(result) == [(100, 100, W, H), (600, 550, W, H)]
 
-    @pytest.mark.parametrize("path", ["single", "batch"])
+    @pytest.mark.parametrize("path", PATHS)
     @pytest.mark.parametrize("order", [1, -1])
     def test_the_best_match_of_all_regions_wins(self, make_find, pattern, order, path):
         screen = FakeScreen([(600, 550)])
@@ -592,11 +586,11 @@ class TestSeveralRegions:
         screen.draw(100, 100, noisy.clip(0, 255).astype(np.uint8))
         find = make_find(screen)
         options = FindOptions(search_regions=[self.FIRST], similarity=0.7)
-        assert _boxes(self._run(find, pattern, options, path)) == [(100, 100, W, H)]
+        assert _boxes(find_one(find, pattern, options, path)) == [(100, 100, W, H)]
 
         options.search_regions = [self.FIRST, REGION][::order]
 
-        assert _boxes(self._run(find, pattern, options, path)) == [(600, 550, W, H)]
+        assert _boxes(find_one(find, pattern, options, path)) == [(600, 550, W, H)]
 
     def test_only_the_fixed_region_is_searched(self, make_find, pattern):
         find = make_find(FakeScreen([(600, 550)]))
@@ -604,19 +598,19 @@ class TestSeveralRegions:
         pattern.search_regions.fixed_region = self.FIRST
         options = build_find_options(CascadeContext(None, pattern, None, None))
 
-        result = find._execute_single(pattern, options)
+        result = find_one(find, pattern, options)
 
         assert options.search_regions == [self.FIRST]
         assert not result.found
 
-    @pytest.mark.parametrize("path", ["single", "batch"])
+    @pytest.mark.parametrize("path", PATHS)
     def test_a_region_smaller_than_the_image_is_left_out(
         self, make_find, pattern, path, caplog
     ):
         find = make_find(FakeScreen([(600, 550)]))
         options = FindOptions(search_regions=[self.SLIVER, REGION])
 
-        result = self._run(find, pattern, options, path)
+        result = find_one(find, pattern, options, path)
 
         assert _boxes(result) == [(600, 550, W, H)]
         assert "error" not in (result.debug_data or {})
@@ -629,26 +623,36 @@ class TestSeveralRegions:
         find = make_find(FakeScreen([]), CascadeDetector(backends=[backend]))
         small = Region(700, 100, 24, 16)
 
-        find._execute_single(
-            pattern, FindOptions(search_regions=[self.SLIVER, small, REGION])
+        find_one(
+            find, pattern, FindOptions(search_regions=[self.SLIVER, small, REGION])
         )
 
         assert backend.sizes == [(200, 200), (16, 24)]
 
-    def test_batch_finds_a_smaller_copy_in_a_region_smaller_than_the_image(
-        self, make_find, pattern, monkeypatch
+    @pytest.mark.parametrize(
+        "path",
+        [
+            pytest.param(
+                PATHS[0],
+                marks=pytest.mark.xfail(
+                    strict=True, reason="a find of one image refuses the region"
+                ),
+            ),
+            PATHS[1],
+        ],
+    )
+    def test_finds_a_smaller_copy_in_a_region_smaller_than_the_image(
+        self, make_find, pattern, monkeypatch, path
     ):
-        monkeypatch.setattr(
-            BatchTemplateMatcher, "_get_dpi_aware_scales", lambda *_: [0.8, 1.0]
-        )
+        monkeypatch.setattr(OpenCVMatcher, "dpi_aware_scales", lambda *_: [0.8, 1.0])
         screen = FakeScreen([])
         screen.draw(702, 102, cv2.resize(ICON, (24, 16)))
-        find = make_find(screen)
+        find = make_find(screen, CascadeDetector())
         options = FindOptions(
             search_regions=[Region(700, 100, W - 2, H - 2)], scale_invariant=True
         )
 
-        result = self._run(find, pattern, options, "batch")
+        result = find_one(find, pattern, options, path)
 
         assert _boxes(result) == [(702, 102, 24, 16)]
 
@@ -662,7 +666,8 @@ class TestSeveralRegions:
         monkeypatch.setattr("qontinui.healing.get_vision_healer", lambda: healer)
         small = Region(700, 100, W - 2, H - 2)
 
-        result = find._execute_single(
+        result = find_one(
+            find,
             pattern,
             FindOptions(
                 search_regions=[small, REGION], similarity=0.99, enable_healing=True
@@ -671,19 +676,19 @@ class TestSeveralRegions:
 
         assert _boxes(result) == [(702, 102, 24, 16)]
 
-    @pytest.mark.parametrize("path", ["single", "batch"])
+    @pytest.mark.parametrize("path", PATHS)
     def test_only_regions_smaller_than_the_image_is_an_error(
         self, make_find, pattern, path
     ):
         find = make_find(FakeScreen([(600, 550)]))
         options = FindOptions(search_regions=[self.SLIVER, Region(100, 100, 200, 5)])
 
-        result = self._run(find, pattern, options, path)
+        result = find_one(find, pattern, options, path)
 
         assert not result.found
         assert "larger than the search area" in result.debug_data["error"]
 
-    def test_batch_finds_each_image_in_its_own_region(self, make_find, pattern):
+    def test_each_image_is_found_in_its_own_region(self, make_find, pattern):
         screen = FakeScreen([(600, 550)])
         screen.draw(100, 100, OTHER_ICON)
         find = make_find(screen)
@@ -695,13 +700,13 @@ class TestSeveralRegions:
         )
 
         results = asyncio.run(
-            find._try_batch_execute(
+            find.execute(
                 [pattern, other], FindOptions(search_regions=[self.FIRST, REGION])
             )
         )
 
         assert [_boxes(r) for r in results] == [[(600, 550, W, H)], [(100, 100, W, H)]]
-        # No single find ran, so both were judged on the same screenshot
+        # Both were judged on the same screenshot
         assert len(captures) == 1
 
     @pytest.mark.parametrize("drawn, searches", [([(600, 550)], 0), ([], 2)])
@@ -711,8 +716,8 @@ class TestSeveralRegions:
         backend = FixedBackend()
         find = make_find(FakeScreen(drawn), CascadeDetector(backends=[backend]))
 
-        result = find._execute_single(
-            pattern, FindOptions(search_regions=[self.FIRST, REGION])
+        result = find_one(
+            find, pattern, FindOptions(search_regions=[self.FIRST, REGION])
         )
 
         assert result.found == bool(drawn)
@@ -728,7 +733,8 @@ class TestSeveralRegions:
         backend = FixedBackend(box=(10, 10, W, H))
         find = make_find(FakeScreen([]), CascadeDetector(backends=[backend]))
 
-        result = find._execute_single(
+        result = find_one(
+            find,
             pattern,
             FindOptions(search_regions=[self.FIRST, REGION], find_all=find_all),
         )
@@ -742,7 +748,8 @@ class TestSeveralRegions:
         screen.draw(600, 550, noisy.clip(0, 255).astype(np.uint8))
         find = make_find(screen, CascadeDetector(backends=[FixedBackend()]))
 
-        result = find._execute_single(
+        result = find_one(
+            find,
             pattern,
             FindOptions(search_regions=[self.FIRST, REGION], similarity=0.94),
         )
@@ -763,7 +770,8 @@ class TestSeveralRegions:
         monkeypatch.setattr(healer, "heal", lambda *a: seen.append(a) or heal(*a))
         monkeypatch.setattr("qontinui.healing.get_vision_healer", lambda: healer)
 
-        result = find._execute_single(
+        result = find_one(
+            find,
             pattern,
             FindOptions(
                 search_regions=[self.FIRST, REGION],
@@ -783,9 +791,9 @@ class TestSeveralRegions:
             search_regions=[self.FIRST, REGION], use_cache=True, store_in_cache=True
         )
 
-        first = find._execute_single(pattern, options)
+        first = find_one(find, pattern, options)
         find.template_matcher = None  # a second search would fail
-        second = find._execute_single(pattern, options)
+        second = find_one(find, pattern, options)
 
         assert _boxes(first) == _boxes(second) == [(600, 550, W, H)]
 
@@ -800,7 +808,7 @@ class TestSeveralRegions:
         )
 
         with EventCollector() as collector:
-            result = find._execute_single(pattern, options)
+            result = find_one(find, pattern, options)
 
         assert result.found == found
         assert len(collector.get_events(EventType.MATCH_ATTEMPTED)) == 1
@@ -833,8 +841,8 @@ class TestFallbacks:
 
         # A better one outside must not win
         screen.draw(100, 100, ICON)
-        result = find._execute_single(
-            pattern, FindOptions(search_regions=[REGION], similarity=0.94)
+        result = find_one(
+            find, pattern, FindOptions(search_regions=[REGION], similarity=0.94)
         )
 
         assert backend.seen.shape[:2] == (200, 200)
@@ -849,11 +857,12 @@ class TestFallbacks:
 
         options = FindOptions(search_regions=[REGION], similarity=0.94)
 
-        assert _boxes(find._execute_single(pattern, options)) == []
+        assert _boxes(find_one(find, pattern, options)) == []
 
     def _heal(self, monkeypatch, find, pattern, healer):
         monkeypatch.setattr("qontinui.healing.get_vision_healer", lambda: healer)
-        return find._execute_single(
+        return find_one(
+            find,
             pattern,
             FindOptions(
                 search_regions=[REGION],
@@ -912,7 +921,8 @@ class TestFallbacks:
         screen = FakeScreen([], monitors) if monitors else FakeScreen([])
         monkeypatch.setattr("qontinui.healing.get_vision_healer", Healer)
 
-        result = make_find(screen)._execute_single(
+        result = find_one(
+            make_find(screen),
             pattern,
             FindOptions(
                 search_regions=[region] if region else [],
@@ -937,10 +947,10 @@ class TestCache:
     ):
         find = make_find(FakeScreen([(600, 550)]))
 
-        first = find._execute_single(pattern, self._options(REGION))
+        first = find_one(find, pattern, self._options(REGION))
         find.template_matcher = None  # a second search would fail
-        second = find._execute_single(pattern, self._options(REGION))
-        whole_screen = find._execute_single(pattern, self._options(None))
+        second = find_one(find, pattern, self._options(REGION))
+        whole_screen = find_one(find, pattern, self._options(None))
 
         assert _boxes(first) == _boxes(second) == [(600, 550, W, H)]
         assert _boxes(whole_screen) == [(600, 550, W, H)]
@@ -951,10 +961,10 @@ class TestCache:
         self, make_find, pattern, action_cache
     ):
         find = make_find(FakeScreen([(100, 100)]))
-        assert find._execute_single(pattern, self._options(None)).found
+        assert find_one(find, pattern, self._options(None)).found
 
         find.screenshot_provider.screen.draw(600, 550, ICON)
-        result = find._execute_single(pattern, self._options(REGION))
+        result = find_one(find, pattern, self._options(REGION))
 
         assert _boxes(result) == [(600, 550, W, H)]
 
@@ -968,8 +978,8 @@ class TestEvent:
         )
 
         with EventCollector() as collector:
-            find._execute_single(
-                pattern, FindOptions(search_regions=[REGION], collect_debug=True)
+            find_one(
+                find, pattern, FindOptions(search_regions=[REGION], collect_debug=True)
             )
         event = collector.get_events(EventType.MATCH_ATTEMPTED)[0].data
 
