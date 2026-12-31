@@ -248,6 +248,56 @@ def _region_of(line: OCRResult, start: int, end: int) -> Region:
     return Region(left, top, right - left, bottom - top)
 
 
+def _is_cut_off(line: Region, area: Region, other: Region) -> bool:
+    """Whether an edge of its area cut a line off that was read further elsewhere.
+
+    The other line covers this one, and goes on past an edge of the area at
+    which this one ends. If a side edge falls in the space between two words,
+    this one ends at the word before it, which is less than the height of a line
+    away. An edge above or below can cut only the tall letters, and the others
+    begin less than half the height away.
+    """
+    height = other.height
+    margin = height / 4  # allows for a small difference between two readings
+    if not (
+        other.left <= line.left + margin
+        and other.top <= line.top + margin
+        and other.right >= line.right - margin
+        and other.bottom >= line.bottom - margin
+    ):
+        return False
+    return (
+        (other.left < area.left and line.left - area.left < height)
+        or (other.top < area.top and line.top - area.top < height / 2)
+        or (other.right > area.right and area.right - line.right < height)
+        or (other.bottom > area.bottom and area.bottom - line.bottom < height / 2)
+    )
+
+
+def _without_cut_off_lines(areas: list[Region], reading: _Reading) -> _Reading:
+    """Drop the lines that an edge of their area cuts off, if they were read further.
+
+    The areas can overlap, and a cut-off line is not on the screen as such. The
+    narrowest lines go first, and only a line that is left can replace another, so
+    one of several readings of a line always stays.
+
+    Only the places are compared. A complete text at the edge of its area is
+    dropped too if another area shows it joined to its neighbour, or misread.
+    """
+    kept = [list(lines) for lines in reading]
+    order = [(number, line) for number, lines in enumerate(reading) for line in lines]
+    order.sort(key=lambda item: (item[1].region.width, item[1].region.height))
+    for number, line in order:
+        if any(
+            _is_cut_off(line.region, areas[number], other.region)
+            for elsewhere, others in enumerate(kept)
+            if elsewhere != number
+            for other in others
+        ):
+            kept[number] = [other for other in kept[number] if other is not line]
+    return kept
+
+
 class _ScreenReader:
     """Reads the text on the screen with the engine of the settings."""
 
@@ -283,10 +333,13 @@ class _ScreenReader:
             regions_are_absolute=are_absolute,
             only_monitors=only_monitors,
         )
-        return [
-            self._read_area(image, area.x if area else 0, area.y if area else 0)
-            for image, area in crops
+        height, width = frame.shape[:2]
+        areas = [area or Region(0, 0, width, height) for _, area in crops]
+        reading = [
+            self._read_area(image, area.x, area.y)
+            for (image, _), area in zip(crops, areas, strict=True)
         ]
+        return _without_cut_off_lines(areas, reading)
 
     def _read_area(self, image: Any, left: int, top: int) -> list[OCRResult]:
         """Read one part of the frame, whose top-left pixel is given."""
