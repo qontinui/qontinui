@@ -89,8 +89,9 @@ class TauriExtractor(PlaywrightExtractor):
 
     async def disconnect(self) -> None:
         """Disconnect from Tauri app and cleanup resources."""
-        await super().disconnect()
+        # The server first, so that it does not stay if closing the browser fails
         await self._cleanup_tauri()
+        await super().disconnect()
         logger.info("Disconnected from Tauri application")
 
     async def _cleanup_tauri(self) -> None:
