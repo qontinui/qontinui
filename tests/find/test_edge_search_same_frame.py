@@ -387,7 +387,13 @@ def test_blurs_as_opencv_does() -> None:
 
     blurred = edge_template_backend._blur(pixels)
 
-    np.testing.assert_array_equal(blurred, cv2.GaussianBlur(pixels, (5, 5), 0))
+    threads = cv2.getNumThreads()
+    cv2.setNumThreads(1)  # on many threads the result of cv2.GaussianBlur varies
+    try:
+        expected = cv2.GaussianBlur(pixels, (5, 5), 0)
+    finally:
+        cv2.setNumThreads(threads)
+    np.testing.assert_array_equal(blurred, expected)
 
 
 @pytest.mark.parametrize("cut_short", [False, True])
