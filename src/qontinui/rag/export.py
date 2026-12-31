@@ -16,9 +16,9 @@ from PIL import Image
 from qontinui_schemas.common import utc_now
 
 from ..logging import get_logger
-from .embeddings import HybridImageEmbedder, TextDescriptionGenerator, TextEmbedder
+from .embeddings import HybridImageEmbedder, TextEmbedder
 from .models import GUIElementChunk
-from .vector_db import QdrantLocalDB, RAGIndex
+from .vector_db import QdrantLocalDB, RAGIndex, project_db_path
 
 logger = get_logger(__name__)
 
@@ -89,25 +89,6 @@ class ConfigExportResult:
     error: str | None = None
 
 
-@dataclass
-class ReembeddingRecommendation:
-    """Recommendation to re-embed elements due to model updates.
-
-    Attributes:
-        project_id: Project that needs re-embedding
-        reason: Why re-embedding is recommended
-        old_versions: Previous model versions
-        new_versions: Current model versions
-        elements_affected: Number of elements affected
-    """
-
-    project_id: str
-    reason: str
-    old_versions: dict[str, str]
-    new_versions: dict[str, str]
-    elements_affected: int
-
-
 class ConfigExportPipeline:
     """Pipeline for exporting configs with embeddings.
 
@@ -131,7 +112,6 @@ class ConfigExportPipeline:
         logger.info("initializing_embedders")
         self.text_embedder = TextEmbedder()
         self.image_embedder = HybridImageEmbedder()
-        self.description_generator = TextDescriptionGenerator()
 
         logger.info("export_pipeline_initialized", config_dir=str(config_dir))
 
@@ -160,21 +140,35 @@ class ConfigExportPipeline:
             project_dir = self.config_dir / project_id
             project_dir.mkdir(parents=True, exist_ok=True)
 
-            # Load existing hashes for incremental export
+            screenshots_dir = project_dir / "screenshots"
+            db_path = project_db_path(self.config_dir, project_id)
+
+            # Hashes of the elements the index already holds
             existing_hashes = await self._load_existing_hashes(project_dir)
+            previous = await load_config_metadata(project_dir)
+            reuse_vectors = (
+                not force_reembed
+                and db_path.exists()
+                and previous is not None
+                and check_model_compatibility(previous, self._get_model_versions())
+            )
 
             # Determine which elements need embedding
             elements_to_embed = []
             elements_unchanged = []
+            element_hashes: dict[str, str] = {}
 
             for element in config.get("elements", []):
-                element_hash = self._compute_element_hash(element)
+                element_hash = self._compute_element_hash(element, screenshots_dir)
+                element_hashes[element["id"]] = element_hash
 
-                if not force_reembed and element_hash in existing_hashes:
+                if reuse_vectors and existing_hashes.get(element["id"]) == element_hash:
                     elements_unchanged.append(element["id"])
                     logger.debug("element_unchanged", id=element["id"])
                 else:
                     elements_to_embed.append(element)
+
+            removed = [i for i in existing_hashes if i not in element_hashes]
 
             logger.info(
                 "element_analysis",
@@ -183,10 +177,10 @@ class ConfigExportPipeline:
                 unchanged=len(elements_unchanged),
             )
 
-            # Generate embeddings for new/modified elements
-            if elements_to_embed:
-                embeddings = await self._batch_embed(elements_to_embed, config)
-                await self._store_embeddings(project_dir, embeddings)
+            # Embed new and modified elements, and drop the removed ones
+            if elements_to_embed or removed:
+                chunks = await self._batch_embed(elements_to_embed, screenshots_dir)
+                await self._store_embeddings(db_path, chunks, removed)
             else:
                 logger.info("no_elements_to_embed")
 
@@ -208,21 +202,19 @@ class ConfigExportPipeline:
             )
 
             # Save metadata
-            await self._save_metadata(project_dir, metadata)
-
-            embeddings_path = project_dir / "embeddings.qvdb"
+            await self._save_metadata(project_dir, metadata, element_hashes)
 
             logger.info(
                 "export_complete",
                 project_id=project_id,
                 config_path=str(config_path),
-                embeddings_path=str(embeddings_path),
+                embeddings_path=str(db_path),
             )
 
             return ConfigExportResult(
                 success=True,
                 config_path=str(config_path),
-                embeddings_path=str(embeddings_path),
+                embeddings_path=str(db_path),
                 elements_embedded=len(elements_to_embed),
                 elements_unchanged=len(elements_unchanged),
                 metadata=metadata,
@@ -232,25 +224,25 @@ class ConfigExportPipeline:
             logger.error("export_failed", project_id=project_id, error=str(e))
             return ConfigExportResult(success=False, error=str(e))
 
-    def _compute_element_hash(self, element: dict[str, Any]) -> str:
+    def _compute_element_hash(
+        self, element: dict[str, Any], screenshots_dir: Path
+    ) -> str:
         """Compute hash for change detection.
 
         Args:
             element: Element dictionary
+            screenshots_dir: Directory containing screenshots
 
         Returns:
-            SHA256 hash of relevant fields
+            SHA256 hash of the element and of the screenshot it is cropped from
         """
-        # Hash fields that affect embeddings
-        hashable = {
-            "bounding_box": element.get("bounding_box") or element.get("bbox"),
-            "ocr_text": element.get("ocr_text") or element.get("text"),
-            "element_type": element.get("element_type") or element.get("type"),
-            "screenshot_id": element.get("source_screenshot_id")
-            or element.get("screenshot_path"),
-        }
-        hash_str = json.dumps(hashable, sort_keys=True)
-        return hashlib.sha256(hash_str.encode()).hexdigest()
+        digest = hashlib.sha256(
+            json.dumps(element, sort_keys=True, default=str).encode()
+        )
+        screenshot = self._find_screenshot(element, screenshots_dir)
+        if screenshot is not None:
+            digest.update(screenshot.read_bytes())
+        return digest.hexdigest()
 
     async def _load_existing_hashes(self, project_dir: Path) -> dict[str, str]:
         """Load hashes from previous export.
@@ -276,20 +268,23 @@ class ConfigExportPipeline:
     async def _batch_embed(
         self,
         elements: list[dict[str, Any]],
-        config: dict[str, Any],
-    ) -> list[tuple[GUIElementChunk, dict[str, str]]]:
+        screenshots_dir: Path,
+    ) -> list[GUIElementChunk]:
         """Batch embed elements for efficiency.
 
         Args:
             elements: List of element dictionaries
-            config: Full config (for accessing screenshots)
+            screenshots_dir: Directory containing the project's screenshots
 
         Returns:
-            List of tuples (GUIElementChunk, element_hash_dict)
+            The elements as GUIElementChunks
         """
+        if not elements:
+            return []
+
         logger.info("batch_embedding", count=len(elements))
 
-        results: list[tuple[GUIElementChunk, dict[str, str]]] = []
+        results: list[GUIElementChunk] = []
 
         # Generate text descriptions
         descriptions = []
@@ -310,9 +305,6 @@ class ConfigExportPipeline:
 
         # Batch image embeddings
         images = []
-        screenshots_dir = (
-            self.config_dir / config.get("project_id", "unknown") / "screenshots"
-        )
 
         for element in elements:
             try:
@@ -344,11 +336,7 @@ class ConfigExportPipeline:
                 image_embeddings["dinov2"][i],
             )
 
-            # Store hash for incremental updates
-            element_hash = self._compute_element_hash(element)
-            hash_dict = {element["id"]: element_hash}
-
-            results.append((chunk, hash_dict))
+            results.append(chunk)
 
         logger.info("batch_embedding_complete", count=len(results))
         return results
@@ -414,34 +402,39 @@ class ConfigExportPipeline:
             dinov2_embedding=dinov2_embedding,
             state_id=element.get("state_id"),
             parent_region=element.get("parent_region"),
+            similarity_threshold=element.get("similarity_threshold"),
+            semantic_action=element.get("semantic_action", ""),
         )
 
     async def _store_embeddings(
         self,
-        project_dir: Path,
-        embeddings: list[tuple[GUIElementChunk, dict[str, str]]],
+        db_path: Path,
+        chunks: list[GUIElementChunk],
+        removed: list[str],
     ) -> None:
-        """Store embeddings in vector database.
+        """Update the vector database.
 
         Args:
-            project_dir: Project directory
-            embeddings: List of (GUIElementChunk, hash_dict) tuples
+            db_path: Path to the vector database
+            chunks: Elements to add or replace
+            removed: IDs of elements to delete
         """
-        logger.info("storing_embeddings", count=len(embeddings))
+        logger.info("storing_embeddings", count=len(chunks), removed=len(removed))
 
-        # Initialize database
-        db_path = project_dir / "embeddings.qvdb"
         db = QdrantLocalDB(db_path)
-        rag_index = RAGIndex(db)
+        try:
+            rag_index = RAGIndex(db)
 
-        # Initialize collection if needed
-        await rag_index.initialize()
+            # Initialize collection if needed
+            await rag_index.initialize()
 
-        # Extract chunks
-        chunks = [chunk for chunk, _ in embeddings]
-
-        # Index elements
-        await rag_index.index_elements(chunks)
+            if removed:
+                await rag_index.delete_elements(removed)
+            if chunks:
+                await rag_index.index_elements(chunks)
+        finally:
+            # A local Qdrant database is locked until it is closed.
+            db.close()
 
         logger.info("embeddings_stored", count=len(chunks), path=str(db_path))
 
@@ -449,20 +442,21 @@ class ConfigExportPipeline:
         self,
         project_dir: Path,
         metadata: ConfigMetadata,
+        element_hashes: dict[str, str],
     ) -> None:
         """Save export metadata.
 
         Args:
             project_dir: Project directory
             metadata: Metadata to save
+            element_hashes: Hash of each element, by element ID
         """
         metadata_path = project_dir / "metadata.json"
 
         metadata_dict = metadata.to_dict()
 
-        # Add element hashes for incremental export
-        # Note: This would need to be populated from the actual elements
-        metadata_dict["element_hashes"] = {}
+        # For the next incremental export
+        metadata_dict["element_hashes"] = element_hashes
 
         with open(metadata_path, "w") as f:
             json.dump(metadata_dict, f, indent=2)
@@ -504,20 +498,9 @@ class ConfigExportPipeline:
         if not bbox or len(bbox) != 4:
             raise ValueError(f"Invalid bbox: {bbox}")
 
-        # Get screenshot path
-        screenshot_path = element.get("screenshot_path") or element.get(
-            "source_screenshot_id"
-        )
-        if not screenshot_path:
-            raise ValueError("No screenshot path in element")
-
-        # Load screenshot
-        full_path = screenshots_dir / screenshot_path
-        if not full_path.exists():
-            # Try relative to screenshots_dir
-            full_path = screenshots_dir / Path(screenshot_path).name
-            if not full_path.exists():
-                raise FileNotFoundError(f"Screenshot not found: {screenshot_path}")
+        full_path = self._find_screenshot(element, screenshots_dir)
+        if full_path is None:
+            raise FileNotFoundError(f"No screenshot for element: {element.get('id')}")
 
         screenshot = Image.open(full_path)
 
@@ -526,6 +509,31 @@ class ConfigExportPipeline:
         cropped = screenshot.crop((x, y, x + w, y + h))
 
         return cropped
+
+    def _find_screenshot(
+        self, element: dict[str, Any], screenshots_dir: Path
+    ) -> Path | None:
+        """Find the screenshot file an element refers to.
+
+        Args:
+            element: Element dictionary
+            screenshots_dir: Directory containing screenshots
+
+        Returns:
+            Path of the screenshot, or None if the element names none that exists
+        """
+        screenshot_path = element.get("screenshot_path") or element.get(
+            "source_screenshot_id"
+        )
+        if not screenshot_path:
+            return None
+
+        # As given, else by file name alone
+        for candidate in (screenshot_path, Path(screenshot_path).name):
+            full_path = screenshots_dir / candidate
+            if full_path.is_file():
+                return full_path
+        return None
 
     def _generate_description(self, element: dict[str, Any]) -> str:
         """Generate text description for element.
@@ -603,30 +611,3 @@ def check_model_compatibility(
             )
             return False
     return True
-
-
-async def prompt_reembedding_if_needed(
-    config_dir: Path,
-    project_id: str,
-) -> ReembeddingRecommendation | None:
-    """Check if re-embedding is recommended for a project.
-
-    Args:
-        config_dir: Base config directory
-        project_id: Project identifier
-
-    Returns:
-        ReembeddingRecommendation if recommended, None otherwise
-    """
-    project_dir = config_dir / project_id
-    metadata = await load_config_metadata(project_dir)
-
-    if metadata is None:
-        logger.debug("no_metadata_found", project_id=project_id)
-        return None
-
-    # Get current model versions
-    # Note: Would need access to embedders to get current versions
-    # For now, return None (compatibility check would happen during export)
-
-    return None

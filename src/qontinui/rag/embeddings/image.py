@@ -73,7 +73,7 @@ class CLIPEmbedder:
             inputs = self._processor(images=image, return_tensors="pt").to(self._device)
 
             with torch.no_grad():
-                image_features = self._model.get_image_features(**inputs)
+                image_features = self._model.get_image_features(**inputs).pooler_output
                 # Normalize for cosine similarity
                 image_features = image_features / image_features.norm(
                     dim=-1, keepdim=True
@@ -101,7 +101,7 @@ class CLIPEmbedder:
             )
 
             with torch.no_grad():
-                text_features = self._model.get_text_features(**inputs)
+                text_features = self._model.get_text_features(**inputs).pooler_output
                 # Normalize for cosine similarity
                 text_features = text_features / text_features.norm(dim=-1, keepdim=True)
 
@@ -135,7 +135,7 @@ class CLIPEmbedder:
                 )
 
                 with torch.no_grad():
-                    batch_features = self._model.get_image_features(**inputs)
+                    batch_features = self._model.get_image_features(**inputs).pooler_output
                     # Normalize for cosine similarity
                     batch_features = batch_features / batch_features.norm(
                         dim=-1, keepdim=True

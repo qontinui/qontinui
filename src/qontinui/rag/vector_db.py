@@ -18,9 +18,14 @@ from qdrant_client.models import (
     VectorParams,
 )
 
-from .models import GUIElementChunk, SearchResult
+from .models import GUIElementChunk, SearchResult, point_id
 
 logger = logging.getLogger(__name__)
+
+
+def project_db_path(config_dir: Path, project_id: str) -> Path:
+    """Return where an exported project's vector database is."""
+    return config_dir / project_id / "embeddings.qvdb"
 
 
 class QdrantLocalDB:
@@ -537,7 +542,9 @@ class RAGIndex:
         Args:
             element_ids: List of element IDs to delete
         """
-        await self.db.delete(self.COLLECTION_NAME, element_ids)
+        await self.db.delete(
+            self.COLLECTION_NAME, [point_id(element_id) for element_id in element_ids]
+        )
         logger.info(f"Deleted {len(element_ids)} GUI elements")
 
     async def get_element_count(self) -> int:
@@ -585,7 +592,7 @@ class RAGIndex:
         Returns:
             GUIElementChunk or None if not found
         """
-        point = await self.db.get(self.COLLECTION_NAME, element_id)
+        point = await self.db.get(self.COLLECTION_NAME, point_id(element_id))
         if point:
             return GUIElementChunk.from_qdrant_point(point)
         return None

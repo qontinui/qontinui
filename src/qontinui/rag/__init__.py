@@ -16,10 +16,8 @@ from .export import (
                          ConfigExportPipeline,
                          ConfigExportResult,
                          ConfigMetadata,
-                         ReembeddingRecommendation,
                          check_model_compatibility,
                          load_config_metadata,
-                         prompt_reembedding_if_needed,
 )
 from .filters import PredictedFilters, SearchQuery, build_filter_query
 from .models import (
@@ -39,8 +37,6 @@ from .runtime import (
                          ProjectDefaults,
                          RuntimeElementFinder,
                          RuntimeEmbedder,
-                         ScreenSegment,
-                         ScreenSegmenter,
                          SearchSession,
 )
 from .segment_vectorizer import MatchingStrategy, RAGMatch, SegmentVector, SegmentVectorizer
@@ -66,10 +62,8 @@ __all__ = [
     "ConfigExportPipeline",
     "ConfigExportResult",
     "ConfigMetadata",
-    "ReembeddingRecommendation",
     "check_model_compatibility",
     "load_config_metadata",
-    "prompt_reembedding_if_needed",
     # Filters
     "PredictedFilters",
     "SearchQuery",
@@ -86,8 +80,6 @@ __all__ = [
     "ProjectDefaults",
     "RuntimeEmbedder",
     "RuntimeElementFinder",
-    "ScreenSegment",
-    "ScreenSegmenter",
     "SearchSession",
     # Segment Vectorizer
     "SegmentVectorizer",

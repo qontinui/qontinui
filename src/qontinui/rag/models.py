@@ -1,5 +1,6 @@
 """RAG data models for GUI element chunking and retrieval."""
 
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -60,6 +61,20 @@ class ElementType(StrEnum):
 
     # Unknown
     UNKNOWN = "unknown"
+
+
+def point_id(element_id: str) -> str:
+    """Return the vector database point ID of an element.
+
+    Qdrant accepts only UUIDs (or integers), while element IDs are free text.
+    An ID that is not a UUID maps to one derived from it. The element ID itself
+    is kept in the point's payload.
+    """
+    try:
+        uuid.UUID(element_id)
+    except ValueError:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, element_id))
+    return element_id
 
 
 @dataclass
@@ -179,7 +194,7 @@ class GUIElementChunk:
         False  # Is this element required for state identification?
     )
     is_optional_element: bool = False  # Is this element optional in the state?
-    similarity_threshold: float = 0.8  # Threshold for matching
+    similarity_threshold: float | None = None  # None: the finder's default
     is_fixed_position: bool = False  # Does element stay in same position?
     is_shared: bool = False  # Is element shared across multiple states?
     probability: float = 1.0  # Probability of finding this element
@@ -341,7 +356,7 @@ class GUIElementChunk:
             state_name=data.get("state_name", ""),
             is_defining_element=data.get("is_defining_element", False),
             is_optional_element=data.get("is_optional_element", False),
-            similarity_threshold=data.get("similarity_threshold", 0.8),
+            similarity_threshold=data.get("similarity_threshold"),
             is_fixed_position=data.get("is_fixed_position", False),
             is_shared=data.get("is_shared", False),
             probability=data.get("probability", 1.0),
@@ -374,7 +389,7 @@ class GUIElementChunk:
         payload.pop("dinov2_embedding", None)
 
         return {
-            "id": self.id,
+            "id": point_id(self.id),
             "vector": vectors,
             "payload": payload,
         }
