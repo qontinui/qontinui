@@ -52,11 +52,11 @@ class UnplacedRegion:
 
 @dataclass(frozen=True)
 class PlacedRegions:
-    """Search regions without links."""
+    """The regions to search, and those that have no place."""
 
     regions: SearchRegions
-    """Empty if none can be searched, which is not the whole screen. See
-    leave_nothing_to_search."""
+    """Empty if none was configured, which is the whole screen, or if none has a
+    place. See leave_nothing_to_search."""
 
     unplaced: list[UnplacedRegion] = field(default_factory=list)
 

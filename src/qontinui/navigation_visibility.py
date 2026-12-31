@@ -26,6 +26,7 @@ from qontinui.actions.find.find_options_builder import (
     build_find_options,
 )
 from qontinui.configured_search import (
+    ImageSettings,
     SearchedMonitors,
     image_settings,
     monitor_to_search,
@@ -143,18 +144,12 @@ def config_image_searches(
     # One search per image, so that an unusable one does not hide the others
     for (image_id, image), configured in zip(registered, settings, strict=True):
         regions = configured.search_regions
-        patterns = partial(
-            _build_patterns,
-            image_id,
-            image,
-            configured.similarity,
-            regions,
-            owner_state_name,
-        )
         searches.append(
             ImageSearch(
                 label=f"{label} ({image_id})",
-                patterns=patterns,
+                patterns=partial(
+                    _build_patterns, image, configured, regions, owner_state_name
+                ),
                 monitors=configured.monitors,
                 image_id=image_id,
                 state_image_id=state_image.id or None,
@@ -199,21 +194,20 @@ def loaded_image_searches(state_image_id: str) -> list[ImageSearch] | None:
 
 
 def _build_patterns(
-    image_id: str,
     image: Image,
-    similarity: float | None,
+    configured: ImageSettings,
     search_regions: SearchRegions,
     owner_state_name: str | None,
 ) -> list[Pattern]:
-    metadata = registry.get_image_metadata(image_id) or {}
-    name = metadata.get("name") or image_id
+    metadata = registry.get_image_metadata(configured.image_id) or {}
+    name = metadata.get("name") or configured.image_id
     file_path = metadata.get("file_path")
     if file_path:
         pattern = Pattern.from_file(img_path=file_path, name=name)
     else:
         pattern = Pattern.from_image(image, name=name)
     pattern.owner_state_name = owner_state_name
-    if similarity is not None:
+    if (similarity := configured.similarity) is not None:
         pattern = pattern.with_similarity(similarity)
     pattern.search_regions = SearchRegions(search_regions)
     return [pattern]
@@ -356,7 +350,8 @@ class ImageSearcher:
                 is not searched for in them. So they need no room for it
 
         Returns:
-            The regions, and why others are missing
+            The regions, and why others are missing. They are as configured, links
+            too, if those of the action win
         """
         regions = pattern.search_regions
         if search_options is not None and search_options.search_regions:

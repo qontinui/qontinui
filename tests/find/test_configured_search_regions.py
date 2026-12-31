@@ -818,6 +818,30 @@ def test_a_threshold_that_is_not_a_number_is_refused(draw, asked, finds):
     assert asked == []
 
 
+def test_find_state_reports_such_a_threshold_like_any_image_it_cannot_search(draw):
+    draw(ON_PRIMARY)
+    broken = panel(image_id="broken", threshold=float("nan"))
+    assert find_state_finds(button(), None, same_state=[broken]) is True
+
+    context = _context(button(), None, other_state=[broken])
+    events: list[tuple] = []
+    context.emit_action_event = lambda *event: events.append(event)
+    config = {"stateIds": ["b", "c"]}
+    action = Action(id="act", type="FIND_STATE", config=config)
+    with pytest.raises(ActionExecutionError, match="state 'C' image 'broken'"):
+        asyncio.run(
+            FindStateExecutor(context).execute(action, get_typed_config(action))
+        )
+    [failure] = events
+    assert "is not a number: nan" in str(failure)
+
+
+@EVERY_SEARCH
+def test_a_threshold_can_be_a_number_in_a_string(draw, finds):
+    draw(ON_PRIMARY)
+    assert finds(button(threshold="0.8"), None) is True
+
+
 DEFECT_22 = pytest.mark.xfail(
     strict=True,
     reason="Defect 22 of 2026-12-30-defects-found-by-the-ten-repo-srp-audit",
