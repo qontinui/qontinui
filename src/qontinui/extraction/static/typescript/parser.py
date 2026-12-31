@@ -298,7 +298,13 @@ class TypeScriptParser:
 
             # Send configuration to stdin
             config_json = json.dumps(config).encode("utf-8")
-            stdout, stderr = await process.communicate(input=config_json)
+            try:
+                stdout, stderr = await process.communicate(input=config_json)
+            finally:
+                # A cancelled caller (an outer time limit) must not leave node running.
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
 
             if process.returncode != 0:
                 error_msg = stderr.decode("utf-8") if stderr else "Unknown error"
