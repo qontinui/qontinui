@@ -272,7 +272,7 @@ class RuntimeEmbedder:
         """Initialize runtime embedder with cached models.
 
         Args:
-            cache_dir: Directory for cached model weights
+            cache_dir: Directory for cached text and CLIP model weights
         """
         self.cache_dir = cache_dir
         logger.info(
@@ -306,7 +306,7 @@ class RuntimeEmbedder:
         """Get DINOv2 embedder, initializing if needed."""
         if self._dinov2_embedder is None:
             logger.info("loading_dinov2_embedder")
-            self._dinov2_embedder = DINOv2Embedder(cache_dir=self.cache_dir)
+            self._dinov2_embedder = DINOv2Embedder()
         return self._dinov2_embedder
 
     def encode_query(self, query: str) -> list[float]:
@@ -444,7 +444,7 @@ class RuntimeElementFinder:
             config_dir: Directory containing project configuration and vector DB
             project_id: Project identifier
             project_defaults: Project-level default settings (lowest priority)
-            cache_dir: Optional cache directory for model weights
+            cache_dir: Optional cache directory for text and CLIP model weights
             enable_ocr: Whether to enable OCR text extraction
         """
         self.config_dir = Path(config_dir)

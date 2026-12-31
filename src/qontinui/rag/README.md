@@ -208,7 +208,7 @@ image_emb = clip.encode_image(Image.open("button.png"))
 text_emb = clip.encode_text("login button")
 
 # DINOv2 (visual similarity)
-dinov2 = DINOv2Embedder(model_name="dinov2_vits14")
+dinov2 = DINOv2Embedder(model_name="dinov2_vitb14")
 embedding = dinov2.encode(Image.open("button.png"))
 ```
 
