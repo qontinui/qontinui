@@ -83,11 +83,10 @@ from ..config.models.targets import (
 )
 from ..configured_search import (
     SearchedMonitors,
-    configured_search_regions,
     first_monitor,
+    image_settings,
     linked_state_images,
     monitor_to_search,
-    state_image_monitors,
 )
 from ..coordinates import CoordinateService, ScreenPoint
 from ..exceptions import PermanentSearchError, VisualSearchError
@@ -113,7 +112,6 @@ from .search_options import (
 )
 
 if TYPE_CHECKING:
-    from ..json_executor.config_parser import Pattern as ConfigPattern
     from ..json_executor.config_parser import State, StateImage
 
 logger = logging.getLogger(__name__)
@@ -144,26 +142,6 @@ def _name(target: Any) -> str:
     if isinstance(target, ImageTarget | StateImageTarget):
         return f"Images {target.image_ids}"
     return f"FIND of a target of type {target.type}"
-
-
-def _configured_similarity(
-    state_image: StateImage, pattern: ConfigPattern | None, image_id: str
-) -> float | None:
-    """Get the similarity a StateImage is configured to search an image at.
-
-    Args:
-        state_image: Configured StateImage the image belongs to
-        pattern: The pattern that names the image, or None if none does
-        image_id: ID of the image
-
-    Returns:
-        The pattern's similarity, else the StateImage's threshold, limited to
-        0-1, or None when the configuration sets neither
-    """
-    similarity = pattern.similarity if pattern is not None else None
-    if similarity is None:
-        similarity = state_image.threshold
-    return registry.limit_similarity(image_id, similarity)
 
 
 class _Wait(NamedTuple):
@@ -1105,17 +1083,9 @@ class TargetResolver:
                 for p in (configured.patterns if configured else [])
                 if p.image_id
             ]
-            monitors = state_image_monitors(
-                image_id, configured.monitors if configured else None
-            )
-
             searched_ids = list(dict.fromkeys(pattern_ids or [image_id]))
-            owners = registry.resolve_configured_patterns(
-                image_id,
-                searched_ids,
-                [(p.image_id, p) for p in configured.patterns] if configured else [],
-            )
-            for pattern_id, owner in zip(searched_ids, owners, strict=True):
+            for settings in image_settings(image_id, configured, searched_ids):
+                pattern_id = settings.image_id
                 metadata = registry.get_image_metadata(pattern_id) or {}
                 asset = image_map.get(pattern_id)
                 file_path = metadata.get("file_path") or getattr(
@@ -1126,7 +1096,7 @@ class TargetResolver:
                     errors.append(f"image '{pattern_id}': no image file")
                     continue
                 searched = monitor_to_search(
-                    monitors,
+                    settings.monitors,
                     pattern_id,
                     default=getattr(self.context, "monitor_index", None),
                 )
@@ -1137,12 +1107,8 @@ class TargetResolver:
                 )
                 pattern.owner_state_name = owner_state_name
                 if configured is not None:
-                    pattern.similarity = _configured_similarity(
-                        configured, owner, pattern_id
-                    )
-                    pattern.search_regions = configured_search_regions(
-                        configured, owner
-                    )
+                    pattern.similarity = settings.similarity
+                    pattern.search_regions = settings.search_regions
                 patterns.append(_SearchedPattern(pattern, searched, image_id))
 
         return patterns, errors

@@ -7,7 +7,7 @@ action targets, the FIND_STATE action and the navigation state loader.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -85,6 +85,70 @@ def monitor_to_search(
 def _registered_monitors(image_id: str | None) -> list[int]:
     metadata = registry.get_image_metadata(image_id) if image_id else None
     return (metadata or {}).get("monitors") or []
+
+
+@dataclass(frozen=True)
+class ImageSettings:
+    """How one image of a StateImage is configured to be searched."""
+
+    image_id: str
+
+    state_image: StateImage | None
+    """The configured StateImage of the image, None if it belongs to none."""
+
+    pattern: Pattern | None
+    """The pattern of the StateImage that names the image, None if none does."""
+
+    monitors: list[int]
+    """The monitors the StateImage is on, for monitor_to_search."""
+
+    @property
+    def similarity(self) -> float | None:
+        """The similarity to search at: that of the pattern, else the threshold of
+        the StateImage, limited to 0-1, or None if neither is configured.
+
+        Raises:
+            ValueError: If it is not a number
+        """
+        similarity = self.pattern.similarity if self.pattern is not None else None
+        if similarity is None and self.state_image is not None:
+            similarity = self.state_image.threshold
+        return registry.limit_similarity(self.image_id, similarity)
+
+    @property
+    def search_regions(self) -> SearchRegions:
+        """See configured_search_regions. A new object each time."""
+        if self.state_image is None:
+            return SearchRegions()
+        return configured_search_regions(self.state_image, self.pattern)
+
+
+def image_settings(
+    state_image_id: str | None,
+    state_image: StateImage | None,
+    image_ids: Sequence[str],
+) -> list[ImageSettings]:
+    """Get how the images of a StateImage are configured to be searched.
+
+    Args:
+        state_image_id: The key of the StateImage in the registry, if it has one
+        state_image: The configured StateImage, None if the key is of a plain image
+        image_ids: IDs of the images to search for
+
+    Returns:
+        The settings of each image, in the order of the IDs
+    """
+    patterns = state_image.patterns if state_image is not None else []
+    owners = registry.resolve_configured_patterns(
+        state_image_id, list(image_ids), [(p.image_id, p) for p in patterns]
+    )
+    monitors = state_image_monitors(
+        state_image_id, state_image.monitors if state_image is not None else None
+    )
+    return [
+        ImageSettings(image_id, state_image, owner, monitors)
+        for image_id, owner in zip(image_ids, owners, strict=True)
+    ]
 
 
 def configured_search_regions(
