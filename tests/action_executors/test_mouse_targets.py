@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import numpy as np
 import pytest
@@ -30,15 +30,27 @@ from qontinui.action_executors.vision import VisionActionExecutor
 from qontinui.actions import Action as LibraryAction
 from qontinui.actions.action_result import ActionResult, ActionResultBuilder
 from qontinui.actions.basic.click import ClickOptionsBuilder
+from qontinui.actions.basic.find.implementations.find_text import (
+    EasyOCREngine,
+    OCRResult,
+)
 from qontinui.actions.find import FindAction, FindResult
 from qontinui.actions.find.matches import Matches
 from qontinui.actions.find.mock_find_implementation import MockFindImplementation
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.config import Action, get_typed_config
+from qontinui.config.models import targets
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError, InputControlError
 from qontinui.find.match import Match as FindMatch
+from qontinui.find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
+from qontinui.hal.interfaces.accessibility_capture import AccessibilityBounds
+from qontinui.hal.services.accessibility_session import (
+    ElementRef,
+    FoundElement,
+    FoundElements,
+)
 from qontinui.json_executor.config_parser import ConfigParser, QontinuiConfig, State
 from qontinui.mock import mock_state_management
 from qontinui.mock.mock_state_management import MockStateManagement
@@ -157,6 +169,8 @@ class Rig:
         self.errors: dict[str, str] = {}  # images whose search fails, and why
         self.cut_short: set[str] = set()
         self.a11y_clicks: list[Any] = []
+        self.elements: list[FoundElement] = []  # those of the accessibility tree
+        self.element_is_at: tuple[int, int] | None = None  # when the mouse goes there
         self.highlights: list[tuple[int, int]] = []
         self.context: Any = SimpleNamespace(
             mouse=self.mouse,
@@ -306,6 +320,12 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Rig:
         rig.a11y_clicks.append(element)
         return SimpleNamespace(success=True, wait_after_s=0.0)
 
+    async def a11y_find(_target: Any, *, vanishing: bool = False) -> FoundElements:
+        return FoundElements(tuple(rig.elements), in_page=False)
+
+    async def a11y_point(_element: ElementRef) -> tuple[int, int] | None:
+        return rig.element_is_at
+
     class Overlay:
         def __init__(self, x: int, y: int, **_kwargs: Any) -> None:
             rig.highlights.append((x, y))
@@ -314,7 +334,9 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Rig:
             pass
 
     monkeypatch.setattr(FindAction, "find", find)
-    rig.context.accessibility = SimpleNamespace(click=a11y_click)
+    rig.context.accessibility = SimpleNamespace(
+        click=a11y_click, find=a11y_find, point=a11y_point
+    )
     monkeypatch.setattr(highlight_overlay, "HighlightOverlay", Overlay)
     return rig
 
@@ -353,6 +375,174 @@ def test_click_left_of_the_primary_monitor(
     )
     assert rig.run("CLICK", target=target) is True
     assert rig.mouse.moves == [point]
+
+
+def on_the_left_monitor(*matches: ModelMatch) -> ActionResult:
+    builder = ActionResultBuilder().with_success(True).with_monitor_index(0)
+    for match in matches:
+        builder.add_match(FindMatch(match_object=match))
+    return builder.build()
+
+
+def of_image(image_id: str, match: ModelMatch) -> ModelMatch:
+    match.metadata.source_image_id = image_id
+    return match
+
+
+# For each target type a target and the screen point that a move goes to, or None if
+# the move does nothing. The last result has a match of "light" and one of "dark"
+WHERE_EACH_TARGET_LEADS: dict[type, tuple[dict[str, Any], tuple[int, int] | None]] = {
+    targets.CoordinatesTarget: (
+        {"type": "coordinates", "coordinates": {"x": -1900, "y": -30}},
+        (-1900, -30),
+    ),
+    targets.RegionTarget: (
+        {
+            "type": "region",
+            "region": {"x": -1900, "y": 100, "width": 101, "height": 51},
+        },
+        (-1850, 125),
+    ),
+    targets.ImageTarget: (plain_image("on-left"), (-1855, 772)),
+    targets.StateImageTarget: (image("on-left"), (-1855, 772)),
+    targets.StateRegionTarget: (region("on-left"), (-1800, 910)),
+    targets.StateLocationTarget: (location("on-left"), (-1890, 740)),
+    targets.TextTarget: ({"type": "text", "text": "Save"}, (-1580, 410)),
+    targets.StateStringTarget: (
+        {"type": "stateString", "stateId": "s", "stringIds": ["quit"]},
+        (-1380, 410),
+    ),
+    # Where the element is now, which is not where it was found
+    targets.AccessibilityTarget: (
+        {"type": "accessibility", "role": "button"},
+        (240, 330),
+    ),
+    targets.CurrentPositionTarget: ({"type": "currentPosition"}, None),
+    targets.LastFindResultTarget: (LAST, (-1855, 772)),
+    targets.ResultIndexTarget: ({"type": "resultIndex", "index": 1}, (-1755, 872)),
+    targets.AllResultsTarget: ({"type": "allResults"}, (-1855, 772)),
+    targets.ResultByImageTarget: (
+        {"type": "resultByImage", "imageId": "dark"},
+        (-1755, 872),
+    ),
+}
+
+
+class TestWhereEachTargetLeads:
+    @pytest.fixture(autouse=True)
+    def screen(self, rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A button, two texts, and a last result."""
+        lines = [
+            OCRResult("Save", 0.9, Region(300, 400, 80, 20)),
+            OCRResult("Quit", 0.9, Region(500, 400, 80, 20)),
+        ]
+        monkeypatch.setattr(
+            PureActionsScreenshotProvider, "__init__", lambda _self: None
+        )
+        monkeypatch.setattr(
+            PureActionsScreenshotProvider,
+            "capture",
+            lambda _self, monitor=None: np.zeros((1000, 2500, 3), np.uint8),
+        )
+        monkeypatch.setattr(EasyOCREngine, "extract_text", lambda *_args: lines)
+        quit_string = {"id": "quit", "value": "Quit", "regexPattern": False}
+        state = State.model_validate(
+            {"id": "s", "name": "S", "strings": [quit_string]}
+        )
+        rig.context.config = SimpleNamespace(state_map={"s": state}, image_map={})
+        bounds = AccessibilityBounds(x=100, y=200, width=40, height=20)
+        rig.elements = [FoundElement(ElementRef("e1", "s1", role="button"), bounds)]
+        rig.element_is_at = (240, 330)
+        rig.context.last_action_result = on_the_left_monitor(
+            of_image("light", match_at(65, 72)), of_image("dark", match_at(165, 172))
+        )
+
+    def test_there_is_a_case_for_each_type(self):
+        assert WHERE_EACH_TARGET_LEADS.keys() == set(get_args(targets.TargetConfig))
+
+    @pytest.mark.parametrize(
+        "target, point",
+        WHERE_EACH_TARGET_LEADS.values(),
+        ids=[kind.__name__ for kind in WHERE_EACH_TARGET_LEADS],
+    )
+    def test_a_move_goes_there(
+        self, rig: Rig, target: dict[str, Any], point: tuple[int, int] | None
+    ):
+        last = rig.context.last_action_result
+        assert rig.run("MOUSE_MOVE", target=target) is (point is not None)
+        assert rig.mouse.log == ([] if point is None else [("move", *point)])
+        assert rig.context.last_action_result is last
+
+    def test_an_element_that_cannot_be_asked_is_where_it_was_found(self, rig: Rig):
+        rig.element_is_at = None
+        target, _ = WHERE_EACH_TARGET_LEADS[targets.AccessibilityTarget]
+        assert rig.run("MOUSE_MOVE", target=target) is True
+        assert rig.mouse.moves == [(120, 210)]
+
+    @pytest.mark.parametrize(
+        "last",
+        [None, on_the_left_monitor()],
+        ids=["no-last-result", "no-match"],
+    )
+    @pytest.mark.parametrize(
+        "target",
+        [
+            LAST,
+            {"type": "resultIndex", "index": 0},
+            {"type": "allResults"},
+            {"type": "resultByImage", "imageId": "light"},
+        ],
+        ids=lambda target: target["type"],
+    )
+    def test_without_a_last_match_there_is_nowhere_to_go(
+        self, rig: Rig, target: dict[str, Any], last: ActionResult | None
+    ):
+        rig.context.last_action_result = last
+        assert rig.run("MOUSE_MOVE", target=target) is False
+        assert rig.mouse.log == []
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            {"type": "resultIndex", "index": 2},
+            {"type": "resultIndex", "index": -1},
+            {"type": "resultByImage", "imageId": "other"},
+        ],
+        ids=["index-too-high", "negative-index", "other-image"],
+    )
+    def test_a_match_the_last_result_lacks_is_nowhere(
+        self, rig: Rig, target: dict[str, Any]
+    ):
+        assert rig.run("MOUSE_MOVE", target=target) is False
+        assert rig.mouse.log == []
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        targets.ResultIndexTarget(),
+        targets.AllResultsTarget(),
+        targets.ResultByImageTarget(image_id="light"),
+        targets.CurrentPositionTarget(),
+    ],
+    ids=lambda target: target.type,
+)
+def test_these_targets_cannot_be_looked_for(rig: Rig, target: Any):
+    rig.context.last_action_result = on_the_left_monitor(
+        of_image("light", match_at(65, 72))
+    )
+    with pytest.raises(ValueError, match="Unsupported target type"):
+        asyncio.run(TargetResolver(rig.context).locate(target))
+
+
+def test_looking_for_the_last_result_gives_all_of_it(rig: Rig):
+    resolver = TargetResolver(rig.context)
+    last = on_the_left_monitor(match_at(65, 72), match_at(165, 172))
+    rig.context.last_action_result = last
+    assert asyncio.run(resolver.locate(targets.LastFindResultTarget())) is last
+    rig.context.last_action_result = None
+    with pytest.raises(ValueError, match="there is none"):
+        asyncio.run(resolver.locate(targets.LastFindResultTarget()))
 
 
 @pytest.mark.parametrize(
