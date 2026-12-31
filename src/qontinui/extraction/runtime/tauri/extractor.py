@@ -82,9 +82,12 @@ class TauriExtractor(PlaywrightExtractor):
 
             logger.info("Connected to Tauri application")
 
+        except asyncio.CancelledError:
+            await self.disconnect()
+            raise
         except Exception as e:
             logger.error(f"Failed to connect to Tauri app: {e}")
-            await self._cleanup_tauri()
+            await self.disconnect()
             raise ConnectionError("Failed to connect to Tauri app") from e
 
     async def disconnect(self) -> None:

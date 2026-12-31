@@ -17,6 +17,7 @@ from typing import Any
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 from qontinui_schemas.common import utc_now
 
+from ...util.cancellation import finish_even_if_cancelled
 from ...util.process_tree import stop_process_tree
 from .base import (
     BoundingBox,
@@ -389,7 +390,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
 
     async def _connect_playwright(self, config: HybridExtractionConfig) -> None:
         """Connect to the app via Playwright."""
-        self.playwright = await async_playwright().start()
+        await finish_even_if_cancelled(self._start_playwright())
         self.browser = await self.playwright.chromium.launch(
             headless=config.headless,
         )
@@ -983,8 +984,16 @@ class TauriTypeScriptExtractor(TechStackExtractor):
 
         return transitions
 
+    async def _start_playwright(self) -> None:
+        """Start the Playwright driver."""
+        self.playwright = await async_playwright().start()
+
     async def _cleanup(self) -> None:
         """Clean up resources."""
+        await finish_even_if_cancelled(self._close_all())
+
+    async def _close_all(self) -> None:
+        """Stop and close each thing that is open."""
         # First, so that it does not stay if closing the browser fails
         if self.dev_process:
             stop_process_tree(self.dev_process)

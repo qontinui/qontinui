@@ -7,6 +7,7 @@ Extracts interactive elements (buttons, links, inputs) from web pages.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections import Counter
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 from qontinui_schemas.common import utc_now
 
+from ....util.cancellation import finish_even_if_cancelled
 from ...models.base import BoundingBox as BaseBoundingBox
 from ...web.interactive_element_extractor import InteractiveElementExtractor
 from ...web.models import BoundingBox as WebBoundingBox
@@ -100,7 +102,7 @@ class PlaywrightExtractor(RuntimeExtractor):
 
             logger.info(f"Connecting with headless={headless}, viewport={viewport}")
 
-            self.playwright = await async_playwright().start()
+            await finish_even_if_cancelled(self._start_playwright())
             self.browser = await self.playwright.chromium.launch(headless=headless)
 
             self.context = await self.browser.new_context(
@@ -125,6 +127,9 @@ class PlaywrightExtractor(RuntimeExtractor):
             self.is_connected = True
             logger.info(f"Connected to {target.url}")
 
+        except asyncio.CancelledError:
+            await self._cleanup()
+            raise
         except Exception as e:
             logger.error(f"Failed to connect to {target.url}: {e}")
             await self._cleanup()
@@ -136,8 +141,16 @@ class PlaywrightExtractor(RuntimeExtractor):
         self.is_connected = False
         logger.info("Disconnected from web target")
 
+    async def _start_playwright(self) -> None:
+        """Start the Playwright driver."""
+        self.playwright = await async_playwright().start()
+
     async def _cleanup(self) -> None:
         """Clean up Playwright resources."""
+        await finish_even_if_cancelled(self._close_all())
+
+    async def _close_all(self) -> None:
+        """Stop and close each thing that is open."""
         if self.page:
             await self.page.close()
             self.page = None
@@ -776,6 +789,12 @@ class PlaywrightExtractor(RuntimeExtractor):
 
             return result
 
+        except asyncio.CancelledError:
+            # An outer time limit must not leave the browser, or a subclass's
+            # dev server, running
+            if self.is_connected:
+                await self.disconnect()
+            raise
         except Exception as e:
             logger.error(f"Extraction failed: {e}", exc_info=True)
             if self.is_connected:
