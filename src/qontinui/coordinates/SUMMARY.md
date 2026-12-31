@@ -189,9 +189,9 @@ $ python examples/coordinates_example.py
 ### Current Integration
 The module is ready for integration into:
 
-1. **Mouse Action Executor** (`action_executors/mouse.py`)
-   - Replace manual offset calculations in `_get_target_location()`
-   - Use `service.match_to_screen()` for FIND results
+1. **Target Resolver** (`action_executors/target_resolver.py`)
+   - `TargetResolver.point()` gives the screen point of a target
+   - `TargetResolver.screen_point()` gives the screen point of a match
 
 2. **JSON Executor** (`json_executor/state_executor.py`)
    - Use for any coordinate translations

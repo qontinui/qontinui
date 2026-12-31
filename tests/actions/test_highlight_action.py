@@ -7,11 +7,12 @@ from pathlib import Path
 from queue import SimpleQueue
 from threading import Timer
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
 from qontinui.action_executors.mouse import MouseActionExecutor as LiveMouseActionExecutor
+from qontinui.config import schema as live_schema
 from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
 from qontinui.find.match import Match
 from qontinui.mock import MockModeManager
@@ -19,7 +20,13 @@ from qontinui.model.element import Location
 from qontinui.model.match import Match as ModelMatch
 from src.qontinui.action_executors.base import ExecutionContext
 from src.qontinui.action_executors.mouse import MouseActionExecutor
-from src.qontinui.config.schema import Action, Coordinates, CoordinatesTarget, HighlightActionConfig
+from src.qontinui.config.schema import (
+    Action,
+    Coordinates,
+    CoordinatesTarget,
+    HighlightActionConfig,
+    LastFindResultTarget,
+)
 from src.qontinui.exceptions import ActionExecutionError
 
 # The display of the test run itself: a shared fixture replaces both variables per test
@@ -230,23 +237,14 @@ class TestHighlightAction:
             config={},
         )
 
-        # Create a config with no valid target (will return None from _get_target_location)
-        config = HighlightActionConfig(
-            target=CoordinatesTarget(
-                type="coordinates",
-                coordinates=Coordinates(x=0, y=0),
-            ),
-        )
+        # No FIND ran, so there is no last result
+        config = HighlightActionConfig(target=LastFindResultTarget(type="lastFindResult"))
 
-        # Mock _get_target_location to return None (async method, use AsyncMock)
-        with patch.object(
-            mouse_executor, "_get_target_location", new=AsyncMock(return_value=None)
-        ):
-            # Act
-            result = await mouse_executor.execute(action, config)
+        # Act
+        result = await mouse_executor.execute(action, config)
 
-            # Assert
-            assert not result
+        # Assert
+        assert not result
 
     @pytest.mark.asyncio
     async def test_highlight_overlay_exception_handling(self, mouse_executor):
@@ -358,13 +356,12 @@ class TestShowingTheOverlay:
     async def _by_executor():
         context = SimpleNamespace(config=None, defaults=None)
         executor = LiveMouseActionExecutor(context)
-        executor._get_target_location = AsyncMock(return_value=(50, 60))
-        config = HighlightActionConfig(
-            target=CoordinatesTarget(
-                type="coordinates", coordinates=Coordinates(x=50, y=60)
+        config = live_schema.HighlightActionConfig(
+            target=live_schema.CoordinatesTarget(
+                type="coordinates", coordinates=live_schema.Coordinates(x=50, y=60)
             )
         )
-        action = Action(id="h", type="HIGHLIGHT", config={})
+        action = live_schema.Action(id="h", type="HIGHLIGHT", config={})
         return await executor._execute_highlight(action, config)
 
     async def test_the_window_is_drawn(self, drawn):
