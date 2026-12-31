@@ -1,7 +1,8 @@
 """The visual search for which states are on screen.
 
-Shared by navigation (``navigation_api``) and the FIND_STATE action. The finds of
-the library use its ImageSearcher to place linked search regions. A search
+Shared by navigation (``navigation_api``) and the FIND_STATE action. Action targets
+and the finds of the library use its ImageSearcher to place search regions, and action
+targets also to build the options of a find. A search
 that could not look is not an empty screen: a state that was not found while one
 of its searches failed is undecided, and the search raises instead of
 reporting it absent.
@@ -19,12 +20,13 @@ from itertools import zip_longest
 from typing import TYPE_CHECKING, Any
 
 from qontinui import registry
-from qontinui.actions.find import FindAction, FindResult
+from qontinui.actions.find import FindAction, FindOptions, FindResult
 from qontinui.actions.find.find_options_builder import (
     CascadeContext,
     build_find_options,
 )
 from qontinui.configured_search import (
+    SearchedMonitors,
     image_settings,
     monitor_to_search,
 )
@@ -231,6 +233,7 @@ class ImageSearcher:
         limit: asyncio.Semaphore | None = None,
         picture: Any | None = None,
         find_action: FindAction | None = None,
+        linked_images: LinkedImages | None = None,
     ) -> None:
         """Initialize the searcher.
 
@@ -243,6 +246,7 @@ class ImageSearcher:
             limit: Limits how many searches run at the same time
             picture: Image, PIL image or BGR array to search instead of the screen
             find_action: Performs the finds
+            linked_images: Finds linked StateImages, instead of by searches_of
         """
         try:
             from qontinui.config.settings import QontinuiSettings
@@ -258,7 +262,9 @@ class ImageSearcher:
         self._picture = picture
         self._find_action = find_action or FindAction()
         self._linked_searches: dict[str, list[ImageSearch] | None] = {}
-        self._linked_images = LinkedImages(self._links_of, self._find_linked)
+        self._linked_images = linked_images or LinkedImages(
+            self._links_of, self._find_linked
+        )
 
     async def place(
         self,
@@ -310,41 +316,97 @@ class ImageSearcher:
             The result, None if it was not searched for, and the regions that were
             left out
         """
-        searched = monitor_to_search(
-            search.monitors, search.image_id, default=self._monitor_index
-        )
         unplaced: list[UnplacedRegion] = []
-        own_regions = search_options is not None and search_options.search_regions
-        if pattern.search_regions.unplaced_links and not own_regions and is_wanted():
+        if is_wanted():
             # Not while holding a slot, which the search for a linked image needs
-            placed = await self.place(
-                pattern.search_regions, pattern, searched.capture, searched.only
+            placed = await self.place_regions(
+                search, pattern, search_options=search_options
             )
             unplaced = placed.unplaced
-            if placed.regions.is_empty():
+            if placed.leave_nothing_to_search:
                 return None, unplaced
             pattern.search_regions = placed.regions
         async with self._limit:
             if not is_wanted():
                 return None, unplaced
-            options = build_find_options(
-                CascadeContext(
-                    search_options=search_options,
-                    pattern=pattern,
-                    state_image=search.state_image,
-                    recognition=self._recognition,
-                    project_config=self._project_config,
-                    monitor_index=searched.capture,
-                    only_monitors=searched.only,
-                )
-            )
-            if self._picture is not None:
-                # A picture shows no monitors: the crop applies no limit to it
-                options = replace(options, image=self._picture, monitor_index=None)
+            options = self.options_for(search, pattern, search_options=search_options)
             result = await asyncio.wait_for(
                 self._find_action.find(pattern, options), SEARCH_TIMEOUT_SECONDS
             )
         return result, unplaced
+
+    async def place_regions(
+        self,
+        search: ImageSearch,
+        pattern: Pattern,
+        *,
+        search_options: SearchOptions | None = None,
+        are_defined: bool = False,
+    ) -> PlacedRegions:
+        """Get the regions to search for a pattern, with a place for each.
+
+        Args:
+            search: The search the pattern belongs to
+            pattern: Pattern to look for
+            search_options: Options from an action's config, whose regions win, so
+                that those of the pattern need no place
+            are_defined: The regions stand for the pattern (useDefinedRegion), which
+                is not searched for in them. So they need no room for it
+
+        Returns:
+            The regions, and why others are missing
+        """
+        regions = pattern.search_regions
+        if search_options is not None and search_options.search_regions:
+            return PlacedRegions(regions)
+        if are_defined:
+            return await self._linked_images.place(
+                regions, pattern, lambda: None, in_picture=self._picture is not None
+            )
+        if not regions.unplaced_links:
+            return PlacedRegions(regions)
+        searched = self._monitors_of(search)
+        return await self.place(regions, pattern, searched.capture, searched.only)
+
+    def options_for(
+        self,
+        search: ImageSearch,
+        pattern: Pattern,
+        *,
+        search_options: SearchOptions | None = None,
+        find_all: bool | None = None,
+    ) -> FindOptions:
+        """Build the options of a find for a pattern whose regions have a place.
+
+        Args:
+            search: The search the pattern belongs to
+            pattern: Pattern to look for
+            search_options: Options from an action's config, which win over what is
+                configured for the image
+            find_all: Whether to find every match. None leaves it to the options
+        """
+        searched = self._monitors_of(search)
+        options = build_find_options(
+            CascadeContext(
+                search_options=search_options,
+                pattern=pattern,
+                state_image=search.state_image,
+                recognition=self._recognition,
+                project_config=self._project_config,
+                monitor_index=searched.capture,
+                only_monitors=searched.only,
+            ),
+            explicit_find_all=find_all,
+        )
+        if self._picture is not None:
+            # A picture shows no monitors: the crop applies no limit to it
+            options = replace(options, image=self._picture, monitor_index=None)
+        return options
+
+    def _monitors_of(self, search: ImageSearch) -> SearchedMonitors:
+        return monitor_to_search(
+            search.monitors, search.image_id, default=self._monitor_index
+        )
 
     def _searches_for(self, state_image_id: str) -> list[ImageSearch] | None:
         if state_image_id not in self._linked_searches:
@@ -399,10 +461,7 @@ class ImageSearcher:
             raise LinkedImageUnknownError("found no region")
         if self._picture is not None:
             return region
-        searched = monitor_to_search(
-            search.monitors, search.image_id, default=self._monitor_index
-        )
-        return on_screen(region, searched.capture)
+        return on_screen(region, self._monitors_of(search).capture)
 
 
 def _could_not_build(error: Exception) -> str:
