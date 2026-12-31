@@ -11,9 +11,11 @@ import asyncio
 import json
 import logging
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ....util.process_tree import stop_process_tree
 from ..playwright.extractor import PlaywrightExtractor
 from .mock import generate_mock_script, get_default_mocks
 
@@ -95,16 +97,8 @@ class TauriExtractor(PlaywrightExtractor):
         """Clean up Tauri-specific resources."""
         # Stop dev server
         if self.dev_process:
-            try:
-                self.dev_process.terminate()
-                self.dev_process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.dev_process.kill()
-                self.dev_process.wait()
-            except Exception as e:
-                logger.warning(f"Error stopping dev server: {e}")
-            finally:
-                self.dev_process = None
+            stop_process_tree(self.dev_process)
+            self.dev_process = None
 
     async def _load_tauri_config(self, config_path: str) -> None:
         """
@@ -140,23 +134,22 @@ class TauriExtractor(PlaywrightExtractor):
             # Parse command
             cmd_parts = command.split()
 
-            # Start process
-            self.dev_process = subprocess.Popen(
-                cmd_parts,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-
-            # Give server time to start
-            await asyncio.sleep(3)
-
-            # Check if process is still running
-            if self.dev_process.poll() is not None:
-                stderr = (
-                    self.dev_process.stderr.read() if self.dev_process.stderr else ""
+            # Errors go to a file: nothing reads a pipe while the server runs,
+            # and a full one would stop it
+            with tempfile.TemporaryFile("w+", errors="replace") as errors:
+                self.dev_process = subprocess.Popen(
+                    cmd_parts,
+                    stdout=subprocess.DEVNULL,
+                    stderr=errors,
                 )
-                raise RuntimeError(f"Dev server failed to start: {stderr}")
+
+                # Give server time to start
+                await asyncio.sleep(3)
+
+                # Check if process is still running
+                if self.dev_process.poll() is not None:
+                    errors.seek(0)
+                    raise RuntimeError(f"Dev server failed to start: {errors.read()}")
 
             logger.info("Dev server started successfully")
 

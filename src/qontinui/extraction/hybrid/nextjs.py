@@ -17,6 +17,7 @@ from typing import Any
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 from qontinui_schemas.common import utc_now
 
+from ...util.process_tree import stop_process_tree
 from .base import (
     BoundingBox,
     HybridExtractionConfig,
@@ -356,9 +357,9 @@ class NextJSExtractor(TechStackExtractor):
             self.dev_process = subprocess.Popen(
                 cmd_parts,
                 cwd=str(config.project_path),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                # Nothing reads the output, and a full pipe would stop the server
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
 
             # Wait for server to be ready
@@ -973,12 +974,5 @@ class NextJSExtractor(TechStackExtractor):
             self.playwright = None
 
         if self.dev_process:
-            try:
-                self.dev_process.terminate()
-                self.dev_process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.dev_process.kill()
-                self.dev_process.wait()
-            except Exception:
-                pass
+            stop_process_tree(self.dev_process)
             self.dev_process = None
