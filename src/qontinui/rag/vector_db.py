@@ -547,6 +547,35 @@ class RAGIndex:
         )
         logger.info(f"Deleted {len(element_ids)} GUI elements")
 
+    async def delete_elements_except(self, element_ids: list[str]) -> int:
+        """
+        Delete every GUI element that is not one of the given ones.
+
+        Args:
+            element_ids: IDs of the elements to keep
+
+        Returns:
+            Number of elements deleted
+        """
+        keep = {point_id(element_id) for element_id in element_ids}
+        stale: list[Any] = []
+        offset = None
+        while True:
+            points, offset = self.db.client.scroll(
+                collection_name=self.COLLECTION_NAME,
+                limit=1000,
+                offset=offset,
+                with_payload=False,
+            )
+            stale += [point.id for point in points if str(point.id) not in keep]
+            if offset is None:
+                break
+
+        if stale:
+            await self.db.delete(self.COLLECTION_NAME, stale)
+            logger.info(f"Deleted {len(stale)} GUI elements no longer present")
+        return len(stale)
+
     async def get_element_count(self) -> int:
         """
         Get total number of indexed elements.

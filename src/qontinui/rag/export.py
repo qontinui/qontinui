@@ -7,6 +7,7 @@ and metadata management.
 
 import hashlib
 import json
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -143,7 +144,16 @@ class ConfigExportPipeline:
             screenshots_dir = project_dir / "screenshots"
             db_path = project_db_path(self.config_dir, project_id)
 
-            # Hashes of the elements the index already holds
+            elements = [
+                {**element, "id": str(element["id"])}
+                for element in config.get("elements", [])
+            ]
+            ids = [element["id"] for element in elements]
+            duplicates = sorted(i for i, n in Counter(ids).items() if n > 1)
+            if duplicates:
+                raise ValueError(f"Duplicate element IDs: {', '.join(duplicates)}")
+
+            # Hashes of the elements as they were last exported
             existing_hashes = await self._load_existing_hashes(project_dir)
             previous = await load_config_metadata(project_dir)
             reuse_vectors = (
@@ -158,7 +168,7 @@ class ConfigExportPipeline:
             elements_unchanged = []
             element_hashes: dict[str, str] = {}
 
-            for element in config.get("elements", []):
+            for element in elements:
                 element_hash = self._compute_element_hash(element, screenshots_dir)
                 element_hashes[element["id"]] = element_hash
 
@@ -168,21 +178,19 @@ class ConfigExportPipeline:
                 else:
                     elements_to_embed.append(element)
 
-            removed = [i for i in existing_hashes if i not in element_hashes]
-
             logger.info(
                 "element_analysis",
-                total=len(config.get("elements", [])),
+                total=len(elements),
                 to_embed=len(elements_to_embed),
                 unchanged=len(elements_unchanged),
             )
 
-            # Embed new and modified elements, and drop the removed ones
-            if elements_to_embed or removed:
-                chunks = await self._batch_embed(elements_to_embed, screenshots_dir)
-                await self._store_embeddings(db_path, chunks, removed)
-            else:
-                logger.info("no_elements_to_embed")
+            chunks = await self._batch_embed(elements_to_embed, screenshots_dir)
+
+            # Without the metadata the next export embeds everything, so a
+            # database left half written is repaired by it.
+            (project_dir / "metadata.json").unlink(missing_ok=True)
+            kept = await self._store_embeddings(db_path, chunks, ids)
 
             # Save config JSON (without embeddings - shareable)
             config_path = project_dir / "config.json"
@@ -196,9 +204,9 @@ class ConfigExportPipeline:
                 project_id=project_id,
                 export_timestamp=utc_now(),
                 embedding_versions=self._get_model_versions(),
-                element_count=len(config.get("elements", [])),
-                elements_embedded=len(elements_to_embed),
-                elements_unchanged=len(elements_unchanged),
+                element_count=len(elements),
+                elements_embedded=len(elements_to_embed) - kept,
+                elements_unchanged=len(elements_unchanged) + kept,
             )
 
             # Save metadata
@@ -215,8 +223,8 @@ class ConfigExportPipeline:
                 success=True,
                 config_path=str(config_path),
                 embeddings_path=str(db_path),
-                elements_embedded=len(elements_to_embed),
-                elements_unchanged=len(elements_unchanged),
+                elements_embedded=metadata.elements_embedded,
+                elements_unchanged=metadata.elements_unchanged,
                 metadata=metadata,
             )
 
@@ -303,27 +311,26 @@ class ConfigExportPipeline:
 
         logger.debug("text_embeddings_generated", count=len(text_embeddings))
 
-        # Batch image embeddings
-        images = []
+        # Batch image embeddings, of the elements that have an image
+        images: dict[int, Image.Image] = {}
 
-        for element in elements:
+        for i, element in enumerate(elements):
             try:
-                img = self._crop_element_image(element, screenshots_dir)
-                images.append(img)
+                images[i] = self._crop_element_image(element, screenshots_dir)
             except Exception as e:
                 logger.warning(
                     "failed_to_crop_element",
                     id=element.get("id"),
                     error=str(e),
                 )
-                # Use a blank image as fallback
-                images.append(Image.new("RGB", (100, 100), color="white"))
 
         logger.debug("images_prepared", count=len(images))
 
-        image_embeddings = self.image_embedder.batch_encode(images)
+        image_embeddings = self.image_embedder.batch_encode(list(images.values()))
+        clip = dict(zip(images, image_embeddings["clip"], strict=True))
+        dinov2 = dict(zip(images, image_embeddings["dinov2"], strict=True))
 
-        logger.debug("image_embeddings_generated", clip=len(image_embeddings["clip"]))
+        logger.debug("image_embeddings_generated", clip=len(clip))
 
         # Combine into GUIElementChunk objects
         for i, element in enumerate(elements):
@@ -332,8 +339,8 @@ class ConfigExportPipeline:
                 element,
                 descriptions[i],
                 text_embeddings[i],
-                image_embeddings["clip"][i],
-                image_embeddings["dinov2"][i],
+                clip.get(i),
+                dinov2.get(i),
             )
 
             results.append(chunk)
@@ -346,8 +353,8 @@ class ConfigExportPipeline:
         element: dict[str, Any],
         text_description: str,
         text_embedding: list[float],
-        clip_embedding: list[float],
-        dinov2_embedding: list[float],
+        clip_embedding: list[float] | None,
+        dinov2_embedding: list[float] | None,
     ) -> GUIElementChunk:
         """Convert element dictionary to GUIElementChunk.
 
@@ -384,6 +391,8 @@ class ConfigExportPipeline:
         # Create chunk
         return GUIElementChunk(
             id=element.get("id", ""),
+            name=element.get("name", ""),
+            metadata=element.get("metadata") or {},
             source_app=element.get("source_app", ""),
             source_state_id=element.get("state_id"),
             source_screenshot_id=element.get("screenshot_path")
@@ -410,16 +419,20 @@ class ConfigExportPipeline:
         self,
         db_path: Path,
         chunks: list[GUIElementChunk],
-        removed: list[str],
-    ) -> None:
+        element_ids: list[str],
+    ) -> int:
         """Update the vector database.
 
         Args:
             db_path: Path to the vector database
             chunks: Elements to add or replace
-            removed: IDs of elements to delete
+            element_ids: IDs of all elements of the config; others are deleted
+
+        Returns:
+            Number of chunks not written: they have no image, and the element
+            is already indexed, so what is there is kept
         """
-        logger.info("storing_embeddings", count=len(chunks), removed=len(removed))
+        logger.info("storing_embeddings", count=len(chunks))
 
         db = QdrantLocalDB(db_path)
         try:
@@ -428,15 +441,24 @@ class ConfigExportPipeline:
             # Initialize collection if needed
             await rag_index.initialize()
 
-            if removed:
-                await rag_index.delete_elements(removed)
-            if chunks:
-                await rag_index.index_elements(chunks)
+            write = []
+            for chunk in chunks:
+                if chunk.image_embedding is None:
+                    indexed = await rag_index.get_element(chunk.id)
+                    if indexed is not None and indexed.image_embedding:
+                        logger.warning("keeping_indexed_element", id=chunk.id)
+                        continue
+                write.append(chunk)
+
+            if write:
+                await rag_index.index_elements(write)
+            await rag_index.delete_elements_except(element_ids)
         finally:
             # A local Qdrant database is locked until it is closed.
             db.close()
 
-        logger.info("embeddings_stored", count=len(chunks), path=str(db_path))
+        logger.info("embeddings_stored", count=len(write), path=str(db_path))
+        return len(chunks) - len(write)
 
     async def _save_metadata(
         self,

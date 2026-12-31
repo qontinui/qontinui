@@ -66,15 +66,15 @@ class ElementType(StrEnum):
 def point_id(element_id: str) -> str:
     """Return the vector database point ID of an element.
 
-    Qdrant accepts only UUIDs (or integers), while element IDs are free text.
-    An ID that is not a UUID maps to one derived from it. The element ID itself
-    is kept in the point's payload.
+    Qdrant accepts only UUIDs and integers as point IDs, while element IDs are
+    free text. An ID that is not a UUID maps to one derived from it, in the
+    namespace qontinui-runner derives its point IDs in. The element ID itself is
+    kept in the point's payload.
     """
     try:
-        uuid.UUID(element_id)
+        return str(uuid.UUID(element_id))
     except ValueError:
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, element_id))
-    return element_id
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, element_id))
 
 
 @dataclass
@@ -207,11 +207,19 @@ class GUIElementChunk:
     semantic_action: str = ""  # Expected action when interacted with
     style_family: str = ""  # UI toolkit/style (e.g., "material", "fluent", "gtk")
 
+    # ============================================================================
+    # Caller's own
+    # ============================================================================
+    name: str = ""  # Human-readable element name
+    metadata: dict[str, Any] = field(default_factory=dict)
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary format for serialization."""
         return {
             # Identity
             "id": self.id,
+            "name": self.name,
+            "metadata": self.metadata,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
             # Source
@@ -305,6 +313,8 @@ class GUIElementChunk:
         return cls(
             # Identity
             id=data["id"],
+            name=data.get("name", ""),
+            metadata=data.get("metadata") or {},
             created_at=created_at,
             updated_at=updated_at,
             # Source
