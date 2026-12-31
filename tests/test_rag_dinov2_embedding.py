@@ -64,6 +64,7 @@ async def test_search_and_get_return_the_indexed_embeddings(tmp_path: Path):
         [
             GUIElementChunk(
                 id=element_id,
+                state_id="login",
                 text_embedding=[0.1] * 384,
                 image_embedding=[0.2] * 512,
                 dinov2_embedding=[0.3] * DINOV2_SIZE,
@@ -73,9 +74,10 @@ async def test_search_and_get_return_the_indexed_embeddings(tmp_path: Path):
 
     found = (await index.search_by_text([0.1] * 384))[0].element
     fetched = await index.get_element(element_id)
+    (in_state,) = await index.get_elements_by_state("login")
 
     assert fetched is not None
-    for element in (found, fetched):
+    for element in (found, fetched, in_state):
         assert element.image_embedding is not None
         assert len(element.image_embedding) == 512
         assert element.dinov2_embedding is not None
