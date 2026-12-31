@@ -985,6 +985,11 @@ class TauriTypeScriptExtractor(TechStackExtractor):
 
     async def _cleanup(self) -> None:
         """Clean up resources."""
+        # First, so that it does not stay if closing the browser fails
+        if self.dev_process:
+            stop_process_tree(self.dev_process)
+            self.dev_process = None
+
         if self.page:
             await self.page.close()
             self.page = None
@@ -1000,7 +1005,3 @@ class TauriTypeScriptExtractor(TechStackExtractor):
         if self.playwright:
             await self.playwright.stop()
             self.playwright = None
-
-        if self.dev_process:
-            stop_process_tree(self.dev_process)
-            self.dev_process = None

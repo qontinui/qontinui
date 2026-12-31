@@ -1,6 +1,7 @@
 """Stopping a dev server ends the server, not only the npm that started it."""
 
 import asyncio
+import contextlib
 import shlex
 import subprocess
 import sys
@@ -118,6 +119,35 @@ def test_a_descendant_that_does_not_stop_is_killed(tmp_path, monkeypatch):
         parent.kill()
         if not _has_ended(server):
             psutil.Process(server).kill()
+
+
+class _FailingPage:
+    async def close(self):
+        raise RuntimeError("the browser is gone")
+
+
+@pytest.mark.parametrize(
+    "extractor_class, cleanup",
+    [
+        (NextJSExtractor, "_cleanup"),
+        (TauriTypeScriptExtractor, "_cleanup"),
+        (TauriExtractor, "disconnect"),
+    ],
+)
+def test_the_server_ends_although_the_browser_fails_to_close(tmp_path, extractor_class, cleanup):
+    extractor = extractor_class()
+    extractor.page = _FailingPage()
+    parent, server = _start_server_behind_a_parent(tmp_path / "pid")
+    extractor.dev_process = parent
+    try:
+        with contextlib.suppress(RuntimeError):
+            asyncio.run(getattr(extractor, cleanup)())
+
+        assert _has_ended(server)
+    finally:
+        for pid in (parent.pid, server):
+            if not _has_ended(pid):
+                psutil.Process(pid).kill()
 
 
 def test_a_server_that_fails_to_start_reports_its_errors():
