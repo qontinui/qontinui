@@ -8,6 +8,7 @@ screen is a drawn frame behind a fake HAL; no test here touches the real one.
 import threading
 import time
 
+import cv2
 import numpy as np
 import pytest
 
@@ -18,20 +19,26 @@ from qontinui.actions.find.matches import Matches
 from qontinui.actions.find.state_image_find import find_state_images
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.find import Find, FindImage
+from qontinui.find.backends.cascade import CascadeDetector
+from qontinui.find.backends.invariant_match_backend import InvariantMatchBackend
+from qontinui.healing import VisionHealer
 from qontinui.model.element import Pattern, Region
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
 from qontinui.reporting.events import EventCollector, EventType
+from qontinui.validation import VisualValidator
 
 from .test_search_region_applied_once import (
     FakeScreen,
     H,
     W,
     _boxes,
+    action_cache,
+    find_one,
     make_find,
 )
 
-__all__ = ["make_find"]
+__all__ = ["action_cache", "make_find"]
 
 
 def _colour_icon(seed):
@@ -54,12 +61,30 @@ def _pattern(pixels, name):
     return Pattern.from_image(pixels.copy(), name=name)
 
 
+def _blocks(seed):
+    """A few areas of similar colours."""
+    colours = np.random.default_rng(seed).integers(90, 150, (2, 3, 3), np.uint8)
+    return cv2.resize(colours, (W, H), interpolation=cv2.INTER_NEAREST)
+
+
+def _in_gray(pixels):
+    return cv2.cvtColor(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+
+
+def _inverted(pixels):
+    """The same edges in other colours."""
+    return 255 - pixels
+
+
+def _noisy(pixels):
+    noise = np.random.default_rng(3).normal(0, 15, pixels.shape)
+    return (pixels + noise).clip(0, 255).astype(np.uint8)
+
+
 def test_single_find_matches_a_colour_image_in_the_normal_match(make_find):
     find = make_find(_screen((RED_BLUE, 600, 550)))
 
-    result = find._execute_single(
-        _pattern(RED_BLUE, "colour"), FindOptions(similarity=0.95)
-    )
+    result = find_one(find, _pattern(RED_BLUE, "colour"), FindOptions(similarity=0.95))
 
     assert _boxes(result) == [(600, 550, W, H)]
     assert result.matches.to_list()[0].similarity > 0.99
@@ -68,8 +93,8 @@ def test_single_find_matches_a_colour_image_in_the_normal_match(make_find):
 def test_single_find_does_not_match_the_channel_swapped_image(make_find):
     find = make_find(_screen((RED_BLUE, 600, 550)))
 
-    result = find._execute_single(
-        _pattern(RED_BLUE[..., ::-1], "swapped"), FindOptions(similarity=0.95)
+    result = find_one(
+        find, _pattern(RED_BLUE[..., ::-1], "swapped"), FindOptions(similarity=0.95)
     )
 
     assert not result.found
@@ -85,12 +110,11 @@ class TestBatch:
         )
         find = make_find(screen)
 
-        results = await find._try_batch_execute(
+        results = await find.execute(
             [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
             FindOptions(search_regions=[Region(-650, 50, 300, 200)]),
         )
 
-        assert results is not None
         # Frame coordinates, the same as a single find
         assert [_boxes(r) for r in results] == [
             [(200, 100, W, H)],
@@ -107,55 +131,156 @@ class TestBatch:
         )
         find = make_find(screen)
 
-        results = await find._try_batch_execute(
+        results = await find.execute(
             [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
             FindOptions(monitor_index=1, search_regions=[Region(250, 150, 300, 200)]),
         )
 
-        assert results is not None
         assert [_boxes(r) for r in results] == [
             [(300, 200, W, H)],
             [(400, 200, W, H)],
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("wanted", [True, False])
     @pytest.mark.parametrize(
-        "option",
+        "option, images, change, similarity",
         [
-            {"grayscale": True},
-            {"edge_detection": True},
-            {"color_tolerance": 10},
-            {"rotation_invariant": True},
-            {"use_cache": True},
-            {"store_in_cache": True},
-            {"enable_healing": True},
-            {"enable_validation": True},
-            {"collect_debug": True},
+            ({"grayscale": True}, (RED_BLUE, OTHER), _in_gray, 0.95),
+            ({"edge_detection": True}, (RED_BLUE, OTHER), _inverted, 0.8),
+            ({"color_tolerance": 125}, (_blocks(11), _blocks(12)), _noisy, 0.85),
         ],
-        ids=lambda option: next(iter(option)),
+        ids=["grayscale", "edge_detection", "color_tolerance"],
     )
-    async def test_leaves_single_find_options_to_single_finds(self, make_find, option):
-        find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+    async def test_finds_changed_images_only_with_the_option_for_it(
+        self, make_find, option, images, change, similarity, wanted
+    ):
+        first, second = images
+        find = make_find(_screen((change(first), 100, 100), (change(second), 500, 100)))
+        options = FindOptions(similarity=similarity, **(option if wanted else {}))
 
-        results = await find._try_batch_execute(
-            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")], FindOptions(**option)
+        results = await find.execute(
+            [_pattern(first, "a"), _pattern(second, "b")], options
         )
 
-        assert results is None
+        found = [[(100, 100, W, H)], [(500, 100, W, H)]]
+        assert [_boxes(r) for r in results] == (found if wanted else [[], []])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wanted", [True, False])
+    async def test_finds_turned_images_only_if_asked(self, make_find, wanted):
+        turned = [np.rot90(pixels) for pixels in (RED_BLUE, OTHER)]
+        find = make_find(
+            _screen((turned[0], 100, 100), (turned[1], 500, 100)),
+            CascadeDetector([InvariantMatchBackend()]),
+        )
+
+        results = await find.execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
+            FindOptions(similarity=0.95, rotation_invariant=wanted),
+        )
+
+        assert [r.found for r in results] == [wanted] * 2
+
+    @pytest.mark.asyncio
+    async def test_each_image_is_cached_if_asked(self, make_find, action_cache):
+        find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+        patterns = [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")]
+
+        await find.execute(patterns, FindOptions(store_in_cache=True))
+        find.template_matcher = None  # a search would fail
+        results = await find.execute(patterns, FindOptions(use_cache=True))
+
+        assert [_boxes(r) for r in results] == [
+            [(100, 100, W, H)],
+            [(500, 100, W, H)],
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wanted", [True, False])
+    async def test_each_image_is_healed_if_asked(self, make_find, monkeypatch, wanted):
+        smaller = [cv2.resize(pixels, (24, 16)) for pixels in (RED_BLUE, OTHER)]
+        find = make_find(_screen((smaller[0], 100, 100), (smaller[1], 500, 100)))
+        healer = VisionHealer()
+        monkeypatch.setattr("qontinui.healing.get_vision_healer", lambda: healer)
+
+        results = await find.execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
+            FindOptions(similarity=0.95, enable_healing=wanted),
+        )
+
+        healed = [[(100, 100, 24, 16)], [(500, 100, 24, 16)]]
+        assert [_boxes(r) for r in results] == (healed if wanted else [[], []])
+
+    @pytest.mark.asyncio
+    async def test_finds_all_gray_copies_beside_the_coloured_ones(self, make_find):
+        find = make_find(
+            _screen(
+                (RED_BLUE, 100, 100),
+                (_in_gray(RED_BLUE), 100, 300),
+                (OTHER, 500, 100),
+                (_in_gray(OTHER), 500, 300),
+            )
+        )
+
+        results = await find.execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
+            FindOptions(similarity=0.95, grayscale=True, find_all=True),
+        )
+
+        assert [_boxes(r) for r in results] == [
+            [(100, 100, W, H), (100, 300, W, H)],
+            [(500, 100, W, H), (500, 300, W, H)],
+        ]
+
+    @pytest.mark.asyncio
+    async def test_lists_the_best_candidates_of_each_image_if_asked(self, make_find):
+        find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+
+        results = await find.execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
+            FindOptions(collect_debug=True),
+        )
+
+        assert [r.debug_data["top_matches"][0]["location"]["x"] for r in results] == [
+            100,
+            500,
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_change_is_checked_for_each_image_if_asked(
+        self, make_find, monkeypatch
+    ):
+        find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+        validator = VisualValidator()
+        checked = []
+        monkeypatch.setattr(
+            validator, "validate", lambda before, _: checked.append(before)
+        )
+        monkeypatch.setattr(
+            "qontinui.validation.get_visual_validator", lambda: validator
+        )
+        before = np.zeros((900, 1000, 3), np.uint8)
+
+        await find.execute(
+            [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
+            FindOptions(enable_validation=True, pre_screenshot=before),
+        )
+
+        assert [image is before for image in checked] == [True, True]
 
     @pytest.mark.asyncio
     async def test_patterns_do_not_suppress_each_other(self, make_find):
         find = make_find(_screen((RED_BLUE, 100, 100)))
 
-        results = await find._try_batch_execute(
+        results = await find.execute(
             [_pattern(RED_BLUE, "a"), _pattern(RED_BLUE, "b")], FindOptions()
         )
 
-        assert results is not None
         assert [_boxes(r) for r in results] == [[(100, 100, W, H)]] * 2
 
     @pytest.mark.asyncio
-    async def test_leaves_patterns_that_share_a_name_to_single_finds(self, make_find):
+    async def test_finds_patterns_that_share_a_name(self, make_find):
         find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
 
         results = await find.execute(
@@ -179,7 +304,7 @@ class TestBatch:
 
         monkeypatch.setattr(find, "_execute_single", spy)
 
-        results = await find._try_batch_execute(
+        results = await find.execute(
             [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")], FindOptions()
         )
 
@@ -239,7 +364,7 @@ class TestBatch:
         find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
 
         with EventCollector([EventType.MATCH_ATTEMPTED]) as collector:
-            await find._try_batch_execute(
+            await find.execute(
                 [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")], FindOptions()
             )
 
@@ -251,7 +376,7 @@ class TestBatch:
     async def test_names_with_an_at_sign_stay_separate(self, make_find):
         find = make_find(_screen((RED_BLUE, 100, 100)))
 
-        results = await find._try_batch_execute(
+        results = await find.execute(
             [_pattern(RED_BLUE, "icon"), _pattern(RED_BLUE, "icon@2x")], FindOptions()
         )
 
@@ -264,12 +389,11 @@ class TestBatch:
             _screen((RED_BLUE, 100, 100), (RED_BLUE, 300, 100), (OTHER, 500, 100))
         )
 
-        results = await find._try_batch_execute(
+        results = await find.execute(
             [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")],
             FindOptions(find_all=find_all),
         )
 
-        assert results is not None
         assert len(results[0].matches.to_list()) == count
 
     @pytest.mark.asyncio
