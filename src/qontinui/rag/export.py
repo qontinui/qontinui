@@ -18,7 +18,7 @@ from qontinui_schemas.common import utc_now
 
 from ..logging import get_logger
 from .embeddings import HybridImageEmbedder, TextEmbedder
-from .models import GUIElementChunk
+from .models import GUIElementChunk, point_id
 from .vector_db import QdrantLocalDB, RAGIndex, project_db_path
 
 logger = get_logger(__name__)
@@ -149,18 +149,24 @@ class ConfigExportPipeline:
                 for element in config.get("elements", [])
             ]
             ids = [element["id"] for element in elements]
-            duplicates = sorted(i for i, n in Counter(ids).items() if n > 1)
+            # By point ID, since UUIDs that differ only in form share a point
+            counts = Counter(point_id(i) for i in ids)
+            duplicates = sorted(i for i in ids if counts[point_id(i)] > 1)
             if duplicates:
                 raise ValueError(f"Duplicate element IDs: {', '.join(duplicates)}")
 
             # Hashes of the elements as they were last exported
             existing_hashes = await self._load_existing_hashes(project_dir)
             previous = await load_config_metadata(project_dir)
+            # Unknown models count as the same: the metadata may be lost
+            same_models = previous is None or check_model_compatibility(
+                previous, self._get_model_versions()
+            )
             reuse_vectors = (
                 not force_reembed
                 and db_path.exists()
                 and previous is not None
-                and check_model_compatibility(previous, self._get_model_versions())
+                and same_models
             )
 
             # Determine which elements need embedding
@@ -187,10 +193,7 @@ class ConfigExportPipeline:
 
             chunks = await self._batch_embed(elements_to_embed, screenshots_dir)
 
-            # Without the metadata the next export embeds everything, so a
-            # database left half written is repaired by it.
-            (project_dir / "metadata.json").unlink(missing_ok=True)
-            kept = await self._store_embeddings(db_path, chunks, ids)
+            await self._store_embeddings(db_path, chunks, ids, same_models)
 
             # Save config JSON (without embeddings - shareable)
             config_path = project_dir / "config.json"
@@ -205,8 +208,8 @@ class ConfigExportPipeline:
                 export_timestamp=utc_now(),
                 embedding_versions=self._get_model_versions(),
                 element_count=len(elements),
-                elements_embedded=len(elements_to_embed) - kept,
-                elements_unchanged=len(elements_unchanged) + kept,
+                elements_embedded=len(elements_to_embed),
+                elements_unchanged=len(elements_unchanged),
             )
 
             # Save metadata
@@ -420,17 +423,16 @@ class ConfigExportPipeline:
         db_path: Path,
         chunks: list[GUIElementChunk],
         element_ids: list[str],
-    ) -> int:
+        keep_vectors: bool,
+    ) -> None:
         """Update the vector database.
 
         Args:
             db_path: Path to the vector database
             chunks: Elements to add or replace
             element_ids: IDs of all elements of the config; others are deleted
-
-        Returns:
-            Number of chunks not written: they have no image, and the element
-            is already indexed, so what is there is kept
+            keep_vectors: Whether an element whose image could not be read
+                keeps the image vectors it was indexed with
         """
         logger.info("storing_embeddings", count=len(chunks))
 
@@ -441,24 +443,25 @@ class ConfigExportPipeline:
             # Initialize collection if needed
             await rag_index.initialize()
 
-            write = []
             for chunk in chunks:
-                if chunk.image_embedding is None:
+                if keep_vectors and chunk.image_embedding is None:
                     indexed = await rag_index.get_element(chunk.id)
-                    if indexed is not None and indexed.image_embedding:
-                        logger.warning("keeping_indexed_element", id=chunk.id)
-                        continue
-                write.append(chunk)
+                    if indexed is not None:
+                        chunk.image_embedding = indexed.image_embedding
+                        chunk.dinov2_embedding = indexed.dinov2_embedding
 
-            if write:
-                await rag_index.index_elements(write)
+            # Without the metadata the next export embeds everything, so a
+            # database left half written is repaired by it.
+            (db_path.parent / "metadata.json").unlink(missing_ok=True)
+
+            if chunks:
+                await rag_index.index_elements(chunks)
             await rag_index.delete_elements_except(element_ids)
         finally:
             # A local Qdrant database is locked until it is closed.
             db.close()
 
-        logger.info("embeddings_stored", count=len(write), path=str(db_path))
-        return len(chunks) - len(write)
+        logger.info("embeddings_stored", count=len(chunks), path=str(db_path))
 
     async def _save_metadata(
         self,

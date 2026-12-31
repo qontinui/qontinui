@@ -129,7 +129,9 @@ found = await finder.find_element("sign in button", screenshot)
 
 Exporting again embeds only new and changed elements, and deletes removed ones.
 A change of embedding model embeds everything again. An element whose image
-cannot be read is indexed by its text only, or left as it was if already indexed.
+cannot be read keeps the image vectors it has from the same models, if any. A
+local database has one user at a time: close a finder (`finder.db.close()`)
+before exporting its project again.
 
 ## API Reference
 
