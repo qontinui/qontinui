@@ -158,15 +158,12 @@ class ConfigExportPipeline:
             # Hashes of the elements as they were last exported
             existing_hashes = await self._load_existing_hashes(project_dir)
             previous = await load_config_metadata(project_dir)
-            # Unknown models count as the same: the metadata may be lost
-            same_models = previous is None or check_model_compatibility(
-                previous, self._get_model_versions()
-            )
+            versions = self._get_model_versions()
             reuse_vectors = (
                 not force_reembed
                 and db_path.exists()
                 and previous is not None
-                and same_models
+                and check_model_compatibility(previous, versions)
             )
 
             # Determine which elements need embedding
@@ -193,7 +190,15 @@ class ConfigExportPipeline:
 
             chunks = await self._batch_embed(elements_to_embed, screenshots_dir)
 
-            await self._store_embeddings(db_path, chunks, ids, same_models)
+            # Image models whose indexed vectors are still good. An unknown
+            # one counts as unchanged: the metadata may be lost.
+            old_versions = previous.embedding_versions if previous else {}
+            keep = {
+                model
+                for model in ("clip", "dinov2")
+                if old_versions.get(model, versions[model]) == versions[model]
+            }
+            await self._store_embeddings(db_path, chunks, ids, keep)
 
             # Save config JSON (without embeddings - shareable)
             config_path = project_dir / "config.json"
@@ -423,7 +428,7 @@ class ConfigExportPipeline:
         db_path: Path,
         chunks: list[GUIElementChunk],
         element_ids: list[str],
-        keep_vectors: bool,
+        keep: set[str],
     ) -> None:
         """Update the vector database.
 
@@ -431,8 +436,8 @@ class ConfigExportPipeline:
             db_path: Path to the vector database
             chunks: Elements to add or replace
             element_ids: IDs of all elements of the config; others are deleted
-            keep_vectors: Whether an element whose image could not be read
-                keeps the image vectors it was indexed with
+            keep: Models ("clip", "dinov2") whose indexed vectors an element
+                keeps if its image could not be read
         """
         logger.info("storing_embeddings", count=len(chunks))
 
@@ -444,15 +449,15 @@ class ConfigExportPipeline:
             await rag_index.initialize()
 
             for chunk in chunks:
-                if keep_vectors and chunk.image_embedding is None:
+                if chunk.image_embedding is None:
                     indexed = await rag_index.get_element(chunk.id)
                     if indexed is not None:
-                        chunk.image_embedding = indexed.image_embedding
-                        chunk.dinov2_embedding = indexed.dinov2_embedding
+                        if "clip" in keep:
+                            chunk.image_embedding = indexed.image_embedding
+                        if "dinov2" in keep:
+                            chunk.dinov2_embedding = indexed.dinov2_embedding
 
-            # Without the metadata the next export embeds everything, so a
-            # database left half written is repaired by it.
-            (db_path.parent / "metadata.json").unlink(missing_ok=True)
+            self._forget_element_hashes(db_path.parent)
 
             if chunks:
                 await rag_index.index_elements(chunks)
@@ -462,6 +467,26 @@ class ConfigExportPipeline:
             db.close()
 
         logger.info("embeddings_stored", count=len(chunks), path=str(db_path))
+
+    def _forget_element_hashes(self, project_dir: Path) -> None:
+        """Make the next export embed everything, until this one is saved.
+
+        That repairs a database left half written. The model versions stay, as
+        they say what made the vectors in it.
+
+        Args:
+            project_dir: Project directory
+        """
+        metadata_path = project_dir / "metadata.json"
+        if not metadata_path.exists():
+            return
+
+        try:
+            metadata = json.loads(metadata_path.read_text())
+            metadata["element_hashes"] = {}
+            metadata_path.write_text(json.dumps(metadata, indent=2))
+        except (ValueError, TypeError):
+            metadata_path.unlink()
 
     async def _save_metadata(
         self,
