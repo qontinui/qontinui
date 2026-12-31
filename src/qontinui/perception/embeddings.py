@@ -162,8 +162,10 @@ class EmbeddingGenerator:
         uncached_images = []
         uncached_indices = []
 
-        for i, (img, key) in enumerate(zip(pil_images, cache_keys, strict=False)):
-            if self.use_cache and self._cache is not None and key in self._cache:
+        for i, img in enumerate(pil_images):
+            # There are keys only when the cache is in use
+            key = cache_keys[i] if self.use_cache else None
+            if key and self._cache is not None and key in self._cache:
                 embeddings.append(self._cache[key])
                 logger.debug("embedding_cache_hit", key=key[:8])
             else:

@@ -128,7 +128,8 @@ found = await finder.find_element("sign in button", screenshot)
 ```
 
 Exporting again embeds only new and changed elements, and deletes removed ones.
-A change of embedding model embeds everything again.
+A change of embedding model embeds everything again. An element whose image
+cannot be read is indexed by its text only, or left as it was if already indexed.
 
 ## API Reference
 
@@ -171,6 +172,7 @@ Data model for indexed GUI elements.
 
 **Fields** (the main ones; see `models.py`):
 - `id` - Unique identifier, any string
+- `name`, `metadata` - Human-readable name and your own data
 - `state_id` - Parent state ID
 - `element_type` - `ElementType`
 - `ocr_text` - Text content
