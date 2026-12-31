@@ -18,9 +18,10 @@ import numpy as np
 import pytest
 
 from qontinui.action_executors.mouse import MouseActionExecutor
+from qontinui.action_executors.text_search import locate_state_strings
 from qontinui.actions.basic.find.implementations.find_text import OCRResult
 from qontinui.actions.data_operations import VariableContext
-from qontinui.config import Action, get_typed_config
+from qontinui.config import Action, StateStringTarget, get_typed_config
 from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
@@ -59,6 +60,7 @@ class Screen:
     def __init__(self) -> None:
         self.frame = position_frame()
         self.scaled = False
+        self.cut_lengthwise: str | None = None  # what a part of the height reads as
         self.lines: dict[int | None, list[tuple[Any, ...]]] = {}
         self.captured: list[int | None] = []
         self.capture_error: str | None = None
@@ -101,7 +103,11 @@ class Screen:
     # The OCR packages
 
     def read(self, image: np.ndarray, *, rgb: bool = False) -> list[tuple[Any, ...]]:
-        """The lines that are complete in the image, in its own coordinates."""
+        """The lines in the image, in its own coordinates.
+
+        An edge of the image cuts a line off: the letters outside it are missing.
+        A line cut lengthwise is read in full unless cut_lengthwise is set.
+        """
         self.images.append(image)
         self.threads.append(threading.current_thread())
         if self.ocr_error:
@@ -114,12 +120,31 @@ class Screen:
             left, top = b + r // 16 * 256, g + r % 16 * 256
         else:
             scale = width / FRAME[1]
-        return [
-            (text, *(v * scale for v in (x - left, y - top, w, h)), confidence)
-            for text, x, y, w, h, confidence in self.lines.get(self.captured[-1], [])
-            if left <= x and x + w <= left + width / scale
-            if top <= y and y + h <= top + height / scale
-        ]
+        right, bottom = left + width / scale, top + height / scale
+        lines = []
+        for text, x, y, w, h, confidence in self.lines.get(self.captured[-1], []):
+            letter = w / len(text)
+            inside = [
+                i
+                for i in range(len(text))
+                if left <= x + i * letter and x + (i + 1) * letter <= right
+                if text[i] != " "
+            ]
+            upper, lower = max(y, top), min(y + h, bottom)
+            if not inside or upper >= lower:
+                continue
+            first, end = inside[0], inside[-1] + 1
+            seen = text[first:end]
+            if lower - upper < h:
+                seen = self.cut_lengthwise or seen
+            box = (
+                x + first * letter - left,
+                upper - top,
+                (end - first) * letter,
+                lower - upper,
+            )
+            lines.append((seen, *(v * scale for v in box), confidence))
+        return lines
 
     def easyocr(self) -> SimpleNamespace:
         screen = self
@@ -799,6 +824,27 @@ def test_a_match_in_two_search_regions_counts_once(rig: Rig, screen: Screen):
     assert found(rig, target) == [("Save", 120, 410), ("Save", 520, 410)]
 
 
+@pytest.mark.parametrize("match_type", ["EXACT", "STARTS_WITH"])
+def test_a_line_that_a_search_region_cuts_off_is_not_matched(
+    rig: Rig, screen: Screen, match_type: str
+):
+    rig.context.monitor_index = 1
+    screen.write("Unsaved Save", 340, 400, monitor=1)
+    regions = [(420, 300, 400, 300), (0, 300, 700, 300)]
+    assert found(rig, text("Save", regions=regions, matchType=match_type)) == []
+
+
+@pytest.mark.parametrize("wanted", ["Unsaved", "d Save"])
+def test_two_search_regions_that_cut_different_ends_are_both_read(
+    rig: Rig, screen: Screen, wanted: str
+):
+    rig.context.monitor_index = 1
+    screen.write("Unsaved Save", 340, 400, monitor=1)
+    regions = [(0, 300, 410, 300), (400, 300, 400, 300)]
+    target = text(wanted, regions=regions, matchType="EXACT")
+    assert [match[0] for match in found(rig, target)] == [wanted]
+
+
 def test_a_search_region_off_the_screen_fails(rig: Rig):
     reason = why_not(rig, text("OK", regions=[(9000, 0, 10, 10)]))
     assert "does not overlap the captured screen" in reason
@@ -1100,6 +1146,205 @@ def test_a_string_across_two_of_its_monitors_is_found(
     strings(SAVE | {"monitors": monitors})
     screen.write("Save", 1900, 800)  # monitor 1 starts at 1920
     assert found(rig, state_string("save")) == [("Save", 1920, 810)]
+
+
+def regex(pattern: str, monitors: list[int]) -> dict[str, Any]:
+    return {
+        "id": "regex",
+        "value": pattern,
+        "regexPattern": True,
+        "monitors": monitors,
+    }
+
+
+def test_a_line_cut_off_at_an_edge_is_not_matched(
+    rig: Rig, screen: Screen, strings: Any
+):
+    strings(regex("^Save", [0, 1]))
+    screen.write("Unsaved Save", 1840, 800)  # monitor 1 starts at 1920
+    target = StateStringTarget(state_id="s", string_ids=["regex"])
+    states = rig.context.config.state_map
+    assert asyncio.run(locate_state_strings(target, states, None, {})) is None
+
+
+# Monitor 1 starts at 1920: between the words, or 5 pixels before the second one
+@pytest.mark.parametrize("left", [1840, 1845])
+@pytest.mark.parametrize("pattern", ["^Save", "^Save$"])
+@pytest.mark.parametrize("monitors", [[0, 1], [1, 0]], ids=str)
+def test_the_end_of_a_line_across_two_monitors_is_not_found(
+    rig: Rig,
+    screen: Screen,
+    strings: Any,
+    monitors: list[int],
+    pattern: str,
+    left: int,
+):
+    strings(regex(pattern, monitors))
+    screen.write("Unsaved Save", left, 800)
+    assert found(rig, state_string("regex")) == []
+
+
+@pytest.mark.parametrize("monitors", [[0, 1], [1, 0]], ids=str)
+def test_a_line_across_two_monitors_is_matched_whole(
+    rig: Rig, screen: Screen, strings: Any, monitors: list[int]
+):
+    strings(regex(r"\d+", monitors))
+    screen.write("123456", 1880, 800)
+    assert found(rig, state_string("regex")) == [("123456", 1910, 810)]
+
+
+@pytest.mark.parametrize(
+    "pattern, matches",
+    [
+        ("Unsaved$", []),
+        ("^Save", []),
+        ("^Unsaved Save$", [("Unsaved Save", 1900, 310)]),
+    ],
+)
+@pytest.mark.parametrize("monitors", [[0, 1], [1, 0]], ids=str)
+def test_neither_part_of_a_line_across_two_monitors_is_matched(
+    rig: Rig,
+    screen: Screen,
+    strings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    monitors: list[int],
+    pattern: str,
+    matches: list[tuple[str, int, int]],
+):
+    # Each monitor is read on its own as well as together with the other
+    monkeypatch.setitem(AREAS, 0, (-1920, 100, 1920, 700))
+    monkeypatch.setitem(AREAS, 1, (0, 0, 3840, 500))
+    strings(regex(pattern, monitors))
+    screen.write("Unsaved Save", 1840, 300)
+    assert found(rig, state_string("regex")) == matches
+
+
+@pytest.mark.parametrize("monitors", [[0, 1], [1, 0]], ids=str)
+def test_a_line_cut_lengthwise_is_not_matched(
+    rig: Rig, screen: Screen, strings: Any, monitors: list[int]
+):
+    strings(regex("Save|5aue", monitors))
+    screen.cut_lengthwise = "5aue"
+    screen.write("Save", 2000, 690)  # the area of both monitors starts at 700
+    assert found(rig, state_string("regex")) == [("Save", 2020, 700)]
+
+
+@pytest.mark.parametrize(
+    "left, top",
+    [
+        (1880, 800),  # ends where monitor 1 starts
+        (1870, 800),
+        (1920, 800),  # starts there
+        (1920, 400),  # above the area of both monitors
+        (1925, 400),
+    ],
+)
+@pytest.mark.parametrize("monitors", [[0, 1], [1, 0]], ids=str)
+def test_a_whole_line_near_an_edge_is_matched(
+    rig: Rig, screen: Screen, strings: Any, monitors: list[int], left: int, top: int
+):
+    strings(regex("^Save$", monitors))
+    screen.write("Save", left, top)
+    assert found(rig, state_string("regex")) == [("Save", left + 20, top + 10)]
+
+
+@pytest.mark.parametrize("monitors", [[0, 1], [1, 0]], ids=str)
+def test_a_cut_line_that_no_area_shows_whole_is_matched(
+    rig: Rig,
+    screen: Screen,
+    strings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    monitors: list[int],
+):
+    monkeypatch.setitem(AREAS, 1, (20, 0, 3820, 2160))  # a gap between the two
+    strings(regex("^Save$", monitors))
+    screen.write("Unsaved Save", 1860, 800)
+    assert found(rig, state_string("regex")) == [("Save", 1960, 810)]
+
+
+@pytest.mark.parametrize("monitors", [[0, 1], [1, 0]], ids=str)
+def test_a_cut_line_is_matched_if_the_whole_one_lacks_half_its_height(
+    rig: Rig, screen: Screen, strings: Any, monitors: list[int]
+):
+    strings(regex("^Save$", monitors))
+    screen.cut_lengthwise = "illegible"
+    screen.write("Unsaved Save", 1840, 690)  # the area of both starts at 700
+    assert found(rig, state_string("regex")) == [("Save", 1940, 700)]
+
+
+def left_of(*readings: tuple[Region, Region]) -> list[int]:
+    """Which lines are left, of one in each area."""
+    # Here, so that the other tests of this file can still run without it
+    from qontinui.action_executors.text_search import _without_cut_off_lines
+
+    areas = [area for area, _ in readings]
+    reading = [[OCRResult("text", 0.9, line)] for _, line in readings]
+    lines = _without_cut_off_lines(areas, reading)
+    return [number for number, kept in enumerate(lines) if kept]
+
+
+# In an area from (100, 100) to (300, 200). The other line is 20 pixels high
+@pytest.mark.parametrize(
+    "line, other, is_cut_off",
+    [
+        # At each edge
+        ((100, 140, 110, 20), (90, 140, 120, 20), True),
+        ((190, 140, 110, 20), (190, 140, 120, 20), True),
+        ((147, 100, 80, 8), (150, 88, 80, 20), True),
+        ((150, 192, 80, 8), (150, 192, 80, 20), True),
+        # Read some pixels higher than the other one
+        ((100, 139, 200, 23), (90, 140, 210, 20), True),
+        # The other one does not go on past the edge
+        ((110, 140, 110, 20), (100, 140, 120, 20), False),
+        ((180, 140, 110, 20), (180, 140, 120, 20), False),
+        ((150, 102, 80, 18), (150, 100, 80, 20), False),
+        ((150, 180, 80, 18), (150, 180, 80, 20), False),
+        # Ends less than the height of a line before the edge, or not
+        ((119, 140, 60, 20), (60, 140, 119, 20), True),
+        ((120, 140, 60, 20), (60, 140, 120, 20), False),
+        ((200, 140, 81, 20), (200, 140, 140, 20), True),
+        ((200, 140, 80, 20), (200, 140, 140, 20), False),
+        # Ends less than half the height before the edge, or not
+        ((150, 109, 80, 15), (150, 99, 80, 20), True),
+        ((150, 110, 80, 14), (150, 99, 80, 20), False),
+        ((150, 176, 80, 15), (150, 181, 80, 20), True),
+        ((150, 176, 80, 14), (150, 181, 80, 20), False),
+        # The other one covers it up to 5 pixels, or not
+        ((100, 140, 110, 20), (60, 140, 145, 20), True),
+        ((100, 140, 110, 20), (60, 140, 144, 20), False),
+        ((190, 140, 110, 20), (195, 140, 140, 20), True),
+        ((190, 140, 110, 20), (196, 140, 140, 20), False),
+        ((100, 140, 110, 20), (90, 145, 120, 20), True),
+        ((100, 140, 110, 20), (90, 146, 120, 20), False),
+        ((100, 140, 110, 20), (90, 135, 120, 20), True),
+        ((100, 140, 110, 20), (90, 134, 120, 20), False),
+    ],
+)
+def test_which_lines_are_cut_off(
+    line: tuple[int, ...], other: tuple[int, ...], is_cut_off: bool
+):
+    area, everything = Region(100, 100, 200, 100), Region(0, 0, 600, 300)
+    readings = (area, Region(*line)), (everything, Region(*other))
+    assert left_of(*readings) == ([1] if is_cut_off else [0, 1])
+    assert left_of(*reversed(readings)) == ([0] if is_cut_off else [0, 1])
+
+
+def test_one_of_two_lines_that_cut_each_other_off_stays():
+    # One area cuts off the first letter, and the other a strip of the height
+    side = Region(100, 0, 300, 300), Region(100, 97, 116, 20)
+    top = Region(0, 100, 400, 200), Region(96, 100, 120, 17)
+    assert left_of(side, top) == [1]
+    assert left_of(top, side) == [0]
+    # One area cuts off a strip above, and the other a larger one below
+    above = Region(0, 100, 400, 200), Region(150, 100, 80, 17)
+    below = Region(0, 0, 400, 113), Region(150, 97, 80, 16)
+    assert left_of(above, below) == [0]
+    assert left_of(below, above) == [1]
+
+
+def test_a_line_whose_box_reaches_out_of_its_area_stays():
+    line = Region(98, 140, 110, 20)
+    assert left_of((Region(100, 100, 200, 100), line)) == [0]
 
 
 def test_strings_on_the_same_monitors_share_a_reading(
