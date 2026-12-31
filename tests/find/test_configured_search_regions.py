@@ -690,6 +690,171 @@ def searched(monkeypatch) -> list[str]:
     return names
 
 
+@pytest.fixture
+def asked(monkeypatch) -> list[tuple[str, FindOptions]]:
+    """The name of each image that a find was asked for, and the options of the find."""
+    asked: list[tuple[str, FindOptions]] = []
+    find = FindAction.find
+
+    async def recorded(
+        self: FindAction, pattern: Any, options: Any, *limit: int
+    ) -> Any:
+        asked.append((pattern.name, options))
+        return await find(self, pattern, options, *limit)
+
+    monkeypatch.setattr(FindAction, "find", recorded)
+    return asked
+
+
+def the_icon(**on_pattern: Any) -> list[dict]:
+    return [{"imageId": "icon", **on_pattern}]
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize(
+    "state_image, expected",
+    [
+        pytest.param(
+            button(patterns=the_icon(similarity=0.7)),
+            {"similarity": 0.7},
+            id="similarity-of-the-pattern",
+        ),
+        pytest.param(button(), {"similarity": 0.8}, id="threshold-of-the-state-image"),
+        pytest.param(
+            button(threshold=None), {"similarity": 0.85}, id="without-a-similarity"
+        ),
+        pytest.param(
+            button(threshold=7), {"similarity": 1.0}, id="threshold-above-the-range"
+        ),
+        pytest.param(
+            button(box(ELSEWHERE, "s"), on_pattern=(box(AROUND, "p"),)),
+            {
+                "search_regions": [Region(500, 450, 200, 200)],
+                "search_regions_are_absolute": True,
+            },
+            id="regions-of-the-pattern",
+        ),
+        pytest.param(
+            button(box(AROUND)),
+            {
+                "search_regions": [Region(500, 450, 200, 200)],
+                "search_regions_are_absolute": True,
+            },
+            id="regions-of-the-state-image",
+        ),
+        pytest.param(
+            button(link(), box(ELSEWHERE)),
+            {
+                "search_regions": [Region(0, 0, 200, 200), Region(550, 500, 150, 120)],
+                "search_regions_are_absolute": True,
+            },
+            id="linked-region",
+        ),
+        pytest.param(
+            button(link(), box(AROUND), monitors=[LEFT]),
+            {
+                "monitor_index": LEFT,
+                "search_regions": [Region(-300, 550, 200, 200)],
+                "search_regions_are_absolute": True,
+            },
+            id="linked-region-off-the-monitor-of-the-image",
+        ),
+        pytest.param(
+            button(box(AROUND), monitors=[LEFT]),
+            {
+                "monitor_index": LEFT,
+                "search_regions": [Region(500, 450, 200, 200)],
+                "search_regions_monitor": LEFT,
+            },
+            id="one-monitor",
+        ),
+        pytest.param(
+            button(monitors=[LEFT, PRIMARY]),
+            {"monitor_index": None, "only_monitors": (LEFT, PRIMARY)},
+            id="two-monitors",
+        ),
+        pytest.param(
+            button(monitors=[-1]), {"monitor_index": None}, id="every-monitor"
+        ),
+    ],
+)
+def test_every_search_asks_the_find_for_the_same(
+    draw, pointer, asked, finds, state_image, expected
+):
+    put(draw(), (550, 500))
+    outcome(finds, state_image, PRIMARY, other_state=[panel()])
+
+    options = [options for name, options in asked if name == "icon"]
+    assert options
+    defaults: dict[str, Any] = {"similarity": 0.8, "monitor_index": PRIMARY}
+    assert options == [FindOptions(**defaults | expected)] * len(options)
+
+
+@EVERY_SEARCH
+@pytest.mark.parametrize("registered", ["button", "icon"])
+def test_every_search_asks_for_the_monitor_registered_for_an_image(
+    draw, asked, finds, registered
+):
+    draw(ON_LEFT)
+    icon = registry.get_image("icon")
+    path = registry.get_image_metadata("icon")["file_path"]
+    registry.register_image(
+        registered, icon, file_path=path, name=registered, monitors=[LEFT]
+    )
+    assert finds(button(), PRIMARY) is True
+
+    options = [options for name, options in asked if name == "icon"]
+    assert options
+    expected = FindOptions(similarity=0.8, monitor_index=LEFT)
+    assert options == [expected] * len(options)
+
+
+DEFECT_22 = pytest.mark.xfail(
+    strict=True,
+    reason="Defect 22 of 2026-12-30-defects-found-by-the-ten-repo-srp-audit",
+)
+DEFECT_23 = pytest.mark.xfail(
+    strict=True,
+    reason="Defect 23 of 2026-12-30-defects-found-by-the-ten-repo-srp-audit",
+)
+
+
+@pytest.mark.parametrize(
+    "finds",
+    [
+        pytest.param(action_finds, marks=DEFECT_22),
+        find_state_finds,
+        navigation_finds,
+    ],
+)
+def test_an_image_without_pixels_does_not_hide_another_one(draw, tmp_path, finds):
+    broken = tmp_path / "broken.png"
+    broken.write_text("no image")
+    image = Image.from_numpy(OTHER_ICON.copy(), name="broken")
+    registry.register_image("broken", image, file_path=str(broken), name="broken")
+    draw(ON_PRIMARY)
+
+    patterns = [{"imageId": "broken"}, {"imageId": "icon"}]
+    assert outcome(finds, button(patterns=patterns)) is True
+
+
+@pytest.mark.parametrize(
+    "finds",
+    [
+        pytest.param(action_finds, marks=DEFECT_23),
+        find_state_finds,
+        navigation_finds,
+    ],
+)
+def test_an_image_that_was_never_registered_is_not_an_absent_one(draw, finds):
+    registry.register_state_image_patterns("button", ["icon"])
+    draw()
+
+    patterns = [{"imageId": "icon"}, {"imageId": "unregistered"}]
+    why = outcome(finds, button(patterns=patterns))
+    assert isinstance(why, str) and "unregistered" in why
+
+
 @EVERY_SEARCH
 def test_images_with_the_same_link_share_one_search_for_it(
     draw, pointer, searched, finds
