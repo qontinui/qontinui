@@ -175,14 +175,15 @@ class DINOv2Embedder:
         "dinov2_vitg14": {"embed_dim": 1536},
     }
 
-    def __init__(
-        self, model_name: str = "dinov2_vits14", cache_dir: Path | None = None
-    ) -> None:
+    def __init__(self, model_name: str = "dinov2_vitb14") -> None:
         """Initialize DINOv2 model.
 
+        Weights are cached in torch hub's directory (set ``TORCH_HOME`` to move it).
+
         Args:
-            model_name: Model variant (dinov2_vits14, dinov2_vitb14, dinov2_vitl14, dinov2_vitg14)
-            cache_dir: Optional cache directory for model weights
+            model_name: Model variant (dinov2_vits14, dinov2_vitb14, dinov2_vitl14, dinov2_vitg14).
+                The default matches the 768-dim ``dinov2_embedding`` vector of
+                ``RAGIndex``.
         """
         if model_name not in self._MODEL_CONFIGS:
             raise ValueError(
@@ -201,7 +202,6 @@ class DINOv2Embedder:
             ) from e
 
         self._model_name = model_name
-        self._cache_dir = cache_dir
         self._device = "cuda" if torch.cuda.is_available() else "cpu"
         self._config = self._MODEL_CONFIGS[model_name]
 
@@ -324,13 +324,11 @@ class HybridImageEmbedder:
         """Initialize both CLIP and DINOv2 embedders.
 
         Args:
-            cache_dir: Optional cache directory for model weights
+            cache_dir: Optional cache directory for the CLIP weights
         """
-        self._cache_dir = cache_dir
-
         try:
             self._clip = CLIPEmbedder(cache_dir=cache_dir)
-            self._dinov2 = DINOv2Embedder(cache_dir=cache_dir)
+            self._dinov2 = DINOv2Embedder()
         except ImportError:
             # Preserve the actionable missing-[ml] ImportError from the
             # underlying embedders so callers can catch it by type.

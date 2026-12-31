@@ -207,6 +207,8 @@ class QdrantLocalDB:
             using=vector_name,
             query_filter=qdrant_filter,
             limit=limit,
+            # The embeddings live in the vectors, not the payload.
+            with_vectors=True,
         ).points
 
         logger.debug(
@@ -229,6 +231,7 @@ class QdrantLocalDB:
             results = self.client.retrieve(
                 collection_name=collection,
                 ids=[id],
+                with_vectors=True,
             )
             return results[0] if results else None
         except Exception as e:

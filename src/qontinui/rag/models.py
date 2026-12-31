@@ -168,6 +168,7 @@ class GUIElementChunk:
     text_embedding: list[float] | None = None  # Dense vector for text
     text_description: str = ""  # Human-readable description for embedding
     image_embedding: list[float] | None = None  # Dense vector for visual features
+    dinov2_embedding: list[float] | None = None  # Dense vector for visual similarity
 
     # ============================================================================
     # State Machine Integration
@@ -241,6 +242,7 @@ class GUIElementChunk:
             "text_embedding": self.text_embedding,
             "text_description": self.text_description,
             "image_embedding": self.image_embedding,
+            "dinov2_embedding": self.dinov2_embedding,
             # State machine
             "state_id": self.state_id,
             "state_name": self.state_name,
@@ -333,6 +335,7 @@ class GUIElementChunk:
             text_embedding=data.get("text_embedding"),
             text_description=data.get("text_description", ""),
             image_embedding=data.get("image_embedding"),
+            dinov2_embedding=data.get("dinov2_embedding"),
             # State machine
             state_id=data.get("state_id"),
             state_name=data.get("state_name", ""),
@@ -361,11 +364,14 @@ class GUIElementChunk:
             vectors["text_embedding"] = self.text_embedding
         if self.image_embedding:
             vectors["clip_embedding"] = self.image_embedding
+        if self.dinov2_embedding:
+            vectors["dinov2_embedding"] = self.dinov2_embedding
 
         # Convert to dict for payload (excluding embeddings which are in vectors)
         payload = self.to_dict()
         payload.pop("text_embedding", None)
         payload.pop("image_embedding", None)
+        payload.pop("dinov2_embedding", None)
 
         return {
             "id": self.id,
@@ -401,9 +407,7 @@ class GUIElementChunk:
         if "clip_embedding" in vectors:
             payload["image_embedding"] = vectors["clip_embedding"]
         if "dinov2_embedding" in vectors:
-            # Store as image_embedding if clip not present
-            if "image_embedding" not in payload:
-                payload["image_embedding"] = vectors["dinov2_embedding"]
+            payload["dinov2_embedding"] = vectors["dinov2_embedding"]
 
         return cls.from_dict(payload)
 

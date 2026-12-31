@@ -411,6 +411,7 @@ class ConfigExportPipeline:
             text_embedding=text_embedding,
             text_description=text_description,
             image_embedding=clip_embedding,  # Using CLIP as primary image embedding
+            dinov2_embedding=dinov2_embedding,
             state_id=element.get("state_id"),
             parent_region=element.get("parent_region"),
         )
