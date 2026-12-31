@@ -1350,7 +1350,7 @@ class _TargetType:
         | None
     ) = None
     """Looks for it once, given find_all and vanishing. None if it cannot be looked
-    for, which FIND, EXISTS and FOREACH report."""
+    for, which is an error."""
 
     pick: Callable[[Any, ActionResult | None], FindMatch | None] | None = None
     """Picks the match to act on from the last action result, if the target names one."""

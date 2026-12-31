@@ -38,7 +38,7 @@ from qontinui.actions.find import FindAction, FindResult
 from qontinui.actions.find.matches import Matches
 from qontinui.actions.find.mock_find_implementation import MockFindImplementation
 from qontinui.actions.object_collection import ObjectCollectionBuilder
-from qontinui.config import Action, get_typed_config
+from qontinui.config import Action, Coordinates, SearchOptions, get_typed_config
 from qontinui.config.models import targets
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
@@ -1499,6 +1499,35 @@ def test_a_defined_region_that_is_linked_is_where_its_image_is(
     assert rig.mouse.log == []
 
 
+def test_a_defined_region_can_be_smaller_than_its_image(rig: Rig, configure: Any):
+    linked = box(0, 0, 0, 0, referenceImageId="panel")
+    configure(
+        state_image("menu", "light", searchRegions=[linked]),
+        state_image("panel", "dark"),
+    )
+    small = Location(x=300, y=400, region=Region(x=298, y=398, width=4, height=4))
+    rig.on_screen = {"dark": ModelMatch(score=0.9, target=small)}
+    target = plain_image("menu", useDefinedRegion=True)
+    assert rig.run("CLICK", target=target) is True
+    assert rig.mouse.moves == [(-1620, 400)]
+
+
+def test_an_image_that_several_regions_need_is_searched_once(rig: Rig, configure: Any):
+    regions = [box(0, 0, 0, 0, referenceImageId=i) for i in ("panel", "frame")]
+    configure(
+        state_image("menu", "light", searchRegions=regions),
+        state_image("panel", "dark", searchRegions=regions[1:]),
+        state_image("frame", "frame"),
+        registered=False,
+    )
+    rig.context.config.image_map["frame"] = SimpleNamespace(
+        name="frame", file_path=rig.context.config.image_map["dark"].file_path
+    )
+    rig.on_screen = {name: match_at(300, 400) for name in ("light", "dark", "frame")}
+    assert rig.run("CLICK", target=plain_image("menu")) is True
+    assert [name for name, _ in rig.searches] == ["frame", "dark", "light"]
+
+
 def test_an_image_without_a_region_has_none_to_use(rig: Rig):
     target = plain_image("desktop", useDefinedRegion=True, timeout=60000)
     with pytest.raises(ActionExecutionError, match="'desktop': it has no region"):
@@ -1577,6 +1606,44 @@ def test_an_absent_image_of_which_several_are_wanted_fails(rig: Rig):
     target = plain_image("off-screen", maxMatchesToActOn=2)
     assert rig.run("CLICK", target=target) is False
     assert rig.mouse.log == []
+
+
+@pytest.mark.parametrize(
+    "target, options, ignored",
+    [
+        (targets.ImageTarget(image_ids=["desktop"]), {"timeout": 1}, None),
+        (
+            targets.CoordinatesTarget(coordinates=Coordinates(x=1, y=2)),
+            {"timeout": 1},
+            "timeout",
+        ),
+        (targets.AccessibilityTarget(role="button"), {"timeout": 1}, None),
+        (targets.AccessibilityTarget(role="button"), {"maxMatches": 3}, "max_matches"),
+        (
+            targets.AccessibilityTarget(
+                role="button", search_options=SearchOptions(max_matches=3)
+            ),
+            None,
+            None,
+        ),
+    ],
+)
+def test_a_find_names_the_options_that_its_target_ignores(
+    rig: Rig,
+    caplog: pytest.LogCaptureFixture,
+    target: Any,
+    options: dict[str, Any] | None,
+    ignored: str | None,
+):
+    found = FoundElement(
+        ElementRef("e1", "s1", role="button"),
+        AccessibilityBounds(x=100, y=200, width=40, height=20),
+    )
+    rig.elements = [found]
+    given = SearchOptions.model_validate(options) if options else None
+    asyncio.run(TargetResolver(rig.context).wait_for(target, given))
+    assert ("without effect" in caplog.text) is (ignored is not None)
+    assert f"without effect: {ignored}" in caplog.text or ignored is None
 
 
 def test_an_action_at_one_place_names_the_limit_it_ignores(
