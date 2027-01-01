@@ -35,6 +35,7 @@ from qontinui.model.element import Image, Pattern, Region
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
 from qontinui.screen import capture
+from qontinui.util.common.content_check import ContentCheck
 from qontinui.wrappers.find_wrapper import FindWrapper
 
 from .._work_counter import count_calls
@@ -165,7 +166,11 @@ class TestPositions:
         assert not matches.limit_reached
 
     @pytest.mark.parametrize("similarity", [0.3, 0.6, 0.9])
-    def test_same_result_as_comparing_every_pixel(self, similarity: float) -> None:
+    def test_same_result_as_comparing_every_pixel(
+        self, monkeypatch, similarity: float
+    ) -> None:
+        # The faded copies would be refused for their content
+        monkeypatch.setattr(ContentCheck, "accepts", lambda *_: True)
         screen = _screen([*COPIES, (512, 205)])  # the last one covers part of another
         for x, y, share in ((300, 400, 4), (420, 700, 8)):
             faded = ICON.copy()
@@ -251,7 +256,12 @@ class TestPositions:
         result[5, 6] = np.inf
         result[20, 10] = 0.9
 
-        assert TemplateMatcher()._find_positions(result, 0.5, W, H) == ([(20, 10)], False)
+        check = ContentCheck(np.zeros((100, 100), np.uint8))
+        check.add_image(np.zeros((H, W), np.uint8))
+        positions, limit_reached = TemplateMatcher()._find_positions(result, 0.5, W, H, check)
+
+        assert [(p.top, p.left) for p in positions] == [(20, 10)]
+        assert not limit_reached
 
     @pytest.mark.parametrize("alpha", [False, True])
     def test_masked_image(self, alpha: bool) -> None:

@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 
-from ..util.common.template_checks import is_unscorable
+from ..util.common.best_positions import BestPosition
+from ..util.common.content_check import ContentCheck
+from ..util.common.template_checks import active_mask, is_unscorable
 from .cache_storage import CacheStorage
 from .cache_types import (
     CachedCoordinates,
@@ -226,6 +228,7 @@ class ActionCache:
         # Quick validation: compare region to pattern
         if pattern.pixel_data is not None:
             template = pattern.pixel_data
+            mask = active_mask(template, pattern.mask)
             if len(template.shape) == 3 and template.shape[2] == 4:
                 template = template[:, :, :3]  # Remove alpha
 
@@ -256,6 +259,24 @@ class ActionCache:
                     False,
                     f"Similarity {similarity:.3f} below threshold {self.validation_similarity}",
                 )
+
+            # The label can lie a pixel beside its place, and edges depend on the
+            # pixels around them, so a little more than the region is compared
+            top, left = max(0, coords.region_y - 8), max(0, coords.region_x - 8)
+            check = ContentCheck(
+                screenshot[
+                    top : coords.region_y + coords.region_height + 8,
+                    left : coords.region_x + coords.region_width + 8,
+                ]
+            )
+            place = BestPosition(
+                check.add_image(template, mask),
+                coords.region_x - left,
+                coords.region_y - top,
+                similarity,
+            )
+            if not check.accepts(place):
+                return False, "The screen shows other content than the image"
 
         return True, None
 

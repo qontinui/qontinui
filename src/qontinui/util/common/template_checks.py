@@ -3,8 +3,11 @@
 Shared by the code paths that look for a caller's image on the screen.
 """
 
+from pathlib import Path
+
 import cv2
 import numpy as np
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 
 def is_unscorable(template: np.ndarray, method: int = cv2.TM_CCOEFF_NORMED) -> bool:
@@ -60,3 +63,40 @@ def unmatchable_reason(
     if is_unscorable(template, method):
         return "it is a single colour"
     return None
+
+
+def active_mask(image: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray | None:
+    """The mask of an image as 0 to 255, or None if it hides nothing.
+
+    Args:
+        image: The image, whose alpha channel counts if the mask hides nothing
+        mask: Mask of the image, as 0.0 to 1.0 or as integers
+    """
+    # A mask of all ones can make the normalized methods return NaN
+    if mask is not None and not (np.all(mask == 1.0) or np.all(mask == 255)):
+        if mask.dtype in (np.float32, np.float64):
+            return (mask * 255).astype(np.uint8)
+        return mask.astype(np.uint8)
+    if image.ndim == 3 and image.shape[2] == 4 and not np.all(image[:, :, 3] == 255):
+        return image[:, :, 3].copy()
+    return None
+
+
+def mask_of_file(path: str | Path, image: np.ndarray) -> np.ndarray | None:
+    """The transparency of an image file as 0 to 255, or None if it hides nothing.
+
+    cv2.imread leaves it out. Like that function, this turns a photo upright.
+
+    Args:
+        path: The file
+        image: What cv2.imread returned for it. It does not turn every format, and a mask
+            of another shape is not used.
+    """
+    try:
+        with Image.open(path) as file:
+            if not file.has_transparency_data:
+                return None
+            mask = active_mask(np.asarray(ImageOps.exif_transpose(file).convert("RGBA")))
+    except UnidentifiedImageError:  # a format that only OpenCV reads
+        return None
+    return mask if mask is not None and mask.shape == image.shape[:2] else None

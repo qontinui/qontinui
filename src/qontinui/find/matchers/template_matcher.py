@@ -7,6 +7,7 @@ method selection based on mask presence.
 
 import logging
 import math
+from collections.abc import Sequence
 from typing import Any
 
 import cv2
@@ -17,11 +18,12 @@ from ...model.element import Location, Pattern, Region
 from ...model.match import Match as MatchObject
 from ...util.common.best_positions import (
     MAX_MATCHES,
+    BestPosition,
     ScoreMap,
-    find_best_positions,
     iou_above,
 )
-from ...util.common.template_checks import is_unscorable
+from ...util.common.content_check import ContentCheck
+from ...util.common.template_checks import active_mask, is_unscorable
 from ..match import Match
 from ..match_list import MatchList
 from .image_matcher import ImageMatcher
@@ -84,12 +86,16 @@ class TemplateMatcher(ImageMatcher):
         find_all: bool = False,
         similarity: float = 0.8,
         search_region: tuple[int, int, int, int] | None = None,
-    ) -> list[Match]:
+    ) -> MatchList[Match]:
         """Find template matches using OpenCV matchTemplate.
 
         Automatically selects the best matching method:
         - Masked templates: Uses TM_SQDIFF (only non-normalized method that works)
         - Unmasked templates: Uses configured method (default TM_CCOEFF_NORMED)
+
+        A match must also show the content of the image inside its frame, whatever the
+        similarity is; see ContentCheck. A button whose label changes, such as one with
+        a counter or a date, is not found with an image of its old label.
 
         Args:
             screenshot: Screenshot image (PIL Image, numpy array, or OpenCV mat)
@@ -124,7 +130,7 @@ class TemplateMatcher(ImageMatcher):
         similarity: float = 0.8,
         search_region: tuple[int, int, int, int] | None = None,
         collect_debug: bool = False,
-    ) -> tuple[list[Match], dict[str, Any] | None]:
+    ) -> tuple[MatchList[Match], dict[str, Any] | None]:
         """Find template matches with optional debug data collection.
 
         Automatically selects the best matching method:
@@ -169,6 +175,19 @@ class TemplateMatcher(ImageMatcher):
             has_mask = mask is not None
             method_used = cv2.TM_SQDIFF if has_mask else self.METHODS[self.method]
 
+            # Extract matches from result
+            check = ContentCheck(search_img)
+            matches = self._extract_matches(
+                result=result,
+                template=template_bgr,
+                mask=mask,
+                pattern=pattern,
+                offset=(offset_x, offset_y),
+                find_all=find_all,
+                similarity=similarity,
+                check=check,
+            )
+
             # Collect debug data if requested
             debug_data = None
             if collect_debug:
@@ -180,17 +199,9 @@ class TemplateMatcher(ImageMatcher):
                     has_mask=has_mask,
                     offset=(offset_x, offset_y),
                     top_n=5,
+                    refused=check.refused,
+                    found=bool(matches),
                 )
-
-            # Extract matches from result
-            matches = self._extract_matches(
-                result=result,
-                template_shape=template_bgr.shape,  # type: ignore[arg-type]
-                pattern=pattern,
-                offset=(offset_x, offset_y),
-                find_all=find_all,
-                similarity=similarity,
-            )
 
             return matches, debug_data
 
@@ -265,26 +276,8 @@ class TemplateMatcher(ImageMatcher):
 
         template = pattern.pixel_data
 
-        # Extract mask (priority: pattern mask > alpha channel > None)
-        mask = None
-        pattern_mask = pattern.mask
-
-        if pattern_mask is not None:
-            # Check if mask is all ones (equivalent to no mask)
-            # Using a mask of all ones with normalized methods can cause NaN values
-            if not (np.all(pattern_mask == 1.0) or np.all(pattern_mask == 255)):
-                # Convert mask to uint8 format (0-255) if it's in float format (0.0-1.0)
-                if pattern_mask.dtype in (np.float32, np.float64):
-                    mask = (pattern_mask * 255).astype(np.uint8)
-                else:
-                    mask = pattern_mask.astype(np.uint8)
-
-        # Fall back to alpha channel if present and no pattern mask
-        if mask is None and len(template.shape) == 3 and template.shape[2] == 4:
-            alpha = template[:, :, 3]
-            # Only use alpha if it's not all opaque
-            if not np.all(alpha == 255):
-                mask = alpha.copy()
+        # Priority: pattern mask > alpha channel > None
+        mask = active_mask(template, pattern.mask)
 
         # Prepare template (remove alpha channel if present)
         if len(template.shape) == 3 and template.shape[2] == 4:
@@ -406,37 +399,41 @@ class TemplateMatcher(ImageMatcher):
     def _extract_matches(
         self,
         result: np.ndarray,
-        template_shape: tuple[int, int, int],
+        template: np.ndarray,
+        mask: np.ndarray | None,
         pattern: Pattern,
         offset: tuple[int, int],
         find_all: bool,
         similarity: float,
+        check: ContentCheck,
     ) -> MatchList[Match]:
         """Extract match objects from OpenCV result array.
 
         Args:
             result: OpenCV matchTemplate result array (0-1 range, higher is better)
-            template_shape: Shape of template (height, width, channels)
+            template: Template image that was matched
+            mask: Mask of the template, if any
             pattern: Original pattern object
             offset: (x, y) offset to add to match coordinates
             find_all: If True, find all matches above threshold
             similarity: Minimum similarity threshold
+            check: Refuses the matches with other content than the template
 
         Returns:
             List of Match objects sorted by similarity (highest first), with
             limit_reached set if there are more than MAX_MATCHES
         """
-        template_height, template_width = template_shape[:2]
+        template_height, template_width = template.shape[:2]
         offset_x, offset_y = offset
 
-        matches_list: list[Match] = []
+        positions: list[BestPosition]
         limit_reached = False
-
         if find_all:
+            check.add_image(template, mask)
             positions, limit_reached = self._find_positions(
-                result, similarity, template_width, template_height
+                result, similarity, template_width, template_height, check
             )
-            if limit_reached:
+            if len(positions) >= MAX_MATCHES and limit_reached:
                 logger.warning(
                     "Pattern '%s' has more than %d matches at similarity %s; "
                     "only the best ones are returned",
@@ -444,54 +441,27 @@ class TemplateMatcher(ImageMatcher):
                     MAX_MATCHES,
                     similarity,
                 )
-
-            for row, column in positions:
-                score = result[row, column]
-                x = column + offset_x
-                y = row + offset_y
-
-                # Calculate center of the match region for target location
-                center_x = x + template_width // 2
-                center_y = y + template_height // 2
-
-                match_obj = MatchObject(
-                    target=Location(
-                        x=center_x,
-                        y=center_y,
-                        region=Region(x, y, template_width, template_height),
-                    ),
-                    score=float(score),
-                    name=pattern.name,
-                )
-                matches_list.append(Match(match_obj))
-
-            # Final filter to ensure all matches meet threshold
-            matches_list = [m for m in matches_list if m.similarity >= similarity]
-
         else:
-            # Find only best match
-            min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
+            best = check.find_best(result, template, similarity, mask)
+            positions = [best] if best else []
 
-            if max_val >= similarity:
-                x = int(max_loc[0]) + offset_x
-                y = int(max_loc[1]) + offset_y
+        matches_list: list[Match] = []
+        for position in positions:
+            x = position.left + offset_x
+            y = position.top + offset_y
+            match_obj = MatchObject(
+                target=Location(
+                    x=x + template_width // 2,
+                    y=y + template_height // 2,
+                    region=Region(x, y, template_width, template_height),
+                ),
+                score=position.score,
+                name=pattern.name,
+            )
+            matches_list.append(Match(match_obj))
 
-                # Calculate center of the match region for target location
-                center_x = x + template_width // 2
-                center_y = y + template_height // 2
-
-                match_obj = MatchObject(
-                    target=Location(
-                        x=center_x,
-                        y=center_y,
-                        region=Region(x, y, template_width, template_height),
-                    ),
-                    score=float(max_val),
-                    name=pattern.name,
-                )
-                matches_list.append(Match(match_obj))
-
-        # Sort by similarity (highest first)
+        # Final filter to ensure all matches meet threshold, best first
+        matches_list = [m for m in matches_list if m.similarity >= similarity]
         matches_list.sort(key=lambda m: m.similarity, reverse=True)
 
         return MatchList(matches_list, limit_reached)
@@ -502,7 +472,8 @@ class TemplateMatcher(ImageMatcher):
         similarity: float,
         template_width: int,
         template_height: int,
-    ) -> tuple[list[tuple[int, int]], bool]:
+        check: ContentCheck,
+    ) -> tuple[list[BestPosition], bool]:
         """Find the matching positions that do not overlap a better one.
 
         Two matches overlap if their intersection over union is above
@@ -513,20 +484,20 @@ class TemplateMatcher(ImageMatcher):
             similarity: Minimum similarity threshold
             template_width: Width of the template
             template_height: Height of the template
+            check: The check of this search, with the template added
 
         Returns:
             Tuple of (positions, limit_reached):
-            - positions: (row, column) by descending score. Equal scores keep
+            - positions: By descending score. Equal scores keep
               their order from top left to bottom right.
             - limit_reached: True if there are more than the MAX_MATCHES returned
         """
-        positions, limit_reached = find_best_positions(
+        return check.find(
             [ScoreMap(result, template_width, template_height)],
             similarity,
             iou_above(self.nms_overlap_threshold),
             MAX_MATCHES,
         )
-        return [(p.top, p.left) for p in positions], limit_reached
 
     def _collect_debug_data(
         self,
@@ -537,6 +508,8 @@ class TemplateMatcher(ImageMatcher):
         has_mask: bool,
         offset: tuple[int, int] = (0, 0),
         top_n: int = 5,
+        refused: Sequence[BestPosition] = (),
+        found: bool = False,
     ) -> dict[str, Any]:
         """Collect debug data including top N matches.
 
@@ -548,12 +521,15 @@ class TemplateMatcher(ImageMatcher):
             has_mask: Whether a mask was used for matching
             offset: (x, y) of the search region, added to every location
             top_n: Number of top matches to collect (default 5)
+            refused: Matches that were refused for their content
+            found: Whether the search has a match
 
         Returns:
             Dictionary containing debug data with structure:
             {
                 "threshold": float,
-                "top_matches": [{"confidence": float, "location": {"x": int, "y": int}, "rank": int}, ...],
+                "top_matches": [{"confidence": float, "location": {"x": int, "y": int}, "rank": int,
+                    "refused": True (only if a match here was refused for its content)}, ...],
                 "match_method": str,
                 "template_size": {"width": int, "height": int},
                 "has_mask": bool,
@@ -590,23 +566,36 @@ class TemplateMatcher(ImageMatcher):
 
             # Only include finite confidence values
             if math.isfinite(confidence):
-                top_matches.append(
-                    {
-                        "confidence": confidence,
-                        "location": {
-                            "x": x_coord + offset[0],
-                            "y": y_coord + offset[1],
-                        },
-                        "rank": rank,
-                    }
-                )
+                top_match: dict[str, Any] = {
+                    "confidence": confidence,
+                    "location": {
+                        "x": x_coord + offset[0],
+                        "y": y_coord + offset[1],
+                    },
+                    "rank": rank,
+                }
+                # The best scores lie around the best matches
+                if confidence >= threshold and any(
+                    abs(p.left - x_coord) < template_width // 2
+                    and abs(p.top - y_coord) < template_height // 2
+                    for p in refused
+                ):
+                    top_match["refused"] = True
+                top_matches.append(top_match)
 
-        # Determine why matching failed (if best match is below threshold)
+        # Determine why matching failed
         why_failed = None
-        if top_matches and float(top_matches[0]["confidence"]) < threshold:  # type: ignore[arg-type]
-            best_confidence = float(top_matches[0]["confidence"])  # type: ignore[arg-type]
+        if top_matches and top_matches[0]["confidence"] < threshold:
+            best_confidence = top_matches[0]["confidence"]
             gap = threshold - best_confidence
             why_failed = f"Best match confidence {best_confidence:.4f} is below threshold {threshold:.4f} (gap: {gap:.4f})"
+        elif refused and not found:
+            best = refused[0]
+            why_failed = (
+                f"{len(refused)} matches at or above threshold {threshold:.4f} show other "
+                f"content than the image, the best one with confidence {best.score:.4f} "
+                f"at ({best.left + offset[0]}, {best.top + offset[1]})"
+            )
 
         return {
             "threshold": threshold,

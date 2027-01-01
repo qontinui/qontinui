@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ...util.common.template_checks import active_mask
 from ..match_list import is_cut_short
 from .base import DetectionBackend, DetectionResult
 
@@ -93,6 +94,15 @@ class InvariantMatchBackend(DetectionBackend):
         else:
             logger.debug("InvariantMatchBackend: unsupported pixel_data type")
             return []
+
+        # The matcher takes the mask from the alpha channel
+        mask = (
+            active_mask(needle_data, needle.mask)
+            if isinstance(needle_data, np.ndarray)
+            else None
+        )
+        if mask is not None:
+            needle_image.putalpha(Image.fromarray(mask))
 
         # Convert haystack to PIL Image if needed
         if not isinstance(haystack, Image.Image):
