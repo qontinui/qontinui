@@ -402,13 +402,6 @@ class StateDetector:
 
         return bool(is_focused), float(confidence)
 
-    @staticmethod
-    def _knob_is_right(switch: NDArray[np.uint8]) -> bool:
-        """Whether what stands out from the track of a switch is on its right."""
-        gray = cv2.cvtColor(switch, cv2.COLOR_BGR2GRAY).astype(int)
-        _, columns = np.nonzero(np.abs(gray - np.median(gray)) > 25)
-        return bool(columns.size and columns.mean() > (switch.shape[1] - 1) / 2)
-
     def is_checked(
         self,
         bounds: BoundingBox,
@@ -432,11 +425,7 @@ class StateDetector:
         dy, dx = region.shape[0] // 5, region.shape[1] // 5
         interior = region[dy : region.shape[0] - dy, dx : region.shape[1] - dx]
 
-        height, width = region.shape[:2]
-        if 1.5 <= width / height <= 2.5:
-            has_mark = self._knob_is_right(region)
-        else:
-            has_mark = cv2.cvtColor(interior, cv2.COLOR_BGR2GRAY).std() > 25
+        has_mark = cv2.cvtColor(interior, cv2.COLOR_BGR2GRAY).std() > 25
         # Not the saturation, which is high for the nearly black boxes of dark themes
         colorfulness = interior.max(axis=2).astype(int) - interior.min(axis=2)
         has_fill = colorfulness.mean() > 50

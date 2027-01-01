@@ -373,7 +373,7 @@ class EnhancedTransitionExecutor:
         # Activate ALL states together (atomic operation)
         if transition.activate is not None:
             for state_id in transition.activate:
-                self.state_memory.add_active_state(state_id)
+                self.state_memory.active_states.add(state_id)
                 if context.activated_states is not None:
                     context.activated_states.add(state_id)
 
@@ -513,6 +513,7 @@ class EnhancedTransitionExecutor:
         left = states_left_by(transition)
         for state_id in left:
             self.state_memory.active_states.discard(state_id)
+        self.state_memory.settle_unknown_state()
 
         # Sync with MultiState
         if self.multistate_adapter:
