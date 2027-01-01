@@ -1,11 +1,14 @@
 """A shell gets a command as it was written, quotes included."""
 
+import locale
 import platform
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from qontinui.action_executors import shell as shell_actions
 from qontinui.ai_providers import AnalysisRequest, CustomCommandProvider
 from qontinui.util.shell_command import shell_command_line
 
@@ -76,3 +79,38 @@ def test_only_cmd_gets_one_line(
 ):
     monkeypatch.setattr(platform, "system", lambda: system)
     assert shell_command_line(executable, flag, 'say "a b"') == expected
+
+
+@pytest.mark.parametrize(
+    "shell, encoding",
+    [("bash", "utf-8"), ("powershell", "utf-8-sig"), ("cmd", locale.getpreferredencoding(False))],
+)
+def test_a_script_is_written_as_its_shell_reads_it(
+    run: Run, monkeypatch: pytest.MonkeyPatch, shell: str, encoding: str
+):
+    """Windows PowerShell knows UTF-8 only by the mark at the start of a file."""
+    scripts = []
+
+    def read_the_script(command: str | list[str], **options: object) -> object:
+        words = command.split('"') if isinstance(command, str) else command
+        [path] = [word for word in words if word.endswith((".sh", ".ps1", ".bat"))]
+        scripts.append(Path(path).read_bytes())
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(shell_actions, "run_command", read_the_script)
+    text = "echo Schließen"
+
+    run(action("SHELL_SCRIPT", shell=shell, script=text))
+
+    assert scripts == [text.encode(encoding)]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows PowerShell")
+def test_powershell_keeps_the_letters_of_a_script(run: Run, tmp_path: Path):
+    written = tmp_path / "written"
+    text = "Schließen 保存"
+    script = f"[IO.File]::WriteAllText('{written}', '{text}')"
+
+    run(action("SHELL_SCRIPT", shell="powershell", script=script, timeout=60_000))
+
+    assert written.read_text(encoding="utf-8") == text
