@@ -24,6 +24,8 @@ from qontinui.model.transition.enhanced_state_transition import (  # noqa: E402
     TaskSequenceStateTransition,
 )
 
+from .find_any_image import find_any_image_as_find
+
 logger = logging.getLogger(__name__)
 
 
@@ -170,22 +172,17 @@ def _register_inline_workflows(
             errors.append(f"{label} ('{workflow_id}') has no actions")
             continue
 
-        try:
-            name = definition.get("name") or workflow_id
-            # Transform sequential IF actions checking multiple images into a
-            # single FIND action
-            actions = _optimize_helper_workflow(actions, name)
-            registry.register_workflow(workflow_id, actions, name)
-            # Its connections and expectations are only in the full definition
-            if (
-                definition.get("format") == "graph"
-                or definition.get("connections")
-                or definition.get("expectations")
-            ):
-                registry.register_workflow_definition(workflow_id, definition)
-        except Exception as e:
-            errors.append(f"{label} ('{workflow_id}'): {type(e).__name__}: {e}")
-            continue
+        name = definition.get("name") or workflow_id
+        # Before both registrations: the definition's actions are the ones that run
+        definition = find_any_image_as_find(definition)
+        registry.register_workflow(workflow_id, definition["actions"], name)
+        # Its connections and expectations are only in the full definition
+        if (
+            definition.get("format") == "graph"
+            or definition.get("connections")
+            or definition.get("expectations")
+        ):
+            registry.register_workflow_definition(workflow_id, definition)
 
         registered.append(workflow_id)
         logger.debug(f"{label}: registered '{workflow_id}'")
@@ -513,72 +510,6 @@ def get_transition_statistics(state_service: StateService) -> dict[str, Any]:
             else 0
         ),
     }
-
-
-def _optimize_helper_workflow(
-    actions: list[dict[str, Any]], workflow_name: str
-) -> list[dict[str, Any]]:
-    """Optimize helper workflows by converting sequential IF checks into a single FIND action.
-
-    Helper workflows like "Find Any Image: StateName" typically have multiple IF actions
-    that check if individual images exist. This is inefficient because it goes on after a find.
-
-    This function transforms such workflows into a single FIND action with multiple images
-    and FIRST strategy, which succeeds at the first image that is found. A workflow that does
-    anything besides these checks is left as it is.
-
-    Args:
-        actions: List of actions from the inline workflow
-        workflow_name: Name of the workflow (for detection)
-
-    Returns:
-        Optimized list of actions
-    """
-    # Only optimize "Find Any Image" helper workflows
-    if not workflow_name.startswith("Find Any Image"):
-        return actions
-
-    # Extract all image IDs from IF actions
-    image_ids = []
-    for action in actions:
-        config = action.get("config") or {}
-        condition = config.get("condition") or {}
-        image_id = condition.get("imageId")
-        if (
-            action.get("type") != "IF"
-            or condition.get("type") != "image_exists"
-            or not image_id
-            or config.get("thenActions")
-            or config.get("elseActions")
-        ):
-            return actions  # The FIND would leave this out
-        image_ids.append(image_id)
-
-    # If we found multiple image checks, create an optimized FIND action
-    if len(image_ids) > 1:
-        logger.info(
-            f"Optimizing helper workflow '{workflow_name}': "
-            f"replacing {len(image_ids)} sequential IF checks with single FIND action"
-        )
-
-        # Create a single FIND action with all images
-        optimized_action = {
-            "id": f"optimized-find-{actions[0].get('id', 'unknown')}",
-            "type": "FIND",
-            "config": {
-                "target": {
-                    "type": "image",
-                    "imageIds": image_ids,
-                    # Stop at the first image that is found
-                    "searchOptions": {"searchStrategy": "FIRST"},
-                },
-            },
-        }
-
-        return [optimized_action]
-
-    # If only one image or no optimization needed, return original actions
-    return actions
 
 
 def validate_transition_graph(state_service: StateService) -> list[str]:
