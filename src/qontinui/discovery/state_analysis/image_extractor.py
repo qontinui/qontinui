@@ -15,6 +15,7 @@ Key Features:
 from __future__ import annotations
 
 import logging
+from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -102,7 +103,7 @@ class StateImageExtractor:
         logger.debug("Found %d frames for state %s", len(state_frames), state.name)
 
         # Step 2: Identify click locations within state
-        click_locations = self._get_click_locations(state, events)
+        click_locations = self._get_click_locations(state, frames, events)
         logger.debug(
             "Found %d click locations in state %s", len(click_locations), state.name
         )
@@ -524,12 +525,17 @@ class StateImageExtractor:
     def _get_click_locations(
         self,
         state: DetectedState,
+        frames: list[Frame],
         events: list[InputEvent],
     ) -> list[tuple[int, int]]:
-        """Get click locations within a state's timeframe.
+        """Get the locations of the clicks made while a state was shown.
+
+        A click belongs to the state of the last frame at or before it, and to no
+        state if it came before the first frame.
 
         Args:
             state: The state to get clicks for
+            frames: All available frames
             events: All input events
 
         Returns:
@@ -539,9 +545,10 @@ class StateImageExtractor:
         if state.click_locations:  # type: ignore[attr-defined]
             return state.click_locations  # type: ignore[no-any-return,attr-defined]
 
-        # Otherwise, extract from events
-        # Note: This is a simplified implementation. In practice, you'd need
-        # to match events to state timeframes based on timestamps.
+        by_time = sorted(frames, key=lambda frame: frame.timestamp)
+        times = [frame.timestamp for frame in by_time]
+        state_frames = {f.frame_index for f in self._get_state_frames(state, frames)}
+
         clicks = []
         for event in events:
             if (
@@ -549,7 +556,9 @@ class StateImageExtractor:
                 and event.x is not None
                 and event.y is not None
             ):
-                clicks.append((event.x, event.y))
+                shown = bisect_right(times, event.timestamp) - 1
+                if shown >= 0 and by_time[shown].frame_index in state_frames:
+                    clicks.append((event.x, event.y))
 
         return clicks
 

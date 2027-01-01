@@ -8,8 +8,7 @@ import httpx
 import pytest
 import respx
 
-from qontinui.awas.discovery import AwasDiscoveryService, CacheEntry
-from qontinui.awas.types import AwasManifest
+from qontinui.extraction import ExtractionOrchestrator
 from qontinui.extraction.runtime.awas.extractor import AwasRuntimeExtractor
 from qontinui.extraction.runtime.base import InteractionAction
 from qontinui.extraction.runtime.types import ExtractionTarget, RuntimeType
@@ -576,41 +575,18 @@ class TestAwasRuntimeExtractorPriority:
 
         assert AwasRuntimeExtractor.supports_target(target) is False
 
-    def test_supports_target_not_cached(self):
-        """Test supports_target returns False when not cached."""
+    def test_supports_target_with_url(self):
+        """Whether there is a manifest is known only after connecting."""
         target = ExtractionTarget(
             runtime_type=RuntimeType.WEB,
             url="https://unknown.example.com",
         )
 
-        # Without pre-populating cache, should return False
-        assert AwasRuntimeExtractor.supports_target(target) is False
+        assert AwasRuntimeExtractor.supports_target(target) is True
 
-    def test_supports_target_cached(self):
-        """Test supports_target returns True when cached."""
-        target = ExtractionTarget(
-            runtime_type=RuntimeType.WEB,
-            url="https://cached.example.com",
-        )
-
-        # Pre-populate cache
-        discovery = AwasDiscoveryService()
-        manifest = AwasManifest(
-            app_name="Cached", base_url="https://cached.example.com"
-        )
-        discovery._cache["https://cached.example.com"] = CacheEntry(manifest)
-
-        # Create new extractor which will use the shared cache
-        extractor = AwasRuntimeExtractor()
-        extractor.discovery._cache["https://cached.example.com"] = CacheEntry(manifest)
-
-        # This would return True if the extractor's discovery instance has the cache
-        # But in practice, each extractor creates its own AwasDiscoveryService
-        # The test shows the expected behavior when cache IS populated
-        assert (
-            extractor.discovery.get_cached_manifest("https://cached.example.com")
-            is not None
-        )
+    def test_is_not_selected_automatically(self):
+        """It cannot tell beforehand whether a site has a manifest."""
+        assert AwasRuntimeExtractor not in ExtractionOrchestrator().runtime_extractors
 
 
 class TestAwasRuntimeExtractorDirectExecution:

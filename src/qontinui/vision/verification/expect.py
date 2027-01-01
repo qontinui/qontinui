@@ -29,12 +29,13 @@ from qontinui_schemas.testing.assertions import AssertionResult, AssertionStatus
 from qontinui_schemas.testing.environment import GUIEnvironment
 
 from qontinui.exceptions import OCRError, OCRUnavailableError
+from qontinui.vision.verification.assertions.state import StateDetector
 from qontinui.vision.verification.config import VisionConfig, get_default_config
 from qontinui.vision.verification.detection.ocr import OCREngine, get_ocr_engine
 from qontinui.vision.verification.detection.template import TemplateEngine, get_template_engine
 from qontinui.vision.verification.errors import AssertionError, UnsearchableTemplateError
 from qontinui.vision.verification.errors import TimeoutError as VisionTimeoutError
-from qontinui.vision.verification.locators.base import BaseLocator, LocatorMatch
+from qontinui.vision.verification.locators.base import BaseLocator
 from qontinui.vision.verification.locators.environment import EnvironmentLocator
 from qontinui.vision.verification.locators.image import ImageLocator
 from qontinui.vision.verification.locators.region import RegionLocator
@@ -674,7 +675,7 @@ class VisionExpect:
         return await self._check_visual_state("checked")
 
     async def _check_visual_state(self, state_name: str) -> AssertionResult:
-        """Check visual state using environment or heuristics.
+        """Check visual state, by the learned states of the environment if it has any.
 
         Args:
             state_name: State to check (enabled, disabled, focused, checked).
@@ -682,6 +683,16 @@ class VisionExpect:
         Returns:
             Assertion result.
         """
+        use_learned = self._config.environment.use_learned_states
+        detector = StateDetector(
+            self._config, self._environment if use_learned else None
+        )
+        checks = {
+            "enabled": detector.is_enabled,
+            "disabled": detector.is_disabled,
+            "focused": detector.is_focused,
+            "checked": detector.is_checked,
+        }
 
         async def check(screenshot: NDArray[np.uint8]):
             builder = ResultBuilder(self._assertion_id, f"to_be_{state_name}")
@@ -693,99 +704,18 @@ class VisionExpect:
                 builder.set_actual("element not found")
                 return False, builder
 
-            # Check state using environment if available
-            if (
-                self._environment is not None
-                and self._config.environment.use_learned_states
-            ):
-                is_state = self._check_state_with_environment(
-                    screenshot, match, state_name
-                )
-                builder.set_actual(state_name if is_state else f"not {state_name}")
-                return is_state, builder
+            b = match.bounds
+            if screenshot[b.y : b.y + b.height, b.x : b.x + b.width].size == 0:
+                builder.set_actual("element not on the screenshot")
+                return False, builder
 
-            # Fall back to heuristics
-            is_state = self._check_state_heuristic(screenshot, match, state_name)
+            is_state, confidence = checks[state_name](b, screenshot)
             builder.set_actual(state_name if is_state else f"not {state_name}")
-            builder.add_detail("method", "heuristic")
+            builder.add_detail("confidence", float(confidence))
 
-            return is_state, builder
+            return bool(is_state), builder
 
         return await self._poll_until(check, f"to_be_{state_name}")
-
-    def _check_state_with_environment(
-        self,
-        screenshot: NDArray[np.uint8],
-        match: LocatorMatch,
-        state_name: str,
-    ) -> bool:
-        """Check state using environment-learned visual signatures.
-
-        Args:
-            screenshot: Current screenshot.
-            match: Element match.
-            state_name: State to check.
-
-        Returns:
-            True if element appears to be in the specified state.
-        """
-        # This would use the visual_states from GUIEnvironment
-        # For now, fall back to heuristics
-        return self._check_state_heuristic(screenshot, match, state_name)
-
-    def _check_state_heuristic(
-        self,
-        screenshot: NDArray[np.uint8],
-        match: LocatorMatch,
-        state_name: str,
-    ) -> bool:
-        """Check state using visual heuristics.
-
-        Args:
-            screenshot: Current screenshot.
-            match: Element match.
-            state_name: State to check.
-
-        Returns:
-            True if element appears to be in the specified state.
-        """
-        import cv2
-
-        # Extract element region
-        b = match.bounds
-        region = screenshot[b.y : b.y + b.height, b.x : b.x + b.width]
-
-        if region.size == 0:
-            return False
-
-        # Convert to HSV for saturation analysis
-        hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
-        saturation = hsv[:, :, 1].mean()
-        brightness = hsv[:, :, 2].mean()
-
-        if state_name == "disabled":
-            # Disabled elements typically have low saturation
-            return bool(saturation < 50 and brightness < 200)
-
-        elif state_name == "enabled":
-            # Enabled elements typically have normal saturation
-            return bool(saturation >= 50 or brightness >= 200)
-
-        elif state_name == "focused":
-            # Check for focus ring (bright border)
-            gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
-            edges = cv2.Canny(gray, 100, 200)
-            edge_ratio = edges.sum() / (region.shape[0] * region.shape[1] * 255)
-            return bool(edge_ratio > 0.1)
-
-        elif state_name == "checked":
-            # Check for interior fill
-            gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
-            _, thresh = cv2.threshold(gray, 127, 255, cv2.THRESH_BINARY)
-            fill_ratio = thresh.sum() / (region.shape[0] * region.shape[1] * 255)
-            return bool(fill_ratio > 0.3)
-
-        return False
 
     # =========================================================================
     # Spatial Assertions
