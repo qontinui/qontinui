@@ -28,7 +28,7 @@ class PathStrategy(Enum):
     """Pathfinding strategy selection."""
 
     SHORTEST = "bfs"  # Qontinui's BFS for shortest path
-    OPTIMAL = "astar"  # Qontinui's A* for optimal path
+    OPTIMAL = "astar"  # The path with the lowest cost
     ALL_PATHS = "recursive"  # Brobot's recursive all-paths
     MOST_RELIABLE = "success"  # Based on success rates
 
@@ -118,9 +118,9 @@ class HybridPathFinder:
     reliability_weight: float = 0.2
 
     # Cache: each path with the failures its transitions had when it was found
-    _path_cache: dict[tuple[frozenset[int], frozenset[int]], tuple[Path, int]] = field(
-        default_factory=dict
-    )
+    _path_cache: dict[
+        tuple[frozenset[int], frozenset[int], PathStrategy], tuple[Path, int]
+    ] = field(default_factory=dict)
 
     # Thread safety
     _lock: threading.RLock = field(
@@ -155,7 +155,8 @@ class HybridPathFinder:
             return None
 
         # Check cache with lock
-        cache_key = (frozenset(start_states), frozenset(target_states))
+        strategy = strategy or self.strategy
+        cache_key = (frozenset(start_states), frozenset(target_states), strategy)
         with self._lock:
             if self.enable_caching and cache_key in self._path_cache:
                 cached_path, failures = self._path_cache[cache_key]
@@ -163,9 +164,6 @@ class HybridPathFinder:
                     logger.debug("Returning cached path")
                     return cached_path
                 del self._path_cache[cache_key]
-
-            # Select strategy
-            strategy = strategy or self.strategy
 
         logger.info(
             f"Finding path from {len(start_states)} states to "
@@ -269,7 +267,7 @@ class HybridPathFinder:
     def _find_optimal_path(
         self, start_states: set[int], target_states: set[int]
     ) -> Path | None:
-        """Find optimal path using A* (Qontinui's approach with enhancements).
+        """Find the path with the lowest cost, by Dijkstra's algorithm.
 
         Args:
             start_states: Starting state IDs
@@ -278,7 +276,7 @@ class HybridPathFinder:
         Returns:
             Optimal path or None
         """
-        # Priority queue: (estimated cost, counter, state_id, path), -1 for the targets
+        # Priority queue: (cost, counter, state_id, path), -1 for the targets
         heap: list[tuple[float, int, int, Path]] = []
         counter = 0
 
@@ -325,17 +323,9 @@ class HybridPathFinder:
                     new_path = current_path.copy()
                     new_path.add_state(next_state, transition)
 
-                    # Calculate path cost
-                    path_cost = self._calculate_path_cost(new_path)
-
-                    # Add heuristic (estimated cost to target)
-                    heuristic = self._estimate_cost_to_targets(
-                        next_state, target_states
-                    )
-                    total_cost = path_cost + heuristic
-
                     counter += 1
-                    heapq.heappush(heap, (total_cost, counter, next_state, new_path))
+                    cost = self._calculate_path_cost(new_path)
+                    heapq.heappush(heap, (cost, counter, next_state, new_path))
 
         return None
 
@@ -408,7 +398,7 @@ class HybridPathFinder:
         Thread Safety:
             Protected by lock for weight modifications.
         """
-        # Temporarily adjust weights to prioritize reliability
+        # Held for the whole search, so that no other one uses these weights
         with self._lock:
             old_reliability = self.reliability_weight
             old_state_cost = self.state_cost_weight
@@ -420,17 +410,13 @@ class HybridPathFinder:
             self.transition_cost_weight = 0.1
             self.probability_weight = 0.1
 
-        try:
-            path = self._find_optimal_path(start_states, target_states)
-        finally:
-            # Restore weights
-            with self._lock:
+            try:
+                return self._find_optimal_path(start_states, target_states)
+            finally:
                 self.reliability_weight = old_reliability
                 self.state_cost_weight = old_state_cost
                 self.transition_cost_weight = old_transition_cost
                 self.probability_weight = old_probability
-
-        return path
 
     def _calculate_path_score(self, path: Path) -> None:
         """Calculate comprehensive path score.
@@ -476,7 +462,10 @@ class HybridPathFinder:
         path.total_probability = total_probability
 
     def _calculate_path_cost(self, path: Path) -> float:
-        """Calculate simple path cost for A*.
+        """Calculate the cost that the search for the optimal path compares.
+
+        It weighs states, transitions and failures as the score of a finished path
+        does, but adds up over the steps, so that no step makes a path cheaper.
 
         Args:
             path: Path to evaluate
@@ -484,29 +473,22 @@ class HybridPathFinder:
         Returns:
             Path cost
         """
-        cost = float(len(path.states))  # Base cost is path length
+        state_cost = 0.0
+        if self.state_service:
+            for state_id in path.states:
+                if state_id != -1:  # Skip placeholder
+                    state = self.state_service.get_state(state_id)
+                    if state:
+                        state_cost += state.path_score
 
-        # Add transition costs
-        for transition in path.transitions:
-            cost += transition.get_total_cost()
-
-        return cost
-
-    def _estimate_cost_to_targets(
-        self, from_state: int, target_states: set[int]
-    ) -> float:
-        """Heuristic estimate of cost to reach all targets.
-
-        Args:
-            from_state: Current state
-            target_states: Target states
-
-        Returns:
-            Estimated cost (admissible heuristic)
-        """
-        # Simple heuristic: assume at least one more transition needed
-        # This is admissible (never overestimates)
-        return 1.0
+        transition_cost = sum(t.path_cost for t in path.transitions)
+        unreliability = sum(1.0 - t.get_success_rate() for t in path.transitions)
+        with self._lock:
+            return (
+                state_cost * self.state_cost_weight
+                + transition_cost * self.transition_cost_weight
+                + unreliability * self.reliability_weight * 10
+            )
 
     def _select_best_path(self, paths: list[Path]) -> Path | None:
         """Select best path from a list.

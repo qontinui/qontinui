@@ -90,6 +90,8 @@ class TransitionSetProcessor:
         self.joint_table = joint_table
         self.transition_service = transition_service
         self._transition_set_instances: dict[type, Any] = {}
+        # Each by its class and the name of its outgoing method
+        self._registered: set[tuple[type, str]] = set()
 
     def process_transition_sets(
         self, module: Any = None, state_ids: Mapping[str, int] | None = None
@@ -99,6 +101,9 @@ class TransitionSetProcessor:
         With state_ids, a transition that names a state which only a later module
         registers is refused and not kept for later: forward references between
         modules are not supported.
+
+        A transition that was registered before is not registered again. One that was
+        refused is tried again.
 
         Args:
             module: Module to scan for annotations. If None, scans
@@ -159,6 +164,10 @@ class TransitionSetProcessor:
 
             # Register each outgoing transition with its corresponding incoming transition
             for outgoing_method, outgoing_metadata in outgoing_transitions:
+                key = (transition_set_class, outgoing_method.__name__)
+                if key in self._registered:
+                    continue
+
                 source_state = outgoing_metadata["from_state"]
                 source_state_name = self._get_state_name(source_state)
                 priority = outgoing_metadata["priority"]
@@ -205,6 +214,7 @@ class TransitionSetProcessor:
 
                 # Add to joint table
                 self.joint_table.add_to_joint_table(state_transitions)
+                self._registered.add(key)
                 transition_count += 1
 
         logger.info(

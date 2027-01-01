@@ -76,8 +76,8 @@ class AnnotationProcessor:
         Forward references to a module processed later are not supported: such a
         transition is refused and not kept for later.
 
-        A state class that was registered before, such as one that the module imports,
-        is not registered again.
+        A state class or a transition that was registered before, such as one that the
+        module imports, is not registered again.
 
         Args:
             module: Module to scan for annotations. If None, scans
