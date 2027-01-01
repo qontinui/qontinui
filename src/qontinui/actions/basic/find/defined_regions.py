@@ -22,7 +22,8 @@ async def defined_regions(
 ) -> list[FindResult]:
     """Get a match for the regions that each StateImage is searched in.
 
-    Only the parts on the monitors of the image count, or on any monitor if it names none.
+    Only what lies on the monitors of the image counts, or on any monitor if it names
+    none. A region that is partly off them gives one match, the largest part on them.
 
     Args:
         find_action: Finds the StateImages that regions are linked to
@@ -56,7 +57,11 @@ async def _regions_of(
             continue
         if fixed is not None:
             monitor = search_regions.monitor_index
-            own = [fixed if monitor is None else on_screen(fixed, monitor)]
+            try:
+                own = [fixed if monitor is None else on_screen(fixed, monitor)]
+            except ValueError as e:
+                errors.append(f"image '{pattern.name}': {e}")
+                continue
         else:
             placed = await searcher.place(search_regions, pattern)
             own = placed.regions.regions

@@ -1,6 +1,7 @@
 """State transitions with multi-state activation support."""
 
 import logging
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -11,6 +12,9 @@ from typing import Any, ClassVar
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+FAILURE_HALF_LIFE = 60.0
+"""Seconds after which one failure counts half. Each further one adds as many."""
 
 
 def returned_false(outcome: Any) -> bool:
@@ -133,6 +137,7 @@ class StateTransition(ABC):
     # Success tracking for reliability
     times_successful: int = 0
     times_failed: int = 0
+    _failed_at: float = field(default=0.0, init=False, repr=False, compare=False)
 
     # Optional name and description
     name: str = ""
@@ -212,15 +217,21 @@ class StateTransition(ABC):
         pass
 
     def get_success_rate(self) -> float:
-        """Calculate the success rate of this transition.
+        """Estimate how likely this transition is to succeed now.
+
+        It is taken to succeed until it fails. Just after a failure, the estimate is
+        the share of successes in its executions and that first assumption. It then
+        rises towards 1.0, the slower the more often the transition has failed, so that
+        a route that is avoided is tried again.
 
         Returns:
             Success rate between 0.0 and 1.0
         """
-        total = self.times_successful + self.times_failed
-        if total == 0:
-            return 1.0  # Assume success if never executed
-        return self.times_successful / total
+        if not self.times_failed:
+            return 1.0
+        failures = self.times_failed / (self.times_successful + self.times_failed + 1)
+        age = time.monotonic() - self._failed_at
+        return 1.0 - failures * 0.5 ** (age / (FAILURE_HALF_LIFE * self.times_failed))
 
     @property
     def probability(self) -> float:
@@ -234,6 +245,7 @@ class StateTransition(ABC):
     def record_failure(self) -> None:
         """Record a failed execution."""
         self.times_failed += 1
+        self._failed_at = time.monotonic()
 
     def record_failed_arrival(self) -> None:
         """Count the execution just recorded as a success as a failure instead.

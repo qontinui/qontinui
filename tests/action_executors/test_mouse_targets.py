@@ -1492,10 +1492,10 @@ def test_a_defined_region_that_is_linked_is_where_its_image_is(
         state_image("menu", "light", searchRegions=[linked]),
         state_image("panel", "dark"),
     )
-    rig.on_screen = {"dark": match_at(300, 400)}
+    rig.on_screen = {"dark": match_at(300, 900)}
     target = plain_image("menu", useDefinedRegion=True)
     assert rig.run("CLICK", target=target) is True
-    assert rig.mouse.moves == [(-1620, 400)]
+    assert rig.mouse.moves == [(-1620, 900)]
     assert [name for name, _ in rig.searches] == ["dark"]
 
     rig.mouse.log.clear()
@@ -1510,11 +1510,11 @@ def test_a_defined_region_can_be_smaller_than_its_image(rig: Rig, configure: Any
         state_image("menu", "light", searchRegions=[linked]),
         state_image("panel", "dark"),
     )
-    small = Location(x=300, y=400, region=Region(x=298, y=398, width=4, height=4))
+    small = Location(x=300, y=900, region=Region(x=298, y=898, width=4, height=4))
     rig.on_screen = {"dark": ModelMatch(score=0.9, target=small)}
     target = plain_image("menu", useDefinedRegion=True)
     assert rig.run("CLICK", target=target) is True
-    assert rig.mouse.moves == [(-1620, 400)]
+    assert rig.mouse.moves == [(-1620, 900)]
 
 
 @pytest.mark.parametrize(
@@ -1527,6 +1527,8 @@ def test_a_defined_region_can_be_smaller_than_its_image(rig: Rig, configure: Any
         ([0, 9], box(100, 200, 40, 20), None, "Monitor 9 does not exist"),
         ([1, 0], box(-1000, 100, 40, 20), None, "is outside of"),
         ([], box(5000, 200, 40, 20), None, "is outside of"),
+        # Above the left monitor, where a capture of the desktop shows nothing
+        ([], box(-1000, 100, 40, 20), None, "is outside of"),
     ],
 )
 def test_a_defined_region_off_the_monitors_of_its_image_is_refused(
@@ -1594,6 +1596,46 @@ def test_a_linked_region_off_the_monitor_is_waited_for(rig: Rig, configure: Any)
     with pytest.raises(VisualSearchError, match="is outside of") as raised:
         asyncio.run(TargetResolver(rig.context).wait_for(target))
     assert not isinstance(raised.value, PermanentSearchError)
+
+
+@pytest.mark.parametrize("panel_shown", [True, False])
+@pytest.mark.parametrize("monitors", [[9], [1, 9]])
+def test_a_linked_region_on_a_monitor_that_does_not_exist_is_not_waited_for(
+    rig: Rig, configure: Any, panel_shown: bool, monitors: list[int]
+):
+    linked = box(0, 0, 0, 0, referenceImageId="panel")
+    configure(
+        state_image("menu", "light", searchRegions=[linked], monitors=monitors),
+        state_image("panel", "dark"),
+    )
+    rig.on_screen = {"dark": match_at(300, 400)} if panel_shown else {}
+    options = {"useDefinedRegion": True, "timeout": 60000}
+    target = get_typed_config(
+        Action(id="a1", type="CLICK", config={"target": plain_image("menu", **options)})
+    ).target
+    waited: list[float] = []
+    rig.context.wait = waited.append
+
+    with pytest.raises(PermanentSearchError, match="Monitor 9 does not exist"):
+        asyncio.run(TargetResolver(rig.context).wait_for(target))
+    assert waited == []
+
+
+def test_too_few_defined_regions_are_not_called_none(rig: Rig, configure: Any):
+    regions = [box(100, 200, 40, 20), box(2000, 200, 40, 20)]
+    configure(state_image("menu", "light", searchRegions=regions, monitors=[0]))
+    target = get_typed_config(
+        Action(
+            id="a1",
+            type="CLICK",
+            config={"target": plain_image("menu", useDefinedRegion=True, minMatches=2)},
+        )
+    ).target
+
+    with pytest.raises(
+        PermanentSearchError, match="^Fewer defined regions than minMatches to use"
+    ):
+        asyncio.run(TargetResolver(rig.context).wait_for(target))
 
 
 def test_a_defined_region_is_not_cut_without_a_screen(

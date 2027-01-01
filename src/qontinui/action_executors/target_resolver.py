@@ -95,6 +95,7 @@ from ..hal.services.accessibility_session import TreeUnsettledError
 from ..linked_regions import (
     LinkedImages,
     UnplacedRegionError,
+    captured_areas,
     cut_to_monitors,
     on_screen,
 )
@@ -638,8 +639,9 @@ class TargetResolver:
             every match of every pattern (ALL) or the best of each (EACH). Matches of
             several patterns at the same place count once, the best of them.
             None if there are fewer than minMatches. With useDefinedRegion nothing is
-            searched for, and every search region of a pattern is a match of it, as far
-            as it lies on the monitors that the pattern is searched for on
+            searched for, and every search region of a pattern is a match of it. One
+            that is partly off the monitors that the pattern is searched for on counts
+            with the largest part on them
 
         Raises:
             ValueError: If no image has a file to search for
@@ -647,7 +649,8 @@ class TargetResolver:
                 searched for, so whether the target is on screen is unknown. An
                 UnplacedRegionError if that was in a region linked to another image
             PermanentSearchError: With useDefinedRegion, if no image has a region on its
-                monitors, unless a region is linked to an image, which can move
+                monitors, unless these exist and a region is linked to an image, which
+                can move
         """
         logger.debug("_resolve_image_target() called")
 
@@ -694,10 +697,17 @@ class TargetResolver:
                 raise PermanentSearchError(
                     f"No defined region to use for {image_ids}: {'; '.join(errors)}"
                 )
-        is_fixed = own_regions or not any(
-            pattern.search_regions.unplaced_links for _, _, pattern in patterns
-        )
+        is_fixed = True
         for image_id, search, pattern in patterns:
+            if defined:
+                searched = searcher.monitors_of(search)
+                try:
+                    captured_areas(searched.capture, searched.only)
+                except ValueError as e:
+                    errors.append(f"{search.label}: {e}")
+                    continue
+                if pattern.search_regions.unplaced_links and not own_regions:
+                    is_fixed = False
             placed = await searcher.place_regions(
                 search, pattern, search_options=search_options, are_defined=defined
             )
@@ -766,8 +776,9 @@ class TargetResolver:
             # Only BEST can have several candidates
             return max(candidates, key=lambda result: result.matches[0].score)
         if defined and is_fixed and errors:
+            usable = "Fewer defined regions than minMatches" if found else "No defined region"
             raise PermanentSearchError(
-                f"No defined region to use for {image_ids}: {'; '.join(errors)}"
+                f"{usable} to use for {image_ids}: {'; '.join(errors)}"
             )
         if errors:
             error_type = UnplacedRegionError if unplaced else VisualSearchError

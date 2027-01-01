@@ -182,6 +182,36 @@ def test_a_state_with_the_name_of_another_is_refused():
     assert {one.name for one in service.get_all_states()} == {"Menu", "Settings"}
 
 
+@pytest.mark.parametrize("towards", [False, True])
+def test_a_transition_of_a_refused_state_is_not_given_to_its_namesake(towards):
+    @state(name="Menu")
+    class OtherMenu:
+        pass
+
+    source, target = (SettingsState, OtherMenu) if towards else (OtherMenu, SettingsState)
+
+    @transition_set(to_states=target)
+    class Away:
+        @outgoing_transition(from_state=source)
+        def go(self): ...
+
+    table = StateTransitionsJointTable()
+    processor = _processor(table, StateService())
+    states = {"MenuState": MenuState, "OtherMenu": OtherMenu, "Settings": SettingsState}
+    with pytest.raises(ExceptionGroup) as raised:
+        processor.process_annotations(_module(**states))
+    assert len(raised.value.exceptions) == 1
+
+    # Also if only the set is in the module
+    for module in (_module(Away=Away), _module(Away=Away, **states)):
+        with pytest.raises(ExceptionGroup) as raised:
+            processor.process_annotations(module)
+        error = str(raised.value.exceptions[-1])
+        assert error.startswith("Transition 'Away.go' names states that were not registered: ")
+        assert error.endswith("OtherMenu")
+    assert table.get_registered_states() == set()
+
+
 def test_a_state_that_was_processed_before_is_kept():
     service = StateService()
     processor = _processor(StateTransitionsJointTable(), service)

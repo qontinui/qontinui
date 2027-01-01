@@ -4,6 +4,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -22,6 +23,10 @@ from qontinui.model.transition.enhanced_joint_table import (  # noqa: E402
 )
 from qontinui.model.transition.enhanced_state_transition import (  # noqa: E402
     CodeStateTransition,
+    TaskSequenceStateTransition,
+)
+from qontinui.multistate_integration.enhanced_transition_executor import (  # noqa: E402
+    EnhancedTransitionExecutor,
 )
 from qontinui.navigation.hybrid_path_finder import (  # noqa: E402
     HybridPathFinder,
@@ -75,7 +80,37 @@ def test_a_failed_arrival_counts_as_a_failure():
     assert executor.execute_transition(cheap).successful is False
 
     assert _outcomes(cheap) == (0, 1)
-    assert cheap.get_success_rate() == 0.0
+    assert cheap.get_success_rate() == pytest.approx(0.5, abs=0.01)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The seconds on the clock that failures are forgotten by, as the only item."""
+    seconds = [1000.0]
+    monkeypatch.setattr(
+        "qontinui.model.transition.enhanced_state_transition.time",
+        SimpleNamespace(monotonic=lambda: seconds[0]),
+    )
+    return seconds
+
+
+def test_failures_are_forgotten_the_slower_the_more_there_are(clock):
+    once, often, mostly_good = (CodeStateTransition() for _ in range(3))
+    once.record_failure()
+    for _ in range(4):
+        often.record_failure()
+    for _ in range(8):
+        mostly_good.record_success()
+    mostly_good.record_failure()
+
+    def rates():
+        return [one.get_success_rate() for one in (once, often, mostly_good)]
+
+    assert rates() == pytest.approx([0.5, 0.2, 0.9])
+    clock[0] += 60
+    assert rates() == pytest.approx([0.75, 1 - 0.8 * 0.5**0.25, 0.95])
+    clock[0] += 24 * 3600
+    assert rates() == pytest.approx([1, 1, 1])
 
 
 def test_an_arrival_counts_once():
@@ -89,7 +124,7 @@ def test_an_arrival_counts_once():
 @pytest.mark.parametrize(
     "strategy", [PathStrategy.OPTIMAL, PathStrategy.ALL_PATHS, PathStrategy.MOST_RELIABLE]
 )
-def test_a_route_is_not_taken_from_the_cache_after_it_failed(strategy):
+def test_a_route_is_not_taken_from_the_cache_after_a_failure(strategy, clock):
     table, executor, arrives, cheap, dear = _two_ways()
     finder = HybridPathFinder(table, strategy=strategy)
 
@@ -104,6 +139,8 @@ def test_a_route_is_not_taken_from_the_cache_after_it_failed(strategy):
     executor.execute_transition(cheap)
 
     assert route().transitions == [dear]
+    clock[0] += 24 * 3600
+    assert route().transitions == [cheap]
 
 
 def test_the_cheapest_path_is_found_before_one_that_is_listed_earlier():
@@ -182,7 +219,9 @@ def test_a_dear_state_on_the_way_is_avoided(scored_states, strategy):
 def test_the_most_reliable_path_goes_through_a_dear_state(scored_states):
     table = _two_step_routes((2, 1), (3, 1))
     [_, over_the_cheap] = table.get_transitions_from(1)
-    over_the_cheap.times_successful, over_the_cheap.times_failed = 3, 1
+    for _ in range(3):
+        over_the_cheap.record_success()
+    over_the_cheap.record_failure()
     finder = HybridPathFinder(table, scored_states)
 
     def route(strategy):
@@ -201,7 +240,10 @@ class _Workflows:
 
     def execute_workflow(self, workflow_id, _context=None):
         self.ran.append(workflow_id)
-        return self.results.get(workflow_id, {"success": True})
+        result = self.results.get(workflow_id, {"success": True})
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 @pytest.fixture
@@ -266,12 +308,75 @@ def test_navigation_takes_another_path_after_a_transition_failed(workflows):
     )
 
 
-def test_navigation_counts_a_failed_arrival_once_for_each_transition(workflows):
-    workflows.results["arrive"] = {"success": False}
+def test_navigation_comes_back_to_a_path_that_failed(workflows, clock):
+    around = ["to-help", "from-help", "arrive"]
+    workflows.results["direct"] = {"success": False}
+    assert _open_settings_from_menu(workflows) == (True, ["direct", *around])
+
+    for _ in range(3):
+        assert _open_settings_from_menu(workflows) == (True, around)
+
+    clock[0] += 300
+    assert _open_settings_from_menu(workflows) == (True, ["direct", *around])
+    # The second failure is remembered longer
+    clock[0] += 300
+    assert _open_settings_from_menu(workflows) == (True, around)
+    clock[0] += 300
+    workflows.results.clear()
+    assert _open_settings_from_menu(workflows) == (True, ["direct", "arrive"])
+
+
+@pytest.mark.parametrize("arrival", [{"success": False}, RuntimeError("no screen")])
+def test_navigation_counts_a_failed_arrival_once_for_each_transition(workflows, arrival):
+    workflows.results["arrive"] = arrival
 
     assert _open_settings_from_menu(workflows)[0] is False
 
     assert _loaded_outcomes() == {"direct": (0, 1), "to-help": (1, 0), "from-help": (0, 1)}
+
+
+def test_an_arrival_that_was_stopped_says_nothing_about_its_transition(workflows):
+    workflows.results["arrive"] = {"success": False, "halted": True}
+
+    assert _open_settings_from_menu(workflows)[0] is False
+
+    assert _loaded_outcomes() == {"to-help": (1, 0)}
+
+
+_FAILS = {"success": False}
+_STOPPED = {"success": False, "halted": True}
+
+
+@pytest.mark.parametrize(
+    "first, second, failures",
+    [
+        (_FAILS, _STOPPED, 1),
+        (_STOPPED, _FAILS, 1),
+        (_STOPPED, RuntimeError("no screen"), 1),
+        (_STOPPED, {"success": True}, 0),
+        (_STOPPED, _STOPPED, 0),
+    ],
+)
+def test_a_stop_does_not_hide_the_failure_of_another_arrival(first, second, failures):
+    workflows = _Workflows()
+    workflows.results = {"arrive-1": first, "arrive-2": second}
+    states = {
+        number: SimpleNamespace(
+            name=f"S{number}",
+            incoming_transitions=[SimpleNamespace(workflow_ids=[f"arrive-{number}"])],
+        )
+        for number in (1, 2)
+    }
+    memory = SimpleNamespace(
+        active_states=set(), state_service=SimpleNamespace(get_state=states.get)
+    )
+    executor = EnhancedTransitionExecutor(memory, Mock(), workflows)
+    transition = TaskSequenceStateTransition(workflow_ids=["open"], activate={1, 2})
+
+    assert executor.execute_transition(transition) is False
+
+    assert workflows.ran == ["open", "arrive-1", "arrive-2"]
+    assert _outcomes(transition) == (0, failures)
 
 
 def test_a_stopped_run_says_nothing_about_its_transition(workflows):

@@ -43,13 +43,10 @@ class NavigationPath:
     total_cost: float
     estimated_duration: float = 0.0
     complexity: str = "simple"  # simple, moderate, complex
-    times_failed: int = 0  # Failures of the transitions when the path was found
 
     def is_valid(self) -> bool:
-        """Whether it has transitions, and none has failed since it was found."""
-        return bool(self.transitions) and (
-            times_failed(self.transitions) == self.times_failed
-        )
+        """Whether it has transitions, and none has ever failed."""
+        return bool(self.transitions) and not times_failed(self.transitions)
 
 
 @dataclass
@@ -234,8 +231,10 @@ class PathfindingNavigator:
             transitions=transitions,
         )
 
-        # Cache path
-        if use_cache:
+        # Once a transition has failed, its cost changes with time. A path found before
+        # stays the best one if its own transitions have not.
+        known = self.multistate_adapter.transition_mappings.values()
+        if use_cache and not times_failed(known):
             self.path_cache[cache_key] = path
 
         return path
@@ -278,7 +277,6 @@ class PathfindingNavigator:
             total_cost=total_cost,
             estimated_duration=estimated_duration,
             complexity=complexity,
-            times_failed=times_failed(transitions),
         )
 
     def _execute_navigation(self, context: NavigationContext) -> bool:

@@ -55,7 +55,8 @@ class ExecutionContext:
     successful_incoming: set[int] | None = None
     failed_incoming: set[int] | None = None
     rollback_needed: bool = False
-    halted: bool = False  # The run was stopped, which says nothing about the transition
+    # Every failure was a stop of the run, which says nothing about the transition
+    halted: bool = False
     error_message: str | None = None
 
     def __post_init__(self):
@@ -417,14 +418,18 @@ class EnhancedTransitionExecutor:
         """
 
         # Execute incoming transition for EACH activated state
+        halts: list[bool] = []
         if context.activated_states is not None:
             for state_id in context.activated_states:
+                context.halted = False
                 if self._execute_single_incoming(state_id, context):
                     if context.successful_incoming is not None:
                         context.successful_incoming.add(state_id)
                 else:
                     if context.failed_incoming is not None:
                         context.failed_incoming.add(state_id)
+                    halts.append(context.halted)
+        context.halted = bool(halts) and all(halts)
 
         # Run phase callbacks
         for callback in self.phase_callbacks[ExecutionPhase.INCOMING]:

@@ -19,7 +19,7 @@ from .coordinates import CoordinateService
 from .hal.config import get_config
 from .model.element import Pattern, Region
 from .model.search_regions import SearchRegions
-from .monitor_areas import joined_areas, outermost, shared_area
+from .monitor_areas import joined_areas, shared_area
 from .vision_exceptions import VisualSearchError
 
 
@@ -263,7 +263,11 @@ def cut_to_monitors(
     monitor_index: int | None,
     only_monitors: tuple[int, ...] = (),
 ) -> tuple[list[Region], list[str]]:
-    """Get the parts of regions that an image can be in.
+    """Get the part of each region that an image can be in.
+
+    One that lies wholly on the monitors stays whole, also across the edge where two
+    of them touch. Of any other, the largest rectangle on them is the part, so that one
+    region never becomes several.
 
     Args:
         regions: Regions in absolute screen coordinates
@@ -271,10 +275,13 @@ def cut_to_monitors(
         only_monitors: The monitors to search if that is None, empty for every one
 
     Returns:
-        The parts that are on what a search would look at, as captured_areas gives it,
-        and why other regions have none. In mock mode there is no screen, and the
-        regions are returned as they are.
+        The parts, and why other regions have none. In mock mode there is no screen,
+        and the regions are returned as they are.
     """
+    if monitor_index is None and not only_monitors and not _is_mock():
+        # The capture also shows the gaps between the monitors
+        desktop = CoordinateService.get_instance().get_virtual_desktop()
+        only_monitors = tuple(monitor.index for monitor in desktop.monitors)
     try:
         areas = captured_areas(monitor_index, only_monitors)
     except ValueError as e:
@@ -285,9 +292,10 @@ def cut_to_monitors(
     causes: list[str] = []
     for region in regions:
         shared = [shared_area(region, area) for area in areas]
-        parts = outermost([part for part in shared if part is not None])
-        kept += parts
-        if not parts:
+        parts = [part for part in shared if part is not None]
+        if parts:
+            kept.append(max(parts, key=lambda part: part.width * part.height))
+        else:
             causes.append(
                 f"the region {region} is outside of {' and '.join(map(str, areas))}, "
                 "where the image is searched for"
