@@ -15,6 +15,9 @@ from qontinui.extraction.static.models import (
     RouteDefinition,
     RouteType,
 )
+from qontinui.extraction.static.typescript import FileParseResult
+
+from .handlers import api_call_id
 
 logger = logging.getLogger(__name__)
 
@@ -29,14 +32,13 @@ class RouteAnalyzer:
         self.navigation_links: list[dict] = []
 
     def extract_routes(
-        self, file_path: Path, parse_result: dict
+        self, file_path: Path
     ) -> list[RouteDefinition]:
         """
         Extract route definitions (Next.js App Router, Pages Router, etc.).
 
         Args:
             file_path: Source file path
-            parse_result: File parse result
 
         Returns:
             List of RouteDefinition objects
@@ -85,70 +87,46 @@ class RouteAnalyzer:
         return routes
 
     def extract_api_calls(
-        self, parse_result: dict, file_path: Path
+        self, parsed: FileParseResult, file_path: Path
     ) -> list[APICallDefinition]:
         """
-        Extract API calls from the file.
+        Extract the fetch and axios calls of the file.
 
         Args:
-            parse_result: File parse result
+            parsed: What the parser found in the file
             file_path: Source file path
 
         Returns:
-            List of APICallDefinition objects
+            List of APICallDefinition objects. An endpoint that is no string is given as
+            its source text, and a method that the code does not write out as None.
         """
-        api_calls: list[APICallDefinition] = []
-
-        # Look for common API call patterns
-        function_declarations = parse_result.get("function_declarations", [])
-
-        for func in function_declarations:
-            func_name = func.get("name", "")
-
-            # Check if this looks like a data fetching function
-            if any(
-                keyword in func_name.lower()
-                for keyword in [
-                    "fetch",
-                    "get",
-                    "post",
-                    "put",
-                    "delete",
-                    "api",
-                    "query",
-                    "mutation",
-                ]
-            ):
-                line_num = func.get("line", 0)
-                api_calls.append(
-                    APICallDefinition(
-                        id=f"{file_path.stem}:{line_num}:{func_name}",
-                        file_path=file_path,
-                        line_number=line_num,
-                        method="GET",  # Default, could be inferred from name
-                        endpoint="",  # Would need to trace the actual API endpoint
-                        call_type=self._infer_api_call_type(func_name),
-                        metadata={
-                            "name": func_name,
-                            "is_async": func.get("async", False),
-                            "parameters": self._extract_parameter_names(func),
-                        },
-                    )
-                )
+        api_calls = [
+            APICallDefinition(
+                id=api_call_id(file_path, request),
+                file_path=file_path,
+                line_number=request.line,
+                method=request.method,
+                endpoint=request.url or "",
+                call_type=(
+                    APICallType.AXIOS if request.caller == "axios" else APICallType.FETCH
+                ),
+                metadata={"name": request.function},
+            )
+            for request in parsed.requests
+        ]
 
         self.api_calls.extend(api_calls)
         return api_calls
 
-    def extract_navigation_links(self, parse_result, file_path: Path) -> None:
+    def extract_navigation_links(self, parsed: FileParseResult, file_path: Path) -> None:
         """
         Extract navigation links from parse result.
 
         Args:
-            parse_result: File parse result
+            parsed: What the parser found in the file
             file_path: Source file path
         """
-        nav_links = getattr(parse_result, "navigation_links", [])
-        for link in nav_links:
+        for link in parsed.navigation_links:
             self.navigation_links.append(
                 {
                     "type": link.type,
@@ -225,51 +203,6 @@ class RouteAnalyzer:
         route_part = route_part.replace("[", ":").replace("]", "")
 
         return "/" + route_part
-
-    def _infer_api_call_type(self, func_name: str) -> APICallType:
-        """
-        Infer API call type from function name.
-
-        Args:
-            func_name: Function name
-
-        Returns:
-            API call type
-        """
-        lower_name = func_name.lower()
-
-        if "fetch" in lower_name:
-            return APICallType.FETCH
-        elif "query" in lower_name or "mutation" in lower_name:
-            return APICallType.REACT_QUERY
-        elif any(
-            method in lower_name for method in ["get", "post", "put", "delete", "patch"]
-        ):
-            return APICallType.AXIOS
-        else:
-            return APICallType.FETCH
-
-    def _extract_parameter_names(self, func_node: dict) -> list[str]:
-        """
-        Extract parameter names from a function.
-
-        Args:
-            func_node: Function AST node
-
-        Returns:
-            List of parameter names
-        """
-        params = func_node.get("parameters", [])
-        param_names = []
-
-        for param in params:
-            if param.get("type") == "identifier":
-                param_names.append(param.get("name", ""))
-            elif param.get("type") == "object_pattern":
-                # For destructured params, just note it's an object
-                param_names.append("{...}")
-
-        return param_names
 
     def get_routes(self) -> list[RouteDefinition]:
         """Get all extracted routes."""

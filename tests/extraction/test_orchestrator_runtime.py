@@ -169,6 +169,45 @@ def test_without_correlation_the_static_states_stay_beside_the_error(
     assert result.errors == ["Correlation threshold not met and require_correlation=True"]
 
 
+@pytest.mark.usefixtures("parser_can_run")
+@pytest.mark.parametrize("mode", [ExtractionMode.STATIC_ONLY, ExtractionMode.WHITE_BOX])
+def test_static_transitions_name_existing_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, mode: ExtractionMode
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    files = {
+        "package.json": '{"dependencies": {"next": "15"}}',
+        "app/page.tsx": (
+            "import Link from 'next/link';\n"
+            "export default function Home() { return <Link href='/about?tab=1' />; }\n"
+        ),
+        "app/about/page.tsx": (
+            "export default function About() {\n"
+            "  const router = useRouter();\n"
+            "  return <button onClick={() => router.push('/')} />;\n}\n"
+        ),
+        # Several pages can show a component, and nothing shows the page at /gone
+        "app/Menu.tsx": "export const Menu = () => <><a href='/about' /><a href='/gone' /></>;\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+
+    result = _extract(tmp_path, url, mode)
+
+    assert result.errors == []
+    pages = {state.id: state.route_path for state in result.states}
+    found = [
+        (pages.get(t.from_state_id, t.from_state_id), pages[t.to_state_id], t.trigger_type)
+        for t in result.transitions
+    ]
+    assert sorted(found) == [
+        ("", "/about", "navigation"),
+        ("/", "/about", "navigation"),
+        ("/about", "/", "click"),
+    ]
+
+
 def _element(number: int, selector: str = "button", **more: Any) -> ExtractedElement:
     box = BoundingBox(0, 0, 10, 10)
     return ExtractedElement(f"e{number}", box, ElementType.BUTTON, selector, **more)

@@ -42,18 +42,23 @@ class StateVariableInfo:
     name: str | None
     hook: str  # 'useState', 'useReducer', 'useContext', etc.
     line: int
+    # The innermost component around the call, or else the innermost named function
+    component: str | None
     initial_value: str | None = None
     type: str = "unknown"
-    setter: str | None = None
+    setter: str | None = None  # Also the `dispatch` of a reducer
+    context: str | None = None  # What `useContext` reads
 
 
 @dataclass
 class ConditionalRenderInfo:
     """Information about conditional rendering."""
 
-    condition: str
+    condition: str  # Its source text
     line: int
-    pattern: str  # 'AND', 'TERNARY', 'EARLY_RETURN'
+    pattern: str  # 'AND', 'TERNARY', 'EARLY_RETURN', 'SWITCH'
+    component: str | None  # As in StateVariableInfo
+    variables: list[str] = field(default_factory=list)  # The names in the condition
     renders: list[str] = field(default_factory=list)
     renders_true: list[str] = field(default_factory=list)
     renders_false: list[str] = field(default_factory=list)
@@ -65,8 +70,13 @@ class EventHandlerInfo:
 
     event: str  # 'click', 'change', etc.
     line: int
-    name: str | None = None
-    state_changes: list[str] = field(default_factory=list)
+    name: str  # 'inline' for a function without a name
+    element: str  # The element that has the event attribute
+    component: str | None  # As in StateVariableInfo
+    # What its functions do, as far as this file shows them
+    state_changes: list[str] = field(default_factory=list)  # Names of state setters
+    navigation: str | None = None  # The path that it opens
+    requests: list["RequestInfo"] = field(default_factory=list)
 
 
 @dataclass
@@ -86,6 +96,7 @@ class RequestInfo:
     line: int
     url: str | None  # A string's value, or the source text of any other expression
     method: str | None  # None when the code does not write the method out
+    function: str | None  # The innermost named function around the call
 
 
 @dataclass
@@ -136,6 +147,7 @@ class HookCallInfo:
     line: int
     component: str | None  # The innermost named function around the call
     name: str | None  # The variable that holds the result
+    elements: list[str | None] = field(default_factory=list)  # Of an array pattern
     properties: list[HookPropertyInfo] = field(default_factory=list)
     uses: list[HookUseInfo] = field(default_factory=list)
 
@@ -191,30 +203,8 @@ class FileParseResult:
     directives: list[str] = field(default_factory=list)
     directive_functions: list[DirectiveFunctionInfo] = field(default_factory=list)
     hook_calls: list[HookCallInfo] = field(default_factory=list)
+    requests: list[RequestInfo] = field(default_factory=list)
     error: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for downstream processing."""
-        from dataclasses import asdict
-
-        return {
-            "components": [asdict(c) for c in self.components],
-            "state_variables": [asdict(s) for s in self.state_variables],
-            "conditional_renders": [asdict(c) for c in self.conditional_renders],
-            "event_handlers": [asdict(h) for h in self.event_handlers],
-            "imports": [asdict(i) for i in self.imports],
-            "exports": [asdict(e) for e in self.exports],
-            "jsx_elements": [asdict(j) for j in self.jsx_elements],
-            "navigation_links": [asdict(n) for n in self.navigation_links],
-            "directives": list(self.directives),
-            "directive_functions": [asdict(f) for f in self.directive_functions],
-            "hook_calls": [asdict(h) for h in self.hook_calls],
-            "function_declarations": [
-                {"name": c.name, "line": c.line, "async": False, "parameters": []}
-                for c in self.components
-            ],
-            "error": self.error,
-        }
 
 
 @dataclass
@@ -510,9 +500,11 @@ class TypeScriptParser:
                 name=s.get("name"),
                 hook=s["hook"],
                 line=s["line"],
+                component=s["component"],
                 initial_value=s.get("initial_value"),
                 type=s.get("type", "unknown"),
                 setter=s.get("setter"),
+                context=s["context"],
             )
             for s in file_data.get("state_variables", [])
         ]
@@ -523,6 +515,8 @@ class TypeScriptParser:
                 condition=c["condition"],
                 line=c["line"],
                 pattern=c["pattern"],
+                component=c["component"],
+                variables=c["variables"],
                 renders=c.get("renders", []),
                 renders_true=c.get("renders_true", []),
                 renders_false=c.get("renders_false", []),
@@ -535,8 +529,12 @@ class TypeScriptParser:
             EventHandlerInfo(
                 event=h["event"],
                 line=h["line"],
-                name=h.get("name"),
-                state_changes=h.get("state_changes", []),
+                name=h["name"],
+                element=h["element"],
+                component=h["component"],
+                state_changes=h["state_changes"],
+                navigation=h["navigation"],
+                requests=[RequestInfo(**r) for r in h["requests"]],
             )
             for h in file_data.get("event_handlers", [])
         ]
@@ -607,6 +605,7 @@ class TypeScriptParser:
                 line=h["line"],
                 component=h["component"],
                 name=h["name"],
+                elements=h["elements"],
                 properties=[HookPropertyInfo(**p) for p in h["properties"]],
                 uses=[HookUseInfo(**u) for u in h["uses"]],
             )
@@ -625,6 +624,7 @@ class TypeScriptParser:
             directives=file_data.get("directives", []),
             directive_functions=directive_functions,
             hook_calls=hook_calls,
+            requests=[RequestInfo(**r) for r in file_data.get("requests", [])],
             error=file_data.get("error"),
         )
 
