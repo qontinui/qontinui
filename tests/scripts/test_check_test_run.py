@@ -146,6 +146,16 @@ def test_a_failure_with_a_teardown_error_counts_once(tmp_path: Path, summary: Pa
     assert "- failed: 1" in report
 
 
+def test_a_skipped_test_with_a_teardown_error_did_not_run(tmp_path: Path, summary: Path) -> None:
+    skipped = '<testcase classname="m" name="test_s"><skipped type="pytest.skip" message="no"/>'
+    error = '<error message="failed on teardown with KeyError"/></testcase>'
+    junit = write(tmp_path, *passed(1), skipped + error)
+    assert check.main([junit, "--min-ran", "2", "--budget-minutes", "5"]) == 1
+    report = summary.read_text(encoding="utf-8")
+    assert "- ran: 1 " in report
+    assert "- failed before they started: 1" in report
+
+
 def test_an_expected_failure_is_neither_skipped_nor_run(tmp_path: Path, summary: Path) -> None:
     junit = write(tmp_path, *passed(1), XFAILED.format(name="test_x"))
     assert check.main([junit, "--min-ran", "2", "--budget-minutes", "5"]) == 1
