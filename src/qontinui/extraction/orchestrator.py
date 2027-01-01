@@ -17,6 +17,7 @@ from typing import Any
 
 from .config import FrameworkType as ConfigFrameworkType
 from .config import StaticConfig
+from .matching.matcher import route_of
 from .models.base import (
     ConfigError,
     CorrelatedState,
@@ -207,7 +208,7 @@ class ExtractionOrchestrator:
                 logger.info("Converting static analysis to preliminary states...")
                 result.states = self._states_from_static(result.static_analysis)
                 result.transitions = self._transitions_from_static(
-                    result.static_analysis
+                    result.static_analysis, result.states
                 )
 
             # Handle BLACK_BOX mode - convert runtime results to CorrelatedState
@@ -600,54 +601,36 @@ class ExtractionOrchestrator:
                 for h in handlers
             ]
 
-            # Convert navigation links to navigation flows
-            # Navigation links come from Link elements in JSX
-            if hasattr(analyzer, "get_navigation_links"):
-                nav_links = analyzer.get_navigation_links()
-                # Build route path to state mapping for resolving from/to
-                route_map = {}
-                for r in routes:
-                    path = r.path if hasattr(r, "path") else r.get("path", "")
-                    state_id = (
-                        f"state_{path.replace('/', '_').strip('_')}" if path else ""
-                    )
-                    route_map[path] = state_id
-                    # Also store normalized versions
-                    normalized = path.rstrip("/") or "/"
-                    route_map[normalized] = state_id
-
-                for link in nav_links:
-                    target = link.get("target", "")
-                    source_file = link.get("file", "")
-                    # Try to find source state from the file path
-                    from_state = ""
-                    for r in routes:
-                        route_file = str(r.file_path) if hasattr(r, "file_path") else ""
-                        if route_file and source_file and route_file in source_file:
-                            from_path = (
-                                r.path if hasattr(r, "path") else r.get("path", "")
-                            )
-                            from_state = route_map.get(from_path, "")
-                            break
-
-                    # Find target state from the href target
-                    to_state = route_map.get(target, "")
-                    # Try normalized version
-                    if not to_state:
-                        normalized_target = target.rstrip("/") or "/"
-                        to_state = route_map.get(normalized_target, "")
-
-                    if to_state:  # Only add if we can resolve the target
-                        result.navigation_flows.append(
-                            {
-                                "from": from_state,
-                                "to": to_state,
-                                "target": target,
-                                "type": link.get("type", "link"),
-                                "source_file": source_file,
-                                "line": link.get("line", 0),
-                            }
-                        )
+            # Each link to a page, and each event handler that opens one
+            page_of_file = {str(r.file_path): r.path for r in routes}
+            openings = [
+                {
+                    "target": link["target"],
+                    "type": link["type"],
+                    "trigger": "navigation",
+                    "handler": None,
+                    "source_file": link["file"],
+                    "line": link["line"],
+                }
+                for link in analyzer.get_navigation_links()
+            ] + [
+                {
+                    "target": handler.navigation,
+                    "type": "handler",
+                    "trigger": handler.event_type,
+                    "handler": handler.handler_name,
+                    "source_file": str(handler.file_path),
+                    "line": handler.line_number,
+                }
+                for handler in handlers
+                if handler.navigation
+            ]
+            for opening in openings:
+                # Only one whose page can be told is a flow
+                to_path = route_of(opening["target"], [r.path for r in routes])
+                if to_path is not None:
+                    from_path = page_of_file.get(opening["source_file"])
+                    result.navigation_flows.append({"from": from_path, "to": to_path, **opening})
 
             # Track file count
             result.analyzed_files = len(components) if components else 0
@@ -737,7 +720,9 @@ class ExtractionOrchestrator:
 
             # Fallback: use static results as preliminary states
             result.states = self._states_from_static(result.static_analysis)
-            result.transitions = self._transitions_from_static(result.static_analysis)
+            result.transitions = self._transitions_from_static(
+                result.static_analysis, result.states
+            )
             return
 
         try:
@@ -785,7 +770,9 @@ class ExtractionOrchestrator:
                     result.states = self._states_from_static(result.static_analysis)
 
             # Extract transitions
-            result.transitions = self._transitions_from_static(result.static_analysis)
+            result.transitions = self._transitions_from_static(
+                result.static_analysis, result.states
+            )
 
         except Exception as e:
             error = f"Correlation failed: {e}"
@@ -794,7 +781,9 @@ class ExtractionOrchestrator:
 
             # Fallback to static results
             result.states = self._states_from_static(result.static_analysis)
-            result.transitions = self._transitions_from_static(result.static_analysis)
+            result.transitions = self._transitions_from_static(
+                result.static_analysis, result.states
+            )
 
     def _states_from_static(
         self, static: StaticAnalysisResult
@@ -1030,7 +1019,7 @@ class ExtractionOrchestrator:
         return transitions
 
     def _transitions_from_static(
-        self, static: StaticAnalysisResult
+        self, static: StaticAnalysisResult, states: list[CorrelatedState]
     ) -> list[InferredTransition]:
         """
         Extract transitions from static analysis.
@@ -1041,40 +1030,35 @@ class ExtractionOrchestrator:
 
         Args:
             static: Static analysis results
+            states: The states of the result that the transitions are for
 
         Returns:
-            List of inferred transitions
+            List of inferred transitions. A page to which there is no state is left out;
+            `from_state_id` is empty if the page that a transition starts on has none, or
+            is not known, as for a link in a component that several pages show.
         """
         transitions: list[InferredTransition] = []
+        state_ids: dict[str, str] = {}
+        for state in states:
+            if state.route_path is not None:
+                # The sub-states of a page come after the page
+                state_ids.setdefault(state.route_path, state.id)
 
         # Create transitions from navigation flows
         for i, flow in enumerate(static.navigation_flows):
+            if flow["to"] not in state_ids:
+                continue
             transition = InferredTransition(
                 id=f"trans_{i:04d}",
-                from_state_id=flow.get("from", ""),
-                to_state_id=flow.get("to", ""),
-                trigger_type=flow.get("trigger", "navigation"),
-                event_handler=flow.get("handler"),
-                source_location=flow.get("location"),
+                from_state_id=state_ids.get(flow["from"], ""),
+                to_state_id=state_ids[flow["to"]],
+                trigger_type=flow["trigger"],
+                event_handler=flow["handler"],
+                source_location=f"{flow['source_file']}:{flow['line']}",
                 confidence=0.6,  # Lower confidence for inferred transitions
                 metadata=flow,
             )
             transitions.append(transition)
-
-        # Create transitions from event handlers
-        for i, handler in enumerate(static.event_handlers):
-            if handler.get("navigates_to"):
-                transition = InferredTransition(
-                    id=f"handler_trans_{i:04d}",
-                    from_state_id=handler.get("component", ""),
-                    to_state_id=handler.get("navigates_to", ""),
-                    trigger_type=handler.get("event_type", "click"),
-                    event_handler=handler.get("name"),
-                    source_location=f"{handler.get('file')}:{handler.get('line')}",
-                    confidence=0.7,
-                    metadata=handler,
-                )
-                transitions.append(transition)
 
         # Create transitions between visibility states
         # Each visibility state pair (e.g., modal_closed <-> modal_open) has bidirectional transitions

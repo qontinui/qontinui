@@ -63,8 +63,6 @@ class HintGenerator:
 
         # Build lookup maps
         component_by_id = {c.id: c for c in components}
-        {s.id: s for s in state_variables}
-        {h.id: h for h in event_handlers}
 
         # 1. Generate StateHints from routes (each route is a potential state)
         for route in routes:
@@ -113,7 +111,7 @@ class HintGenerator:
 
             # Find event handlers attached to this component
             component_handlers = [
-                h for h in event_handlers if h.trigger_element == component.id
+                h for h in event_handlers if h.trigger_element == component.name
             ]
 
             if not component_handlers:
@@ -127,8 +125,8 @@ class HintGenerator:
 
             # Check if conditionally rendered
             is_conditional = any(
-                component.id in cr.renders_when_true
-                or component.id in cr.renders_when_false
+                component.name in cr.renders_when_true
+                or component.name in cr.renders_when_false
                 for cr in conditional_renders
             )
 

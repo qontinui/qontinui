@@ -263,7 +263,8 @@ StateVariableInfo(
     setter='setTodos',
     hook='useState',
     line=16,
-    initial_value='initialTodos',
+    component='TodoList',
+    initial_value='[]',
     type='array'
 )
 
@@ -272,6 +273,8 @@ ConditionalRenderInfo(
     condition='isModalOpen',
     line=45,
     pattern='AND',
+    component='TodoList',
+    variables=['isModalOpen'],
     renders=['Modal']
 )
 
@@ -280,6 +283,8 @@ EventHandlerInfo(
     event='click',
     line=32,
     name='handleAddTodo',
+    element='button',
+    component='TodoList',
     state_changes=['setTodos', 'setNewTodo']
 )
 ```
