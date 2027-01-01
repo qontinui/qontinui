@@ -17,7 +17,7 @@ A clean, type-safe abstraction for coordinate handling in multi-monitor automati
 2. **`virtual_desktop.py`** (5,289 bytes)
    - `VirtualDesktopInfo` class for virtual desktop metadata
    - Factory method `from_mss_monitors()` to create from MSS monitor list
-   - Correctly calculates virtual desktop origin as (min_x, min_y) across ALL monitors
+   - Takes the virtual desktop origin from the rectangle that MSS captures
    - Provides monitor lookup and primary monitor detection
 
 3. **`service.py`** (10,232 bytes)
@@ -97,11 +97,12 @@ Three distinct types instead of generic tuples:
 
 ### 4. Origin Calculation
 
-Virtual desktop origin calculated as (min_x, min_y) across ALL monitors:
+The virtual desktop origin is where MSS starts a capture of all monitors:
 ```python
-min_x = min(mon["left"] for mon in physical_monitors)
-min_y = min(mon["top"] for mon in physical_monitors)
+origin_x, origin_y = mss_monitors[0]["left"], mss_monitors[0]["top"]
 ```
+This is (min_x, min_y) across the monitors, except on X11: there it is the root window,
+which can start left of or above every monitor.
 
 **Rationale:** Matches MSS virtual desktop behavior; handles negative coordinates correctly.
 

@@ -131,7 +131,7 @@ class CoordinateService:
         """Convert FIND result coordinates to absolute screen coordinates.
 
         FIND captures the entire virtual desktop (MSS monitors[0]). Match
-        coordinates are relative to the virtual desktop origin (min_x, min_y).
+        coordinates are relative to the virtual desktop origin.
         With QONTINUI_MULTI_MONITOR=false it captures the primary monitor only,
         and they are relative to that monitor's origin.
 

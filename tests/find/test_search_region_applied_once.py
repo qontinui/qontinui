@@ -107,6 +107,9 @@ class FakeScreen:
     def get_monitors(self):
         return list(self.monitors)
 
+    def get_desktop_origin(self):
+        return self.left, self.top
+
     def get_primary_monitor(self):
         return next(m for m in self.monitors if m.is_primary)
 

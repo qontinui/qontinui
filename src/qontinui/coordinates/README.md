@@ -20,7 +20,7 @@ point = ScreenPoint(x=-1855, y=1372)  # Point on left monitor
 
 ### 2. VirtualPoint - Virtual Desktop Relative
 
-What FIND results use. Relative to the virtual desktop origin (min_x, min_y across all monitors).
+What FIND results use. Relative to the virtual desktop origin (where a capture of all monitors starts).
 
 ```python
 from qontinui.coordinates import VirtualPoint
@@ -40,7 +40,7 @@ point = MonitorPoint(x=100, y=200, monitor_index=1)  # On monitor 1
 
 ## Virtual Desktop
 
-The virtual desktop is the bounding box containing all monitors. Its origin is at (min_x, min_y) across all physical monitors - **NOT necessarily (0, 0)**.
+The virtual desktop is the bounding box containing all monitors. Its origin is where a capture of all monitors starts - **NOT necessarily (0, 0)**.
 
 Example monitor layout:
 ```
@@ -166,8 +166,8 @@ screen_point = await resolver.screen_point(found, found.matches[0])
 ### VirtualDesktopInfo
 
 **Attributes:**
-- `origin_x` - Virtual desktop origin X (min X across all monitors)
-- `origin_y` - Virtual desktop origin Y (min Y across all monitors)
+- `origin_x` - Virtual desktop origin X (where a capture of all monitors starts)
+- `origin_y` - Virtual desktop origin Y (where a capture of all monitors starts)
 - `width` - Total virtual desktop width
 - `height` - Total virtual desktop height
 - `monitors` - Tuple of MonitorInfo objects
@@ -221,12 +221,12 @@ class ScreenPoint:
 
 ### Virtual Desktop Origin Calculation
 
-The virtual desktop origin is calculated as (min_x, min_y) across ALL monitors:
-
+The virtual desktop origin is where MSS starts a capture of all monitors:
 ```python
-min_x = min(mon["left"] for mon in physical_monitors)
-min_y = min(mon["top"] for mon in physical_monitors)
+origin_x, origin_y = mss_monitors[0]["left"], mss_monitors[0]["top"]
 ```
+This is (min_x, min_y) across the monitors, except on X11: there it is the root window,
+which can start left of or above every monitor.
 
 This is **not** the same as taking the position of a specific monitor!
 

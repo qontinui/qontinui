@@ -70,11 +70,11 @@ class VirtualPoint:
     """A point relative to virtual desktop origin.
 
     Virtual coordinates are relative to the virtual desktop's origin point,
-    which is at (min_x, min_y) across all monitors. FIND captures the entire
+    which is where a capture of all monitors starts. FIND captures the entire
     virtual desktop, so match coordinates are VirtualPoints.
 
-    The virtual desktop origin is NOT necessarily (0, 0) - it's the minimum
-    X and minimum Y across all physical monitors.
+    The virtual desktop origin is NOT necessarily (0, 0): it is negative
+    when a monitor lies left of or above the primary.
 
     Example:
         Monitor layout:
