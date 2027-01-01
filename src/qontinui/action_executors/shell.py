@@ -415,11 +415,13 @@ class ShellActionExecutor(ActionExecutorBase):
         return extensions.get(shell, ".sh")
 
     @staticmethod
-    def _get_script_encoding(shell: str) -> str | None:
-        """Get the encoding in which a shell reads a script; None for that of the system."""
+    def _get_script_encoding(shell: str) -> str:
+        """Get the encoding in which a shell reads a script."""
         if shell == "powershell":
             return "utf-8-sig"  # Windows PowerShell takes a file without a mark for ANSI
-        return None if shell == "cmd" else "utf-8"
+        if shell == "cmd" and platform.system() == "Windows":
+            return "oem"  # the code page of the console, which is not that of the system
+        return "utf-8"
 
     def _build_environment(self, extra_env: dict[str, str] | None) -> dict[str, str]:
         """Build environment dict with current env plus extras.
