@@ -271,6 +271,10 @@ def format_integration_test_results(
         lines.append("RESULT: FAILED")
         if summary.get("failure_reason"):
             lines.append(f"Reason: {summary.get('failure_reason')}")
+        # --expect-success already names the criterion in its reason
+        unmet = summary.get("unmet_criterion")
+        if unmet and unmet not in summary.get("failure_reason", ""):
+            lines.append(f"Reason: {unmet}")
     lines.append("=" * 60)
 
     return "\n".join(lines)
