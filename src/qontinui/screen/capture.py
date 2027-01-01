@@ -11,6 +11,7 @@ from PIL import Image
 
 from ..exceptions import ScreenCaptureException
 from ..find.match_list import is_cut_short
+from ..find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
 from ..hal import HALFactory
 from ..hal.interfaces.screen_capture import Monitor
 from ..logging import get_logger
@@ -165,7 +166,8 @@ class ScreenCapture:
                 offset_x, offset_y = mon.x, mon.y
             else:
                 haystack = self.capture_screen()
-                offset_x, offset_y = 0, 0
+                provider = PureActionsScreenshotProvider(self.hal_capture)
+                offset_x, offset_y = provider.frame_origin()
 
             # Use HAL pattern matcher
             match = self.hal_matcher.find_pattern(
@@ -227,7 +229,8 @@ class ScreenCapture:
                 offset_x, offset_y = mon.x, mon.y
             else:
                 haystack = self.capture_screen()
-                offset_x, offset_y = 0, 0
+                provider = PureActionsScreenshotProvider(self.hal_capture)
+                offset_x, offset_y = provider.frame_origin()
 
             # Use HAL pattern matcher
             matches = self.hal_matcher.find_all_patterns(

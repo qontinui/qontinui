@@ -368,7 +368,8 @@ class UITARSExecutor:
         3. Execute through the HAL input controllers
 
         Args:
-            screenshot: Current screen (RGB numpy array)
+            screenshot: Current screen (RGB numpy array), from (0, 0) of it on:
+                       a point in it is used as a point on the screen
             action_description: Natural language action description
                                (e.g., "Click the Save button",
                                 "Type 'hello' in the search box")
