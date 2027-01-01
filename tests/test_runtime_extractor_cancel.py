@@ -99,7 +99,10 @@ def test_a_cancelled_tauri_connect_stops_the_server(monkeypatch, waiting_for):
         monkeypatch.setattr(extractor, waiting_for, _blocking(started))
 
         target = SimpleNamespace(
-            tauri_config_path=None, app_dev_command="serve", url="http://localhost:1"
+            tauri_config_path=None,
+            app_dev_command="serve",
+            url="http://localhost:1",
+            tauri_mocks={},
         )
         await _cancel_at(started, extractor.connect(target))
 
@@ -115,6 +118,7 @@ def test_a_tauri_connect_that_fails_after_the_browser_opened_closes_it(monkeypat
         self.page = SimpleNamespace(
             add_init_script=_fail, close=_record(calls, "page closed")
         )
+        await self._prepare_page(self.page)
 
     async def _fail(script):
         raise RuntimeError("the page is gone")

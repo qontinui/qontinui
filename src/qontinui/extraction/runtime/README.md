@@ -167,8 +167,8 @@ class RuntimeStateCapture:
     screenshot_path: Path | None
     url: str | None
     title: str | None
-    viewport: tuple[int, int]
-    scroll_position: tuple[int, int]
+    viewport: tuple[int, int] | None
+    scroll_position: tuple[int, int] | None
 ```
 
 ### RuntimeExtractionSession

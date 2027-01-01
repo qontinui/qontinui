@@ -63,7 +63,7 @@ class SAM3Segmenter:
         if self._try_load_sam_original():
             return
 
-        logger.warning("No SAM model available. Segmentation will be skipped.")
+        logger.warning("No SAM model available. Segmentation will fail.")
 
     def _try_load_sam3(self) -> bool:
         """Try to load SAM3 from weights on this computer. Downloads nothing."""

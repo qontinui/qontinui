@@ -272,7 +272,7 @@ def generate_mock_script(mock_responses: dict[str, Any] | None = None) -> str:
         JavaScript code to inject into the browser.
 
     Raises:
-        TypeError: If a response is a Python function, which the browser cannot call.
+        TypeError: If a response is not such a value, for example a Python function.
 
     Example:
         >>> script = generate_mock_script({
@@ -287,12 +287,14 @@ def generate_mock_script(mock_responses: dict[str, Any] | None = None) -> str:
         mocks_js = "window.__TAURI_MOCKS__ = window.__TAURI_MOCKS__ || {};\n"
 
         for cmd, response in mock_responses.items():
-            if callable(response):
+            try:
+                value = json.dumps(response)
+            except TypeError as e:
                 raise TypeError(
-                    f"The mock of the Tauri command '{cmd}' is a Python function, "
-                    "which the browser cannot call; give the value it returns"
-                )
-            mocks_js += f"window.__TAURI_MOCKS__['{cmd}'] = {json.dumps(response)};\n"
+                    f"The mock of the Tauri command '{cmd}' must be a value "
+                    f"that JSON can hold, not a Python function or object: {e}"
+                ) from e
+            mocks_js += f"window.__TAURI_MOCKS__['{cmd}'] = {value};\n"
 
         script = mocks_js + "\n" + script
 

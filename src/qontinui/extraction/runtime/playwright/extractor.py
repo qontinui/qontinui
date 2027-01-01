@@ -121,6 +121,7 @@ class PlaywrightExtractor(RuntimeExtractor):
                 await self.context.add_cookies(cast(list[SetCookieParam], cookies))
 
             self.page = await self.context.new_page()
+            await self._prepare_page(self.page)
             await self.page.goto(target.url, wait_until="networkidle")
             await self.wait_for_stability()
 
@@ -134,6 +135,9 @@ class PlaywrightExtractor(RuntimeExtractor):
             logger.error(f"Failed to connect to {target.url}: {e}")
             await self._cleanup()
             raise ConnectionError(f"Failed to connect to {target.url}") from e
+
+    async def _prepare_page(self, page: Page) -> None:
+        """Do what has to be done before the page loads the target."""
 
     async def disconnect(self) -> None:
         """Disconnect from web target and cleanup resources."""
