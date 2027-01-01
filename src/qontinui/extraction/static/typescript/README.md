@@ -263,6 +263,13 @@ HookCallInfo(
 `FileParseResult.requests` lists the `fetch` and `axios` calls of the file, as
 `RequestInfo` objects.
 
+### Settings
+
+`parse_files([Path("next.config.js")], settings=["basePath", "i18n.locales"])` reads
+settings from the object that a configuration file exports, into
+`FileParseResult.settings`. `computed_settings` names those whose value the file does not
+show.
+
 ## Example: Complete Analysis
 
 ```python
