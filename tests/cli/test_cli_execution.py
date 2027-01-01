@@ -695,6 +695,30 @@ def test_a_find_any_image_helper_fails_when_no_image_is_there(
             assert image_id in result.output
 
 
+def test_a_helper_that_finds_nothing_ends_the_run(tmp_path: Path, mouse: FakeInput):
+    config = helper_config(find_any_image("gone", "other", wait=True), inline=False, loop=False)
+    config["workflows"][0] = workflow(GO_TO_MENU, click("after", 2), go={"main": to("after")})
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["run", write_config(tmp_path / "config.json", **config)])
+
+    assert exit_info.value.code == 1
+    assert mouse.clicks == []
+
+
+def test_an_inline_helper_that_finds_nothing_ends_the_loop(tmp_path: Path, mouse: FakeInput):
+    config = helper_config(find_any_image("gone", "other", wait=False), inline=True, loop=True)
+    loop, call = config["workflows"][0]["actions"]
+    loop["config"] |= {"actions": ["call", "after"], "breakOnError": True}
+    config["workflows"][0] = workflow(loop, call, click("after", 2))
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["run", write_config(tmp_path / "config.json", **config)])
+
+    assert exit_info.value.code == 1
+    assert mouse.clicks == []
+
+
 def test_nothing_runs_after_a_refused_configuration(tmp_path: Path, mouse: FakeInput):
     good = write_config(tmp_path / "good.json", [workflow(click("a", 1))])
     refused = write_config(tmp_path / "refused.json", [workflow(click("a", 7))], states=[])
