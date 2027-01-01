@@ -17,6 +17,7 @@ from .state_memory import StateMemory
 
 if TYPE_CHECKING:
     from ..model.state import State
+    from ..model.state.state_service import StateService
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ class StateDetector:
     State discovery strategy:
     1. First checks if known active states are still visible
     2. If no active states remain, performs comprehensive search
-    3. Falls back to UNKNOWN state if no states are found
+    3. Falls back to the UNKNOWN state, if the project has one, when nothing is found
     4. Updates StateMemory with discovered active states
 
     Common use cases:
@@ -91,6 +92,41 @@ class StateDetector:
         self._max_concurrent = max_concurrent
         self._screenshot_cache = ScreenshotCache(ttl_seconds=screenshot_cache_ttl)
 
+    def _state_name(self, state_id: int) -> str | None:
+        if not self.all_states_in_project_service:
+            return None
+        state = self.all_states_in_project_service.get_state(state_id)
+        return state.name if state else None
+
+    def _searchable_state_names(self) -> list[str]:
+        """The names of all states except UNKNOWN, which has nothing to find."""
+        if not self.all_states_in_project_service:
+            return []
+        return [
+            state.name
+            for state in self.all_states_in_project_service.get_all_states()
+            if state.name != str(SpecialStateType.UNKNOWN)
+        ]
+
+    def _activate(self, state: State) -> None:
+        # A state that is active already is not visited again
+        if (
+            self.state_memory
+            and state.id is not None
+            and not self.state_memory.is_active(state.id)
+        ):
+            self.state_memory.add_active_state(state.id)
+
+    def _activate_unknown_state(self) -> None:
+        """Make the UNKNOWN state active, if the project has one."""
+        if not self.all_states_in_project_service:
+            return
+        state = self.all_states_in_project_service.get_state_by_name(
+            str(SpecialStateType.UNKNOWN)
+        )
+        if state:
+            self._activate(state)
+
     async def check_for_active_states(self) -> None:
         """Verify that currently active states are still visible on screen.
 
@@ -122,7 +158,7 @@ class StateDetector:
         if states_no_longer_visible and self.all_states_in_project_service:
             state_names = []
             for state_id in states_no_longer_visible:
-                name = self.all_states_in_project_service.get_state_name(state_id)
+                name = self._state_name(state_id)
                 if name:
                     state_names.append(name)
 
@@ -137,12 +173,12 @@ class StateDetector:
         First attempts to verify existing active states. If no states remain
         active after verification, performs a comprehensive search of all
         defined states. If still no states are found, falls back to the
-        UNKNOWN state to prevent an empty active state list.
+        UNKNOWN state, if the project has one.
 
         This method implements a three-tier recovery strategy:
         1. Verify known active states (fast)
         2. Search all states if needed (slow)
-        3. Default to UNKNOWN if nothing found
+        3. Default to UNKNOWN, if the project has it, when nothing is found
         """
         logger.info("Rebuilding active states")
         await self.check_for_active_states()
@@ -159,10 +195,8 @@ class StateDetector:
 
         if self.state_memory:
             if not self.state_memory.active_states:
-                logger.warning(
-                    "No states found after comprehensive search, defaulting to UNKNOWN state"
-                )
-                self.state_memory.add_active_state(SpecialStateType.UNKNOWN.value)
+                logger.warning("No states found after comprehensive search")
+                self._activate_unknown_state()
             else:
                 logger.info(
                     f"Rebuilt active states: {self.state_memory.get_active_state_names()}"
@@ -186,12 +220,7 @@ class StateDetector:
             return
 
         logger.info("Starting comprehensive state search")
-        all_state_names = self.all_states_in_project_service.get_all_state_names()
-
-        # Remove UNKNOWN state from search
-        unknown_name = str(SpecialStateType.UNKNOWN)
-        if unknown_name in all_state_names:
-            all_state_names.remove(unknown_name)
+        all_state_names = self._searchable_state_names()
 
         total_states = len(all_state_names)
         found = 0
@@ -208,8 +237,7 @@ class StateDetector:
         """Search for a specific state by name on the current screen.
 
         Attempts to find visual patterns associated with the named state.
-        If found, the state is automatically added to StateMemory's active
-        list by the Action framework. Progress is reported for debugging.
+        If found, the state is added to StateMemory's active list.
 
         Args:
             state_name: Name of the state to search for
@@ -227,8 +255,6 @@ class StateDetector:
             logger.warning(f"State '{state_name}' not found in service")
             return False
 
-        # The state will be automatically activated in StateMemory by ActionExecution
-        # when patterns are found
         from ..actions.basic.find.pattern_find_options import PatternFindOptionsBuilder
 
         collection = ObjectCollectionBuilder().with_non_shared_images(state).build()
@@ -238,6 +264,7 @@ class StateDetector:
         found = result.is_success
 
         if found:
+            self._activate(state)
             logger.debug(f"State '{state_name}' found and activated")
 
         return cast(bool, found)
@@ -246,8 +273,7 @@ class StateDetector:
         """Search for a specific state by ID on the current screen.
 
         Attempts to find visual patterns associated with the state ID.
-        If found, the state is automatically added to StateMemory's active
-        list by the Action framework. State name is printed for debugging.
+        If found, the state is added to StateMemory's active list.
 
         Args:
             state_id: ID of the state to search for
@@ -258,7 +284,7 @@ class StateDetector:
         if not self.all_states_in_project_service or not self.action:
             return False
 
-        state_name = self.all_states_in_project_service.get_state_name(state_id)
+        state_name = self._state_name(state_id)
         logger.debug(f"Searching for state by ID: {state_id} ({state_name})")
 
         state = self.all_states_in_project_service.get_state(state_id)
@@ -267,8 +293,6 @@ class StateDetector:
             logger.warning(f"State with ID {state_id} not found in service")
             return False
 
-        # The state will be automatically activated in StateMemory by ActionExecution
-        # when patterns are found
         from ..actions.basic.find.pattern_find_options import PatternFindOptionsBuilder
 
         collection = ObjectCollectionBuilder().with_non_shared_images(state).build()
@@ -278,6 +302,7 @@ class StateDetector:
         found = result.is_success
 
         if found:
+            self._activate(state)
             logger.debug(f"State '{state_name}' (ID: {state_id}) found and activated")
 
         return cast(bool, found)
@@ -309,7 +334,7 @@ class StateDetector:
             if self.all_states_in_project_service:
                 state_names = []
                 for state_id in active_states:
-                    name = self.all_states_in_project_service.get_state_name(state_id)
+                    name = self._state_name(state_id)
                     if name:
                         state_names.append(name)
                 logger.info(
@@ -425,6 +450,7 @@ class StateDetector:
         found = result.is_success
 
         if found:
+            self._activate(state)
             logger.debug(f"State '{state_name}' found and activated")
 
         return cast(bool, found)
@@ -435,7 +461,7 @@ class StateDetector:
         First attempts to verify existing active states in parallel. If no states
         remain active after verification, performs a comprehensive parallel search
         of all defined states. If still no states are found, falls back to the
-        UNKNOWN state.
+        UNKNOWN state, if the project has one.
 
         This is significantly faster than the synchronous version:
         - Sequential: 5 states × 500ms = 2.5 seconds
@@ -450,7 +476,7 @@ class StateDetector:
 
             if self.all_states_in_project_service:
                 for state_id in current_active_state_ids:
-                    name = self.all_states_in_project_service.get_state_name(state_id)
+                    name = self._state_name(state_id)
                     if name:
                         state_names.append(name)
 
@@ -460,9 +486,7 @@ class StateDetector:
                 # Remove states that are no longer active
                 for state_id in current_active_state_ids:
                     if self.all_states_in_project_service is not None:
-                        name = self.all_states_in_project_service.get_state_name(
-                            state_id
-                        )
+                        name = self._state_name(state_id)
                         if name and name not in found_states:
                             self.state_memory.remove_active_state(state_id)
 
@@ -480,10 +504,8 @@ class StateDetector:
 
         if self.state_memory:
             if not self.state_memory.active_states:
-                logger.warning(
-                    "No states found after comprehensive search, defaulting to UNKNOWN state"
-                )
-                self.state_memory.add_active_state(SpecialStateType.UNKNOWN.value)
+                logger.warning("No states found after comprehensive search")
+                self._activate_unknown_state()
             else:
                 logger.info(
                     f"Rebuilt active states: {self.state_memory.get_active_state_names()}"
@@ -500,12 +522,7 @@ class StateDetector:
             return
 
         logger.info("Starting comprehensive parallel state search")
-        all_state_names = list(self.all_states_in_project_service.get_all_state_names())
-
-        # Remove UNKNOWN state from search
-        unknown_name = str(SpecialStateType.UNKNOWN)
-        if unknown_name in all_state_names:
-            all_state_names.remove(unknown_name)
+        all_state_names = self._searchable_state_names()
 
         # Search all states in parallel
         found_states = await self.find_states_parallel_async(all_state_names)
@@ -514,26 +531,3 @@ class StateDetector:
             f"Comprehensive parallel search complete: found {len(found_states)} "
             f"of {len(all_state_names)} states"
         )
-
-
-class StateService:
-    """Placeholder for StateService.
-
-    Will be implemented when migrating the navigation package.
-    """
-
-    def get_state(self, state_id: int) -> State | None:
-        """Get state by ID."""
-        return None
-
-    def get_state_by_name(self, name: str) -> State | None:
-        """Get state by name."""
-        return None
-
-    def get_state_name(self, state_id: int) -> str | None:
-        """Get state name by ID."""
-        return None
-
-    def get_all_state_names(self) -> set[str]:
-        """Get all state names."""
-        return set()

@@ -3,12 +3,17 @@
 Maintains the runtime memory of active States in the framework.
 """
 
+from __future__ import annotations
+
 import logging
 from enum import Enum, IntEnum
-from typing import Optional
+from typing import TYPE_CHECKING
 
 from ..actions.action_result import ActionResult
 from ..model.state.state import State
+
+if TYPE_CHECKING:
+    from ..model.state.state_service import StateService
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +73,7 @@ class StateMemory:
     decisions about navigation and action execution.
     """
 
-    def __init__(self, state_service: Optional["StateService"] = None) -> None:
+    def __init__(self, state_service: StateService | None = None) -> None:
         """Initialize state memory.
 
         Args:
@@ -241,25 +246,6 @@ class StateMemory:
     def __str__(self) -> str:
         """String representation."""
         return f"StateMemory(active={self.get_active_state_names_as_string()})"
-
-
-class StateService:
-    """Placeholder for StateService.
-
-    Will be implemented when migrating the navigation package.
-    """
-
-    def get_state(self, state_id: int) -> State | None:
-        """Get state by ID.
-
-        Args:
-            state_id: State ID
-
-        Returns:
-            State or None
-        """
-        # Placeholder implementation
-        return None
 
 
 # Global instance for convenience

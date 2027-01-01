@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from .state_memory import StateMemory
 
 if TYPE_CHECKING:
-    from ..model.state import State
+    from ..model.state.state_service import StateService
 
 logger = logging.getLogger(__name__)
 
@@ -129,21 +129,3 @@ class StateVisibilityManager:
                 self.state_memory.remove_active_state(active_state)
 
         return True
-
-
-class StateService:
-    """Placeholder for StateService.
-
-    Will be implemented when migrating the navigation package.
-    """
-
-    def get_state(self, state_id: int) -> State | None:
-        """Get state by ID.
-
-        Args:
-            state_id: State ID
-
-        Returns:
-            State or None
-        """
-        return None

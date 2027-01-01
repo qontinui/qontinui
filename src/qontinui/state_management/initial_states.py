@@ -3,14 +3,19 @@
 Manages probabilistic initial state discovery for automation startup and recovery.
 """
 
+from __future__ import annotations
+
 import logging
 import random
-from typing import Optional
+from typing import TYPE_CHECKING
 
 from ..config.framework_settings import FrameworkSettings
 from ..model.state.state import State
 from .state_detector import StateDetector
 from .state_memory import StateMemory
+
+if TYPE_CHECKING:
+    from ..model.state.state_service import StateService
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +82,7 @@ class InitialStates:
         self,
         state_finder: StateDetector | None = None,
         state_memory: StateMemory | None = None,
-        all_states_in_project_service: Optional["StateService"] = None,
+        all_states_in_project_service: StateService | None = None,
     ) -> None:
         """Initialize InitialStates.
 
@@ -163,7 +168,7 @@ class InitialStates:
         """Discover and activate the initial states for automation.
 
         Main entry point that determines which states are currently active.
-        Behavior depends on FrameworkSettings.mock:
+        Behavior depends on FrameworkSettings.core.mock:
         - Mock mode: Randomly selects from defined state sets
         - Normal mode: Searches screen for actual states
 
@@ -174,7 +179,7 @@ class InitialStates:
         """
         logger.info("Finding initial states")
 
-        if FrameworkSettings.get_instance().mock:
+        if FrameworkSettings.get_instance().core.mock:
             self._mock_initial_states()
         else:
             await self._search_for_initial_states()
@@ -239,8 +244,9 @@ class InitialStates:
             # Fall back to searching all states
             if self.all_states_in_project_service:
                 potential = {}
-                for state_id in self.all_states_in_project_service.get_all_state_ids():
-                    potential[frozenset([state_id])] = 1
+                for state in self.all_states_in_project_service.get_all_states():
+                    if state.id is not None:
+                        potential[frozenset([state.id])] = 1
                 await self._search_for_states(potential)
 
     async def _search_for_states(
@@ -264,22 +270,3 @@ class InitialStates:
 
         for state_id in all_potential_states:
             await self.state_finder.find_state(state_id)
-
-
-class StateService:
-    """Placeholder for StateService.
-
-    Will be implemented when migrating the navigation package.
-    """
-
-    def get_state(self, state_id: int) -> State | None:
-        """Get state by ID."""
-        return None
-
-    def get_state_by_name(self, name: str) -> State | None:
-        """Get state by name."""
-        return None
-
-    def get_all_state_ids(self) -> list[int]:
-        """Get all state IDs."""
-        return []

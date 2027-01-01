@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING
 from .state_memory import SpecialStateId, StateMemory
 
 if TYPE_CHECKING:
-    from ..model.state import State
-    from ..model.transition import StateTransitions
+    from ..model.state.state_service import StateService
+    from ..model.transition.enhanced_joint_table import StateTransitionsJointTable
 
 logger = logging.getLogger(__name__)
 
@@ -68,18 +68,18 @@ class AdjacentStates:
         self,
         all_states_in_project_service: StateService | None = None,
         state_memory: StateMemory | None = None,
-        state_transitions_in_project_service: StateTransitionService | None = None,
+        joint_table: StateTransitionsJointTable | None = None,
     ) -> None:
         """Initialize AdjacentStates.
 
         Args:
             all_states_in_project_service: Service for accessing state definitions
             state_memory: Current state memory
-            state_transitions_in_project_service: Service for accessing transitions
+            joint_table: The transitions of each state
         """
         self.all_states_in_project_service = all_states_in_project_service
         self.state_memory = state_memory
-        self.state_transitions_in_project_service = state_transitions_in_project_service
+        self.joint_table = joint_table
 
     def get_adjacent_states_from_id(self, state_id: int) -> set[int]:
         """Discover all states directly reachable from a single source state.
@@ -102,16 +102,12 @@ class AdjacentStates:
         """
         adjacent: set[int] = set()
 
-        if not self.state_transitions_in_project_service:
-            return adjacent
-
-        transitions_opt = self.state_transitions_in_project_service.get_transitions(state_id)
-        if not transitions_opt:
+        if not self.joint_table:
             return adjacent
 
         # Get states with static transitions (those with activation methods)
         states_with_static_transitions = set()
-        for transition in transitions_opt.get_transitions():
+        for transition in self.joint_table.get_transitions_from(state_id):
             states_with_static_transitions.update(transition.activate)
 
         adjacent.update(states_with_static_transitions)
@@ -166,39 +162,3 @@ class AdjacentStates:
             return set()
 
         return self.get_adjacent_states_from_set(self.state_memory.active_states)
-
-
-class StateService:
-    """Placeholder for StateService.
-
-    Will be implemented when migrating the navigation package.
-    """
-
-    def get_state(self, state_id: int) -> State | None:
-        """Get state by ID.
-
-        Args:
-            state_id: State ID
-
-        Returns:
-            State or None
-        """
-        return None
-
-
-class StateTransitionService:
-    """Placeholder for StateTransitionService.
-
-    Will be implemented when migrating the navigation package.
-    """
-
-    def get_transitions(self, state_id: int) -> StateTransitions | None:
-        """Get transitions for a state.
-
-        Args:
-            state_id: State ID
-
-        Returns:
-            StateTransitions or None
-        """
-        return None
