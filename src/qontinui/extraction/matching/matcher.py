@@ -41,10 +41,10 @@ SEGMENT_KINDS = [
 ]
 
 # A first segment that stands for the locale. The middleware that reads it from the URL can
-# leave it out there, so these patterns are tried in turn: a language code such as `en` or
+# leave it out there, so it can stand for each of these: a language code such as `en` or
 # `pt-BR`, nothing, and anything.
 LOCALE_SEGMENTS = {"[locale]", "[lang]", "[lng]"}
-LOCALE_PATTERNS = ["/[A-Za-z]{2}([-_][A-Za-z0-9]+)*", "", "/[^/]+"]
+LOCALE_PATTERNS = ["/[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*", "", "/[^/]+"]
 
 
 def route_of(
@@ -54,21 +54,25 @@ def route_of(
     Give the route path that a URL belongs to, or None.
 
     If several fit, a fixed segment goes before `[id]`, that before `[...rest]`, and
-    that before `[[...rest]]`, as in Next.js.
+    that before `[[...rest]]`, as in Next.js. If it is open whether the URL begins with a
+    locale, the route with the most fixed segments goes first.
 
     Args:
         url: The URL, or its path
         route_paths: The paths of the routes
-        base_path: The path that the site is served under, if not the root
+        base_path: The path that the site is served under, if not the root. A URL outside
+            it belongs to no route.
         locales: The locales that a URL can begin with and that no route has
     """
     path = unquote(urlparse(url).path).rstrip("/")
-    if base_path and f"{path}/".startswith(f"{base_path}/"):
-        path = path[len(base_path) :]
+    if not f"{path}/".startswith(f"{base_path}/"):
+        return None
+    path = path[len(base_path) :]
     first = path.split("/")[1] if path else ""
     if first.lower() in {locale.lower() for locale in locales}:
         path = path[len(first) + 1 :]
 
+    found: list[tuple[list[int], str]] = []
     for locale_pattern in LOCALE_PATTERNS:
         fitting: list[tuple[list[int], str]] = []
         for route_path in route_paths:
@@ -79,13 +83,14 @@ def route_of(
                 _, rank, kind = next(k for k in SEGMENT_KINDS if segment.startswith(k[0]))
                 if index == 0 and segment in LOCALE_SEGMENTS:
                     kind = locale_pattern
-                ranks.append(rank)
+                if kind != "":
+                    ranks.append(rank)
                 pattern += "/" + re.escape(segment) if kind is None else kind
             if re.fullmatch(pattern, path):
                 fitting.append((ranks, route_path))
         if fitting:
-            return min(fitting)[1]
-    return None
+            found.append(min(fitting))
+    return max(found, key=lambda fit: fit[0].count(0))[1] if found else None
 
 
 class DefaultStateMatcher(StateMatcher):
