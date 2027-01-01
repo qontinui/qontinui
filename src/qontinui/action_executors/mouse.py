@@ -431,7 +431,9 @@ class MouseActionExecutor(ActionExecutorBase):
     ) -> bool:
         """Act on each match of a target of which several are meant.
 
-        Another attempt goes on with the match that failed, without a new search.
+        Another attempt goes on with the match that failed, without a new search. It
+        does all of the action to that match: a double click whose second press failed
+        presses there three times.
 
         Args:
             action: Action model

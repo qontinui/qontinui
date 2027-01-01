@@ -212,11 +212,13 @@ class TargetResolver:
             context: Execution context with last_action_result storage
         """
         self.context = context
-        self._limit_ms: int | None = None
+        self.cut_short_ms: int | None = None
+        """After how long the timeout of the action ended the last search by
+        wait_for(), or None if it did not."""
 
     def not_found(self, target: Any) -> TargetNotFoundError:
         """The error for a target that wait_for() did not find just now."""
-        return TargetNotFoundError(target, self._limit_ms)
+        return TargetNotFoundError(target, self.cut_short_ms)
 
     async def resolve(
         self,
@@ -311,15 +313,13 @@ class TargetResolver:
             finds=True,
             acts_on_several=acts_on_several,
         )
-        self._limit_ms = None
+        self.cut_short_ms = None
         if not wait.timeout:
             return await self._look(target_config, find_all)
 
         time = self.context.time
         start = time.now()
-        timeout = self.context.within_action_timeout(wait.timeout)
-        if timeout < wait.timeout:
-            self._limit_ms = round(timeout * 1000)
+        timeout = self.context.time_allowed(wait.timeout)
         looks = 0
         reported: set[str] = set()
         while True:
@@ -339,11 +339,15 @@ class TargetResolver:
                     logger.warning(f"A look for the target failed: {error}")
             looks += 1
 
-            is_over = waited >= timeout or looks == wait.max_attempts
+            is_last = looks == wait.max_attempts
+            is_over = waited >= timeout or is_last
             halted = self.context.halt_reason()
             if is_over or halted:
                 logger.debug(f"Target not found in {looks} looks")
                 self.context.waited_in_vain = True
+                if timeout < wait.timeout and not (is_last or halted):
+                    self.cut_short_ms = round(timeout * 1000)
+                    self.context.times_cut_short += 1
                 if failure is not None:
                     raise failure
                 if halted:
@@ -432,7 +436,7 @@ class TargetResolver:
         """
         if target is None or isinstance(target, CurrentPositionTarget):
             return None
-        self._limit_ms = None
+        self.cut_short_ms = None
         found: ActionResult | None
         if pick := _type_of(target).pick:
             found = self.context.last_action_result

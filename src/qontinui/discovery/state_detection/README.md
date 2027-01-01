@@ -34,7 +34,7 @@ for region in regions:
 
 ## Related Modules
 
-- `element_detection`: Provides elements used in state signatures
+- `element_detection`: Finds the elements on a screenshot
 - `region_analysis`: Provides regional context for state detection
 - `state_construction`: Builds state objects from detection results
 - `state_management`: Manages the lifecycle of detected states

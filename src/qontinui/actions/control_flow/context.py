@@ -15,7 +15,8 @@ ActionRunner = Callable[[str], Awaitable[dict[str, Any]]]
 """Runs the action with an ID and returns a dictionary.
 
 It has "success", and if the action failed can have "error", why it did, and "goes_on",
-whether the actions listed after it still run. Without that they do.
+whether the actions listed after it still run, without which they do, and "cut_short",
+whether a timeout made it fail.
 """
 
 
@@ -85,13 +86,14 @@ class ControlFlowContext:
                 if not result["success"]:
                     logger.warning("Action %s failed", action_id)
                     goes_on = result.get("goes_on", True)
-                    errors.append(
-                        {
-                            "action_id": action_id,
-                            "message": result.get("error", "Action failed"),
-                            "goes_on": goes_on,
-                        }
-                    )
+                    error = {
+                        "action_id": action_id,
+                        "message": result.get("error", "Action failed"),
+                        "goes_on": goes_on,
+                    }
+                    if result.get("cut_short"):
+                        error["cut_short"] = True
+                    errors.append(error)
                     if not goes_on:
                         break
 

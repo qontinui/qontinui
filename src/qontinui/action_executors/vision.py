@@ -209,7 +209,7 @@ class VisionActionExecutor(ActionExecutorBase):
         if poll_interval is None:
             poll_interval = 500
 
-        timeout_seconds = self.context.within_action_timeout(max_wait_time / 1000.0)
+        timeout_seconds = self.context.time_allowed(max_wait_time / 1000.0)
         poll_seconds = poll_interval / 1000.0
 
         logger.debug(
@@ -248,6 +248,8 @@ class VisionActionExecutor(ActionExecutorBase):
                 if elapsed >= timeout_seconds:
                     break
 
+            if timeout_seconds < max_wait_time / 1000.0:
+                self.context.times_cut_short += 1
             if undecided is not None:
                 raise undecided
             error_msg = f"the target is still there after {round(timeout_seconds, 3)}s"

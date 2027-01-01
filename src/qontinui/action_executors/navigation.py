@@ -306,6 +306,7 @@ class NavigationActionExecutor(ActionExecutorBase):
                         f"the timeout ended the repetition after {run_num} of "
                         f"{total_runs} runs"
                     )
+                    self.context.times_cut_short += 1
                     logger.warning(f"Action {action.id}: {cut_short}")
                     break
                 if delay_seconds > 0:
@@ -327,6 +328,8 @@ class NavigationActionExecutor(ActionExecutorBase):
 
         # The last run is the one that untilSuccess gave up after
         reason = reasons[-1 if until_success else 0]
+        if cut_short and until_success:
+            reason = f"{cut_short}; {reason}"
         if len(failed_runs) > 1 or (failed_runs and reason == cut_short):
             reason += f" ({len(failed_runs)} runs failed)"
         return ActionOutcome(

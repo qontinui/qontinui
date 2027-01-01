@@ -462,7 +462,12 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
         reason = (
             failure_reason(outcome.error) if outcome.error else "it did not succeed"
         )
-        return {"success": False, "error": reason, "goes_on": goes_on}
+        return {
+            "success": False,
+            "error": reason,
+            "goes_on": goes_on,
+            "cut_short": outcome.cut_short,
+        }
 
     def _add_child(self, action_id: str, outcome: ActionOutcome, goes_on: bool) -> None:
         self._children[action_id] = ChildRun(outcome, goes_on)

@@ -172,6 +172,7 @@ def _context(
     return SimpleNamespace(
         config=SimpleNamespace(state_map=state_map, states=states, image_map={}),
         within_action_timeout=lambda seconds: seconds,
+        time_allowed=lambda seconds: seconds,
         partly_done=None,
         matches_found=0,
         state_executor=object(),
