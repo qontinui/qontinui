@@ -97,7 +97,8 @@ Why each flag matters:
 
 ## Configuration
 
-Edit `config.yaml` (hot-reloaded via volume mount, no rebuild needed).
+Edit `config.yaml`, then restart the container. The file is mounted, so no rebuild is needed, but
+llama-swap runs without `--watch-config` and does not notice a change by itself.
 
 Key settings:
 - `ttl`: Idle timeout in seconds before unloading (default: 300)
@@ -151,11 +152,11 @@ uv pip compile requirements-vllm.in --python-version 3.12 --python-platform x86_
 python validation/osv_check.py --ignore-file ../../.trivyignore requirements-vllm.txt
 ```
 
-**Deploy order: image before config.** Both composes bind-mount `config.yaml` for hot reload, and
+**Deploy order: image before config.** Both composes bind-mount `config.yaml`, and
 every vLLM entry now runs `/opt/venvs/vllm/bin/vllm`, which exists only in an image built from
 this Dockerfile. On a host still running an older image, pulling the new `config.yaml` makes every
 vLLM entry fail to start (after up to `healthCheckTimeout`). Check the driver floor below, rebuild
-the image, and only then reload the config; until the rebuild, keep rendering the host's config
+the image, and only then deploy the config; until the rebuild, keep rendering the host's config
 from the revision its image was built from (`git show <sha>:docker/llama-swap/config.yaml` as
 `render_deploy_config.py --source`, with `--source-ref <sha>:docker/llama-swap/config.yaml`).
 
