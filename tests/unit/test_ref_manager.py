@@ -290,9 +290,13 @@ class TestRefManagerGetInteractiveNodes:
     """Test get_interactive_nodes method."""
 
     def test_get_interactive_nodes(self) -> None:
-        """Returns all nodes with assigned refs."""
-        child1 = AccessibilityNode(ref="", role=AccessibilityRole.BUTTON, name="A")
-        child2 = AccessibilityNode(ref="", role=AccessibilityRole.LINK, name="B")
+        """Leaves out a node that has a ref but is not interactive."""
+        child1 = AccessibilityNode(
+            ref="", role=AccessibilityRole.BUTTON, name="A", is_interactive=True
+        )
+        child2 = AccessibilityNode(
+            ref="", role=AccessibilityRole.LINK, name="B", is_interactive=True
+        )
         root = AccessibilityNode(
             ref="", role=AccessibilityRole.DOCUMENT, children=[child1, child2]
         )
@@ -302,9 +306,8 @@ class TestRefManagerGetInteractiveNodes:
 
         nodes = manager.get_interactive_nodes()
 
-        assert len(nodes) == 3
-        names = {n.name for n in nodes}
-        assert names == {None, "A", "B"}  # root has no name
+        assert manager.get_node_by_ref(root.ref) is root
+        assert [n.name for n in nodes] == ["A", "B"]
 
     def test_get_interactive_nodes_with_filter(self) -> None:
         """Works correctly with interactive_only=True."""

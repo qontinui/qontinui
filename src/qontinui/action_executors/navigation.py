@@ -299,6 +299,12 @@ class NavigationActionExecutor(ActionExecutorBase):
                 if halted := self.context.halt_reason():
                     failed_runs.append((run_num + 1, ActionOutcome(False, halted)))
                     break
+                if not self.context.may_try_again_in(delay_seconds):
+                    logger.warning(
+                        f"Action {action.id}: its timeout ends the repetition after "
+                        f"{run_num} of {total_runs} runs"
+                    )
+                    break
                 if delay_seconds > 0:
                     logger.debug(f"Waiting {delay_ms}ms before next run")
                     self.context.time.wait(delay_seconds, self.context.stop_event)

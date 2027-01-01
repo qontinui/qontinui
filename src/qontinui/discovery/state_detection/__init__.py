@@ -9,11 +9,7 @@ allowing the system to recognize when the application is in different states and
 understand the transitions between them.
 
 Key Components:
-    - State signature extraction
-    - State matching and classification
-    - Transition detection
-    - State stability analysis
-    - Probabilistic state inference
+    - Regions that change consistently in transitions
     - Multi-frame state validation
 
 Example:
@@ -27,21 +23,14 @@ from .detector import (
                        DetectionMethod,
                        MultiFrameValidator,
                        StateDetectionResult,
-                       StateDetector,
-                       StateSignature,
-                       TransitionDetector,
 )
 from .differential_consistency_detector import DifferentialConsistencyDetector, StateRegion
 
 __all__ = [
     # Core detectors
     "DifferentialConsistencyDetector",
-    "TransitionDetector",
-    # Base classes
-    "StateDetector",
     # Data models
     "StateRegion",
-    "StateSignature",
     "StateDetectionResult",
     "DetectionMethod",
     # Validators

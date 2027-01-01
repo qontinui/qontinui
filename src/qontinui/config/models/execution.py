@@ -38,12 +38,16 @@ class ExecutionSettings(BaseModel):
     """Execution control settings of one action.
 
     Attributes:
+        timeout: For how many milliseconds the action may wait for something and be
+            tried again; 0 is no limit. An attempt that is under way goes on after it,
+            and an action that succeeded does not fail because of it. The actions
+            inside the action have this limit too.
         continue_on_error: Whether the run goes on after this action failed. It
             wins over the failure strategy of the configuration; error connections
             of the action win over both. The action has failed either way.
     """
 
-    timeout: int | None = None
+    timeout: int | None = Field(None, ge=0)
     retry_count: int | None = Field(None, alias="retryCount")
     repetition: RepetitionOptions | None = None
     continue_on_error: bool | None = Field(None, alias="continueOnError")

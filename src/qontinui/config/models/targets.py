@@ -114,23 +114,18 @@ class AllResultsTarget(BaseModel):
     """Target all matches from last action result.
 
     This target type enables actions to operate on all matches from the
-    ActionResult of a previous FIND action. Useful for actions that can
-    handle multiple targets simultaneously, such as HIGHLIGHT which can
-    draw boxes around all found matches.
+    ActionResult of a previous FIND action. CLICK clicks each match, best
+    first, and HIGHLIGHT draws a box around each. The other mouse actions use
+    only the best match.
 
     Attributes:
         type: Literal type discriminator for this target type.
 
     Example:
-        To highlight all matches from a FIND action:
+        To click every match from a FIND action:
         {
             "type": "allResults"
         }
-
-    Note:
-        Not all action types support multiple targets. Actions that don't
-        support multiple targets (like CLICK) will typically use the first
-        match when receiving AllResultsTarget.
     """
 
     type: Literal["allResults"] = "allResults"

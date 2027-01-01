@@ -209,7 +209,7 @@ class VisionActionExecutor(ActionExecutorBase):
         if poll_interval is None:
             poll_interval = 500
 
-        timeout_seconds = max_wait_time / 1000.0
+        timeout_seconds = self.context.within_action_timeout(max_wait_time / 1000.0)
         poll_seconds = poll_interval / 1000.0
 
         logger.debug(
@@ -243,14 +243,14 @@ class VisionActionExecutor(ActionExecutorBase):
 
                 # Wait before next poll, unless this was to be the only look
                 if timeout_seconds:
-                    self.context.wait(poll_seconds)
+                    self.context.wait(self.context.within_action_timeout(poll_seconds))
                 elapsed = (self.context.time.now() - start_time).total_seconds()
                 if elapsed >= timeout_seconds:
                     break
 
             if undecided is not None:
                 raise undecided
-            error_msg = f"the target is still there after {timeout_seconds}s"
+            error_msg = f"the target is still there after {round(timeout_seconds, 3)}s"
             logger.warning(f"VANISH action failed: {error_msg}")
             self._emit_action_failure(action, error_msg)
             return False

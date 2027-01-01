@@ -29,7 +29,12 @@ from ..config.schema import (
 from ..exceptions import ActionExecutionError
 from ..hal.interfaces.input_controller import MouseButton as HALMouseButton
 from .accessibility_action import click_element, first_element
-from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
+from .base import (
+    ActionExecutorBase,
+    ActionOutcome,
+    TargetNotFoundError,
+    failure_reason,
+)
 from .registry import register_executor
 from .target_resolver import TargetResolver
 
@@ -391,8 +396,9 @@ class MouseActionExecutor(ActionExecutorBase):
     ) -> bool:
         """Execute CLICK action - combined move + down + up with timing.
 
-        This is a COMBINED action that orchestrates pure actions. With the
-        maxMatchesToActOn of its target it clicks that many matches, the best first.
+        This is a COMBINED action that orchestrates pure actions. It clicks every
+        match of an allResults target, and as many of another one as its
+        maxMatchesToActOn says, the best first. It ends with a click that fails.
 
         Args:
             action: Action model
@@ -400,10 +406,29 @@ class MouseActionExecutor(ActionExecutorBase):
 
         Returns:
             True if successful
+
+        Raises:
+            ActionExecutionError: If some matches were clicked, but not all
         """
         several = await self._targets.several_results(typed_config.target)
-        for result in [None] if several is None else several:
-            await self._click_once(action, typed_config, result)
+        if several is None:
+            await self._click_once(action, typed_config, None)
+            return True
+        for clicked, result in enumerate(several):
+            try:
+                if clicked and (halted := self.context.halt_reason()):
+                    raise halted
+                await self._click_once(action, typed_config, result)
+            except Exception as e:
+                if not clicked:
+                    raise
+                # Without the error as cause, which would be reported in its place
+                raise ActionExecutionError(
+                    action_type=action.type,
+                    reason=f"{clicked} of {len(several)} matches were clicked, then: "
+                    + failure_reason(e),
+                    action_id=action.id,
+                ) from None
         return True
 
     async def _click_once(
@@ -727,7 +752,8 @@ class MouseActionExecutor(ActionExecutorBase):
     ) -> bool:
         """Execute HIGHLIGHT action - visually highlight a screen region.
 
-        With the maxMatchesToActOn of its target it highlights that many matches.
+        It highlights every match of an allResults target, and as many of another one
+        as its maxMatchesToActOn says.
 
         Args:
             action: Action model

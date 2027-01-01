@@ -81,6 +81,8 @@ _WITHOUT_EFFECT = {
     "SCREENSHOT",
 }
 
+_RETRY_PAUSE_S = 1.0
+
 
 class DelegatingActionExecutor:
     """Main action executor that delegates to specialized executors.
@@ -246,7 +248,11 @@ class DelegatingActionExecutor:
             ... )
             >>> outcome = await executor.run_action(action)
         """
-        outcome = await self._with_retries(action)
+        waits_until = self.context.waits_until
+        try:
+            outcome = await self._with_retries(action)
+        finally:
+            self.context.waits_until = waits_until
         if outcome.success or not self.context.halt_reason():
             return outcome
         # Whatever it says itself, a stop may have made it fail
@@ -335,6 +341,8 @@ class DelegatingActionExecutor:
         if halted := self.context.halt_reason():
             return self._not_started(halted)
 
+        self.context.limit_waits(action.execution.timeout if action.execution else None)
+
         # The action's own retry count, else that of the configuration, which must not
         # repeat what a failed attempt did, a wait for a target, nor a search that
         # can never succeed
@@ -359,7 +367,7 @@ class DelegatingActionExecutor:
         for attempt in range(total_attempts):
             if attempt > 0:
                 if not self.context.halt_reason():
-                    self._pause(1)
+                    self._pause(_RETRY_PAUSE_S)
                 if halted := self.context.halt_reason():
                     return replace(outcome, error=outcome.error or halted)
             self._reported_errors.pop(action.id, None)
@@ -420,7 +428,8 @@ class DelegatingActionExecutor:
                 is_enough = not is_own and (
                     self.context.waited_in_vain or self.context.search_failed_for_good
                 )
-                if is_enough or not (may_repeat or outcome.did_nothing):
+                may_repeat_this = may_repeat or outcome.did_nothing
+                if is_enough or not may_repeat_this or self._is_out_of_time(action):
                     total_attempts = attempt + 1
                     break
 
@@ -456,7 +465,11 @@ class DelegatingActionExecutor:
                 )
 
                 outcome = ActionOutcome(success=False, error=_cause(e))
-                if attempt >= total_attempts - 1 or not may_repeat:
+                if (
+                    attempt >= total_attempts - 1
+                    or not may_repeat
+                    or self._is_out_of_time(action)
+                ):
                     logger.error(
                         f"Action {action.id} failed after {attempt + 1} attempts"
                     )
@@ -489,6 +502,13 @@ class DelegatingActionExecutor:
         return ActionOutcome(
             success=False, error=type(halted)(f"not started: {halted}"), started=False
         )
+
+    def _is_out_of_time(self, action: Action) -> bool:
+        """Whether the timeout of the action would be over before another attempt."""
+        if self.context.may_try_again_in(_RETRY_PAUSE_S):
+            return False
+        logger.info(f"Action {action.id}: its timeout allows no other attempt")
+        return True
 
     def _pause(self, seconds: float) -> None:
         """Wait between actions, no longer than the run may go on."""

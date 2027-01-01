@@ -137,12 +137,8 @@ class RefManager:
         return list(self._nodes_by_ref.keys())
 
     def get_interactive_nodes(self) -> list[AccessibilityNode]:
-        """Get all nodes that have refs assigned.
-
-        Returns:
-            List of nodes with refs
-        """
-        return list(self._nodes_by_ref.values())
+        """Get the interactive nodes among those that have refs assigned."""
+        return [node for node in self._nodes_by_ref.values() if node.is_interactive]
 
     @property
     def count(self) -> int:
