@@ -428,7 +428,12 @@ class ShellActionExecutor(ActionExecutorBase):
             try:
                 script.encode(encoding)
             except (LookupError, UnicodeEncodeError):
-                return None  # a letter that only a comment has must not stop the script
+                # A letter that only a comment has must not stop the script
+                logger.warning(
+                    f"The script has letters that are not in {encoding}, the code page of the "
+                    "console: cmd may read its letters outside ASCII as others"
+                )
+                return None
             return encoding
         return "utf-8"
 
