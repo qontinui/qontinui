@@ -7,7 +7,8 @@ against the job's budget. Being over budget is reported and never fails.
 
 It counts distinct (classname, name) pairs, not the counters in the file: those count a test
 that fails and then errors in teardown twice. A skipped test did not run. Neither did an
-expected failure, which JUnit also writes as ``skipped``; it is counted apart.
+expected failure, which JUnit also writes as ``skipped``, nor a test whose module or fixture
+failed before it; both are counted apart.
 
 Usage: check_test_run.py junit.xml --min-ran N --budget-minutes M [--started-at EPOCH_SECONDS]
 """
@@ -54,8 +55,12 @@ def read_run(junit: Path) -> TestRun:
     for case in root.iter("testcase"):
         test = (case.get("classname", ""), case.get("name", ""))
         skipped = case.find("skipped")
-        if case.find("failure") is not None or case.find("error") is not None:
+        error = case.find("error")
+        if case.find("failure") is not None:
             outcome_of[test] = "failed"
+        elif error is not None:
+            after_it = error.get("message", "").startswith("failed on teardown")
+            outcome_of[test] = "failed" if after_it else "not started"
         elif skipped is None:
             outcome_of.setdefault(test, "passed")
         elif skipped.get("type") == "pytest.xfail":
@@ -89,6 +94,7 @@ def render(run: TestRun, minutes: str, min_ran: int) -> str:
         f"- tests: {run.tests}",
         f"- ran: {run.ran} (at least {min_ran} expected)",
         f"- failed: {run.outcomes['failed']}",
+        f"- failed before they started: {run.outcomes['not started']}",
         f"- expected failures: {run.outcomes['xfailed']}",
         f"- skipped: {run.outcomes['skipped']}",
         f"- job minutes: {minutes}",
