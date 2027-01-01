@@ -533,7 +533,10 @@ class ExtractionOrchestrator:
             # The analyzers return models.static.StaticAnalysisResult
             # The orchestrator expects models.base.StaticAnalysisResult
             result = StaticAnalysisResult(
-                framework=framework, warnings=analyzer_result.warnings
+                framework=framework,
+                base_path=analyzer_result.base_path,
+                locales=analyzer_result.locales,
+                warnings=analyzer_result.warnings,
             )
 
             # Convert components
@@ -627,7 +630,12 @@ class ExtractionOrchestrator:
             ]
             for opening in openings:
                 # Only one whose page can be told is a flow
-                to_path = route_of(opening["target"], [r.path for r in routes])
+                to_path = route_of(
+                    opening["target"],
+                    [r.path for r in routes],
+                    result.base_path,
+                    result.locales,
+                )
                 if to_path is not None:
                     from_path = page_of_file.get(opening["source_file"])
                     result.navigation_flows.append({"from": from_path, "to": to_path, **opening})
@@ -736,7 +744,7 @@ class ExtractionOrchestrator:
             logger.info(f"Correlated {len(correlated_states)} states")
 
             # Such a page may not have been visited, or its URL may not fit its route, as
-            # with a base path that the source does not show
+            # with a base path that the source computes
             shown = {state.route_path for state in correlated_states}
             missing = [
                 route["path"]
@@ -744,14 +752,20 @@ class ExtractionOrchestrator:
                 if route["path"] not in shown
             ]
             if missing:
-                warning = f"No state was found for these routes: {', '.join(missing)}"
+                warning = (
+                    f"No running page was matched to these routes: {', '.join(missing)}"
+                )
                 logger.warning(warning)
                 result.warnings.append(warning)
 
-            # Calculate average correlation score, which is 0 if nothing correlates
-            avg_score = sum(s.correlation_score for s in correlated_states) / max(
-                1, len(correlated_states)
-            )
+            # Calculate average correlation score, which is 0 if nothing correlates. Where
+            # there are pages, they are the states; what they show does not count.
+            scores = [
+                s.correlation_score
+                for s in correlated_states
+                if s.route_path is not None or not result.static_analysis.routes
+            ]
+            avg_score = sum(scores) / max(1, len(scores))
             logger.info(f"Average correlation score: {avg_score:.2f}")
 
             # Warn if correlation is low

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from qontinui.extraction.config import FrameworkType
 from qontinui.extraction.models.static import RouteType
-from qontinui.extraction.static.models import StaticConfig
+from qontinui.extraction.static.models import StaticAnalysisResult, StaticConfig
 from qontinui.extraction.static.react.analyzer import ReactStaticAnalyzer
 
 from .app_router import (
@@ -42,6 +42,35 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
 
     Handles both App Router (app/) and Pages Router (pages/).
     """
+
+    async def analyze(self, config: StaticConfig) -> StaticAnalysisResult:
+        """Analyze a Next.js project, with what its configuration says about its URLs."""
+        result = await super().analyze(config)
+        await self._read_next_config(config.source_root, result)
+        return result
+
+    async def _read_next_config(self, source_root: Path, result: StaticAnalysisResult) -> None:
+        """Read the base path and the locales, and warn of those that the file computes."""
+        # Next.js reads the first of these that exists
+        files = [source_root / f"next.config.{suffix}" for suffix in ("js", "mjs", "ts")]
+        file = next((file for file in files if file.is_file()), None)
+        if file is None:
+            return
+        assert self.parser is not None  # Created by the analysis
+        parsed = await self.parser.parse_files(
+            [file], extract=[], settings=["basePath", "i18n.locales"]
+        )
+        [found] = parsed.files.values()
+        if found.error:
+            self._warn(f"{file} was not parsed: {found.error}")
+            return
+        result.base_path = (found.settings.get("basePath") or "").rstrip("/")
+        result.locales = found.settings.get("i18n.locales") or []
+        if found.computed_settings:
+            self._warn(
+                f"{file} does not show the value of {' and '.join(found.computed_settings)}. "
+                "Pages whose URL begins with it may not be matched to their routes."
+            )
 
     def _add_framework_results(self, config: StaticConfig) -> None:
         """
