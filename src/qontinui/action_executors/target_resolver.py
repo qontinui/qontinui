@@ -59,7 +59,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import registry
 from ..actions.action_result import ActionResult, ActionResultBuilder
-from ..actions.find import FindAction
+from ..actions.find import FindAction, FindOptions
 from ..actions.result_mergers import add_matches
 from ..config import (
     AccessibilityTarget,
@@ -95,6 +95,7 @@ from ..hal.services.accessibility_session import TreeUnsettledError
 from ..linked_regions import (
     LinkedImages,
     UnplacedRegionError,
+    cut_to_monitors,
     on_screen,
 )
 from ..model.element import Location, MatchAdjustmentOptions, Pattern, Position, Region
@@ -637,14 +638,16 @@ class TargetResolver:
             every match of every pattern (ALL) or the best of each (EACH). Matches of
             several patterns at the same place count once, the best of them.
             None if there are fewer than minMatches. With useDefinedRegion nothing is
-            searched for, and every search region of a pattern is a match of it
+            searched for, and every search region of a pattern is a match of it, as far
+            as it lies on the monitors that the pattern is searched for on
 
         Raises:
             ValueError: If no image has a file to search for
             VisualSearchError: If the target was not found and an image could not be
                 searched for, so whether the target is on screen is unknown. An
                 UnplacedRegionError if that was in a region linked to another image
-            PermanentSearchError: With useDefinedRegion, if no image has a region
+            PermanentSearchError: With useDefinedRegion, if no image has a region on its
+                monitors, unless a region is linked to an image, which can move
         """
         logger.debug("_resolve_image_target() called")
 
@@ -691,6 +694,9 @@ class TargetResolver:
                 raise PermanentSearchError(
                     f"No defined region to use for {image_ids}: {'; '.join(errors)}"
                 )
+        is_fixed = own_regions or not any(
+            pattern.search_regions.unplaced_links for _, _, pattern in patterns
+        )
         for image_id, search, pattern in patterns:
             placed = await searcher.place_regions(
                 search, pattern, search_options=search_options, are_defined=defined
@@ -708,17 +714,13 @@ class TargetResolver:
                 f"    Searching for '{pattern.name}' with similarity={options.similarity}, monitor={options.monitor_index}"
             )
             if defined:
-                space = options.search_regions_monitor
-                if space is None and not options.search_regions_are_absolute:
-                    space = monitor
-                found.append(
-                    self._as_matches(
-                        options.search_regions[: None if options.find_all else 1],
-                        space,
-                        pattern,
-                        image_id,
-                    )
-                )
+                regions, causes = self._defined_regions(options)
+                errors += [f"{search.label}: {cause}" for cause in causes]
+                if not regions:
+                    continue
+                if not options.find_all:
+                    regions = regions[:1]
+                found.append(self._as_matches(regions, pattern, image_id))
                 if strategy == SearchStrategy.FIRST and enough_matches(
                     found[-1].matches, search_options
                 ):
@@ -763,6 +765,10 @@ class TargetResolver:
                 )
             # Only BEST can have several candidates
             return max(candidates, key=lambda result: result.matches[0].score)
+        if defined and is_fixed and errors:
+            raise PermanentSearchError(
+                f"No defined region to use for {image_ids}: {'; '.join(errors)}"
+            )
         if errors:
             error_type = UnplacedRegionError if unplaced else VisualSearchError
             raise error_type(
@@ -772,21 +778,34 @@ class TargetResolver:
         return None
 
     @staticmethod
+    def _defined_regions(options: FindOptions) -> tuple[list[Region], list[str]]:
+        """Get the regions of a find in absolute coordinates, as far as they are on the
+        monitors that it searches, and why others are missing."""
+        space = options.search_regions_monitor
+        if space is None and not options.search_regions_are_absolute:
+            space = options.monitor_index
+        regions = options.search_regions
+        if space is not None:
+            try:
+                regions = [on_screen(region, space) for region in regions]
+            except ValueError as e:
+                return [], [str(e)]
+        return cut_to_monitors(regions, options.monitor_index, options.only_monitors)
+
+    @staticmethod
     def _as_matches(
-        regions: list[Region], monitor: int | None, pattern: Pattern, image_id: str
+        regions: list[Region], pattern: Pattern, image_id: str
     ) -> ActionResult:
         """Get a match for each region, without a search.
 
         Args:
-            regions: Defined regions of the pattern
-            monitor: Monitor they are relative to, None if they are absolute
+            regions: Defined regions of the pattern, in absolute coordinates
             pattern: What the matches stand for
             image_id: ID of the image in the target
         """
         builder = ActionResultBuilder().with_success(True).with_screen_coordinates()
         for region in regions:
-            place = region if monitor is None else on_screen(region, monitor)
-            match = ModelMatch.from_region(place)
+            match = ModelMatch.from_region(region)
             match.score = 1.0
             match.name = pattern.name
             match.search_image = pattern.image

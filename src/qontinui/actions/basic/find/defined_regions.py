@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from ....linked_regions import on_screen
+from ....configured_search import monitor_to_search
+from ....linked_regions import cut_to_monitors, on_screen
 from ....model.element import Region
 from ....model.match import Match
 from ....model.state.state_image import StateImage
@@ -20,6 +21,8 @@ async def defined_regions(
     find_action: FindAction, state_images: Sequence[StateImage], options: FindOptions
 ) -> list[FindResult]:
     """Get a match for the regions that each StateImage is searched in.
+
+    Only the parts on the monitors of the image count, or on any monitor if it names none.
 
     Args:
         find_action: Finds the StateImages that regions are linked to
@@ -45,18 +48,23 @@ async def _regions_of(
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
     regions: list[Region] = []
-    for pattern, _ in patterns:
+    for pattern, image_id in patterns:
         search_regions = pattern.search_regions
         fixed = search_regions.fixed_region
         if search_regions.is_empty():
             errors.append(f"image '{pattern.name}': it has no region")
-        elif fixed is not None:
+            continue
+        if fixed is not None:
             monitor = search_regions.monitor_index
-            regions.append(fixed if monitor is None else on_screen(fixed, monitor))
+            own = [fixed if monitor is None else on_screen(fixed, monitor)]
         else:
             placed = await searcher.place(search_regions, pattern)
-            regions += placed.regions.regions
+            own = placed.regions.regions
             errors += placed.causes
+        searched = monitor_to_search(state_image.monitors, image_id, default=None)
+        kept, causes = cut_to_monitors(own, searched.capture, searched.only)
+        regions += kept
+        errors += [f"image '{pattern.name}': {cause}" for cause in causes]
 
     matches: list[Match] = []
     seen: set[tuple[int, int, int, int]] = set()

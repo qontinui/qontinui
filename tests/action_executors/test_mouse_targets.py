@@ -42,7 +42,12 @@ from qontinui.config import Action, Coordinates, SearchOptions, get_typed_config
 from qontinui.config.models import targets
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
-from qontinui.exceptions import ActionExecutionError, InputControlError
+from qontinui.exceptions import (
+    ActionExecutionError,
+    InputControlError,
+    PermanentSearchError,
+    VisualSearchError,
+)
 from qontinui.find.match import Match as FindMatch
 from qontinui.find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
 from qontinui.hal.interfaces.accessibility_capture import AccessibilityBounds
@@ -1510,6 +1515,96 @@ def test_a_defined_region_can_be_smaller_than_its_image(rig: Rig, configure: Any
     target = plain_image("menu", useDefinedRegion=True)
     assert rig.run("CLICK", target=target) is True
     assert rig.mouse.moves == [(-1620, 400)]
+
+
+@pytest.mark.parametrize(
+    "monitors, own, given, cause",
+    [
+        ([0], box(2000, 200, 40, 20), None, "is outside of"),
+        ([9], box(100, 200, 40, 20), None, "onitor.* 9"),
+        ([0], None, box(2000, 200, 40, 20), "is outside of"),
+        ([9], None, box(100, 200, 40, 20), "onitor.* 9"),
+        ([0, 9], box(100, 200, 40, 20), None, "Monitor 9 does not exist"),
+        ([1, 0], box(-1000, 100, 40, 20), None, "is outside of"),
+        ([], box(5000, 200, 40, 20), None, "is outside of"),
+    ],
+)
+def test_a_defined_region_off_the_monitors_of_its_image_is_refused(
+    rig: Rig, configure: Any, monitors: Any, own: Any, given: Any, cause: str
+):
+    settings = {"searchRegions": [own]} if own else {}
+    configure(state_image("menu", "light", monitors=monitors, **settings))
+    options: dict[str, Any] = {"useDefinedRegion": True, "timeout": 60000}
+    if given:
+        options["searchRegions"] = [
+            {side: given[side] for side in ("x", "y", "width", "height")}
+        ]
+    target = get_typed_config(
+        Action(id="a1", type="CLICK", config={"target": plain_image("menu", **options)})
+    ).target
+    waited: list[float] = []
+    rig.context.wait = waited.append
+
+    with pytest.raises(PermanentSearchError, match=cause):
+        asyncio.run(TargetResolver(rig.context).wait_for(target))
+
+    assert waited == []
+    assert rig.fails("CLICK", target=plain_image("menu", **options))
+    assert rig.mouse.log == []
+
+
+@pytest.mark.parametrize("by_action", [False, True])
+def test_only_the_part_of_a_defined_region_on_its_monitor_is_used(
+    rig: Rig, configure: Any, by_action: bool
+):
+    size = {"x": 1900, "y": 200, "width": 100, "height": 20}
+    regions = {} if by_action else {"searchRegions": [box(**size)]}
+    configure(state_image("menu", "light", monitors=[0], **regions))
+    options = {"searchRegions": [size]} if by_action else {}
+    target = plain_image("menu", useDefinedRegion=True, **options)
+
+    assert rig.run("CLICK", target=target) is True
+    assert rig.mouse.moves == [(-10, 910)]
+
+
+def test_the_defined_regions_on_the_monitors_remain(rig: Rig, configure: Any):
+    regions = [box(2000, 200, 40, 20), box(100, 200, 40, 20)]
+    configure(state_image("menu", "light", searchRegions=regions, monitors=[0]))
+
+    assert rig.run("CLICK", target=plain_image("menu", useDefinedRegion=True)) is True
+    assert rig.mouse.moves == [(-1800, 910)]
+
+
+def test_a_linked_region_off_the_monitor_is_waited_for(rig: Rig, configure: Any):
+    """The image that it is linked to can move to the monitor."""
+    linked = box(0, 0, 0, 0, referenceImageId="panel")
+    configure(
+        state_image("menu", "light", searchRegions=[linked], monitors=[1]),
+        state_image("panel", "dark", monitors=[0]),
+    )
+    rig.on_screen = {"dark": match_at(300, 400)}
+    target = get_typed_config(
+        Action(
+            id="a1",
+            type="CLICK",
+            config={"target": plain_image("menu", useDefinedRegion=True)},
+        )
+    ).target
+
+    with pytest.raises(VisualSearchError, match="is outside of") as raised:
+        asyncio.run(TargetResolver(rig.context).wait_for(target))
+    assert not isinstance(raised.value, PermanentSearchError)
+
+
+def test_a_defined_region_is_not_cut_without_a_screen(
+    rig: Rig, configure: Any, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("qontinui.linked_regions._is_mock", lambda: True)
+    regions = [box(5000, 200, 40, 20)]
+    configure(state_image("menu", "light", searchRegions=regions, monitors=[9]))
+
+    assert rig.run("CLICK", target=plain_image("menu", useDefinedRegion=True)) is True
+    assert rig.mouse.moves == [(5020, 210)]
 
 
 def test_an_image_that_several_regions_need_is_searched_once(rig: Rig, configure: Any):
