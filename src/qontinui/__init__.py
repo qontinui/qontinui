@@ -179,7 +179,6 @@ from .primitives import (
     MouseWheel,
     TypeText,
 )
-from .startup import PhysicalResolutionInitializer  # noqa: F401 - documented for user reference
 from .state_management import (
     QontinuiStateManager,
     StateMachineBuilder,
@@ -190,11 +189,6 @@ from .state_management.traversal import StateTraversal
 
 # Visual Validation
 from .validation import ChangeType, ExpectedChange, ValidationResult, VisualDiff, VisualValidator
-
-# Initialize DPI awareness after all imports
-# NOTE: Commented out automatic initialization to prevent blocking in headless environments
-# Users can manually call PhysicalResolutionInitializer.force_initialization() if needed
-# PhysicalResolutionInitializer.force_initialization()
 
 __version__ = "0.1.0"
 
