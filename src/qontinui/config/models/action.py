@@ -5,10 +5,10 @@ This module provides the main Action model that wraps all action types,
 along with utilities for type-safe configuration access.
 """
 
+from collections.abc import Mapping
 from typing import Any, Self
 
 from pydantic import BaseModel, ValidationError, model_validator
-from pydantic_core import ErrorDetails
 
 from .code_actions import CodeBlockActionConfig, CustomFunctionActionConfig
 from .control_flow import (
@@ -130,7 +130,7 @@ class Action(BaseModel):
         return self
 
 
-def _refused_on_loading(problem: ErrorDetails) -> bool:
+def _refused_on_loading(problem: Mapping[str, Any]) -> bool:
     """Any other problem fails only its action, when a run comes to it."""
     place = set(problem["loc"])
     return (
