@@ -1004,7 +1004,7 @@ def test_an_action_says_why_it_had_nothing_to_search(draw, no_display):
 def test_a_place_outside_a_capture_of_one_monitor_is_not_searched(
     draw, pointer, monkeypatch, finds
 ):
-    """With multi-monitor support off, only the first monitor is captured."""
+    """With multi-monitor support off, only the primary monitor is captured."""
     config = HALConfig(enable_multi_monitor=False)
     monkeypatch.setattr(hal_config, "_config", config)
     state_image = button(link(), box(ELSEWHERE))
