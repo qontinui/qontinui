@@ -11,6 +11,13 @@ const REQUEST_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head'
 // Calls that give a component made from the function they get
 const COMPONENT_WRAPPERS = new Set(['memo', 'forwardRef', 'observer']);
 
+const STATE_HOOKS = new Set([
+  'useState', 'useReducer', 'useContext', 'useRef', 'useMemo', 'useCallback',
+]);
+
+// Hooks whose result opens another page
+const NAVIGATION_HOOKS = new Set(['useNavigate', 'useRouter', 'useHistory']);
+
 /**
  * QontinUI TypeScript/JavaScript Parser
  *
@@ -22,6 +29,7 @@ const COMPONENT_WRAPPERS = new Set(['memo', 'forwardRef', 'observer']);
  * - Import/export relationships, with the function behind each export
  * - Module and function directives ('use client', 'use server')
  * - Hook calls, with the module each hook comes from and what the code reads from it
+ * - fetch and axios calls
  * - JSX element hierarchy
  */
 
@@ -66,9 +74,8 @@ class TypeScriptParser {
         directives: ast.program.directives.map(d => d.value.value),
         directive_functions: [],  // Functions with a directive of their own
         hook_calls: [],
+        requests: [],
       };
-
-      let currentComponent = null;
 
       // The default exports of this file, with the path of what they export
       const defaultExports = [];
@@ -179,7 +186,6 @@ class TypeScriptParser {
           const component = self.extractFunctionComponent(path);
           if (component) {
             fileResult.components.push(component);
-            currentComponent = component;
           }
         },
 
@@ -194,7 +200,6 @@ class TypeScriptParser {
               self.extractArrowComponent(path) : self.extractFunctionComponent(path);
             if (component) {
               fileResult.components.push(component);
-              currentComponent = component;
             }
           }
         },
@@ -206,45 +211,40 @@ class TypeScriptParser {
           const component = self.extractClassComponent(path);
           if (component) {
             fileResult.components.push(component);
-            currentComponent = component;
           }
         },
 
-        // Extract React hooks (useState, useReducer, useContext, etc.)
         CallExpression(path) {
+          const request = self.extractRequest(path);
+          if (request) fileResult.requests.push(request);
+
+          if (!extractTypes.includes('state')) return;
+
+          const hookCall = self.extractHookCall(path);
+          if (hookCall) fileResult.hook_calls.push(hookCall);
+
           const calleeName = self.getCalleeName(path.node.callee);
-
-          // Extract state hooks
-          if (extractTypes.includes('state')) {
-            const hookCall = self.extractHookCall(path);
-            if (hookCall) {
-              fileResult.hook_calls.push(hookCall);
-            }
-
-            if (calleeName === 'useState' || calleeName === 'useReducer' ||
-                calleeName === 'useContext' || calleeName === 'useRef' ||
-                calleeName === 'useMemo' || calleeName === 'useCallback') {
-              const stateVar = self.extractHook(path, calleeName);
-              if (stateVar) {
-                fileResult.state_variables.push(stateVar);
-              }
-            }
+          if (STATE_HOOKS.has(calleeName)) {
+            const component = self.enclosingComponentName(path, fileResult.components);
+            fileResult.state_variables.push(...self.extractHook(path, calleeName, component));
           }
+        },
 
-          // Extract event handlers
-          if (extractTypes.includes('handlers')) {
-            // Look for common event handler patterns
-            if (path.parent.type === 'JSXExpressionContainer' &&
-                path.parentPath.parent.type === 'JSXAttribute') {
-              const attrName = self.getJSXAttributeName(path.parentPath.parent);
-              if (attrName.startsWith('on')) {
-                const handler = self.extractEventHandler(path, attrName);
-                if (handler) {
-                  fileResult.event_handlers.push(handler);
-                }
-              }
-            }
+        // Extract event handlers
+        JSXAttribute(path) {
+          if (!extractTypes.includes('handlers')) return;
+
+          const attribute = self.getJSXAttributeName(path.node);
+          const value = path.get('value');
+          if (!/^on[A-Z:]/.test(attribute) || !value.isJSXExpressionContainer() ||
+              value.get('expression').isJSXEmptyExpression()) {
+            return;
           }
+          fileResult.event_handlers.push({
+            ...self.extractEventHandler(value.get('expression'), attribute),
+            element: self.getJSXElementName(path.parent.name),
+            component: self.enclosingComponentName(path, fileResult.components),
+          });
         },
 
         // Extract conditional rendering patterns
@@ -259,15 +259,16 @@ class TypeScriptParser {
 
               // Check if this is a navigation element (Link, a with href)
               const elementName = element.name;
+              const component = self.enclosingComponentName(path, fileResult.components);
               if (elementName === 'Link' && navigationImports.has('Link')) {
                 // This is a Next.js or React Router Link
-                const hrefProp = element.props.find(p => p.name === 'href');
+                const hrefProp = element.props.find(p => p.name === 'href' || p.name === 'to');
                 if (hrefProp && typeof hrefProp.value === 'string' && hrefProp.value.startsWith('/')) {
                   fileResult.navigation_links.push({
                     type: 'link',
                     target: hrefProp.value,
                     line: element.line,
-                    component: currentComponent?.name || null,
+                    component,
                   });
                 }
               } else if (elementName === 'a') {
@@ -278,7 +279,7 @@ class TypeScriptParser {
                     type: 'anchor',
                     target: hrefProp.value,
                     line: element.line,
-                    component: currentComponent?.name || null,
+                    component,
                   });
                 }
               }
@@ -291,13 +292,11 @@ class TypeScriptParser {
 
           // Detect {condition && <Component />} pattern
           if (path.node.operator === '&&' && self.isJSXExpression(path.node.right)) {
-            const conditional = {
-              condition: self.getConditionString(path.node.left),
-              line: path.node.loc?.start.line || 0,
+            fileResult.conditional_renders.push({
+              ...self.describeCondition(path, path.get('left'), fileResult.components),
               pattern: 'AND',
               renders: self.getRenderedComponents(path.node.right),
-            };
-            fileResult.conditional_renders.push(conditional);
+            });
           }
         },
 
@@ -307,14 +306,12 @@ class TypeScriptParser {
           // Detect ternary operator: condition ? <A /> : <B />
           if (self.isJSXExpression(path.node.consequent) ||
               self.isJSXExpression(path.node.alternate)) {
-            const conditional = {
-              condition: self.getConditionString(path.node.test),
-              line: path.node.loc?.start.line || 0,
+            fileResult.conditional_renders.push({
+              ...self.describeCondition(path, path.get('test'), fileResult.components),
               pattern: 'TERNARY',
               renders_true: self.getRenderedComponents(path.node.consequent),
               renders_false: self.getRenderedComponents(path.node.alternate),
-            };
-            fileResult.conditional_renders.push(conditional);
+            });
           }
         },
 
@@ -322,16 +319,44 @@ class TypeScriptParser {
           if (!extractTypes.includes('conditionals')) return;
 
           // Detect early returns: if (condition) return <Component />
-          if (path.node.consequent.type === 'ReturnStatement' &&
-              self.isJSXExpression(path.node.consequent.argument)) {
-            const conditional = {
-              condition: self.getConditionString(path.node.test),
-              line: path.node.loc?.start.line || 0,
-              pattern: 'EARLY_RETURN',
-              renders: self.getRenderedComponents(path.node.consequent.argument),
-            };
-            fileResult.conditional_renders.push(conditional);
+          const returned = self.returnedView([path.node.consequent]);
+          if (!returned) return;
+          const described =
+            self.describeCondition(path, path.get('test'), fileResult.components);
+          // `return null` is a view that shows nothing, but only of a component itself
+          const around = path.getFunctionParent();
+          if (returned.type === 'NullLiteral' &&
+              !(around && ['render', described.component].includes(self.functionName(around)))) {
+            return;
           }
+          fileResult.conditional_renders.push({
+            ...described,
+            pattern: 'EARLY_RETURN',
+            renders: self.getRenderedComponents(returned),
+          });
+        },
+
+        SwitchStatement(path) {
+          if (!extractTypes.includes('conditionals')) return;
+
+          // Detect switch (value) { case 'a': return <A />; default: return <B />; }
+          const value = self.getSource(path.node.discriminant);
+          path.node.cases.forEach((switchCase, index) => {
+            // A case without statements runs those of the next one that has some
+            const run = path.node.cases.slice(index).find(next => next.consequent.length > 0);
+            const returned = run && self.returnedView(run.consequent);
+            if (!self.isJSXExpression(returned)) return;
+            fileResult.conditional_renders.push({
+              ...self.describeCondition(
+                path, path.get('discriminant'), fileResult.components),
+              condition: switchCase.test ?
+                         `${value} === ${self.getSource(switchCase.test)}` :
+                         `default of ${value}`,
+              line: switchCase.loc?.start.line || 0,
+              pattern: 'SWITCH',
+              renders: self.getRenderedComponents(returned),
+            });
+          });
         },
       });
 
@@ -728,48 +753,58 @@ class TypeScriptParser {
   }
 
   /**
-   * Extract the fetch and axios calls inside a function.
-   * The method is null when the code does not write it out.
+   * Extract the fetch and axios calls inside a function
    */
   extractRequests(path) {
     const requests = [];
     const self = this;
+    path.traverse({
+      CallExpression(callPath) {
+        const request = self.extractRequest(callPath);
+        if (request) requests.push(request);
+      },
+    });
+    return requests;
+  }
+
+  /**
+   * Describe a fetch or axios call, or give null for another call.
+   * The method is null when the code does not write it out.
+   */
+  extractRequest(path) {
+    const { callee, arguments: args } = path.node;
+    const request = {
+      line: path.node.loc?.start.line || 0,
+      function: this.enclosingFunctionName(path),
+    };
 
     const methodOf = options => {
       if (!options) return 'GET';
       if (options.type !== 'ObjectExpression') return null;
-      const method = self.getObjectProperty(options, 'method');
+      const method = this.getObjectProperty(options, 'method');
       if (method) return method.type === 'StringLiteral' ? method.value.toUpperCase() : null;
       return options.properties.some(prop => prop.type === 'SpreadElement') ? null : 'GET';
     };
 
-    path.traverse({
-      CallExpression(callPath) {
-        const { callee, arguments: args } = callPath.node;
-        const request = { line: callPath.node.loc?.start.line || 0 };
-
-        if (callee.type === 'Identifier' && (callee.name === 'fetch' || callee.name === 'axios')) {
-          request.caller = callee.name;
-          if (args[0]?.type === 'ObjectExpression') {
-            request.url = self.getStringOrSource(self.getObjectProperty(args[0], 'url'));
-            request.method = methodOf(args[0]);
-          } else {
-            request.url = self.getStringOrSource(args[0]);
-            request.method = methodOf(args[1]);
-          }
-        } else if (callee.type === 'MemberExpression' && !callee.computed &&
-                   callee.object.name === 'axios' && REQUEST_METHODS.has(callee.property.name)) {
-          request.caller = 'axios';
-          request.url = self.getStringOrSource(args[0]);
-          request.method = callee.property.name.toUpperCase();
-        } else {
-          return;
-        }
-        requests.push(request);
-      },
-    });
-
-    return requests;
+    if (callee.type === 'Identifier' && (callee.name === 'fetch' || callee.name === 'axios')) {
+      request.caller = callee.name;
+      if (args[0]?.type === 'ObjectExpression') {
+        request.url = this.getStringOrSource(this.getObjectProperty(args[0], 'url'));
+        request.method = methodOf(args[0]);
+      } else {
+        request.url = this.getStringOrSource(args[0]);
+        request.method = methodOf(args[1]);
+      }
+      return request;
+    }
+    if (callee.type === 'MemberExpression' && !callee.computed &&
+        callee.object.name === 'axios' && REQUEST_METHODS.has(callee.property.name)) {
+      request.caller = 'axios';
+      request.url = this.getStringOrSource(args[0]);
+      request.method = callee.property.name.toUpperCase();
+      return request;
+    }
+    return null;
   }
 
   /**
@@ -839,6 +874,7 @@ class TypeScriptParser {
       line: path.node.loc?.start.line || 0,
       component: this.enclosingFunctionName(path),
       name: null,
+      elements: [],
       properties: [],
       uses: [],
     };
@@ -853,6 +889,8 @@ class TypeScriptParser {
         call.uses = (binding?.referencePaths ?? []).flatMap(ref => this.extractUses(ref));
       } else if (id.type === 'ObjectPattern') {
         call.properties = this.extractPatternProperties(id);
+      } else if (id.type === 'ArrayPattern') {
+        call.elements = id.elements.map(element => element?.name ?? null);
       }
     } else {
       call.uses = this.extractUses(path);
@@ -871,6 +909,18 @@ class TypeScriptParser {
       functionPath = functionPath.getFunctionParent();
     }
     return null;
+  }
+
+  /**
+   * The name of the innermost component around a path, or else of the innermost named
+   * function, or null
+   */
+  enclosingComponentName(path, components) {
+    const nameOf = around => around.isFunction() ? this.functionName(around) :
+                             around.isClass() ? this.className(around) : null;
+    const around = path.findParent(parent =>
+      components.some(component => component.name === nameOf(parent)));
+    return around ? nameOf(around) : this.enclosingFunctionName(path);
   }
 
   /**
@@ -921,72 +971,143 @@ class TypeScriptParser {
   }
 
   /**
-   * Extract hook information
+   * Extract the variables that hold the result of a hook of React. An object pattern
+   * gives one per name; a result that is not assigned gives one without a name.
    */
-  extractHook(path, hookName) {
-    const parent = path.parent;
-
-    let varName = null;
-    let setterName = null;
-    let initialValue = null;
-
-    // Handle destructured assignment: const [state, setState] = useState(...)
-    if (parent.type === 'VariableDeclarator' && parent.id.type === 'ArrayPattern') {
-      const elements = parent.id.elements;
-      varName = elements[0]?.name || null;
-      setterName = elements[1]?.name || null;
-    } else if (parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier') {
-      // Handle non-destructured: const ref = useRef(...)
-      varName = parent.id.name;
-    }
-
-    // Extract initial value
-    if (path.node.arguments.length > 0) {
-      initialValue = this.getValueString(path.node.arguments[0]);
-    }
-
-    return {
-      name: varName,
-      setter: setterName,
+  extractHook(path, hookName, component) {
+    const [first, second] = path.node.arguments;
+    const initial = hookName === 'useReducer' ? second :
+                    hookName === 'useContext' ? undefined : first;
+    const variable = {
+      name: null,
+      setter: null,
       hook: hookName,
       line: path.node.loc?.start.line || 0,
-      initial_value: initialValue,
-      type: this.inferType(initialValue),
+      initial_value: this.getValueString(initial),
+      type: this.inferType(initial),
+      context: hookName === 'useContext' && first ? this.getSource(first) : null,
+      component,
     };
+
+    const parent = this.wrapType(path).parent;
+    if (parent.type !== 'VariableDeclarator') return [variable];
+    const { id } = parent;
+    if (id.type === 'ObjectPattern') {
+      return this.extractPatternProperties(id).map(({ name }) => ({ ...variable, name }));
+    }
+    if (id.type === 'ArrayPattern') {
+      variable.name = id.elements[0]?.name ?? null;
+      variable.setter = id.elements[1]?.name ?? null;
+    } else {
+      variable.name = id.name;
+    }
+    return [variable];
   }
 
   /**
-   * Extract event handler information
+   * Extract what the value of an event attribute such as `onClick` does
    */
-  extractEventHandler(path, eventName) {
+  extractEventHandler(path, attribute) {
+    const value = this.unwrapType(path);
+    const event = attribute.replace(/^on:?/, '').toLowerCase();
+    const isFunction = value.isFunction();
+    const named = value.isCallExpression() ? value.node.callee : value.node;
+    const stateChanges = new Set();
     const handler = {
-      event: eventName.replace(/^on/, '').toLowerCase(),
+      event: event === 'doubleclick' ? 'dblclick' : event,
       line: path.node.loc?.start.line || 0,
-      state_changes: [],
+      name: (!isFunction && this.getCalleeName(named)) || 'inline',
+      navigation: null,
+      requests: [],
     };
+
+    if (this.isStateSetter(value)) stateChanges.add(value.node.name);
     const self = this;
-
-    // Try to get handler name
-    if (path.node.type === 'Identifier') {
-      handler.name = path.node.name;
-    } else if (path.node.type === 'ArrowFunctionExpression' ||
-               path.node.type === 'FunctionExpression') {
-      handler.name = 'inline';
-
-      // Look for state setter calls inside the handler
-      path.traverse({
+    for (const functionPath of this.handlerFunctions(value)) {
+      functionPath.traverse({
         CallExpression(callPath) {
-          const calleeName = self.getCalleeName(callPath.node.callee);
-          if (calleeName && calleeName.startsWith('set')) {
-            handler.state_changes.push(calleeName);
-          }
+          const callee = callPath.get('callee');
+          if (self.isStateSetter(callee)) stateChanges.add(callee.node.name);
+          handler.navigation ??= self.navigationTarget(callPath);
         },
       });
-    } else if (path.node.type === 'CallExpression') {
-      handler.name = this.getCalleeName(path.node.callee);
+      handler.requests.push(...this.extractRequests(functionPath));
     }
+    return { ...handler, state_changes: [...stateChanges] };
+  }
 
-    return handler;
+  /**
+   * The functions of this file that run when an expression is the handler of an event
+   */
+  handlerFunctions(path, seen = new Set()) {
+    path = this.unwrapType(path);
+    const from = (...paths) => paths.flatMap(inner => this.handlerFunctions(inner, seen));
+
+    if (path.isFunction()) return [path];
+    if (path.isIdentifier()) {
+      const binding = path.scope.getBinding(path.node.name);
+      if (!binding || seen.has(binding)) return [];
+      seen.add(binding);
+      if (binding.path.isFunctionDeclaration()) return [binding.path];
+      return binding.path.isVariableDeclarator() && binding.path.node.init &&
+             binding.path.node.id.type === 'Identifier' ? from(binding.path.get('init')) : [];
+    }
+    // `useCallback(() => ...)`, `debounce(save)`, `select(id)` and `this.save.bind(this)`
+    if (path.isCallExpression()) return from(path.get('callee'), ...path.get('arguments'));
+    if (path.isConditionalExpression()) return from(path.get('consequent'), path.get('alternate'));
+    if (path.isLogicalExpression()) return from(path.get('left'), path.get('right'));
+    if (path.isMemberExpression() && !path.node.computed) {
+      if (path.node.property.name === 'bind') return from(path.get('object'));
+      if (path.node.object.type !== 'ThisExpression') return [];
+      const member = path.findParent(parent => parent.isClass())?.get('body.body')
+        .find(({ node }) => node.key?.name === path.node.property.name);
+      if (member?.isClassMethod()) return [member];
+      if (member?.isClassProperty() && member.node.value) return from(member.get('value'));
+    }
+    return [];
+  }
+
+  /**
+   * Whether an expression is a function of this file's scopes that sets a state variable:
+   * one named as `setOpen`, which also may be a prop, or the `dispatch` of a reducer
+   */
+  isStateSetter(path) {
+    if (!path.isIdentifier()) return false;
+    const binding = path.scope.getBinding(path.node.name);
+    if (!binding) return false;
+    if (/^set[A-Z]/.test(path.node.name)) return true;
+    return ['useState', 'useReducer'].includes(this.hookBehind(path)) &&
+           binding.path.node.id.type === 'ArrayPattern' &&
+           binding.path.node.id.elements[1]?.name === path.node.name;
+  }
+
+  /**
+   * The name of the hook whose result a variable holds, or null
+   */
+  hookBehind(path) {
+    if (!path.isIdentifier()) return null;
+    const binding = path.scope.getBinding(path.node.name);
+    if (!binding?.path.isVariableDeclarator() || !binding.path.node.init) return null;
+    const init = this.unwrapType(binding.path.get('init'));
+    return init.isCallExpression() ? this.getCalleeName(init.node.callee) : null;
+  }
+
+  /**
+   * The path that a call such as `router.push('/about')` opens, or null
+   */
+  navigationTarget(path) {
+    const { callee, arguments: args } = path.node;
+    if (args[0]?.type !== 'StringLiteral' || !args[0].value.startsWith('/')) return null;
+
+    const name = this.getCalleeName(callee);
+    const changesPage = name === 'push' || name === 'replace';
+    const holder = path.get(callee.type === 'MemberExpression' ? 'callee.object' : 'callee');
+    const hook = this.hookBehind(holder);
+    const navigates = hook === 'useNavigate' ||
+                      changesPage && NAVIGATION_HOOKS.has(hook) ||
+                      changesPage && this.importSource(holder) === 'next/router' ||
+                      name === 'redirect' && this.importSource(holder) !== null;
+    return navigates ? args[0].value : null;
   }
 
   /**
@@ -1104,22 +1225,33 @@ class TypeScriptParser {
   }
 
   /**
-   * Get condition as string
+   * What the kinds of conditional rendering have in common
    */
-  getConditionString(node) {
-    if (!node) return '';
+  describeCondition(path, condition, components) {
+    const variables = new Set();
+    const add = name => {
+      if (name.isReferencedIdentifier()) variables.add(name.node.name);
+    };
+    if (condition.isIdentifier()) add(condition);
+    condition.traverse({ Identifier: add });
 
-    if (node.type === 'Identifier') {
-      return node.name;
-    } else if (node.type === 'MemberExpression') {
-      return `${this.getConditionString(node.object)}.${node.property.name}`;
-    } else if (node.type === 'UnaryExpression') {
-      return `${node.operator}${this.getConditionString(node.argument)}`;
-    } else if (node.type === 'BinaryExpression' || node.type === 'LogicalExpression') {
-      return `${this.getConditionString(node.left)} ${node.operator} ${this.getConditionString(node.right)}`;
-    }
+    return {
+      condition: this.getSource(condition.node),
+      variables: [...variables],
+      line: path.node.loc?.start.line || 0,
+      component: this.enclosingComponentName(path, components),
+    };
+  }
 
-    return 'complex_condition';
+  /**
+   * The JSX or the null that statements return, if the last one of them, also in a
+   * block, returns one of the two; otherwise null
+   */
+  returnedView(statements) {
+    const last = statements.at(-1);
+    if (last?.type === 'BlockStatement') return this.returnedView(last.body);
+    const value = last?.type === 'ReturnStatement' ? last.argument : null;
+    return this.isJSXExpression(value) || value?.type === 'NullLiteral' ? value : null;
   }
 
   /**
@@ -1168,16 +1300,19 @@ class TypeScriptParser {
   }
 
   /**
-   * Infer type from initial value
+   * Infer the type of a variable from its initial value
    */
-  inferType(value) {
-    if (value === null) return 'unknown';
-    if (value === 'true' || value === 'false') return 'boolean';
-    if (value === '[]') return 'array';
-    if (value === '{}') return 'object';
-    if (value === 'null') return 'null';
-    if (!isNaN(Number(value))) return 'number';
-    return 'string';
+  inferType(node) {
+    const types = {
+      StringLiteral: 'string',
+      TemplateLiteral: 'string',
+      NumericLiteral: 'number',
+      BooleanLiteral: 'boolean',
+      NullLiteral: 'null',
+      ArrayExpression: 'array',
+      ObjectExpression: 'object',
+    };
+    return types[node?.type] ?? 'unknown';
   }
 
   /**
