@@ -25,9 +25,9 @@ FAILED = (
     '<testcase classname="tests.a" name="{name}" time="0.1">'
     '<failure message="assert 0">trace</failure></testcase>'
 )
-TEARDOWN_ERROR = (
+ERROR = (
     '<testcase classname="tests.a" name="{name}" time="0.1">'
-    '<error message="failed on teardown">trace</error></testcase>'
+    '<error message="{message}">trace</error></testcase>'
 )
 
 
@@ -138,7 +138,8 @@ def test_an_unknown_start_is_never_within_budget(
 
 
 def test_a_failure_with_a_teardown_error_counts_once(tmp_path: Path, summary: Path) -> None:
-    junit = write(tmp_path, FAILED.format(name="test_f"), TEARDOWN_ERROR.format(name="test_f"))
+    error = ERROR.format(name="test_f", message="failed on teardown with KeyError")
+    junit = write(tmp_path, FAILED.format(name="test_f"), error)
     assert check.main([junit, "--min-ran", "2", "--budget-minutes", "5"]) == 1
     report = summary.read_text(encoding="utf-8")
     assert "- tests: 1" in report
@@ -153,3 +154,12 @@ def test_an_expected_failure_is_neither_skipped_nor_run(tmp_path: Path, summary:
     assert "- expected failures: 1" in report
     assert "- skipped: 0" in report
     assert "a known defect" not in report
+
+
+@pytest.mark.parametrize("message", ["collection failure", "failed on setup with KeyError"])
+def test_a_test_that_did_not_start_did_not_run(tmp_path: Path, summary: Path, message: str) -> None:
+    junit = write(tmp_path, *passed(1), ERROR.format(name="test_e", message=message))
+    assert check.main([junit, "--min-ran", "2", "--budget-minutes", "5"]) == 1
+    report = summary.read_text(encoding="utf-8")
+    assert "- ran: 1 " in report
+    assert "- failed before they started: 1" in report
