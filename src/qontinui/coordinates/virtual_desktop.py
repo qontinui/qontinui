@@ -11,11 +11,12 @@ used in configuration files.
 """
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from qontinui_schemas.config.models.monitors import Monitor as SchemaMonitor
 from qontinui_schemas.config.models.monitors import VirtualDesktop as SchemaVirtualDesktop
 
+from ..primary_monitor import marked_primary
 from .types import MonitorInfo
 
 __all__ = [
@@ -69,7 +70,7 @@ class VirtualDesktopInfo:
 
     @classmethod
     def from_mss_monitors(
-        cls, mss_monitors: list[dict[str, int]]
+        cls, mss_monitors: list[dict[str, Any]]
     ) -> "VirtualDesktopInfo":
         """Create VirtualDesktopInfo from MSS monitor list.
 
@@ -113,6 +114,7 @@ class VirtualDesktopInfo:
         max_y = max(mon["top"] + mon["height"] for mon in physical_monitors)
 
         # Build MonitorInfo objects (0-based indexing)
+        primary = marked_primary(mss_monitors)
         monitor_infos = []
         for i, mon in enumerate(physical_monitors):
             info = MonitorInfo(
@@ -121,7 +123,7 @@ class VirtualDesktopInfo:
                 y=mon["top"],
                 width=mon["width"],
                 height=mon["height"],
-                is_primary=(i == 0),  # First monitor is typically primary
+                is_primary=(i == primary),
             )
             monitor_infos.append(info)
 

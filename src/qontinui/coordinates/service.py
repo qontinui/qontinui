@@ -114,15 +114,17 @@ class CoordinateService:
     def _capture_origin(self) -> tuple[int, int]:
         """Get the screen position of a capture of all monitors.
 
-        With multi-monitor support off, such a capture holds only the first
+        With multi-monitor support off, such a capture holds only the primary
         monitor, so a monitor to its left or above does not move the origin.
         """
         # Local import: the HAL imports packages that use this service
         from ..hal.config import get_config
 
         vd = self.get_virtual_desktop()
-        if not get_config().enable_multi_monitor and vd.monitors:
-            return vd.monitors[0].x, vd.monitors[0].y
+        if not get_config().enable_multi_monitor:
+            primary = vd.get_primary_monitor()
+            if primary is not None:
+                return primary.x, primary.y
         return vd.origin_x, vd.origin_y
 
     def match_to_screen(self, match_x: int, match_y: int) -> ScreenPoint:
@@ -130,7 +132,7 @@ class CoordinateService:
 
         FIND captures the entire virtual desktop (MSS monitors[0]). Match
         coordinates are relative to the virtual desktop origin (min_x, min_y).
-        With QONTINUI_MULTI_MONITOR=false it captures the first monitor only,
+        With QONTINUI_MULTI_MONITOR=false it captures the primary monitor only,
         and they are relative to that monitor's origin.
 
         This method adds the origin of the capture to convert them to absolute
