@@ -7,6 +7,7 @@ GUI automation implementation.
 import logging
 import os
 import sys
+import time
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -377,8 +378,11 @@ class MultiStateAdapter:
             )
 
         # A transition that often fails costs more
+        now = time.monotonic()
         for multi_id, transition in self.transition_mappings.items():
-            self.manager.transitions[multi_id].path_cost = transition.get_total_cost()
+            self.manager.transitions[multi_id].path_cost = transition.get_total_cost(
+                now
+            )
 
         if excluded_transition_ids:
             usable = [

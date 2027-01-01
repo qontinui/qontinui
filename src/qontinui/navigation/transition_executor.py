@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -141,8 +142,9 @@ class TransitionExecutor:
                         overall_result.successful = False
 
                 if not overall_result.successful:
-                    transition.record_failed_arrival()
                     self._deactivate_states(activated_states - active_before)
+                    # Last, since an error before it is recorded below
+                    transition.record_failed_arrival()
                     logger.error(f"Transition failed on arrival: {overall_result.errors}")
                     return overall_result
 
@@ -185,21 +187,16 @@ class TransitionExecutor:
         return overall_result
 
     def _restorer(self) -> Callable[[], None]:
-        """Get what makes the active states, and which are hidden, what they are now."""
+        """Get what makes the active states, with what is hidden, blocking or in a group,
+        what they are now."""
         active, memory = self.active_states, self.state_memory
-        states = active.get_active_states() if active else set()
-        hidden = active.get_hidden_states() if active else set()
+        names = ("active_states", "hidden_states", "blocking_states", "active_groups")
+        kept = {name: deepcopy(getattr(active, name)) for name in names} if active else {}
         remembered = set(memory.active_states) if memory else set()
 
         def restore() -> None:
-            if active:
-                active.remove_states(active.get_active_states() - states)
-                active.add_states(states)
-                for state_id in states:
-                    if state_id in hidden:
-                        active.hide_state(state_id)
-                    else:
-                        active.show_state(state_id)
+            for name, value in kept.items():
+                setattr(active, name, value)
             if memory:
                 memory.active_states.clear()
                 memory.active_states.update(remembered)

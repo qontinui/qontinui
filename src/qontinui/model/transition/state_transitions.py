@@ -5,6 +5,7 @@ Container for multiple state transitions.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -143,7 +144,8 @@ class StateTransitions:
         if not candidates:
             return None
 
-        return max(candidates, key=lambda t: (t.priority, -t.get_total_cost()))
+        now = time.monotonic()
+        return max(candidates, key=lambda t: (t.priority, -t.get_total_cost(now)))
 
     def execute_first_valid(self, context: TransitionContext) -> bool:
         """Execute valid transitions up to the first that succeeds.

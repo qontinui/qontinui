@@ -155,7 +155,9 @@ class StateTransition(ABC):
     priority: int = 0
 
     def __post_init__(self) -> None:
-        """Take the main target from the names."""
+        """Take the main target from the names, and failures given as of now."""
+        if self.times_failed:
+            self._failed_at = time.monotonic()
         if self.to_state is None and self.activate_names:
             self.to_state = min(self.activate_names)
 
@@ -217,7 +219,7 @@ class StateTransition(ABC):
         """
         pass
 
-    def get_success_rate(self) -> float:
+    def get_success_rate(self, now: float | None = None) -> float:
         """Estimate how likely this transition is to succeed now.
 
         It is taken to succeed until it fails. Just after a failure, the estimate is
@@ -225,13 +227,17 @@ class StateTransition(ABC):
         rises towards 1.0, the slower the more often the transition has failed, so that
         a route that is avoided is tried again.
 
+        Args:
+            now: What time.monotonic() gave, the same for transitions that are compared.
+                None reads it
+
         Returns:
             Success rate between 0.0 and 1.0
         """
         if not self.times_failed:
             return 1.0
         failures = self.times_failed / (self.times_successful + self.times_failed + 1)
-        age = time.monotonic() - self._failed_at
+        age = (time.monotonic() if now is None else now) - self._failed_at
         half_lives = age / (FAILURE_HALF_LIFE * self.times_failed)
         return 1.0 - failures * math.exp2(-half_lives)
 
@@ -258,16 +264,19 @@ class StateTransition(ABC):
         self.times_successful -= 1
         self.record_failure()
 
-    def get_total_cost(self) -> float:
+    def get_total_cost(self, now: float | None = None) -> float:
         """Get the total cost for pathfinding.
 
         Combines path cost with reliability factor.
+
+        Args:
+            now: As for get_success_rate()
 
         Returns:
             Total cost value
         """
         base_cost = float(self.path_cost)
-        reliability_penalty = (1.0 - self.get_success_rate()) * 10.0
+        reliability_penalty = (1.0 - self.get_success_rate(now)) * 10.0
         return base_cost + reliability_penalty
 
     def activates_all(self, states: set[int]) -> bool:

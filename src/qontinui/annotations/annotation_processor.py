@@ -66,7 +66,6 @@ class AnnotationProcessor:
         self.state_builder = state_builder
         self.registration_service = registration_service
         self._state_instances: dict[type, Any] = {}
-        self._refused_states: set[type] = set()
         # Create transition set processor for transitions
         self.transition_set_processor = TransitionSetProcessor(joint_table, transition_service)
 
@@ -90,7 +89,7 @@ class AnnotationProcessor:
         Raises:
             ExceptionGroup: If classes could not be constructed, states were refused,
                 as for a name that another one has, or transitions name states that are
-                not registered, also if another state has the name of a refused one. It
+                not registered here, also if another state has the name of one. It
                 holds every error; everything else is registered.
         """
         errors: list[Exception] = []
@@ -109,7 +108,7 @@ class AnnotationProcessor:
         transition_count = 0
         try:
             transition_count = self.transition_set_processor.process_transition_sets(
-                module, state_ids, self._refused_states
+                module, state_ids, self._state_instances
             )
         except ExceptionGroup as group:
             errors.extend(group.exceptions)
@@ -151,7 +150,6 @@ class AnnotationProcessor:
         for state_class in state_classes:
             if state_class in self._state_instances:
                 continue
-            self._refused_states.add(state_class)
 
             try:
                 state_instance = self._create_instance(state_class)
@@ -182,7 +180,6 @@ class AnnotationProcessor:
 
             state_map[state_class] = state_instance
             self._state_instances[state_class] = state_instance
-            self._refused_states.discard(state_class)
 
             # Track initial states
             is_initial = metadata.get("initial", False)

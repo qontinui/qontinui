@@ -103,7 +103,7 @@ class TransitionSetProcessor:
         self,
         module: Any = None,
         state_ids: Mapping[str, int] | None = None,
-        refused_states: Collection[type] = (),
+        registered_states: Collection[type] | None = None,
     ) -> int:
         """Process all transition set annotations in the given module.
 
@@ -119,16 +119,17 @@ class TransitionSetProcessor:
                    the entire application.
             state_ids: ID of each registered state by its name, which the transitions
                 get. Without it they only name their states.
-            refused_states: State classes that were not registered. A transition from or
-                to one is refused, even if state_ids has another state with its name.
+            registered_states: The state classes that state_ids are of. A transition from
+                or to any other is refused, even if its name is in state_ids. Without
+                them, the names alone count.
 
         Returns:
             Number of transitions registered
 
         Raises:
             ExceptionGroup: If classes could not be constructed, or transitions name
-                refused states or, with state_ids, unknown ones. It holds every error;
-                all other transitions are registered.
+                states that are not in state_ids or registered_states, if given. It
+                holds every error; all other transitions are registered.
         """
         errors: list[Exception] = []
         logger.info("=== TRANSITION SET PROCESSOR START ===")
@@ -184,16 +185,6 @@ class TransitionSetProcessor:
                 priority = outgoing_metadata["priority"]
                 name = f"{metadata.name}.{outgoing_method.__name__}"
 
-                refused = [s for s in (source_state, *target_states) if s in refused_states]
-                if refused:
-                    classes = ", ".join(f"{s.__module__}.{s.__qualname__}" for s in refused)
-                    errors.append(
-                        ValueError(
-                            f"Transition '{name}' names states that were not registered: {classes}"
-                        )
-                    )
-                    continue
-
                 logger.debug(
                     f"Registering transition: {source_state_name} -> {', '.join(target_state_names)} (priority: {priority})"
                 )
@@ -224,6 +215,19 @@ class TransitionSetProcessor:
                         code_transition.resolve_names(state_ids)
                     except ValueError as e:
                         errors.append(e)
+                        continue
+
+                if registered_states is not None:
+                    named = (source_state, *target_states)
+                    others = [s for s in named if s not in registered_states]
+                    if others:
+                        classes = ", ".join(f"{s.__module__}.{s.__qualname__}" for s in others)
+                        errors.append(
+                            ValueError(
+                                f"Transition '{name}' names states that were not registered: "
+                                f"{classes}"
+                            )
+                        )
                         continue
 
                 # Create StateTransitions container for the source state
