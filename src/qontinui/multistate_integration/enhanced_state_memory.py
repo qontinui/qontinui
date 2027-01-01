@@ -89,7 +89,7 @@ class EnhancedStateMemory(StateMemory):
 
         # Add to active states if requested
         if activate:
-            self.active_states.add(state_id)
+            self.add_active_state(state_id)
             self._update_occlusions()
 
     def remove_state(self, state_id: int) -> None:
@@ -171,7 +171,8 @@ class EnhancedStateMemory(StateMemory):
         logger.info(f"Activating group '{group_name}' with {len(group_states)} states")
 
         # Activate all states together
-        self.active_states.update(group_states)
+        for state_id in group_states:
+            self.add_active_state(state_id)
 
         # Update MultiState
         self.multistate_adapter.sync_with_state_memory()
