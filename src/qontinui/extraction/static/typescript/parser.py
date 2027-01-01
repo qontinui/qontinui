@@ -56,6 +56,7 @@ class ConditionalRenderInfo:
 
     condition: str  # Its source text
     line: int
+    column: int
     pattern: str  # 'AND', 'TERNARY', 'EARLY_RETURN', 'SWITCH'
     component: str | None  # As in StateVariableInfo
     variables: list[str] = field(default_factory=list)  # The names in the condition
@@ -70,6 +71,7 @@ class EventHandlerInfo:
 
     event: str  # 'click', 'change', etc.
     line: int
+    column: int
     name: str  # 'inline' for a function without a name
     element: str  # The element that has the event attribute
     component: str | None  # As in StateVariableInfo
@@ -522,6 +524,7 @@ class TypeScriptParser:
             ConditionalRenderInfo(
                 condition=c["condition"],
                 line=c["line"],
+                column=c["column"],
                 pattern=c["pattern"],
                 component=c["component"],
                 variables=c["variables"],
@@ -537,6 +540,7 @@ class TypeScriptParser:
             EventHandlerInfo(
                 event=h["event"],
                 line=h["line"],
+                column=h["column"],
                 name=h["name"],
                 element=h["element"],
                 component=h["component"],

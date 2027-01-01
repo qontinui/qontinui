@@ -268,9 +268,43 @@ def test_hints_of_what_a_button_shows_and_hides(tmp_path: Path) -> None:
     }
 
 
-def test_a_link_belongs_to_the_component_around_it(tmp_path: Path) -> None:
+def test_a_render_helper_belongs_to_the_component_around_it(tmp_path: Path) -> None:
+    result = _analyze(
+        tmp_path,
+        _component(
+            "  const [isOpen, setIsOpen] = useState(false);\n"
+            "  const renderRow = row => <li onClick={() => setIsOpen(true)}>{isOpen && <On />}</li>;\n"
+            "  function renderEnd() { return <b onClick={() => setIsOpen(false)} />; }\n"
+            "  return <ul>{rows.map(renderRow)}{renderEnd()}</ul>;"
+        )
+        + "const row = () => <li />;\n",
+    )
+
+    assert {c.name for c in result.components} == {"Panel", "row"}
+    [state] = result.state_variables
+    assert [h.state_changes for h in result.event_handlers] == [[state.id], [state.id]]
+    [render] = result.conditional_renders
+    assert render.controlling_variables == [state.id]
+
+
+def test_everything_on_one_line_has_an_id_of_its_own(tmp_path: Path) -> None:
+    result = _analyze(
+        tmp_path,
+        _component(
+            "  switch (kind) { case 1: return <A />; case 2: return <B />; }\n"
+            "  return <p>{a && <A />}{b && <B />}"
+            "<i onClick={() => setTab(1)} /><i onClick={() => setTab(2)} /></p>;"
+        ),
+    )
+
+    assert len({c.id for c in result.conditional_renders}) == 4
+    assert len({h.id for h in result.event_handlers}) == 2
+
+
+@pytest.mark.parametrize("module", ["react-router", "react-router-dom"])
+def test_a_link_belongs_to_the_component_around_it(tmp_path: Path, module: str) -> None:
     (tmp_path / "a.jsx").write_text(
-        "import { Link } from 'react-router-dom';\n"
+        f"import {{ Link }} from '{module}';\n"
         "function Menu() {\n"
         "  const label = () => <b />;\n"
         "  function Icon() { return <i />; }\n"

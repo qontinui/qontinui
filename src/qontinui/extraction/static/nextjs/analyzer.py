@@ -73,12 +73,7 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
             )
 
     def _add_framework_results(self, config: StaticConfig) -> None:
-        """
-        Add what the conventions of Next.js say about the parsed files.
-
-        The routes come from the file system, so they replace those that the React
-        analyzer reads from the path of each file.
-        """
+        """Add what the conventions of Next.js say about the parsed files."""
         router_root = _find_router_root(config.source_root)
         app_dir = router_root / "app"
         pages_dir = router_root / "pages"
