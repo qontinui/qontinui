@@ -17,34 +17,21 @@ State detection is critical for understanding application behavior and enabling 
 
 ## Key Components
 
-### Planned Modules
-
-- **State Matcher**: Match screenshots against known state signatures
-- **Transition Detector**: Identify when state changes occur
-- **Stability Analyzer**: Determine if a state is stable
-- **Signature Extractor**: Extract distinctive features that define a state
-- **Probability Engine**: Calculate state match probabilities
-- **Multi-frame Validator**: Validate states across multiple frames
+- **DifferentialConsistencyDetector**: Finds the regions that change consistently when a
+  state appears
+- **MultiFrameValidator**: Confirms a state that several frames in a row agree on
 
 ## Usage Pattern
 
 ```python
-from qontinui.discovery.state_detection import StateDetector
+from qontinui.discovery.state_detection import DifferentialConsistencyDetector
 
-# Initialize detector with known states
-detector = StateDetector(known_states=state_repository)
+detector = DifferentialConsistencyDetector()
 
-# Detect current state
-result = detector.detect(screenshot)
-
-print(f"State: {result.state_name}")
-print(f"Confidence: {result.confidence}")
-print(f"Matches: {result.matching_features}")
-
-# Detect state transition
-if detector.is_transition(previous_frame, current_frame):
-    transition = detector.get_transition(previous_frame, current_frame)
-    print(f"Transition: {transition.from_state} -> {transition.to_state}")
+# Screenshots before and after each time the state appeared
+regions = detector.detect_state_regions([(before_1, after_1), (before_2, after_2)])
+for region in regions:
+    print(f"{region.bbox}: {region.consistency_score:.2f}")
 ```
 
 ## Detection Strategies

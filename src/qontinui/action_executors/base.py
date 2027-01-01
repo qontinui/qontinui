@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -175,6 +176,9 @@ class ExecutionContext:
     # time.monotonic() after which no action starts, however deeply nested
     deadline: float | None = field(default=None)
 
+    # Until when the action under way may wait and try again, by the clock of `time`
+    waits_until: datetime | None = field(default=None)
+
     # Once set, by any thread, no action starts, however deeply nested
     stop_event: threading.Event = field(default_factory=threading.Event)
 
@@ -245,6 +249,31 @@ class ExecutionContext:
             calls.pop()
             if calls:
                 variables.local_vars = callers
+
+    def limit_waits(self, timeout_ms: int | None) -> None:
+        """Let the action under way wait and try again only for so long from now.
+
+        An action inside another one has the limit of that one too.
+
+        Args:
+            timeout_ms: Its `execution.timeout`; None or 0 is no limit
+        """
+        if timeout_ms:
+            own = self.time.now() + timedelta(milliseconds=timeout_ms)
+            self.waits_until = min(own, self.waits_until or own)
+
+    def within_action_timeout(self, seconds: float) -> float:
+        """This long, or as long as the action may still wait if that is shorter."""
+        if self.waits_until is None:
+            return seconds
+        left = (self.waits_until - self.time.now()).total_seconds()
+        return float(max(0.0, min(seconds, left)))
+
+    def may_try_again_in(self, seconds: float) -> bool:
+        """Whether the timeout of the action is not over yet after a wait this long."""
+        if self.waits_until is None:
+            return True
+        return bool(self.time.now() + timedelta(seconds=seconds) < self.waits_until)
 
     def wait(self, seconds: float) -> None:
         """Wait as an action that takes this long, but no longer than until a stop.

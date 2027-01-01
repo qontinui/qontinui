@@ -17,6 +17,7 @@ from qontinui.actions.find.state_image_find import find_state_images
 from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.coordinates import CoordinateService
 from qontinui.coordinates.virtual_desktop import VirtualDesktopInfo
+from qontinui.mock.mock_time import MockTime
 from qontinui.model.element import (
     Image,
     Location,
@@ -28,6 +29,7 @@ from qontinui.model.match import Match
 from qontinui.model.search_regions import SearchRegions
 from qontinui.model.state.state_image import StateImage
 from qontinui.wrappers.mouse import Mouse
+from qontinui.wrappers.time_wrapper import TimeWrapper
 
 # A monitor left of the primary, so the virtual desktop starts at a negative x.
 LEFT = {"left": -1920, "top": 0, "width": 1920, "height": 1080}
@@ -59,10 +61,12 @@ class _FindAction(FindAction):
         self.errors = errors or {}
         self.calls: list[list[str]] = []
         self.regions: list[list[Region]] = []
+        self.monitors: list[int | None] = []
 
     async def find(self, pattern: Any, options: Any = None, *_: Any) -> Any:
         self.calls.append([p.name for p in pattern])
         self.regions.append(options.search_regions)
+        self.monitors.append(options.search_regions_monitor)
         return [
             FindResult(
                 matches=Matches(self.shown.get(p.name, [])[: None if options.find_all else 1]),
@@ -396,6 +400,52 @@ async def test_the_regions_of_the_state_image_are_for_variations_without_any():
 
     assert find_action.calls == [["light"], ["dark"]]
     assert find_action.regions == [[TOP], [BOTTOM]]
+
+
+async def test_the_regions_of_the_options_replace_those_of_the_state_image():
+    find_action = _FindAction()
+    regions = SearchRegions([BOTTOM])
+    regions.monitor_index = 1
+    builder = PatternFindOptionsBuilder().set_search_regions(regions)
+    result = ActionResultBuilder(builder.build())
+
+    await Find(find_action=find_action).perform(result, _collection(_in_regions(light=TOP)))
+
+    assert find_action.regions == [[BOTTOM]]
+    assert find_action.monitors == [1]
+
+
+@pytest.mark.parametrize(
+    "duration, shown_at, looks, found",
+    [(None, 0.5, 1, False), (2.0, 1.0, 3, True), (1.2, 9.0, 4, False), (1.2, 1.2, 4, True)],
+)
+async def test_a_find_looks_again_for_its_search_duration(
+    monkeypatch: pytest.MonkeyPatch,
+    duration: float | None,
+    shown_at: float,
+    looks: int,
+    found: bool,
+):
+    clock = MockTime()
+    start = clock.now()
+    monkeypatch.setattr(TimeWrapper, "is_mock_mode", lambda _self: True)
+    monkeypatch.setattr(TimeWrapper, "mock_time", clock)
+
+    class Appears(_FindAction):
+        async def find(self, *args: Any) -> Any:
+            if (clock.now() - start).total_seconds() >= shown_at:
+                self.shown = {"a": [_match(0, 0.9)]}
+            return await super().find(*args)
+
+    builder = PatternFindOptionsBuilder()
+    if duration is not None:
+        builder.set_search_duration(duration)
+    result = ActionResultBuilder(builder.build())
+    find_action = Appears()
+    await Find(find_action=find_action).perform(result, _collection(_state_image("a")))
+
+    assert result.build().success is found
+    assert len(find_action.calls) == looks
 
 
 async def test_move_mouse_does_not_look_outside_the_regions(

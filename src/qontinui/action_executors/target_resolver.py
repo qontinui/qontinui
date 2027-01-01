@@ -269,8 +269,8 @@ class TargetResolver:
         A target with fewer matches than its minMatches is not found.
         Without a timeout this is a single look. Otherwise the last look starts
         when the timeout has passed, however long the looks before it took,
-        unless polling.maxAttempts or the deadline of the run ends the wait
-        earlier. A stop ends it without another look. A look that failed counts
+        unless polling.maxAttempts, the timeout of the action or the deadline of
+        the run ends the wait earlier. A stop ends it without another look. A look that failed counts
         as a miss, since a later one can succeed, unless the search can never succeed.
 
         Args:
@@ -309,6 +309,7 @@ class TargetResolver:
 
         time = self.context.time
         start = time.now()
+        timeout = self.context.within_action_timeout(wait.timeout)
         looks = 0
         reported: set[str] = set()
         while True:
@@ -328,7 +329,7 @@ class TargetResolver:
                     logger.warning(f"A look for the target failed: {error}")
             looks += 1
 
-            is_over = waited >= wait.timeout or looks == wait.max_attempts
+            is_over = waited >= timeout or looks == wait.max_attempts
             halted = self.context.halt_reason()
             if is_over or halted:
                 logger.debug(f"Target not found in {looks} looks")
@@ -338,7 +339,7 @@ class TargetResolver:
                 if halted:
                     raise halted
                 return None
-            left = wait.timeout - (time.now() - start).total_seconds()
+            left = timeout - (time.now() - start).total_seconds()
             if left > 0:
                 pause = min(wait.interval, left)
                 self.context.wait(self.context.within_time_limit(pause))
@@ -519,14 +520,19 @@ class TargetResolver:
             target: Target configuration
 
         Returns:
-            A result for each match to act on, the best first, or None if the action
-            acts on one match only
+            A result for each match to act on, the best first or in the order of the
+            last action result, or None if the action acts on one match only
 
         Raises:
             TargetNotFoundError: If the target was not found
             ValueError: If more matches are to be acted on than a search returns, and
                 there are more
         """
+        if isinstance(target, AllResultsTarget):
+            last: ActionResult | None = self.context.last_action_result
+            if last is None or not last.matches:
+                raise TargetNotFoundError(target)
+            return [replace(last, matches=(match,)) for match in last.matches]
         options = getattr(target, "search_options", None)
         limit = matches_to_act_on(options)
         if target is None or options is None or limit == 1:

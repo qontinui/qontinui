@@ -114,7 +114,8 @@ class UtilityActionExecutor(ActionExecutorBase):
                 )
 
             # Convert milliseconds to seconds
-            duration_seconds = duration_ms / 1000.0
+            duration_seconds = self.context.within_action_timeout(duration_ms / 1000.0)
+            duration_ms = round(duration_seconds * 1000)
 
             logger.info(f"Waiting {duration_ms}ms ({duration_seconds}s)")
             self.context.wait(duration_seconds)

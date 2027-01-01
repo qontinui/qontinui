@@ -342,6 +342,13 @@ Of the search options of an `accessibility` target, only `timeout`, `polling` an
 VANISH ignores the timeout of its target and waits for `maxWaitTime`, where 0 is a single
 look. EXISTS, FIND_STATE and conditions look once.
 
+The `timeout` in the `execution` settings of an action limits all its waits together, in
+milliseconds from when its `pauseBeforeBegin` is over; 0 is no limit. After it the action
+does not wait for its target any longer, is not tried again, and the `repetition` of a
+RUN_WORKFLOW starts no other run. A WAIT ends at it, and has succeeded. An attempt that is
+under way goes on, and an action that succeeded does not fail because of it. The actions
+inside a LOOP, an IF or a workflow have this limit too, but it does not end the LOOP.
+
 An action with a `retryCount` of its own waits again for each retry. After a wait
 `execution.defaultRetryCount` does not try the action again.
 
@@ -412,7 +419,10 @@ linked image is not on screen and is itself one of the images that identify the 
   coordinates, and so is `polling` without a `timeout`. `useDefinedRegion` is where it is only
   asked whether there is a match, as in EXISTS, VANISH and FIND_STATE, and so is `minMatches`,
   but not for EXISTS.
-  `maxMatchesToActOn` above 1 has an effect only on a click and a HIGHLIGHT. A click on more
+  `maxMatchesToActOn` above 1 has an effect only on a click and a HIGHLIGHT, which also
+  act on every match of an `allResults` target, in the order of the last result. Any other
+  action uses only the first of those, with a warning. If a click on one of several
+  matches fails, the rest are not clicked and the error says how many were. A click on more
   matches than a search returns fails if there are more, unless `maxMatches` allows no more.
 - Regions that the web extraction wrote do not limit a search. The log says so.
 
