@@ -204,6 +204,10 @@ class FileParseResult:
     directive_functions: list[DirectiveFunctionInfo] = field(default_factory=list)
     hook_calls: list[HookCallInfo] = field(default_factory=list)
     requests: list[RequestInfo] = field(default_factory=list)
+    # Of a configuration file: the settings asked for that are set, and the names of those
+    # whose value the file does not show
+    settings: dict[str, Any] = field(default_factory=dict)
+    computed_settings: list[str] = field(default_factory=list)
     error: str | None = None
 
 
@@ -241,6 +245,7 @@ class TypeScriptParser:
         self,
         files: list[Path],
         extract: list[str] | None = None,
+        settings: list[str] | None = None,
     ) -> ParseResult:
         """
         Parse TypeScript/JavaScript files and extract information.
@@ -253,6 +258,8 @@ class TypeScriptParser:
                 - 'conditionals': Conditional rendering patterns
                 - 'handlers': Event handlers
                 - 'imports': Import/export statements
+            settings: Names of settings, such as 'i18n.locales', to read from the object
+                that a configuration file exports
 
         Returns:
             ParseResult containing extracted information from all files
@@ -274,6 +281,7 @@ class TypeScriptParser:
             config = {
                 "files": [str(f.resolve()) for f in files],
                 "extract": extract,
+                "settings": settings or [],
                 "outputFile": output_path,
             }
 
@@ -625,6 +633,8 @@ class TypeScriptParser:
             directive_functions=directive_functions,
             hook_calls=hook_calls,
             requests=[RequestInfo(**r) for r in file_data.get("requests", [])],
+            settings=file_data.get("settings", {}),
+            computed_settings=file_data.get("computed_settings", []),
             error=file_data.get("error"),
         )
 

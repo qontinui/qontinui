@@ -679,6 +679,52 @@ def test_a_parser_that_cannot_run_is_an_error(tmp_path: Path) -> None:
         asyncio.run(analyzer.analyze(StaticConfig(source_root=tmp_path)))
 
 
+@pytest.mark.parametrize(
+    "name, source",
+    [
+        ("js", "module.exports = { basePath: '/docs', i18n: { locales: ['en', 'de'] } };"),
+        (
+            "mjs",
+            "const base = '/docs';\nconst locales = ['en', 'de'];\n"
+            "const config = { 'basePath': base, i18n: { locales, domains } };\n"
+            "export default withBundle({ enabled })(withMDX(config, { a: 1 }));",
+        ),
+        (
+            "ts",
+            "const locales = ['en', 'de'] as const;\n"
+            "const config: NextConfig = { ...rest, basePath: '/docs/', i18n: { locales } };\n"
+            "export default async () => { return config satisfies NextConfig; };",
+        ),
+    ],
+)
+def test_the_base_path_and_the_locales(tmp_path: Path, name: str, source: str) -> None:
+    result = _analyze(tmp_path, {f"next.config.{name}": source})
+
+    assert (result.base_path, result.locales) == ("/docs", ["en", "de"])
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize(
+    "source, names",
+    [
+        ("module.exports = { output: 'export' };", ""),
+        ("module.exports = { basePath: process.env.BASE };", "basePath"),
+        ("let base = '/a'; base = '/b';\nexport default { basePath: base };", "basePath"),
+        ("module.exports = { i18n };", "i18n.locales"),
+        ("module.exports = { basePath: '/a', ...rest, i18n: {} };", "basePath"),
+        ("module.exports = require('./base');", "basePath and i18n.locales"),
+    ],
+)
+def test_a_computed_setting_is_a_warning(tmp_path: Path, source: str, names: str) -> None:
+    result = _analyze(tmp_path, {"next.config.js": source})
+
+    assert (result.base_path, result.locales) == ("", [])
+    file = tmp_path / "next.config.js"
+    assert [w.split(". ")[0] for w in result.warnings] == (
+        [f"{file} does not show the value of {names}"] if names else []
+    )
+
+
 @pytest.mark.parametrize("mode", [ExtractionMode.STATIC_ONLY, ExtractionMode.WHITE_BOX])
 def test_an_analysis_that_fails_is_no_empty_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: ExtractionMode
