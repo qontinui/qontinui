@@ -1293,13 +1293,6 @@ class ExtractionOrchestrator:
         except ImportError:
             logger.warning("TauriExtractor not available")
 
-        try:
-            from .runtime.awas.extractor import AwasRuntimeExtractor
-
-            self.register_runtime_extractor(AwasRuntimeExtractor)  # type: ignore[arg-type]
-        except ImportError:
-            logger.warning("AwasRuntimeExtractor not available")
-
         # Register UI-TARS explorer for desktop/native app exploration
         try:
             from .runtime.uitars import HAS_UITARS

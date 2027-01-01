@@ -339,29 +339,17 @@ class AwasRuntimeExtractor(RuntimeExtractor):
     @classmethod
     def supports_target(cls, target: ExtractionTarget) -> bool:
         """
-        Check if target is AWAS-enabled.
+        Check if target has a URL to look for a manifest at.
 
-        This performs a synchronous check for AWAS manifest availability.
+        Whether the site has one is known only after connect(), which fetches it.
 
         Args:
             target: ExtractionTarget to check.
 
         Returns:
-            True if target has an AWAS manifest, False otherwise.
+            True if target has a URL.
         """
-        if not target.url:
-            return False
-
-        # Quick check - don't block on full discovery
-        # The actual manifest will be fetched in connect()
-        discovery = AwasDiscoveryService()
-        cached = discovery.get_cached_manifest(target.url)
-        if cached is not None:
-            return True
-
-        # For now, return False and let connect() do the actual check
-        # This avoids blocking the extractor selection process
-        return False
+        return bool(target.url)
 
     @classmethod
     def get_priority(cls) -> int:

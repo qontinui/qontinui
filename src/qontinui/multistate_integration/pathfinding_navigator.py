@@ -107,6 +107,8 @@ class PathfindingNavigator:
         self.path_cache: dict[tuple[frozenset[int], frozenset[int]], NavigationPath] = (
             {}
         )
+        self._cache_hits = 0
+        self._cache_misses = 0
 
         # Navigation history
         self.navigation_history: list[NavigationContext] = []
@@ -204,11 +206,13 @@ class PathfindingNavigator:
         # Check cache
         cache_key = (frozenset(from_states), frozenset(target_state_ids))
         use_cache = use_cache and not excluded_transition_ids
-        if use_cache and cache_key in self.path_cache:
-            cached_path = self.path_cache[cache_key]
-            if cached_path.is_valid():
+        if use_cache:
+            cached_path = self.path_cache.get(cache_key)
+            if cached_path is not None and cached_path.is_valid():
+                self._cache_hits += 1
                 logger.debug(f"Using cached path to {target_state_ids}")
                 return cached_path
+            self._cache_misses += 1
 
         # Compute path using MultiState
         logger.debug("Computing path using multistate_adapter...")
@@ -454,6 +458,8 @@ class PathfindingNavigator:
             total_transitions += len(ctx.path.transitions)
             total_cost += ctx.path.total_cost
 
+        lookups = self._cache_hits + self._cache_misses
+
         return {
             "total_navigations": total,
             "successful": successful,
@@ -463,26 +469,14 @@ class PathfindingNavigator:
             "average_transitions": total_transitions / total if total > 0 else 0,
             "average_cost": total_cost / total if total > 0 else 0,
             "cache_size": len(self.path_cache),
-            "cache_hit_rate": self._calculate_cache_hit_rate(),
+            "cache_hit_rate": self._cache_hits / lookups if lookups else 0.0,
         }
 
-    def _calculate_cache_hit_rate(self) -> float:
-        """Calculate cache hit rate from recent navigations.
-
-        Returns:
-            Cache hit rate (0.0 to 1.0)
-        """
-        # This would track cache hits/misses in real implementation
-        # For now, return estimate based on cache size
-        if not self.navigation_history:
-            return 0.0
-
-        cache_potential = min(len(self.path_cache) / len(self.navigation_history), 1.0)
-        return cache_potential * 0.7  # Assume 70% reuse when cached
-
     def clear_cache(self) -> None:
-        """Clear the path cache."""
+        """Clear the path cache and its hit rate."""
         self.path_cache.clear()
+        self._cache_hits = 0
+        self._cache_misses = 0
         logger.info("Cleared navigation path cache")
 
     def explain_path(self, path: NavigationPath) -> str:

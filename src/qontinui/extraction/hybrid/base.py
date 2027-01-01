@@ -502,6 +502,7 @@ class TechStackExtractor(ABC):
     async def extract_state_images_for_selector(
         self,
         selector: str,
+        raw_pixels_dir: Path,
         capture_hover: bool = True,
         capture_focus: bool = True,
     ) -> list[StateImage]:
@@ -513,6 +514,7 @@ class TechStackExtractor(ABC):
 
         Args:
             selector: CSS selector for the element
+            raw_pixels_dir: Directory that gets a PNG file for each pattern
             capture_hover: Whether to capture hover state
             capture_focus: Whether to capture focus state
 

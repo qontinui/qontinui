@@ -403,28 +403,22 @@ class StateDetector:
         Returns:
             Tuple of (is_checked, confidence).
         """
+        result = self.detect_state(bounds, screenshot)
+        if result.method == "environment":
+            if result.detected_state == ElementState.CHECKED:
+                return True, result.confidence
+            if result.detected_state == ElementState.UNCHECKED:
+                return False, result.confidence
+
+        # Only the interior: every box has a border that contrasts with it
         region = self._extract_region(screenshot, bounds)
+        dy, dx = region.shape[0] // 5, region.shape[1] // 5
+        interior = region[dy : region.shape[0] - dy, dx : region.shape[1] - dx]
 
-        # Check for interior fill (checkmark or filled state)
-        gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+        has_mark = cv2.cvtColor(interior, cv2.COLOR_BGR2GRAY).std() > 25
+        has_fill = cv2.cvtColor(interior, cv2.COLOR_BGR2HSV)[:, :, 1].mean() > 50
 
-        # Look for significant contrast (checkmark)
-        _, thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-        # Calculate fill ratio
-        total_pixels = thresh.size
-        dark_pixels = np.count_nonzero(thresh == 0)
-        light_pixels = np.count_nonzero(thresh == 255)
-
-        # Check color saturation (filled usually has color)
-        hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
-        saturation = hsv[:, :, 1].mean()
-
-        # Multiple indicators of "checked"
-        has_contrast = abs(dark_pixels - light_pixels) / total_pixels > 0.1
-        has_saturation = saturation > 50
-
-        is_checked = bool(has_contrast or has_saturation)
+        is_checked = bool(has_mark or has_fill)
         confidence = 0.7 if is_checked else 0.6
 
         return is_checked, confidence

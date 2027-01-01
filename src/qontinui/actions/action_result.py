@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from .action_config import ActionConfig
 
 from ..coordinates import CoordinateService, ScreenPoint
+from ..model.action.action_record import ActionRecord
+from ..model.element.movement import Movement
 from ..model.element.region import Region
 
 
@@ -54,7 +56,7 @@ class ActionResult:
     movements: tuple[Movement, ...]
     """List of movements performed during action execution. Empty tuple if none."""
 
-    execution_history: tuple[ExecutionRecord, ...]
+    execution_history: tuple[ActionRecord, ...]
     """Ordered history of action execution steps. Empty tuple if none."""
 
     active_states: frozenset[str]
@@ -178,7 +180,7 @@ class ActionResultBuilder:
         self._text_parts: list[str] = []
         self._defined_regions: list[Region] = []
         self._movements: list[Movement] = []
-        self._execution_history: list[ExecutionRecord] = []
+        self._execution_history: list[ActionRecord] = []
         self._active_states: set[str] = set()
         self._action_description = ""
         self._output_text = ""
@@ -310,7 +312,7 @@ class ActionResultBuilder:
             self._movements.append(movement)
         return self
 
-    def add_execution_record(self, record: ExecutionRecord) -> ActionResultBuilder:
+    def add_execution_record(self, record: ActionRecord) -> ActionResultBuilder:
         """Add an execution record.
 
         Thread-safe: Can be called from multiple threads.
@@ -474,16 +476,3 @@ class ActionResultBuilder:
                 limit_reached=self._limit_reached,
                 has_screen_position=self._has_screen_position,
             )
-
-
-# Forward references for type hints
-class Movement:
-    """Placeholder for Movement class."""
-
-    pass
-
-
-class ExecutionRecord:
-    """Placeholder for ExecutionRecord class."""
-
-    pass
