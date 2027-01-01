@@ -244,7 +244,7 @@ class StateScreenshotRegistry:
         Args:
             filepath: Path to save file
         """
-        with open(filepath, "w") as f:
+        with open(filepath, "w", encoding="utf-8") as f:
             json.dump(self.to_dict(), f, indent=2)
 
     @staticmethod
@@ -257,7 +257,7 @@ class StateScreenshotRegistry:
         Returns:
             Loaded StateScreenshotRegistry
         """
-        with open(filepath) as f:
+        with open(filepath, encoding="utf-8") as f:
             data = json.load(f)
 
         registry = StateScreenshotRegistry()

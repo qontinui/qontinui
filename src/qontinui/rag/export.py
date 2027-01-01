@@ -202,7 +202,7 @@ class ConfigExportPipeline:
 
             # Save config JSON (without embeddings - shareable)
             config_path = project_dir / "config.json"
-            with open(config_path, "w") as f:
+            with open(config_path, "w", encoding="utf-8") as f:
                 json.dump(config, f, indent=2)
 
             logger.debug("config_saved", path=str(config_path))
@@ -274,7 +274,7 @@ class ConfigExportPipeline:
             return {}
 
         try:
-            with open(metadata_path) as f:
+            with open(metadata_path, encoding="utf-8") as f:
                 metadata = json.load(f)
                 return cast(dict[str, str], metadata.get("element_hashes", {}))
         except Exception as e:
@@ -482,9 +482,9 @@ class ConfigExportPipeline:
             return
 
         try:
-            metadata = json.loads(metadata_path.read_text())
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             metadata["element_hashes"] = {}
-            metadata_path.write_text(json.dumps(metadata, indent=2))
+            metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         except (ValueError, TypeError):
             metadata_path.unlink()
 
@@ -508,7 +508,7 @@ class ConfigExportPipeline:
         # For the next incremental export
         metadata_dict["element_hashes"] = element_hashes
 
-        with open(metadata_path, "w") as f:
+        with open(metadata_path, "w", encoding="utf-8") as f:
             json.dump(metadata_dict, f, indent=2)
 
         logger.debug("metadata_saved", path=str(metadata_path))
@@ -630,7 +630,7 @@ async def load_config_metadata(project_dir: Path) -> ConfigMetadata | None:
         return None
 
     try:
-        with open(metadata_path) as f:
+        with open(metadata_path, encoding="utf-8") as f:
             data = json.load(f)
             return ConfigMetadata.from_dict(data)
     except Exception as e:
