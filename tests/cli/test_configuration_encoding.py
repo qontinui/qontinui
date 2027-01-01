@@ -13,8 +13,8 @@ from click.testing import CliRunner
 
 from qontinui import navigation_api, registry
 from qontinui.cli.main import main
+from qontinui.config.framework_settings import FrameworkSettings
 from qontinui.config.mock_switches import use_mock_mode
-from qontinui.config.qontinui_properties import QontinuiProperties
 
 EXAMPLE = Path(__file__).parents[2] / "ci-templates" / "examples" / "ci-test-config.json"
 
@@ -43,8 +43,13 @@ def test_a_workflow_name_survives_a_run(name: str, tmp_path: Path) -> None:
     assert json.loads(tested.stdout)["tests"][0]["workflow_name"] == name
 
 
-def test_properties_are_read_as_utf_8(tmp_path: Path) -> None:
+def test_settings_are_read_as_utf_8(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     path = tmp_path / "properties.yaml"
     path.write_text("core:\n  image_path: Bilder/Größe ”A”\n", encoding="utf-8")
 
-    assert QontinuiProperties.from_yaml(path).core.image_path == "Bilder/Größe ”A”"
+    with monkeypatch.context() as patch:
+        patch.setattr(FrameworkSettings, "_instance", None)  # not those of other tests
+        settings = FrameworkSettings()
+        settings.load_from_yaml(path)
+
+    assert settings.core.image_path == "Bilder/Größe ”A”"
