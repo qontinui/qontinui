@@ -264,8 +264,9 @@ def test_failed_load_registers_no_inline_workflow(failure: str):
         ({"id": "x", "actions": []}, "has no actions"),
         ("x", "is not an object"),
         ({"id": 5, "actions": WAIT}, "'id' must be a non-empty string"),
+        ({"id": "x", "name": 5, "actions": WAIT}, "('x'): 'name' must be a string"),
     ],
-    ids=["no-actions", "empty-actions", "not-a-dict", "bad-id"],
+    ids=["no-actions", "empty-actions", "not-a-dict", "bad-id", "bad-name"],
 )
 def test_unusable_inline_workflow_is_refused(inline: Any, problem: str):
     errors = _load_errors(_two_states(inlineWorkflows=[inline]))

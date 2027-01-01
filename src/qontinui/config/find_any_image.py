@@ -9,8 +9,9 @@ workflow succeeds whatever is on the screen.
 import logging
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
+from .models.action import Action
 from .models.control_flow import IfActionConfig
 from .models.find_actions import WaitActionConfig
 
@@ -28,8 +29,8 @@ def find_any_image_as_find(workflow: Any) -> Any:
 
     Returns:
         A copy of the workflow whose only action is a FIND for the images, without the
-        connections of the former actions. The workflow itself if it is not such a
-        helper, or does or expects anything that the FIND would leave out.
+        connections of the former actions, whatever these were. The workflow itself if it
+        is not such a helper, or does or expects anything that the FIND would leave out.
     """
     if not isinstance(workflow, dict):
         return workflow
@@ -51,7 +52,7 @@ def find_any_image_as_find(workflow: Any) -> Any:
 
     logger.info(f"Running '{name}' as one FIND for {len(image_ids)} image(s)")
     find = {
-        "id": f"optimized-find-{checks[0].get('id', 'unknown')}",
+        "id": f"optimized-find-{checks[0]['id']}",
         "type": "FIND",
         "config": {
             "target": {
@@ -66,23 +67,32 @@ def find_any_image_as_find(workflow: Any) -> Any:
 
 
 def _is_timed_wait(action: Any) -> bool:
-    if not isinstance(action, dict) or action.get("type") != "WAIT":
-        return False
-    try:
-        config = WaitActionConfig.model_validate(action.get("config") or {})
-    except ValidationError:
-        return False  # Reported when the workflow is loaded or run
-    return config.wait_for == "time"
+    config = _plain_config(action, "WAIT", WaitActionConfig)
+    return config is not None and config.wait_for == "time"
 
 
 def _checked_image(action: Any) -> str | None:
     """The image that an IF without actions looks for; None for any other action."""
-    if not isinstance(action, dict) or action.get("type") != "IF":
+    config = _plain_config(action, "IF", IfActionConfig)
+    if config is None or config.then_actions or config.else_actions:
         return None
-    try:
-        config = IfActionConfig.model_validate(action.get("config"))
-    except ValidationError:
-        return None  # Reported when the workflow is loaded or run
-    if config.then_actions or config.else_actions or config.condition.type != "image_exists":
+    if config.condition.type != "image_exists":
         return None
     return config.condition.image_id or None
+
+
+def _plain_config[Config: BaseModel](
+    action: Any, action_type: str, config_class: type[Config]
+) -> Config | None:
+    """The config of an action of this type that has no settings or expectations."""
+    if not isinstance(action, dict) or action.get("type") != action_type:
+        return None
+    try:
+        parsed = Action.model_validate(action)
+        config = config_class.model_validate(parsed.config)
+    except ValidationError:
+        return None  # Reported when the workflow is loaded or run
+    beside = parsed.model_dump(
+        include={"base", "execution", "expectations"}, exclude_defaults=True
+    )
+    return None if any(beside.values()) else config

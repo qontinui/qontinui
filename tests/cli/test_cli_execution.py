@@ -661,11 +661,18 @@ def helper_config(helper: dict[str, Any], *, inline: bool, loop: bool) -> dict[s
         png = io.BytesIO()
         Image.fromarray(shown).save(png, "PNG")
         data = base64.b64encode(png.getvalue()).decode()
-        return {"id": image_id, "name": f"{image_id}.png", "data": data}
+        return {"id": image_id, "name": image_id, "data": data}
 
     gone = np.random.default_rng(8).integers(0, 255, BUTTON.shape, dtype=np.uint8)
     other = np.random.default_rng(9).integers(0, 255, BUTTON.shape, dtype=np.uint8)
-    config["images"] = [image("button", BUTTON), image("gone", gone), image("other", other)]
+    images = {"button": BUTTON, "gone": gone, "other": other}
+    config["images"] = [image(f"{name}.png", shown) for name, shown in images.items()]
+    # The helper names the images of the state, and all of them, not their files
+    config["states"][1]["stateImages"] = [
+        {"id": name, "name": name, "patterns": [{"id": f"p-{name}", "imageId": f"{name}.png"}]}
+        for action in helper["actions"]
+        if (name := action["config"].get("condition", {}).get("imageId"))
+    ]
     return config
 
 
