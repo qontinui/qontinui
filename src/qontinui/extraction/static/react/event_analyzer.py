@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 
 from qontinui.extraction.static.models import ConditionalRender, EventHandler, StateVariable
+from qontinui.extraction.static.typescript import FileParseResult
 
 from . import handlers as handler_module
 from . import jsx as jsx_module
@@ -26,41 +27,33 @@ class EventAnalyzer:
         self.event_handlers: list[EventHandler] = []
 
     def extract_conditionals_for_component(
-        self, component_parse: dict, component_name: str, file_path: Path
+        self,
+        parsed: FileParseResult,
+        component_name: str,
+        file_path: Path,
+        state_vars: list[StateVariable],
     ) -> list[ConditionalRender]:
         """
         Extract all conditional rendering patterns for a component.
 
         Args:
-            component_parse: Parse result for the component
+            parsed: What the parser found in the file
             component_name: Component name
             file_path: Source file path
+            state_vars: State variables in the component
 
         Returns:
             List of ConditionalRender objects
         """
-        conditionals: list[ConditionalRender] = []
-
-        # Extract different conditional patterns
-        conditionals.extend(
-            jsx_module.extract_logical_and(component_parse, component_name, file_path)
+        conditionals = jsx_module.extract_conditional_renders(
+            parsed, component_name, file_path, state_vars
         )
-        conditionals.extend(
-            jsx_module.extract_ternary(component_parse, component_name, file_path)
-        )
-        conditionals.extend(
-            jsx_module.extract_early_returns(component_parse, component_name, file_path)
-        )
-        conditionals.extend(
-            jsx_module.extract_switch_render(component_parse, component_name, file_path)
-        )
-
         self.conditional_renders.extend(conditionals)
         return conditionals
 
     def extract_event_handlers_for_component(
         self,
-        component_parse: dict,
+        parsed: FileParseResult,
         component_name: str,
         file_path: Path,
         state_vars: list[StateVariable],
@@ -69,7 +62,7 @@ class EventAnalyzer:
         Extract event handlers for a component.
 
         Args:
-            component_parse: Parse result for the component
+            parsed: What the parser found in the file
             component_name: Component name
             file_path: Source file path
             state_vars: State variables in the component
@@ -78,7 +71,7 @@ class EventAnalyzer:
             List of EventHandler objects
         """
         handlers = handler_module.extract_event_handlers(
-            component_parse, component_name, file_path, state_vars
+            parsed, component_name, file_path, state_vars
         )
         self.event_handlers.extend(handlers)
         return handlers
