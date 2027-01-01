@@ -283,6 +283,7 @@ def _context(monitor_index: int | None = None, state_b: ConfigState | None = Non
         state_executor=object(),
         monitor_index=monitor_index,
         variable_context=None,
+        matches_found=0,
         events=events,
         emit_action_event=lambda _type, _id, ok, data: events.append((ok, data)),
     )
