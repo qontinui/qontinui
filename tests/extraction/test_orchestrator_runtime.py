@@ -250,6 +250,57 @@ def test_a_folder_named_pages_makes_no_routes_without_next(
     assert min(state.correlation_score for state in result.states) > 0.8
 
 
+PLAIN = {
+    "package.json": '{"dependencies": {"react": "19"}}',
+    "src/App.tsx": "export default function App() { return <Home />; }\n",
+    "src/pages/Home.tsx": (
+        "export default function Home() {\n"
+        "  const [tab, setTab] = useState(1);\n  return <button />;\n}\n"
+    ),
+    "src/pages/Start.tsx": "export default () => <p />;\n",
+}
+
+
+@pytest.mark.usefixtures("parser_can_run")
+@pytest.mark.parametrize("mode", [ExtractionMode.STATIC_ONLY, ExtractionMode.WHITE_BOX])
+def test_without_routes_the_page_components_are_the_static_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, mode: ExtractionMode
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    # Nothing on the page is named as a component, and the folders above say nothing
+    monkeypatch.setitem(PAGES, "/", "<button>X</button>")
+    root = tmp_path / "app" / "pages"
+    _write(root, PLAIN)
+
+    result = _extract(root, url, mode)
+
+    home = root / "src/pages/Home.tsx"
+    assert sorted((s.name, s.source_file, s.line_number, s.route_path) for s in result.states) == [
+        ("Home", str(home), 1, None),
+        ("Start", str(root / "src/pages/Start.tsx"), 1, None),
+    ]
+    [state] = [s for s in result.states if s.name == "Home"]
+    assert [variable.rsplit(":", 1)[-1] for variable in state.state_variables] == ["tab"]
+
+
+@pytest.mark.usefixtures("parser_can_run")
+def test_an_application_without_pages_keeps_what_was_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    # Only a class names the component, which is weak evidence
+    monkeypatch.setitem(PAGES, "/", "<button class='app'>X</button>")
+    _write(tmp_path, {name: PLAIN[name] for name in ("package.json", "src/App.tsx")})
+
+    static = _extract(tmp_path, url, ExtractionMode.STATIC_ONLY)
+    correlated = _extract(tmp_path, url)
+
+    assert static.states == []
+    assert static.warnings == ["The source shows no pages, so there are no states"]
+    assert correlated.errors == ["Correlation threshold not met and require_correlation=True"]
+    assert [state.name for state in correlated.states] == ["App"]
+
+
 def test_without_a_visited_page_the_components_count(
     project: Path, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
@@ -485,8 +536,11 @@ def test_the_locale_of_a_route_can_be_missing_in_the_url(path: str, route: str) 
         ("/fil", "/[locale]"),
         ("/fil/about", "/[locale]/about"),
         ("/en/go", "/[locale]/go"),
-        ("/en/a/b", "/[locale]/[...rest]"),
+        ("/en/a/b", "/[locale]/[user]/[tab]"),
         ("/terms", "/[locale]/[slug]"),
+        ("/john/settings", "/[locale]/[user]/[tab]"),
+        ("/xx-1/john/settings/more", "/[locale]/[...rest]"),
+        ("/english/a/b/c", "/[locale]/[...rest]"),
     ],
 )
 def test_the_route_with_the_most_fixed_segments_goes_first(path: str, route: str) -> None:
@@ -494,7 +548,9 @@ def test_the_route_with_the_most_fixed_segments_goes_first(path: str, route: str
         "/[locale]",
         "/[locale]/go",
         "/[locale]/about",
+        "/[locale]/settings",
         "/[locale]/[slug]",
+        "/[locale]/[user]/[tab]",
         "/[locale]/[...rest]",
     ]
     assert route_of(f"http://a{path}", routes) == route

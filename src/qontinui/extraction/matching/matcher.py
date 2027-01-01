@@ -41,10 +41,11 @@ SEGMENT_KINDS = [
 ]
 
 # A first segment that stands for the locale. The middleware that reads it from the URL can
-# leave it out there, so it can stand for each of these: a language code such as `en` or
-# `pt-BR`, nothing, and anything.
+# leave it out there, so it can stand for a language code such as `en` or `pt-BR`, or for
+# nothing. Only if no route fits like that, it can stand for anything.
 LOCALE_SEGMENTS = {"[locale]", "[lang]", "[lng]"}
-LOCALE_PATTERNS = ["/[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*", "", "/[^/]+"]
+ANY_LOCALE = "/[^/]+"
+LOCALE_PATTERNS = ["/[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*", "", ANY_LOCALE]
 
 
 def route_of(
@@ -74,6 +75,8 @@ def route_of(
 
     found: list[tuple[list[int], str]] = []
     for locale_pattern in LOCALE_PATTERNS:
+        if found and locale_pattern == ANY_LOCALE:
+            break
         fitting: list[tuple[list[int], str]] = []
         for route_path in route_paths:
             pattern = ""
