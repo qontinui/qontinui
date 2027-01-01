@@ -128,7 +128,7 @@ class ScreenshotManager:
             import mss
 
             with mss.mss() as sct:
-                monitor = sct.monitors[0]  # Primary monitor
+                monitor = sct.monitors[0]  # All monitors combined
                 screenshot = sct.grab(monitor)
 
                 # Convert to numpy array (BGRA)

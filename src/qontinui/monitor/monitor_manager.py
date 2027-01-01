@@ -14,6 +14,8 @@ from typing import Literal, Optional
 
 from qontinui_schemas.config.models.monitors import Monitor as SchemaMonitor
 
+from ..primary_monitor import marked_primary
+
 logger = logging.getLogger(__name__)
 
 
@@ -138,13 +140,19 @@ class MonitorManager:
             self.operation_monitor_map.update(properties.monitor.operation_monitor_map)
 
     def _detect_primary_monitor(self) -> int:
-        """Detect the primary monitor based on position.
+        """Detect the primary monitor: the one the system marks, or the one closest
+        to (0, 0) if it marks none.
 
         Returns:
             Index of primary monitor
         """
         if not self.monitor_cache:
             return 0
+
+        for index, info in self.monitor_cache.items():
+            if info.is_primary:
+                logger.info(f"The system marks monitor {index} as primary")
+                return index
 
         # Find monitor closest to (0,0) - typically the primary
         closest_index = 0
@@ -197,6 +205,7 @@ class MonitorManager:
             with mss.mss() as sct:
                 # MSS monitors[0] is virtual desktop, physical monitors start at index 1
                 # We use 0-based indexing in our cache
+                primary = marked_primary(sct.monitors)
                 for i, mon in enumerate(sct.monitors[1:], 0):
                     info = MonitorInfo(
                         index=i,
@@ -205,6 +214,7 @@ class MonitorManager:
                         width=mon["width"],
                         height=mon["height"],
                         device_id=f"monitor-{i}",
+                        is_primary=(i == primary),
                     )
                     self.monitor_cache[i] = info
 
