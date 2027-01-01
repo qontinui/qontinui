@@ -39,6 +39,27 @@ SEGMENT_KINDS = [
 ]
 
 
+def route_of(url: str, route_paths: list[str]) -> str | None:
+    """
+    Give the route path that a URL belongs to, or None.
+
+    If several fit, a fixed segment goes before `[id]`, that before `[...rest]`, and
+    that before `[[...rest]]`, as in Next.js.
+    """
+    path = unquote(urlparse(url).path).rstrip("/")
+    fitting: list[tuple[list[int], str]] = []
+    for route_path in route_paths:
+        pattern = ""
+        ranks = []
+        for segment in route_path.strip("/").split("/") if route_path != "/" else []:
+            kind = next(kind for kind in SEGMENT_KINDS if segment.startswith(kind[0]))
+            ranks.append(kind[1])
+            pattern += kind[2] or "/" + re.escape(segment)
+        if re.fullmatch(pattern, path):
+            fitting.append((ranks, route_path))
+    return min(fitting)[1] if fitting else None
+
+
 class DefaultStateMatcher(StateMatcher):
     """Finds the components of the source code among the elements of the running application."""
 
@@ -76,7 +97,7 @@ class DefaultStateMatcher(StateMatcher):
         paths = {route["component"]: route["path"] for route in static.routes}
         states_by_path: dict[str, list[Any]] = {}
         for state in runtime.states:
-            path = self._route_of(state.source_url, [route["path"] for route in static.routes])
+            path = route_of(state.source_url, [route["path"] for route in static.routes])
             if path is not None:
                 states_by_path.setdefault(path, []).append(state)
         states: list[CorrelatedState] = []
@@ -132,27 +153,6 @@ class DefaultStateMatcher(StateMatcher):
 
         logger.info(f"Correlation complete: {len(states)} correlated states")
         return states
-
-    @staticmethod
-    def _route_of(url: str, route_paths: list[str]) -> str | None:
-        """
-        Give the route path that a URL belongs to, or None.
-
-        If several fit, a fixed segment goes before `[id]`, that before `[...rest]`, and
-        that before `[[...rest]]`, as in Next.js.
-        """
-        path = unquote(urlparse(url).path).rstrip("/")
-        fitting: list[tuple[list[int], str]] = []
-        for route_path in route_paths:
-            pattern = ""
-            ranks = []
-            for segment in route_path.strip("/").split("/") if route_path != "/" else []:
-                kind = next(kind for kind in SEGMENT_KINDS if segment.startswith(kind[0]))
-                ranks.append(kind[1])
-                pattern += kind[2] or "/" + re.escape(segment)
-            if re.fullmatch(pattern, path):
-                fitting.append((ranks, route_path))
-        return min(fitting)[1] if fitting else None
 
     def _find_best_runtime_state(self, states: list[Any], element_ids: set[str | None]) -> Any:
         """Give the runtime state with the most of these elements, or None if none has any."""

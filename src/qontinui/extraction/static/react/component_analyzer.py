@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 
 from qontinui.extraction.static.models import ComponentCategory, ComponentDefinition
+from qontinui.extraction.static.typescript import FileParseResult
 
 from . import components as comp_module
 
@@ -24,36 +25,25 @@ class ComponentAnalyzer:
         self.components: list[ComponentDefinition] = []
 
     def extract_components(
-        self, parse_result: dict, file_path: Path
+        self, parsed: FileParseResult, file_path: Path
     ) -> list[ComponentDefinition]:
         """
         Extract all components from a parse result.
 
         Args:
-            parse_result: TypeScript parse result
+            parsed: What the parser found in the file
             file_path: Source file path
 
         Returns:
             List of ComponentDefinition objects
         """
-        function_components = comp_module.extract_function_components(
-            parse_result, file_path
-        )
-        class_components = comp_module.extract_class_components(parse_result, file_path)
-
-        all_components = function_components + class_components
-        self.components.extend(all_components)
-        return all_components
+        components = comp_module.extract_components(parsed, file_path)
+        self.components.extend(components)
+        return components
 
     def classify_components(self) -> None:
         """Classify components as states (page-level) or widgets (UI elements)."""
         comp_module.classify_components(self.components)
-
-    def build_relationships(self) -> None:
-        """Build component parent-child relationships."""
-        # This would require access to JSX rendering information
-        # For now, we'll leave component hierarchies to be built separately
-        pass
 
     def get_components(self) -> list[ComponentDefinition]:
         """Get all extracted components."""

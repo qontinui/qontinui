@@ -1,8 +1,6 @@
 """The Next.js analyzer reports what small Next.js projects declare."""
 
 import asyncio
-import os
-import shutil
 from pathlib import Path
 
 import pytest
@@ -33,17 +31,7 @@ from qontinui.extraction.static.nextjs import NextJSStaticAnalyzer
 from qontinui.extraction.static.react.hint_generator import HintGenerator
 from qontinui.extraction.static.react.route_analyzer import RouteAnalyzer
 
-PARSER_DIR = Path(typescript.__file__).parent
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _parser_can_run() -> None:
-    if shutil.which("node") and (PARSER_DIR / "node_modules/@babel/parser").is_dir():
-        return
-    message = f"needs Node.js and `npm install` in {PARSER_DIR}"
-    if os.environ.get("CI"):
-        pytest.fail(message)
-    pytest.skip(message)
+pytestmark = pytest.mark.usefixtures("parser_can_run")
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:
@@ -527,6 +515,20 @@ def test_app_router_hooks(tmp_path: Path) -> None:
     ]
     # The router of next/navigation holds no state
     assert _hook(result, "useRouter") == []
+    # No variable counts a second time as the state of a custom hook
+    assert len(result.state_variables) == 4
+
+
+def test_a_part_of_a_page_has_the_route_of_the_page(tmp_path: Path) -> None:
+    source = (
+        "'use client';\n"
+        "export default function About() {\n"
+        "  const [isOpen, setIsOpen] = useState(false);\n"
+        "  return <p>{isOpen && <Menu />}</p>;\n}\n"
+    )
+    result = _analyze(tmp_path, {"app/about/page.tsx": source})
+
+    assert [s.parent_route for s in result.visibility_states] == ["/about", "/about"]
 
 
 def test_pages_router_hook(tmp_path: Path) -> None:
@@ -566,7 +568,7 @@ def test_hooks_of_other_libraries_do_not_count(tmp_path: Path) -> None:
         },
     )
 
-    assert result.state_variables == []
+    assert [v.name for v in result.state_variables if v.scope == StateScope.ROUTE] == []
 
 
 def test_a_file_with_a_syntax_error_is_named(tmp_path: Path) -> None:

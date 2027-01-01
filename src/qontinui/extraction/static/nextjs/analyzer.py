@@ -82,6 +82,8 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
         page_paths = {route.component: route.path for route in routes if route.is_page}
         for component in components:
             component.route_path = page_paths.get(component.id)
+        for visibility in self.state_analyzer.visibility_states:
+            visibility.parent_route = page_paths.get(visibility.parent_component)
 
         for file_path, result in parsed.items():
             with self._only_this_file(file_path):
@@ -91,12 +93,16 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
                     *extract_get_server_side_props(pages_dir, file),
                     *extract_get_static_props(pages_dir, file),
                 ]
-                self.state_analyzer.state_variables += [
+                route_state = [
                     *extract_use_router(file),
                     *extract_use_search_params(file),
                     *extract_use_pathname(file),
                     *extract_use_params(file),
                 ]
+                # The React analyzer takes them for the state of any custom hook
+                ids = {variable.id for variable in route_state}
+                variables = self.state_analyzer.state_variables
+                variables[:] = [v for v in variables if v.id not in ids] + route_state
 
     @classmethod
     def supports_framework(cls, framework: FrameworkType) -> bool:

@@ -16,6 +16,7 @@ from qontinui.extraction.static.models import (
     StateVariable,
     VisibilityState,
 )
+from qontinui.extraction.static.typescript import FileParseResult
 
 from . import hooks as hook_module
 
@@ -31,13 +32,13 @@ class StateAnalyzer:
         self.visibility_states: list[VisibilityState] = []
 
     def extract_state_for_component(
-        self, component_parse: dict, component_name: str, file_path: Path
+        self, parsed: FileParseResult, component_name: str, file_path: Path
     ) -> list[StateVariable]:
         """
         Extract all state variables for a component.
 
         Args:
-            component_parse: Parse result for the component
+            parsed: What the parser found in the file
             component_name: Component name
             file_path: Source file path
 
@@ -46,19 +47,8 @@ class StateAnalyzer:
         """
         state_vars: list[StateVariable] = []
 
-        # Extract from different hook types
-        state_vars.extend(
-            hook_module.extract_use_state(component_parse, component_name, file_path)
-        )
-        state_vars.extend(
-            hook_module.extract_use_reducer(component_parse, component_name, file_path)
-        )
-        state_vars.extend(
-            hook_module.extract_use_context(component_parse, component_name, file_path)
-        )
-        state_vars.extend(
-            hook_module.extract_custom_hooks(component_parse, component_name, file_path)
-        )
+        state_vars.extend(hook_module.extract_react_state(parsed, component_name, file_path))
+        state_vars.extend(hook_module.extract_custom_hooks(parsed, component_name, file_path))
 
         self.state_variables.extend(state_vars)
         return state_vars
@@ -88,9 +78,6 @@ class StateAnalyzer:
         """
         visibility_states: list[VisibilityState] = []
 
-        # Build a map of state variable names to their IDs for quick lookup
-        {var.name: var for var in state_vars}
-
         # Identify visibility-controlling state variables
         # These typically have names like: isOpen, showModal, menuExpanded, etc.
         visibility_vars = self._identify_visibility_variables(state_vars)
@@ -105,7 +92,7 @@ class StateAnalyzer:
             related_conditionals = [
                 cond
                 for cond in conditionals
-                if var.id in cond.controlling_variables or var.name in cond.condition
+                if var.id in cond.controlling_variables
             ]
 
             if not related_conditionals:
@@ -128,9 +115,11 @@ class StateAnalyzer:
                     parent_route=component.route_path,
                     controlling_variable=var.id,
                     variable_value=False,
-                    rendered_components=[],  # Nothing extra rendered
+                    rendered_components=self._extract_rendered_components(
+                        related_conditionals, var, False
+                    ),
                     hidden_components=self._extract_rendered_components(
-                        related_conditionals, True
+                        related_conditionals, var, True
                     ),
                     toggle_handlers=[h.id for h in toggle_handlers],
                     conditional_render_id=(
@@ -154,10 +143,10 @@ class StateAnalyzer:
                     controlling_variable=var.id,
                     variable_value=True,
                     rendered_components=self._extract_rendered_components(
-                        related_conditionals, True
+                        related_conditionals, var, True
                     ),
                     hidden_components=self._extract_rendered_components(
-                        related_conditionals, False
+                        related_conditionals, var, False
                     ),
                     toggle_handlers=[h.id for h in toggle_handlers],
                     conditional_render_id=(
@@ -264,15 +253,16 @@ class StateAnalyzer:
         return toggle_handlers
 
     def _extract_rendered_components(
-        self, conditionals: list[ConditionalRender], when_true: bool
+        self, conditionals: list[ConditionalRender], var: StateVariable, value: bool
     ) -> list[str]:
         """
-        Extract component names that are rendered based on conditional state.
+        Extract component names that are rendered while a boolean variable has a value.
 
         Args:
             conditionals: List of conditional renders to analyze
-            when_true: If True, extract components rendered when condition is true;
-                      if False, extract components rendered when condition is false
+            var: The variable that controls them
+            value: The value of the variable. A condition that is not just `!var` is taken
+                to be true while the variable is, whatever else it asks for.
 
         Returns:
             List of component/element names rendered in this state
@@ -280,7 +270,8 @@ class StateAnalyzer:
         components = []
 
         for cond in conditionals:
-            if when_true:
+            negated = cond.condition == f"!{var.name}"
+            if value is not negated:
                 components.extend(cond.renders_when_true)
             else:
                 components.extend(cond.renders_when_false)
