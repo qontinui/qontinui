@@ -145,7 +145,7 @@ class ReactStaticAnalyzer(StaticAnalyzer):
         self._add_framework_results(config)
 
         # Classify components as states (page-level) or widgets (UI elements)
-        self.component_analyzer.classify_components()
+        self.component_analyzer.classify_components(source_root)
 
         # Get statistics
         stats = self.component_analyzer.get_stats()
