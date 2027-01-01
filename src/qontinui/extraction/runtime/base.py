@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..models.base import BoundingBox, Screenshot
+from ..models.base import RuntimeExtractionResult as OrchestratorRuntimeResult
 from ..web.models import ExtractedElement, ExtractedTransition
 from .types import ExtractionTarget, RuntimeStateCapture
 
@@ -78,6 +79,23 @@ class RuntimeExtractor(ABC):
     This complements static analysis by providing the actual runtime behavior
     and discovering dynamic UI elements that may not be evident from source code.
     """
+
+    @abstractmethod
+    async def extract(
+        self, target: ExtractionTarget, config: Any = None
+    ) -> OrchestratorRuntimeResult:
+        """
+        Run a whole extraction of the target. The orchestrator calls this.
+
+        Args:
+            target: Configuration specifying how to connect to the application
+            config: The extraction configuration, if the caller has one
+
+        Returns:
+            What was found. The orchestrator fails the extraction if this has
+            errors and neither states nor elements.
+        """
+        pass
 
     @abstractmethod
     async def connect(self, target: ExtractionTarget) -> None:

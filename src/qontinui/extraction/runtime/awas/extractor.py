@@ -17,7 +17,7 @@ from qontinui.awas.discovery import AwasDiscoveryService
 from qontinui.awas.executor import AwasExecutor
 from qontinui.awas.types import AwasAction, AwasElement, AwasManifest, HttpMethod
 
-from ...models.base import BoundingBox, Screenshot, Viewport
+from ...models.base import BoundingBox, RuntimeExtractionResult, Screenshot, Viewport
 from ...web.models import BoundingBox as WebBoundingBox
 from ...web.models import ElementType, ExtractedElement, ExtractedState, StateType
 from ..base import DetectedRegion, InteractionAction, RuntimeExtractor, StateChange
@@ -58,6 +58,31 @@ class AwasRuntimeExtractor(RuntimeExtractor):
         self._capture_counter = 0
         self.is_connected = False
         self.session: RuntimeExtractionSession | None = None
+
+    async def extract(
+        self, target: ExtractionTarget, config: Any = None
+    ) -> RuntimeExtractionResult:
+        """
+        Extract the actions that the target's AWAS manifest declares.
+
+        Args:
+            target: ExtractionTarget with URL.
+            config: Not used: a manifest has nothing to configure.
+
+        Returns:
+            One state for the site, with one element for each declared action.
+        """
+        try:
+            await self.connect(target)
+            capture = await self.extract_current_state()
+        finally:
+            await self.disconnect()
+
+        return RuntimeExtractionResult(
+            elements=list(capture.elements),
+            states=list(capture.states),
+            pages_visited=1,
+        )
 
     async def connect(self, target: ExtractionTarget) -> None:
         """
