@@ -212,6 +212,11 @@ class TargetResolver:
             context: Execution context with last_action_result storage
         """
         self.context = context
+        self._limit_ms: int | None = None
+
+    def not_found(self, target: Any) -> TargetNotFoundError:
+        """The error for a target that wait_for() did not find just now."""
+        return TargetNotFoundError(target, self._limit_ms)
 
     async def resolve(
         self,
@@ -306,12 +311,15 @@ class TargetResolver:
             finds=True,
             acts_on_several=acts_on_several,
         )
+        self._limit_ms = None
         if not wait.timeout:
             return await self._look(target_config, find_all)
 
         time = self.context.time
         start = time.now()
         timeout = self.context.within_action_timeout(wait.timeout)
+        if timeout < wait.timeout:
+            self._limit_ms = round(timeout * 1000)
         looks = 0
         reported: set[str] = set()
         while True:
@@ -424,6 +432,7 @@ class TargetResolver:
         """
         if target is None or isinstance(target, CurrentPositionTarget):
             return None
+        self._limit_ms = None
         found: ActionResult | None
         if pick := _type_of(target).pick:
             found = self.context.last_action_result
@@ -498,7 +507,7 @@ class TargetResolver:
         if isinstance(target, AccessibilityTarget):
             located = await self.wait_for(target)
             if located is None:
-                raise TargetNotFoundError(target)
+                raise self.not_found(target)
             return located
         index = 0
         last: ActionResult | None = self.context.last_action_result
@@ -541,7 +550,7 @@ class TargetResolver:
             return None
         found = await self.wait_for(target, find_all=True, acts_on_several=True)
         if found is None:
-            raise TargetNotFoundError(target)
+            raise self.not_found(target)
         count = len(found.matches)
         most = options.max_matches
         if (

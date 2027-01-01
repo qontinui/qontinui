@@ -114,9 +114,9 @@ class AllResultsTarget(BaseModel):
     """Target all matches from last action result.
 
     This target type enables actions to operate on all matches from the
-    ActionResult of a previous FIND action. CLICK clicks each match, best
-    first, and HIGHLIGHT draws a box around each. The other mouse actions use
-    only the best match.
+    ActionResult of a previous FIND action, in the order that they have there. CLICK
+    clicks each match, and HIGHLIGHT draws a box around each. The other mouse actions
+    use only the first match.
 
     Attributes:
         type: Literal type discriminator for this target type.

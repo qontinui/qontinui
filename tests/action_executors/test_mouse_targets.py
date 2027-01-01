@@ -200,6 +200,7 @@ class Rig:
             wait=lambda seconds: self.context.time.wait(seconds),
             within_time_limit=lambda seconds: seconds,
             within_action_timeout=lambda seconds: seconds,
+            partly_done=None,
             waits_until=None,
             limit_waits=lambda _timeout_ms: None,
             may_try_again_in=lambda _seconds: True,
@@ -1779,6 +1780,38 @@ def test_a_click_on_all_results_ends_with_the_click_that_fails(
     with pytest.raises(ActionExecutionError, match="1 of 3 matches were clicked, then: .*no pointer"):
         rig.run("CLICK", target=ALL_RESULTS)
     assert rig.mouse.moves == [(-1855, 72)]
+
+
+@pytest.mark.parametrize("target", [ALL_RESULTS, plain_image("desktop", maxMatchesToActOn=3)])
+@pytest.mark.parametrize("act, done", [("CLICK", "clicked"), ("HIGHLIGHT", "highlighted")])
+def test_another_attempt_goes_on_with_the_match_that_failed(
+    three_found: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    target: dict[str, Any],
+    act: str,
+    done: str,
+):
+    rig = three_found
+    acted_on: list[int] = []
+    failures = [1, 1]
+    screen_point = TargetResolver.screen_point
+
+    async def fail_twice(self: Any, result: Any, match: Any) -> Any:
+        point = await screen_point(self, result, match)
+        if point.x == -1755 and failures:
+            failures.pop()
+            raise InputControlError("move", "no pointer")
+        acted_on.append(point.x)
+        return point
+
+    monkeypatch.setattr(TargetResolver, "screen_point", fail_twice)
+    for _ in range(2):
+        with pytest.raises(ActionExecutionError, match=f"1 of 3 matches were {done}, then"):
+            rig.run(act, target=target)
+    searches = len(rig.searches)
+    assert rig.run(act, target=target) is True
+    assert acted_on == [-1855, -1755, -1655]
+    assert len(rig.searches) == searches
 
 
 def test_a_click_on_all_results_ends_with_the_run(three_found: Rig):

@@ -21,6 +21,7 @@ from qontinui.actions.find.matches import Matches
 from qontinui.config import Action, Workflow
 from qontinui.config.models.nesting import ActionIndex
 
+from ..cli.test_cli_execution import to
 from .test_mouse_targets import desktop, plain_image, state_model
 
 __all__ = ["desktop", "state_model"]
@@ -101,11 +102,13 @@ def test_a_wait_until_a_target_is_gone_ends_at_the_timeout(
     assert run.time.elapsed == 1.0
 
 
-def test_a_wait_of_a_fixed_time_ends_at_the_timeout_and_succeeds():
+def test_a_wait_of_a_fixed_time_that_the_timeout_ends_has_failed():
     run = Run()
-    assert run(action("WAIT", 1000, waitFor="time", duration=5000)).success
+    outcome = run(action("WAIT", 1000, waitFor="time", duration=5000))
+    assert not outcome.success
+    assert "the timeout ended the wait after 1000 of 5000 ms" in str(outcome.error)
     assert run.time.elapsed == 1.0
-    assert [e["duration_ms"] for e in run.events if "duration_ms" in e][:1] == [1000]
+    assert run(action("WAIT", 1000, waitFor="time", duration=1000)).success
 
 
 @pytest.mark.parametrize("timeout, attempts", [(2500, 3), (2000, 2), (500, 1), (None, 6), (0, 6)])
@@ -148,6 +151,7 @@ def test_an_action_that_takes_longer_than_its_timeout_succeeds(
 def test_no_repetition_starts_after_the_timeout(
     monkeypatch: pytest.MonkeyPatch, timeout: int | None, runs: int, succeeds: bool
 ):
+    """One of a fixed number of runs fails then; one until a success ends as its last run."""
     called = Workflow(
         id="w", name="w", version="1.0", format="graph", actions=[], connections={}
     )
@@ -166,27 +170,174 @@ def test_no_repetition_starts_after_the_timeout(
         "untilSuccess": not succeeds,
     }
     outcome = run(action("RUN_WORKFLOW", timeout, workflowId="w", repetition=repetition))
-    assert outcome.success is succeeds
+    assert outcome.success is (succeeds and runs == 6)
     assert len(started) == runs
+    ended = "the timeout ended the repetition after 3 of 6 runs"
+    assert (ended in str(outcome.error)) is (succeeds and runs == 3)
 
 
-@pytest.mark.parametrize("own, waited", [(None, 2.0), (9000, 2.0), (500, 1.5)])
-def test_nested_actions_have_the_timeout_of_the_loop_too(own: int | None, waited: float):
-    nested = Action(
-        id="w",
-        type="WAIT",
-        config={"waitFor": "time", "duration": 5000},
-        execution={"timeout": own},
-    )
-    run = Run(nested)
-    loop = action("LOOP", 2000, loopType="FOR", iterations=3, actions=["w"])
-    assert run(loop).success
-    assert run.time.elapsed == waited
+def waiting(action_id: str, milliseconds: int, **more: Any) -> Action:
+    config = {"waitFor": "time", "duration": milliseconds}
+    return Action(id=action_id, type="WAIT", config=config, **more)
+
+
+def loop(timeout: int | None, *body: str, iterations: int = 8, **more: Any) -> Action:
+    config: dict[str, Any] = {"loopType": "FOR", "iterations": iterations, **more}
+    return action("LOOP", timeout, actions=list(body), **config)
+
+
+def test_a_wait_in_a_loop_ends_at_the_timeout_of_the_loop():
+    run = Run(waiting("w", 5000, execution={"timeout": 9000}))
+    outcome = run(loop(2000, "w", iterations=3))
+    assert not outcome.success
+    assert "the timeout ended the loop in iteration 1 of 3" in str(outcome.error)
+    assert "the timeout ended the wait after 2000 of 5000 ms" in str(outcome.error)
+    assert run.time.elapsed == 2.0
     assert run.executor.context.waits_until is None
 
     # The next action has a time of its own
-    assert run(action("WAIT", None, waitFor="time", duration=3000)).success
-    assert run.time.elapsed == waited + 3.0
+    assert run(waiting("x", 3000)).success
+    assert run.time.elapsed == 5.0
+
+
+def test_a_wait_in_a_loop_has_its_own_timeout_too():
+    run = Run(waiting("w", 5000, execution={"timeout": 500}))
+    assert not run(loop(2000, "w", iterations=3, breakOnError=False)).tolerated == ()
+    assert run.time.elapsed == 1.5
+
+
+WHILE_TRUE = {
+    "loopType": "WHILE",
+    "iterations": None,
+    "condition": {"type": "expression", "expression": "True"},
+}
+OVER_ITEMS = {
+    "loopType": "FOREACH",
+    "iterations": None,
+    "collection": {"type": "range", "start": 0, "end": 8},
+}
+
+
+@pytest.mark.parametrize("break_on_error", [None, True, False])
+@pytest.mark.parametrize(
+    "kind, done", [({}, "3 of 8"), (OVER_ITEMS, "3 of 8"), (WHILE_TRUE, "3")]
+)
+def test_a_loop_ends_at_its_timeout_before_the_next_iteration(
+    kind: dict[str, Any], done: str, break_on_error: bool | None
+):
+    run = Run(waiting("w", 1000))
+    outcome = run(loop(3000, "w", breakOnError=break_on_error, **kind))
+    assert not outcome.success
+    assert f"the timeout ended the loop after {done} iterations" in str(outcome.error)
+    assert run.time.elapsed == 3.0
+
+
+def test_no_action_in_a_loop_starts_after_its_timeout():
+    run = Run(waiting("w", 1000), waiting("x", 1))
+    outcome = run(loop(1000, "w", "x", breakOnError=False))
+    assert not outcome.success
+    assert "the timeout ended the loop in iteration 1 of 8" in str(outcome.error)
+    assert not outcome.children["x"].outcome.started
+    assert run.time.elapsed == 1.0
+
+
+def test_a_loop_that_had_all_its_iterations_or_that_break_ended_has_not_failed():
+    run = Run(waiting("w", 1000), Action(id="b", type="BREAK", config={}))
+    assert run(loop(3000, "w", iterations=3)).success
+    assert run(loop(1000, "w", "b")).success
+    assert run.time.elapsed == 4.0
+
+
+def test_a_loop_whose_condition_is_false_at_its_timeout_has_not_failed():
+    run = Run(waiting("w", 1000))
+    run.executor.context.variable_context.set("go", True)
+    wait = run.time.wait
+
+    def wait_and_end(seconds: float, stop: Any = None) -> bool:
+        run.executor.context.variable_context.set("go", False)
+        return wait(seconds, stop)
+
+    run.time.wait = wait_and_end  # type: ignore[method-assign]
+    condition = {"type": "expression", "expression": "go"}
+    assert run(loop(1000, "w", loopType="WHILE", iterations=None, condition=condition)).success
+
+
+def test_neither_catch_nor_finally_actions_start_after_the_timeout():
+    run = Run(waiting("t", 5000), waiting("c", 1), waiting("f", 1))
+    guarded = {"tryActions": ["t"], "catchActions": ["c"], "finallyActions": ["f"]}
+    assert not run(action("TRY_CATCH", 1000, **guarded)).success
+    assert run.time.elapsed == 1.0
+
+
+@pytest.mark.parametrize("pause", ["pauseBeforeBegin", "pauseAfterEnd"])
+def test_the_pauses_of_nested_actions_end_at_the_timeout(pause: str):
+    run = Run(waiting("w", 100, base={pause: 9000}))
+    assert not run(loop(1000, "w", iterations=3)).success
+    assert run.time.elapsed == 1.0
+
+
+def test_the_delay_between_nested_actions_ends_at_the_timeout():
+    run = Run(waiting("w", 100))
+    run.executor.config.execution_settings = SimpleNamespace(
+        action_delay=9000, default_retry_count=0, failure_strategy="stop"
+    )
+    assert not run(loop(1000, "w", iterations=3)).success
+    assert run.time.elapsed == 1.0
+
+
+def test_the_pauses_of_the_action_itself_do_not_count():
+    run = Run()
+    pauses = {"pauseBeforeBegin": 4000, "pauseAfterEnd": 5000}
+    assert run(waiting("w", 1000, base=pauses, execution={"timeout": 1000})).success
+    assert run.time.elapsed == 10.0
+
+
+def test_the_actions_of_a_called_workflow_have_the_timeout_of_the_call():
+    called = Workflow(
+        id="w",
+        name="w",
+        version="1.0",
+        format="graph",
+        actions=[waiting("x", 700), waiting("y", 700), waiting("z", 700)],
+        connections={"x": {"main": to("y")}, "y": {"main": to("z")}},
+    )
+    run = Run(w=called)
+    outcome = run(action("RUN_WORKFLOW", 1000, workflowId="w"))
+    assert not outcome.success
+    assert "the timeout ended the wait after 300 of 700 ms" in str(outcome.error)
+    assert run.time.elapsed == 1.0
+
+
+@pytest.mark.parametrize(
+    "timeout, within",
+    [
+        (1000, "in the 1000 ms that the timeout of the action left"),
+        (9000, "with a timeout of 5000 ms"),
+    ],
+)
+@pytest.mark.parametrize("act", ["FIND", "CLICK", "HIGHLIGHT"])
+def test_a_target_that_was_not_found_names_the_time_that_it_was_looked_for(
+    looks: list[str], act: str, timeout: int, within: str
+):
+    outcome = Run()(action(act, timeout, target=plain_image("desktop", timeout=5000)))
+    assert f"was not found {within}: desktop" in str(outcome.error)
+
+
+@pytest.mark.parametrize("retries, says_so", [(0, False), (1, True)])
+def test_only_an_attempt_that_was_left_is_said_to_be_impossible(
+    looks: list[str], caplog: pytest.LogCaptureFixture, retries: int, says_so: bool
+):
+    caplog.set_level("INFO")
+    target = plain_image("desktop", timeout=5000)
+    Run()(action("FIND", 1000, retries=retries, target=target))
+    assert ("its timeout allows no other attempt" in caplog.text) is says_so
+
+
+def test_a_timeout_that_no_date_can_be_reached_after_is_refused():
+    year = 365 * 24 * 60 * 60 * 1000
+    assert Run()(action("WAIT", year, waitFor="time", duration=1)).success
+    with pytest.raises(ValidationError, match="less than or equal to"):
+        action("WAIT", 10**18)
 
 
 def test_a_negative_timeout_is_refused():

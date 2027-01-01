@@ -15,8 +15,9 @@ Key Components:
 Example:
     >>> from qontinui.discovery.state_detection import DifferentialConsistencyDetector
     >>> detector = DifferentialConsistencyDetector()
-    >>> result = detector.analyze_screenshots(screenshots)
-    >>> print(f"Detected {len(result.consistent_regions)} consistent regions")
+    >>> # A screenshot before and one after each of at least 10 transitions
+    >>> regions = detector.detect_state_regions(pairs)
+    >>> print(f"Detected {len(regions)} consistent regions")
 """
 
 from .detector import (

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from qontinui.config import LoopActionConfig, LoopCollection
 
 from .condition_evaluator import ConditionEvaluator
-from .context import ControlFlowContext
+from .context import ControlFlowContext, describe_failures
 from .exceptions import BreakLoop, ContinueLoop, loop_iterators
 
 if TYPE_CHECKING:
@@ -161,6 +161,30 @@ class LoopExecutor:
         self._fail(result, type(halted).__name__, str(halted))
         return True
 
+    def _is_out_of_time(
+        self, result: dict[str, Any], wanted: int | None = None, inside: bool = False
+    ) -> bool:
+        """Whether a timeout ends the loop; it has then failed, and says how far it came.
+
+        Args:
+            result: Result of the loop so far
+            wanted: How many iterations it was to have, None if that is not known
+            inside: Whether the last iteration did not run to its end
+        """
+        if self.action_context is None or self.action_context.may_try_again_in(0):
+            return False
+        done = str(result["iterations_completed"])
+        if wanted is not None:
+            done += f" of {wanted}"
+        place = f"after {done} iterations"
+        if inside:
+            failure = describe_failures(result["errors"][-1:])
+            place = f"in iteration {done}: {failure}"
+        self._fail(result, "TimeoutError", f"the timeout ended the loop {place}")
+        # The reason to report first
+        result["errors"].insert(0, result["errors"].pop())
+        return True
+
     def _fail_at_limit(self, result: dict[str, Any], max_iterations: int) -> None:
         logger.warning("Loop cut short at max_iterations (%d)", max_iterations)
         self._fail(
@@ -224,7 +248,7 @@ class LoopExecutor:
         result: dict[str, Any] = {"iterations_completed": 0, "errors": errors_list}
 
         for i in range(min(iterations, max_iterations)):
-            if self._is_halted(result):
+            if self._is_halted(result) or self._is_out_of_time(result, iterations):
                 break
             logger.debug("FOR loop iteration %d/%d", i + 1, iterations)
 
@@ -234,6 +258,7 @@ class LoopExecutor:
                 logger.debug("Set %s = %d", config.iterator_variable, i)
 
             if not await self._run_iteration(config, result):
+                self._is_out_of_time(result, iterations, inside=True)
                 break
         else:
             if iterations > max_iterations:
@@ -290,6 +315,9 @@ class LoopExecutor:
                 self._fail_at_limit(result, max_iterations)
                 break
 
+            if self._is_out_of_time(result):
+                break
+
             logger.debug("WHILE loop iteration %d", iteration)
 
             # Set iterator variable if specified
@@ -297,6 +325,7 @@ class LoopExecutor:
                 self.context.variables.set(config.iterator_variable, iteration)
 
             if not await self._run_iteration(config, result):
+                self._is_out_of_time(result, inside=True)
                 break
 
             iteration += 1
@@ -330,7 +359,7 @@ class LoopExecutor:
         result: dict[str, Any] = {"iterations_completed": 0, "errors": errors_list}
 
         for index, item in enumerate(items[:max_iterations]):
-            if self._is_halted(result):
+            if self._is_halted(result) or self._is_out_of_time(result, len(items)):
                 break
             logger.debug("FOREACH iteration %d/%d", index + 1, len(items))
 
@@ -342,6 +371,7 @@ class LoopExecutor:
                 self.context.variables.set(config.iterator_variable, item)
 
             if not await self._run_iteration(config, result):
+                self._is_out_of_time(result, len(items), inside=True)
                 break
         else:
             if len(items) > max_iterations:

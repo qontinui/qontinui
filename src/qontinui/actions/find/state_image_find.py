@@ -19,13 +19,18 @@ from .matches import Matches
 from .where_to_search import group_by_place, where_to_search
 
 if TYPE_CHECKING:
+    from ...model.search_regions import SearchRegions
     from ...navigation_visibility import ImageSearcher
 
 logger = logging.getLogger(__name__)
 
 
 async def find_state_images(
-    find_action: FindAction, state_images: Sequence[StateImage], options: FindOptions
+    find_action: FindAction,
+    state_images: Sequence[StateImage],
+    options: FindOptions,
+    *,
+    instead: SearchRegions | None = None,
 ) -> list[FindResult]:
     """Look for each StateImage by all of its images.
 
@@ -45,6 +50,8 @@ async def find_state_images(
             debug_data["error"], if one of its monitors does not exist or none of
             them is captured. On a capture of one monitor (monitor_index) or in an
             image, none of these has an effect: all of it is searched
+        instead: Regions to search instead of those of every image, which can be linked
+            to StateImages. The regions of the options have precedence
 
     Returns:
         One result per StateImage, in order. Without find_all it holds the best
@@ -65,7 +72,7 @@ async def find_state_images(
     return list(
         await asyncio.gather(
             *(
-                _find_state_image(find_action, image, options, searcher)
+                _find_state_image(find_action, image, options, searcher, instead)
                 for image in state_images
             )
         )
@@ -77,6 +84,7 @@ async def _find_state_image(
     state_image: StateImage,
     options: FindOptions,
     searcher: ImageSearcher,
+    instead: SearchRegions | None,
 ) -> FindResult:
     patterns, errors = state_image.build_patterns()
     options = replace(options, any_match=True)
@@ -103,6 +111,7 @@ async def _find_state_image(
                     only_monitors=only,
                 ),
                 searcher,
+                instead=instead,
             )
             errors += where.causes
             if where.regions is None:

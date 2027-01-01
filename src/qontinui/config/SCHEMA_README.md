@@ -343,11 +343,27 @@ VANISH ignores the timeout of its target and waits for `maxWaitTime`, where 0 is
 look. EXISTS, FIND_STATE and conditions look once.
 
 The `timeout` in the `execution` settings of an action limits all its waits together, in
-milliseconds from when its `pauseBeforeBegin` is over; 0 is no limit. After it the action
-does not wait for its target any longer, is not tried again, and the `repetition` of a
-RUN_WORKFLOW starts no other run. A WAIT ends at it, and has succeeded. An attempt that is
-under way goes on, and an action that succeeded does not fail because of it. The actions
-inside a LOOP, an IF or a workflow have this limit too, but it does not end the LOOP.
+milliseconds, a year at most; 0 is no limit. After it the action does not wait for its
+target any longer and is not tried again. An attempt that is under way goes on.
+
+The actions inside a LOOP, an IF, a TRY_CATCH, a workflow or a GO_TO_STATE have this limit
+too: after it none of them starts, not even those in `catchActions` and `finallyActions`. Only
+BREAK and CONTINUE do. A LOOP starts no other iteration, and the `repetition` of a RUN_WORKFLOW
+no other run.
+
+An action that could not do all that it was to do because of its timeout has failed, and the
+error says how far it came: "the timeout ended the loop after 3 of 8 iterations". That holds
+for a WAIT that is cut short as well. A loop that BREAK ended or that had all its iterations has
+not failed, and neither has any other action that was done later than its timeout. A
+`repetition` with `untilSuccess` ends as the last run did.
+
+The `pauseBeforeBegin` and `pauseAfterEnd` of the action itself, and `execution.actionDelay`
+before it, do not count: its time starts after the one and ends before the other. Those of
+the actions inside it count, and end with its timeout. So does the pause before a retry.
+
+Where an action with a `retryCount` acts on several matches, by `allResults` or
+`maxMatchesToActOn`, a retry goes on with the match that failed, where the first attempt found
+it, and does not act on those before it again.
 
 An action with a `retryCount` of its own waits again for each retry. After a wait
 `execution.defaultRetryCount` does not try the action again.
