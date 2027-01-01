@@ -1,7 +1,7 @@
 """What an extractor cannot do, it refuses."""
 
 import json
-import re
+import subprocess
 
 import cv2
 import numpy as np
@@ -10,7 +10,9 @@ import pytest
 from qontinui.extraction.abstract_extractor import ExtractionContext
 from qontinui.extraction.extractor_config import ExtractorConfig, VisionConfig
 from qontinui.extraction.native import AccessibilityExtractor
-from qontinui.extraction.runtime.tauri import generate_mock_script
+from qontinui.extraction.runtime.tauri import TauriExtractor, generate_mock_script
+from qontinui.extraction.runtime.types import ExtractionTarget, RuntimeType
+from qontinui.extraction.vision.sam3.sam3_segmenter import SAM3Segmenter
 from qontinui.extraction.vision.vision_extractor import VisionExtractor
 
 
@@ -30,6 +32,8 @@ async def test_ml_detection_asked_for_is_refused(screen, option, monkeypatch):
 
     with pytest.raises(NotImplementedError, match=option):
         await VisionExtractor().extract_elements(screen, config)
+    with pytest.raises(NotImplementedError, match=option):
+        await VisionExtractor().extract_states(screen, config, elements=[])
 
     result = await VisionExtractor().extract(screen, config)
     assert [option in error for error in result.errors] == [True]
@@ -57,8 +61,47 @@ def test_a_python_function_is_refused_as_a_tauri_mock():
         generate_mock_script({"get_user": lambda args: {"name": "John"}})
 
 
-def test_a_value_is_injected_as_a_tauri_mock():
-    script = generate_mock_script({"get_user": {"name": "John"}})
+async def test_the_refused_mock_is_named_before_the_server_starts(monkeypatch):
+    monkeypatch.setattr(
+        TauriExtractor, "_start_dev_server", lambda *_: pytest.fail("server started")
+    )
+    target = ExtractionTarget(
+        runtime_type=RuntimeType.TAURI,
+        app_dev_command="npm run dev",
+        tauri_mocks={"get_user": lambda args: {"name": "John"}},
+    )
 
-    value = re.search(r"__TAURI_MOCKS__\['get_user'\] = (.*);", script)
-    assert value and json.loads(value[1]) == {"name": "John"}
+    with pytest.raises(TypeError, match="get_user"):
+        await TauriExtractor().connect(target)
+
+
+@pytest.mark.parametrize("value", [{"name": "John"}, False, 0, "", None])
+def test_the_app_receives_the_mocked_value(value):
+    script = f"""
+        console.log = () => {{}};
+        globalThis.window = globalThis;
+        {generate_mock_script({"write_file": value})}
+        window.__TAURI__.invoke("write_file").then(
+            (answer) => process.stdout.write(JSON.stringify(answer)));
+    """
+
+    answer = subprocess.run(
+        ["node", "-"], input=script, capture_output=True, text=True, check=True
+    )
+
+    assert json.loads(answer.stdout) == value
+
+
+def test_a_section_that_is_not_read_is_refused():
+    with pytest.raises(ValueError, match="vision"):
+        ExtractorConfig.from_dict({"vision": {"use_ml_detection": True}})
+
+    given = ExtractorConfig(extraction_name="mine").to_dict()
+    assert ExtractorConfig.from_dict(given).to_dict() == given
+
+
+def test_segmentation_without_a_model_is_not_an_empty_result(monkeypatch):
+    monkeypatch.setattr(SAM3Segmenter, "_try_load_sam", lambda self: None)
+
+    with pytest.raises(RuntimeError, match="no SAM model"):
+        SAM3Segmenter().segment(np.zeros((4, 4, 3), np.uint8), "screen")

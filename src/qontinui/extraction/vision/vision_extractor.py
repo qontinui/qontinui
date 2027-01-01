@@ -198,6 +198,8 @@ class VisionExtractor(AbstractExtractor):
         Uses element clustering and region detection to identify
         logical UI groupings.
         """
+        self._refuse_missing_methods(config.vision)
+
         screenshot = self._load_screenshot(context)
         if screenshot is None:
             return []
@@ -257,7 +259,7 @@ class VisionExtractor(AbstractExtractor):
 
     @classmethod
     def get_priority(cls) -> int:
-        """Return priority (lower than DOM/Accessibility)."""
+        """Return priority (lower than DOM)."""
         return 10  # Fallback priority
 
     def _load_screenshot(self, context: ExtractionContext) -> np.ndarray | None:

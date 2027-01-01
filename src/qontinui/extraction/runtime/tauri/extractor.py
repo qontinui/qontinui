@@ -55,12 +55,15 @@ class TauriExtractor(PlaywrightExtractor):
 
         Raises:
             ConnectionError: If unable to connect to the target.
+            TypeError: If a mock is a Python function.
         """
-        try:
-            # Load Tauri config if provided
-            if target.tauri_config_path:
-                await self._load_tauri_config(target.tauri_config_path)
+        # Load Tauri config if provided
+        if target.tauri_config_path:
+            await self._load_tauri_config(target.tauri_config_path)
 
+        self.mock_script = self._generate_mock_script(target)
+
+        try:
             # Start dev server if command provided
             if target.app_dev_command:
                 await self._start_dev_server(target.app_dev_command)
@@ -68,9 +71,6 @@ class TauriExtractor(PlaywrightExtractor):
             # Wait for server to be ready
             if target.url:
                 await self._wait_for_server(target.url)
-
-            # Generate mock script
-            self.mock_script = self._generate_mock_script(target)
 
             # Connect via Playwright (parent class)
             await super().connect(target)

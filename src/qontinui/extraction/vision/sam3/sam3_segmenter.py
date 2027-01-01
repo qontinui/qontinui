@@ -161,14 +161,14 @@ class SAM3Segmenter:
                 - Mask overlay image (debug visualization)
 
         Raises:
+            RuntimeError: If no model could be loaded.
             Exception: Whatever the model raises. A failure is not an empty result.
         """
         if not self.config.enabled:
             return [], None
 
         if not self._sam_available:
-            logger.warning("SAM not available, skipping segmentation")
-            return [], None
+            raise RuntimeError("SAM is enabled, but no SAM model could be loaded")
 
         logger.info(f"Running SAM segmentation ({self._sam_version})...")
 

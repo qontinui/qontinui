@@ -264,8 +264,15 @@ class ExtractorConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ExtractorConfig":
-        """Create from dictionary."""
+        """
+        Create from what to_dict() gives.
+
+        Raises:
+            ValueError: If there is a section that is not read.
+        """
         config = cls()
+        if unread := sorted(data.keys() - config.to_dict().keys()):
+            raise ValueError(f"ExtractorConfig cannot read {', '.join(unread)}")
 
         if "backend" in data:
             config.backend = ExtractionBackend(data["backend"])

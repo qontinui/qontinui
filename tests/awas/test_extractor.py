@@ -10,7 +10,7 @@ import respx
 
 from qontinui.awas.discovery import AwasDiscoveryService, CacheEntry
 from qontinui.awas.types import AwasManifest
-from qontinui.extraction.runtime.awas.extractor import AwasRuntimeExtractor
+from qontinui.extraction.runtime.awas.extractor import NO_PLACE, AwasRuntimeExtractor
 from qontinui.extraction.runtime.base import InteractionAction
 from qontinui.extraction.runtime.types import ExtractionTarget, RuntimeType
 from qontinui.extraction.web.models import ElementType
@@ -241,7 +241,7 @@ class TestAwasRuntimeExtractorElementExtraction:
         assert list_elem.is_visible is True
         assert list_elem.attributes["extraction_method"] == "awas_manifest"
         assert list_elem.selector == '[data-awas-action="list_items"]'
-        assert [e.bbox.area for e in elements] == [0, 0, 0, 0]
+        assert all(e.bbox == NO_PLACE for e in elements)
 
         assert list_elem.attributes["awas_action_id"] == "list_items"
         assert list_elem.attributes["awas_intent"] == "Retrieve all items"
@@ -309,7 +309,8 @@ class TestAwasRuntimeExtractorStateCapture:
         state = capture.states[0]
         assert "AWAS" in state.name
         assert state.confidence == 1.0
-        assert state.bbox.area == 0
+        assert state.bbox == NO_PLACE
+        assert (capture.viewport, capture.scroll_position) == (None, None)
         assert state.detection_method == "awas_manifest"
         assert state.metadata["awas_app_name"] == "Test Extractor App"
         assert state.metadata["awas_conformance"] == "L2"

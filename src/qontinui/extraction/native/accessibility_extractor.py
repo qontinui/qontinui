@@ -26,7 +26,7 @@ class AccessibilityExtractor(AbstractExtractor):
     """
     Extraction from native applications, which is not implemented.
 
-    Every method refuses and names the capture that works:
+    Every extraction method refuses and names the capture that works:
     ``qontinui.hal.implementations.accessibility`` reads the tree of a window with
     UI Automation on Windows and with AT-SPI on Linux.
     """
