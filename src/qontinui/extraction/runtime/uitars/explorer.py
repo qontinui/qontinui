@@ -202,7 +202,10 @@ class UITARSExplorer(RuntimeExtractor):
         pass
 
     async def simulate_interaction(self, action: InteractionAction) -> StateChange:
-        """Simulate a user interaction and observe state changes."""
+        """Simulate a user interaction and observe state changes.
+
+        The ``x`` and ``y`` of its metadata are absolute screen coordinates.
+        """
         screenshot_before = await self._capture_screenshot_array()
 
         # Execute the action
@@ -480,6 +483,7 @@ class UITARSExplorer(RuntimeExtractor):
 
         Args:
             action: UITARSAction to execute, with coordinates in the last capture
+                of a whole monitor
 
         Returns:
             True if action succeeded

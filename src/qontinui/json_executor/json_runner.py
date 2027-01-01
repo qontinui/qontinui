@@ -76,7 +76,7 @@ class JSONRunner:
         self.state_executor: StateExecutor | None = None
         self.scheduler_executor: SchedulerExecutor | None = None
         self._navigation = NavigationSetup()
-        self.monitor_index: int = 0  # Default to primary monitor
+        self.monitor_index: int = 0  # Default to the first monitor
         self.monitor_manager = MonitorManager()
         self._gate = RunGate()
         self._leave_mock_mode: Callable[[], None] | None = None
