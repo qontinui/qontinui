@@ -41,7 +41,7 @@ class TypeScriptParser {
   /**
    * Parse a single file and extract all relevant information
    */
-  parseFile(filePath, extractTypes) {
+  parseFile(filePath, extractTypes, settings) {
     try {
       const sourceCode = readFileSync(filePath, 'utf-8');
       this.sourceCode = sourceCode;
@@ -75,6 +75,8 @@ class TypeScriptParser {
         directive_functions: [],  // Functions with a directive of their own
         hook_calls: [],
         requests: [],
+        settings: {},
+        computed_settings: [],  // Names of settings whose value the file does not show
       };
 
       // The default exports of this file, with the path of what they export
@@ -365,6 +367,12 @@ class TypeScriptParser {
         info.component = self.findComponent(path, components);
       }
 
+      for (const name of settings) {
+        const setting = self.readSetting(ast, name);
+        if (setting.computed) fileResult.computed_settings.push(name);
+        else if (setting.value !== undefined) fileResult.settings[name] = setting.value;
+      }
+
       return fileResult;
     } catch (error) {
       console.error(`Error parsing ${filePath}: ${error.message}`, { file: 'stderr' });
@@ -631,6 +639,84 @@ class TypeScriptParser {
       path = path.get('expression');
     }
     return path;
+  }
+
+  /**
+   * Read a setting such as `i18n.locales` from the object that a configuration file
+   * exports. Gives its value, which is undefined if it is not set, or that it is computed.
+   */
+  readSetting(ast, name) {
+    let exported = null;
+    traverse.default(ast, {
+      ExportDefaultDeclaration(path) {
+        exported = path.get('declaration');
+      },
+      AssignmentExpression(path) {
+        if (path.get('left').matchesPattern('module.exports')) exported = path.get('right');
+      },
+    });
+
+    let value = exported && this.exportedObject(exported);
+    for (const key of name.split('.')) {
+      value = value && this.followConstants(value);
+      if (!value?.isObjectExpression()) return { computed: true };
+      const properties = value.get('properties');
+      const index = properties.findLastIndex(({ node }) =>
+        !node.computed && (node.key?.name ?? node.key?.value) === key);
+      // What is spread into the object after the property can replace it
+      if (properties.slice(index + 1).some(({ node }) =>
+        node.type === 'SpreadElement' || node.computed)) {
+        return { computed: true };
+      }
+      if (index === -1) return {};
+      value = properties[index].isObjectProperty() ? properties[index].get('value') : null;
+    }
+    const result = value && this.followConstants(value).evaluate();
+    return result?.confident ? { value: result.value } : { computed: true };
+  }
+
+  /**
+   * The object literal that an exported value stands for, or null: also in a call that
+   * adds to it, such as `withMDX(config)`, or as what a function returns
+   */
+  exportedObject(path) {
+    path = this.followConstants(path);
+    if (path.isObjectExpression()) return path;
+    if (path.isCallExpression()) {
+      for (const argument of path.get('arguments')) {
+        const found = this.exportedObject(argument);
+        if (found) return found;
+      }
+    }
+    if (path.isFunction()) {
+      if (!path.get('body').isBlockStatement()) return this.exportedObject(path.get('body'));
+      const returned = [];
+      path.traverse({
+        Function(inner) {
+          inner.skip();
+        },
+        ReturnStatement(inner) {
+          returned.push(inner.get('argument'));
+        },
+      });
+      return returned.length === 1 && returned[0].node ? this.exportedObject(returned[0]) : null;
+    }
+    return null;
+  }
+
+  /**
+   * Skip types, and follow a variable that is set only once to its value
+   */
+  followConstants(path, seen = new Set()) {
+    path = this.unwrapType(path);
+    if (!path.isIdentifier()) return path;
+    const binding = path.scope.getBinding(path.node.name);
+    if (!binding?.constant || seen.has(binding)) return path;
+    seen.add(binding);
+    if (binding.path.isFunctionDeclaration()) return binding.path;
+    return binding.path.isVariableDeclarator() && binding.path.node.init &&
+           binding.path.node.id.type === 'Identifier' ?
+           this.followConstants(binding.path.get('init'), seen) : path;
   }
 
   /**
@@ -1326,11 +1412,11 @@ class TypeScriptParser {
    * Main parse function
    */
   parse(config) {
-    const { files, extract } = config;
+    const { files, extract, settings = [] } = config;
     const results = {};
 
     for (const file of files) {
-      results[file] = this.parseFile(file, extract);
+      results[file] = this.parseFile(file, extract, settings);
     }
 
     return { files: results };
