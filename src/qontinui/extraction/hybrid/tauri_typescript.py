@@ -177,6 +177,10 @@ class TauriTypeScriptExtractor(TechStackExtractor):
         result.screenshots_dir = output_dir / "screenshots"
         result.screenshots_dir.mkdir(exist_ok=True)
 
+        # Also create a raw_pixels directory for PNG files
+        raw_pixels_dir = output_dir / "raw_pixels"
+        raw_pixels_dir.mkdir(exist_ok=True)
+
         try:
             # Phase 1: Static Analysis
             logger.info("Phase 1: Running static analysis...")
@@ -193,7 +197,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
             # Phase 4: Extract states and StateImages
             logger.info("Phase 4: Extracting states and StateImages...")
             states, state_images = await self._extract_states_and_images(
-                config, static_data, result.screenshots_dir
+                config, static_data, result.screenshots_dir, raw_pixels_dir
             )
             result.states = states
             result.state_images = state_images
@@ -441,6 +445,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
         config: HybridExtractionConfig,
         static_data: dict[str, Any],
         screenshots_dir: Path,
+        raw_pixels_dir: Path,
     ) -> tuple[list[State], list[StateImage]]:
         """Extract states and StateImages by combining static + runtime data."""
         states: list[State] = []
@@ -465,6 +470,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
                     selector,
                     capture_hover=config.capture_hover_states,
                     capture_focus=config.capture_focus_states,
+                    raw_pixels_dir=raw_pixels_dir,
                 )
 
                 for img in images:
@@ -493,7 +499,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
                 states.append(modal_state)
 
                 # Extract StateImages in modal
-                modal_images = await self._extract_visible_state_images(screenshots_dir)
+                modal_images = await self._extract_visible_state_images(raw_pixels_dir)
                 for img in modal_images:
                     img = self._enrich_state_image_with_static(img, static_data)
                     state_images.append(img)
@@ -681,7 +687,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
             pass
 
     async def _extract_visible_state_images(
-        self, screenshots_dir: Path
+        self, raw_pixels_dir: Path
     ) -> list[StateImage]:
         """Extract StateImages for all visible interactive elements."""
         images: list[StateImage] = []
@@ -693,6 +699,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
                     selector_info["selector"],
                     capture_hover=False,
                     capture_focus=False,
+                    raw_pixels_dir=raw_pixels_dir,
                 )
                 images.extend(imgs)
             except Exception:
@@ -703,6 +710,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
     async def extract_state_images_for_selector(
         self,
         selector: str,
+        raw_pixels_dir: Path,
         capture_hover: bool = True,
         capture_focus: bool = True,
     ) -> list[StateImage]:
@@ -776,7 +784,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
 
             # Capture normal state pattern
             normal_pattern = await self._capture_element_pattern(
-                element, "normal", bbox
+                element, "normal", bbox, raw_pixels_dir, image_id
             )
             if normal_pattern:
                 state_image.patterns.append(normal_pattern)
@@ -787,7 +795,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
                     await element.hover()
                     await self.page.wait_for_timeout(100)
                     hover_pattern = await self._capture_element_pattern(
-                        element, "hover", bbox
+                        element, "hover", bbox, raw_pixels_dir, image_id
                     )
                     if hover_pattern:
                         state_image.patterns.append(hover_pattern)
@@ -800,7 +808,7 @@ class TauriTypeScriptExtractor(TechStackExtractor):
                     await element.focus()
                     await self.page.wait_for_timeout(100)
                     focus_pattern = await self._capture_element_pattern(
-                        element, "focus", bbox
+                        element, "focus", bbox, raw_pixels_dir, image_id
                     )
                     if focus_pattern:
                         state_image.patterns.append(focus_pattern)
@@ -823,8 +831,10 @@ class TauriTypeScriptExtractor(TechStackExtractor):
         element: Any,
         pattern_name: str,
         bbox: BoundingBox,
+        raw_pixels_dir: Path,
+        image_id: str,
     ) -> ImagePattern | None:
-        """Capture a visual pattern for an element."""
+        """Capture a visual pattern for an element and save raw pixels."""
         try:
             # Take a screenshot of just this element
             screenshot_bytes = await element.screenshot()
@@ -834,13 +844,13 @@ class TauriTypeScriptExtractor(TechStackExtractor):
                 screenshot_bytes, usedforsecurity=False
             ).hexdigest()
 
-            # For now, we don't save individual patterns to disk
-            # In a full implementation, you'd save these to the screenshots dir
+            pixel_data_path = raw_pixels_dir / f"{image_id}_{pattern_name}.png"
+            pixel_data_path.write_bytes(screenshot_bytes)
 
             return ImagePattern(
                 id=f"pattern_{uuid.uuid4().hex[:6]}",
                 name=pattern_name,
-                pixel_data_path=Path("/dev/null"),  # Placeholder
+                pixel_data_path=pixel_data_path,
                 pixel_hash=pixel_hash,
                 bbox=bbox,
             )
