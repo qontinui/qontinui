@@ -326,7 +326,7 @@ def _cache_accepts(cached: np.ndarray, screen: np.ndarray) -> bool:
         )
     )
     valid, _ = ActionCache(enabled=False)._validate_entry(
-        entry, screen, SimpleNamespace(pixel_data=cached)
+        entry, screen, SimpleNamespace(mask=None, pixel_data=cached)
     )
     return valid
 
@@ -395,7 +395,7 @@ def test_cache_validates_a_single_colour_template_by_its_pixels(
     )
     cache = ActionCache(enabled=False)
 
-    valid, _ = cache._validate_entry(entry, screen, SimpleNamespace(pixel_data=FLAT))
+    valid, _ = cache._validate_entry(entry, screen, SimpleNamespace(mask=None, pixel_data=FLAT))
 
     assert valid is expected
 
@@ -410,7 +410,7 @@ def test_cache_pixel_comparison_counts_grayscale_pixels() -> None:
     screen[:, 0] = 0  # one column in twenty differs
 
     valid, _ = ActionCache(enabled=False)._validate_entry(
-        entry, screen, SimpleNamespace(pixel_data=FLAT[:, :, 0])
+        entry, screen, SimpleNamespace(mask=None, pixel_data=FLAT[:, :, 0])
     )
 
     assert valid

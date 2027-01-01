@@ -21,6 +21,7 @@ class MockPattern:
         self, name: str = "test_pattern", pixel_data: np.ndarray | None = None
     ):
         self.name = name
+        self.mask = None
         if pixel_data is None:
             self.pixel_data = np.random.randint(0, 255, (50, 50, 3), dtype=np.uint8)
         else:

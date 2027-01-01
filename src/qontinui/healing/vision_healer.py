@@ -15,7 +15,8 @@ import numpy as np
 
 from ..reporting.events import EventType, emit_event
 from ..reporting.schemas import HealingAttemptData, HealingMetricsData
-from ..util.common.template_checks import is_unscorable, unmatchable_reason
+from ..util.common.content_check import ContentCheck
+from ..util.common.template_checks import active_mask, is_unscorable, unmatchable_reason
 from .healing_config import HealingConfig
 from .healing_types import (
     ElementLocation,
@@ -213,6 +214,8 @@ class VisionHealer:
         - Multiple scales
         - Expanded search regions
 
+        A place that shows other content than the pattern is not returned.
+
         Args:
             screenshot: Screen capture.
             pattern: Pattern to search for.
@@ -222,6 +225,7 @@ class VisionHealer:
             ElementLocation if found, None otherwise.
         """
         # Prepare pattern (remove alpha if present)
+        mask = active_mask(pattern)
         if len(pattern.shape) == 3 and pattern.shape[2] == 4:
             pattern = pattern[:, :, :3]
 
@@ -229,29 +233,31 @@ class VisionHealer:
             logger.warning("Visual search skipped, pattern is a single colour")
             return None
 
+        check = ContentCheck(screenshot)
+
         # A pattern larger than the screen may still fit at a smaller scale
         if unmatchable_reason(screenshot, pattern) is None:
             # Single matchTemplate call, check thresholds in descending order
             result = cv2.matchTemplate(screenshot, pattern, cv2.TM_CCOEFF_NORMED)
-            min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
+            best = check.find_best(result, pattern, 0.5, mask)
 
             for threshold in [0.7, 0.6, 0.5]:
-                if max_val >= threshold:
-                    x = max_loc[0] + pattern.shape[1] // 2
-                    y = max_loc[1] + pattern.shape[0] // 2
+                if best is not None and best.score >= threshold:
+                    x = best.left + pattern.shape[1] // 2
+                    y = best.top + pattern.shape[0] // 2
 
                     logger.info(
                         f"Visual search found element at ({x}, {y}) with "
-                        f"similarity {max_val:.3f} (threshold {threshold})"
+                        f"similarity {best.score:.3f} (threshold {threshold})"
                     )
 
                     return ElementLocation(
                         x=x,
                         y=y,
-                        confidence=max_val,
+                        confidence=best.score,
                         region=(
-                            max_loc[0],
-                            max_loc[1],
+                            best.left,
+                            best.top,
                             pattern.shape[1],
                             pattern.shape[0],
                         ),
@@ -271,22 +277,23 @@ class VisionHealer:
                 continue
 
             result = cv2.matchTemplate(screenshot, scaled_pattern, cv2.TM_CCOEFF_NORMED)
-            min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
+            scaled_mask = None if mask is None else cv2.resize(mask, (scaled_w, scaled_h))
+            best = check.find_best(result, scaled_pattern, 0.7, scaled_mask)
 
-            if max_val >= 0.7:
-                x = max_loc[0] + scaled_w // 2
-                y = max_loc[1] + scaled_h // 2
+            if best is not None:
+                x = best.left + scaled_w // 2
+                y = best.top + scaled_h // 2
 
                 logger.info(
                     f"Visual search found scaled element at ({x}, {y}) with "
-                    f"similarity {max_val:.3f} at scale {scale}"
+                    f"similarity {best.score:.3f} at scale {scale}"
                 )
 
                 return ElementLocation(
                     x=x,
                     y=y,
-                    confidence=max_val,
-                    region=(max_loc[0], max_loc[1], scaled_w, scaled_h),
+                    confidence=best.score,
+                    region=(best.left, best.top, scaled_w, scaled_h),
                     description=f"Found at scale {scale}",
                 )
 

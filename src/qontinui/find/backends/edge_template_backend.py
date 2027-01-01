@@ -22,37 +22,25 @@ feature matching (~100ms) at ~40ms estimated cost.
 """
 
 import logging
-from collections.abc import Iterator
 from dataclasses import dataclass
-from itertools import product
 from typing import Any
 
 import cv2
 import numpy as np
 
 from ...util.common.best_positions import ScoreMap, centres_within_half, find_best_positions
+from ...util.common.content_check import (
+    CANNY_HIGH,
+    CANNY_LOW,
+    Content,
+    blur,
+    frame_size,
+    frames_of,
+    windows_at,
+)
 from .base import DetectionBackend, DetectionResult
 
 logger = logging.getLogger(__name__)
-
-# Default Canny thresholds (matching EdgeDetector defaults)
-_DEFAULT_CANNY_LOW = 50
-_DEFAULT_CANNY_HIGH = 150
-
-# A contour is a frame if it spans this share of the width and height of the image,
-# or of the frame around it
-_FRAME_SPAN = 0.6
-# A match is refused if any part of its content agrees less than this. The measurements
-# are in plan 2026-12-28-the-edge-image-search-returns-another-button-of-the-same-shape
-_MIN_PART_SCORE = 0.5
-# Fewer edge pixels than this say nothing
-_MIN_EDGE_PIXELS = 8
-# Lower pieces than this are dots or strokes, not words
-_MIN_WORD_HEIGHT = 8
-# The edges of a neighbour or of the frame can lie this close to the image's border
-_BORDER = 3
-# Where the content may lie beside the place of a match, nearest first
-_OFFSETS = sorted(product((-1, 0, 1), repeat=2), key=lambda d: abs(d[0]) + abs(d[1]))
 
 # How the grey values inside the frame are compared. The measurements are in plan
 # 2026-12-30-the-edge-image-search-tells-small-box-states-and-short-labels-apart
@@ -97,96 +85,6 @@ def _to_gray(image: np.ndarray) -> np.ndarray:
     return image if len(image.shape) == 2 else image[:, :, 0]  # the second is transparency
 
 
-def _blur(gray: np.ndarray) -> np.ndarray:
-    """What cv2.GaussianBlur(gray, (5, 5), 0) computes.
-
-    That function gives other pixels from one call to the next for an image of up to
-    about 40 rows, when OpenCV 4.13 runs on many threads. A button would then be
-    found in one search and not in the next.
-    """
-    kernel = np.array([1, 4, 6, 4, 1], np.float32)
-    summed = cv2.sepFilter2D(gray, cv2.CV_32F, kernel, kernel)
-    return cv2.convertScaleAbs(summed, alpha=1 / 256, beta=1 / 1024)  # beta rounds halves up
-
-
-def _frames(edges: np.ndarray, width: int, height: int) -> list[np.ndarray]:
-    """The outermost contours that are frames of something this large."""
-    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    boxes = [cv2.boundingRect(contour) for contour in contours]
-    return [
-        contour
-        for contour, (_, _, w, h) in zip(contours, boxes, strict=True)
-        if w >= _FRAME_SPAN * width and h >= _FRAME_SPAN * height
-    ]
-
-
-def _size_of(frames: list[np.ndarray]) -> tuple[int, int]:
-    """Width of the widest and height of the highest frame."""
-    boxes = [cv2.boundingRect(frame) for frame in frames]
-    return max(w for _, _, w, _ in boxes), max(h for _, _, _, h in boxes)
-
-
-def _without_frame(edges: np.ndarray) -> tuple[np.ndarray, bool]:
-    """The edges of the content, without those of the frame around it.
-
-    A thick border has an outer and an inner contour, so the outermost contour is
-    taken away until it is no frame, or until almost nothing would be left. Then that
-    contour is the content, and the second value says that it is empty inside.
-    """
-    height, width = edges.shape
-    while True:
-        frames = _frames(edges, width, height)
-        if not frames:
-            return edges, False
-        # Drawing with thickness 3 would leave out the corners of the line
-        line = cv2.drawContours(np.zeros_like(edges), frames, -1, 255)
-        inside = edges.copy()
-        inside[cv2.dilate(line, np.ones((3, 3), np.uint8)) > 0] = 0
-        if np.count_nonzero(inside) < _MIN_EDGE_PIXELS:
-            return edges, True
-        width, height = _size_of(frames)
-        edges = inside
-
-
-def _without_corners(edges: np.ndarray) -> np.ndarray:
-    """The edges without the arcs of a rounded frame in the corners of the image.
-
-    In an image cut out right at the frame only its corners give edges, so there is no
-    contour that _without_frame could take away.
-    """
-    height, width = edges.shape
-    reach = min(height, width) // 3
-    _, labels, stats, _ = cv2.connectedComponentsWithStats(edges)
-    x, y, w, h = stats[:, :4].T
-    beside = (x < _BORDER) | (x + w > width - _BORDER)
-    above = (y < _BORDER) | (y + h > height - _BORDER)
-    arcs = beside & above & (w <= reach) & (h <= reach)
-    arcs[0] = False  # the background
-    inside = np.where(arcs[labels], 0, edges).astype(np.uint8)
-    return inside if np.count_nonzero(inside) >= _MIN_EDGE_PIXELS else edges
-
-
-def _extent(mask: np.ndarray, by: int = 0) -> tuple[int, int, int, int]:
-    """First row, last row + 1, first column, last column + 1 of the set pixels."""
-    rows, columns = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
-    return (
-        max(0, int(rows[0]) - by),
-        min(mask.shape[0], int(rows[-1]) + 1 + by),
-        max(0, int(columns[0]) - by),
-        min(mask.shape[1], int(columns[-1]) + 1 + by),
-    )
-
-
-def _cuts(points: tuple[int, ...], side: int) -> list[int]:
-    """Where the parts start: at the points, and between them in steps of about side."""
-    cuts: list[int] = []
-    for a, b in zip(points, points[1:], strict=False):
-        if a < b:
-            parts = max(1, round((b - a) / side))
-            cuts += [a + (b - a) * i // parts for i in range(parts)]
-    return cuts
-
-
 def _depths(edges: np.ndarray) -> tuple[np.ndarray, bool]:
     """How far inside the outermost frame each pixel is, as a share of the frame's shorter side.
 
@@ -195,11 +93,11 @@ def _depths(edges: np.ndarray) -> tuple[np.ndarray, bool]:
     """
     height, width = edges.shape
     filled = np.zeros((height + 2, width + 2), np.uint8)  # outside the image is outside
-    if frames := _frames(edges, width, height):
+    if frames := frames_of(edges, width, height):
         # A frame with a gap has a contour that encloses only its own line
         hulls = [cv2.convexHull(frame) for frame in frames]
         cv2.drawContours(filled, hulls, -1, 1, cv2.FILLED, offset=(1, 1))
-        depths = cv2.distanceTransform(filled, cv2.DIST_L2, 5)[1:-1, 1:-1] / min(_size_of(frames))
+        depths = cv2.distanceTransform(filled, cv2.DIST_L2, 5)[1:-1, 1:-1] / min(frame_size(frames))
         if (depths > _BORDER_SHARE).any():
             return depths, True
     filled[1:-1, 1:-1] = 1
@@ -256,94 +154,6 @@ def _moved(gray: np.ndarray, shift: float) -> np.ndarray:
     # sepFilter2D weighs the pixel on the left with the first value
     kernel = np.array([max(shift, 0), 1 - abs(shift), max(-shift, 0)])
     return cv2.sepFilter2D(gray, cv2.CV_64F, kernel, np.ones(1), borderType=cv2.BORDER_REPLICATE)
-
-
-def _lowest_height(content: np.ndarray) -> int:
-    """Height of the lowest word or icon, or of the whole image if there is none."""
-    joined = cv2.dilate(content, np.ones((5, 5), np.uint8))  # letters to words, dots to an i
-    _, _, stats, _ = cv2.connectedComponentsWithStats(joined)
-    heights = stats[1:, cv2.CC_STAT_HEIGHT] - 4
-    return int(min(heights[heights >= _MIN_WORD_HEIGHT], default=content.shape[0]))
-
-
-def _windows(
-    screen: np.ndarray, shape: tuple[int, ...], top: int, left: int
-) -> Iterator[np.ndarray]:
-    """What the screen shows at a place and one pixel beside it, as far as it is on the screen."""
-    height, width = shape
-    for dy, dx in _OFFSETS:
-        y, x = top + dy, left + dx
-        if y >= 0 and x >= 0 and y + height <= screen.shape[0] and x + width <= screen.shape[1]:
-            yield screen[y : y + height, x : x + width]
-
-
-class _Content:
-    """What is inside the frame of an image, compared part by part."""
-
-    def __init__(self, edges: np.ndarray) -> None:
-        height, width = edges.shape
-        content, empty = _without_frame(edges)
-        content = _without_corners(content)
-        frame = (edges > 0) & (content == 0)
-        top, bottom, left, right = _extent(content > 0, by=2)
-
-        # Text that only the screen has counts too, so all inside the frame is compared
-        inside = np.zeros(edges.shape, bool)
-        y1, y2, x1, x2 = _extent(frame) if frame.any() else (0, height, 0, width)
-        inside[
-            max(y1, _BORDER) : min(y2, height - _BORDER),
-            max(x1, _BORDER) : min(x2, width - _BORDER),
-        ] = True
-        inside[cv2.dilate(frame.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0] = False
-        inside[top:bottom, left:right] = True
-        self._inside = inside
-
-        # The frame of an empty field or an unchecked box agrees so well that it would hide
-        # what the screen shows inside it
-        self._blank = np.zeros(edges.shape, bool)
-        if empty:
-            self._blank[top:bottom, left:right] = True
-            self._blank[cv2.dilate(edges, np.ones((7, 7), np.uint8)) > 0] = False
-
-        # The parts are a little higher than the lowest word. With the height of an icon or
-        # of two lines, what agrees would hide a word that does not. They are narrower than
-        # high, because the O could hide that "On" is not "Off"
-        side = min(_lowest_height(content) + 4, bottom - top, right - left)
-        self.rows = _cuts((0, top, bottom, height), side)
-        self._columns = _cuts((0, left, right, width), max(_MIN_WORD_HEIGHT, side * 3 // 4))
-        self._edges = (edges > 0) & inside
-        self._size = self._count(np.ones(edges.shape, bool))
-        self._expected = self._count(self._edges)
-
-    def _count(self, mask: np.ndarray) -> np.ndarray:
-        """Number of set pixels in each part."""
-        by_row = np.add.reduceat(mask, self.rows, axis=0, dtype=np.int32)
-        return np.add.reduceat(by_row, self._columns, axis=1).astype(np.float64)
-
-    def is_at(self, edges: np.ndarray, top: int, left: int) -> bool:
-        """Whether the content is at this place of the screen, or one pixel beside it.
-
-        The frame decides the place of a match, and the label can lie one pixel off:
-        in a pressed button, or where the screen rounds the centre differently.
-        """
-        return any(
-            self._worst_part(seen) >= _MIN_PART_SCORE
-            for seen in _windows(edges, self._edges.shape, top, left)
-        )
-
-    def _worst_part(self, edges: np.ndarray) -> float:
-        """Correlation of the edges in the part where it is lowest."""
-        if np.count_nonzero(edges[self._blank]) >= _MIN_EDGE_PIXELS:
-            return 0.0
-        seen = (edges > 0) & self._inside
-        n, a, b = self._size, self._expected, self._count(seen)
-        both = self._count(seen & self._edges)
-        # What cv2.TM_CCOEFF_NORMED computes, for pixels that are 0 or 1
-        spread = np.sqrt((a - a * a / n) * (b - b * b / n))
-        score = np.divide(both - a * b / n, spread, out=np.zeros_like(n), where=spread > 0)
-        score[(both == a) & (both == b)] = 1.0  # also where a part is all edges
-        counts = (a >= _MIN_EDGE_PIXELS) | (b >= _MIN_EDGE_PIXELS)
-        return float(score[counts].min()) if counts.any() else 1.0
 
 
 @dataclass
@@ -413,7 +223,7 @@ class _Shades:
         # If one of them is empty, the frame could look like a mark a pixel beside the place
         if min(self._expected_pattern, pattern) < _FLAT / 2:
             return self._are_in(here)
-        if any(self._are_in(seen) for seen in _windows(screen, self._where.shape, top, left)):
+        if any(self._are_in(seen) for seen in windows_at(screen, self._where.shape, top, left)):
             return True
         # The grey values of many colours do not follow each other from one theme to another
         return self._can_be_mixed and not _has_two_colours(here, self._where, self._has_frame)
@@ -519,8 +329,8 @@ class EdgeTemplateMatchBackend(DetectionBackend):
 
     def __init__(
         self,
-        canny_low: int = _DEFAULT_CANNY_LOW,
-        canny_high: int = _DEFAULT_CANNY_HIGH,
+        canny_low: int = CANNY_LOW,
+        canny_high: int = CANNY_HIGH,
         min_confidence: float = 0.7,
         enabled: bool = True,
     ) -> None:
@@ -546,7 +356,7 @@ class EdgeTemplateMatchBackend(DetectionBackend):
         if gray.dtype != np.uint8:
             raise TypeError(f"EdgeTemplateMatchBackend cannot search {gray.dtype} pixels")
 
-        blurred = _blur(gray)
+        blurred = blur(gray)
         return cv2.Canny(blurred, self._canny_low, self._canny_high)
 
     def _extract_image(self, obj: Any) -> np.ndarray | None:
@@ -635,7 +445,7 @@ class EdgeTemplateMatchBackend(DetectionBackend):
         if not positions:
             return []
 
-        content = _Content(needle_edges)
+        content = Content(needle_edges)
         shades = _Shades(needle_img, needle_edges, content.rows)
         matches = [
             p

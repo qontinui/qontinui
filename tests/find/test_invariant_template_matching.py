@@ -743,7 +743,8 @@ class TestManyMatches:
 
     def test_hal_limit_returns_the_best_matches(self):
         image = _button(GREEN, "Save")
-        screen = _light_screen(a=(20, 20, _button(GREEN, "Send")), b=(300, 200, image))
+        darker = (image * 0.8).astype(np.uint8)
+        screen = _light_screen(a=(20, 20, darker), b=(300, 200, image))
         haystack, needle = PILImage.fromarray(screen), PILImage.fromarray(image)
         matcher = OpenCVMatcher()
 
@@ -781,8 +782,10 @@ class TestManyMatches:
         scores = np.zeros((81, 241), np.float32)
         scores[30, 50], scores[30, 50 + across] = 0.95, 0.9
         monkeypatch.setattr(cv2, "matchTemplate", lambda *_: scores)
-        noise = np.random.default_rng(1).integers(0, 255, (100, 300, 3), np.uint8)
-        haystack, needle = PILImage.fromarray(noise), PILImage.fromarray(noise[:20, :60])
+        # Without edges, so that there is no content to compare
+        fade = np.repeat(np.linspace(50, 200, 300).astype(np.uint8)[None, :, None], 3, 2)
+        shown = np.repeat(fade, 100, 0)
+        haystack, needle = PILImage.fromarray(shown), PILImage.fromarray(shown[:20, :60])
 
         assert len(OpenCVMatcher().find_all_patterns(haystack, needle, confidence=0.8)) == count
 
