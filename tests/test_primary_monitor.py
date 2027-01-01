@@ -1,10 +1,12 @@
 """The monitor that the system calls the main one is the one that is marked and used."""
 
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from qontinui import linked_regions
 from qontinui.coordinates import CoordinateService, ScreenPoint
@@ -15,9 +17,13 @@ from qontinui.find.screenshot.pure_actions_provider import PureActionsScreenshot
 from qontinui.hal import config as hal_config
 from qontinui.hal.config import HALConfig
 from qontinui.hal.implementations.mss_capture import MSSScreenCapture
+from qontinui.hal.interfaces.mouse_controller import MouseButton
 from qontinui.linked_regions import captured_areas
 from qontinui.model.element import Region
 from qontinui.monitor.monitor_manager import MonitorManager
+from qontinui.screen.capture import ScreenCapture
+from qontinui.vga.runtime import VgaAction, VgaRuntime
+from qontinui.vga.state_machine import BBox, VgaElement, VgaState, VgaStateMachine
 
 # The first monitor listed is the one at the origin, so neither "the first" nor "the
 # closest to (0, 0)" finds the second one
@@ -173,3 +179,40 @@ async def test_ui_tars_looks_at_the_main_monitor_and_acts_on_it(
 
     await explorer._execute_action(UITARSAction(UITARSActionType.TYPE, text="a"))
     assert acted.call_args.kwargs["x"] is None
+
+
+def test_what_finds_an_image_on_the_captured_monitor_gives_its_place_on_the_screen(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _use(monkeypatch, SECOND_MARKED)
+    screen = ScreenCapture.__new__(ScreenCapture)
+    screen.hal_capture = MSSScreenCapture(HALConfig(enable_multi_monitor=False))
+    screen.hal_matcher = MagicMock()
+    match = SimpleNamespace(x=3, y=4, width=2, height=2)
+    screen.hal_matcher.find_pattern.return_value = match
+    screen.hal_matcher.find_all_patterns.return_value = [match]
+    needle = Image.new("RGB", (2, 2))
+
+    assert screen.find_on_screen(needle) == (23, 14, 2, 2)
+    assert screen.find_all_on_screen(needle) == [(23, 14, 2, 2)]
+
+
+@pytest.mark.parametrize("kind", ["click", "type"])
+def test_the_vga_runtime_clicks_on_the_captured_monitor(
+    monkeypatch: pytest.MonkeyPatch, kind: Literal["click", "type"]
+):
+    _use(monkeypatch, SECOND_MARKED)
+    capture = MSSScreenCapture(HALConfig(enable_multi_monitor=False))
+    client, mouse = MagicMock(), MagicMock()
+    client.ground.return_value = SimpleNamespace(x=5, y=6, confidence=1.0)
+    element = VgaElement(label="Save", prompt="save", bbox=BBox(x=4, y=5, w=2, h=2))
+    state = VgaState(name="window", elements=[element])
+    machine = VgaStateMachine(name="app", target_process="app", target_os="linux", states=[state])
+    runtime = VgaRuntime(client, mouse, MagicMock(), capture)
+
+    action = VgaAction(kind=kind, element_id=element.id, text="a")
+    (event,) = runtime.execute(machine, [action]).events
+
+    mouse.click_at.assert_called_once_with(25, 16, button=MouseButton.LEFT)
+    # The box stays in the picture, where it is compared with the stored one
+    assert event.bbox_pred == element.bbox
