@@ -350,7 +350,7 @@ class CaptureProcessor:
 
         click_events = []
 
-        with open(events_file) as f:
+        with open(events_file, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:

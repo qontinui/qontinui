@@ -60,7 +60,7 @@ class DSLParser:
         Returns:
             InstructionSet with parsed automation functions
         """
-        with open(file_path) as f:
+        with open(file_path, encoding="utf-8") as f:
             return self.parse_json(f.read())
 
     def parse_dict(self, data: dict[str, Any]) -> InstructionSet:
