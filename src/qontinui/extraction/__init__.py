@@ -7,10 +7,9 @@ correlation between the two approaches.
 
 The framework supports multiple extraction backends:
 1. DOM Extraction: Playwright-based extraction for web applications
-2. Vision Extraction: CV/ML-based extraction for any GUI
-3. Accessibility Extraction: OS API-based extraction for native apps
-4. Static Analysis: Extracts structure from source code
-5. State Matching: Correlates static and runtime data
+2. Vision Extraction: CV-based extraction for any GUI
+3. Static Analysis: Extracts structure from source code
+4. State Matching: Correlates static and runtime data
 
 The ExtractionOrchestrator coordinates these components and manages
 the complete extraction pipeline, with automatic backend selection.
@@ -37,7 +36,6 @@ from .abstract_extractor import ExtractedState as UnifiedExtractedState
 from .abstract_extractor import ExtractedTransition as UnifiedExtractedTransition
 from .abstract_extractor import ExtractionResult as UnifiedExtractionResult
 from .extractor_config import (
-                               AccessibilityConfig,
                                ConfidenceThreshold,
                                DOMConfig,
                                ElementFilter,
@@ -93,7 +91,6 @@ __all__ = [
     "ConfidenceThreshold",
     "VisionConfig",
     "DOMConfig",
-    "AccessibilityConfig",
     "HybridConfig",
     # === Existing extraction components ===
     # Core state structure (unified model)

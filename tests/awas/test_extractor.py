@@ -241,6 +241,7 @@ class TestAwasRuntimeExtractorElementExtraction:
         assert list_elem.is_visible is True
         assert list_elem.attributes["extraction_method"] == "awas_manifest"
         assert list_elem.selector == '[data-awas-action="list_items"]'
+        assert [e.bbox.area for e in elements] == [0, 0, 0, 0]
 
         assert list_elem.attributes["awas_action_id"] == "list_items"
         assert list_elem.attributes["awas_intent"] == "Retrieve all items"
@@ -308,6 +309,7 @@ class TestAwasRuntimeExtractorStateCapture:
         state = capture.states[0]
         assert "AWAS" in state.name
         assert state.confidence == 1.0
+        assert state.bbox.area == 0
         assert state.detection_method == "awas_manifest"
         assert state.metadata["awas_app_name"] == "Test Extractor App"
         assert state.metadata["awas_conformance"] == "L2"
@@ -349,8 +351,8 @@ class TestAwasRuntimeExtractorRegions:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_detect_regions(self):
-        """Test detecting regions from manifest."""
+    async def test_no_regions_are_detected(self):
+        """A manifest does not describe the page."""
         respx.get("https://test.example.com/.well-known/ai-actions.json").mock(
             return_value=httpx.Response(200, json=SAMPLE_MANIFEST)
         )
@@ -362,16 +364,7 @@ class TestAwasRuntimeExtractorRegions:
         )
         await extractor.connect(target)
 
-        regions = await extractor.detect_regions()
-
-        assert len(regions) == 1
-
-        region = regions[0]
-        assert region.id == "awas_api_surface"
-        assert region.region_type == "api_surface"
-        assert region.confidence == 1.0
-        assert region.metadata["action_count"] == 4
-        assert region.metadata["conformance_level"] == "L2"
+        assert await extractor.detect_regions() == []
 
 
 class TestAwasRuntimeExtractorInteraction:
@@ -738,30 +731,9 @@ class TestAwasRuntimeExtractorDirectExecution:
 
 
 class TestAwasRuntimeExtractorScreenshot:
-    """Test screenshot capture (placeholder functionality)."""
+    """A manifest has no picture."""
 
     @pytest.mark.asyncio
-    @respx.mock
-    async def test_capture_screenshot(self):
-        """Test screenshot capture returns placeholder."""
-        respx.get("https://test.example.com/.well-known/ai-actions.json").mock(
-            return_value=httpx.Response(200, json=SAMPLE_MANIFEST)
-        )
-
-        extractor = AwasRuntimeExtractor()
-        target = ExtractionTarget(
-            runtime_type=RuntimeType.WEB,
-            url="https://test.example.com",
-        )
-        await extractor.connect(target)
-
-        screenshot = await extractor.capture_screenshot()
-
-        assert screenshot is not None
-        assert screenshot.id.startswith("awas_placeholder_")
-        assert screenshot.viewport.width == 1920
-        assert screenshot.viewport.height == 1080
-        assert (
-            "AWAS extraction does not capture screenshots"
-            in screenshot.metadata["note"]
-        )
+    async def test_capture_screenshot_is_refused(self):
+        with pytest.raises(NotImplementedError, match="does not capture screenshots"):
+            await AwasRuntimeExtractor().capture_screenshot()

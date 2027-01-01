@@ -321,8 +321,7 @@ class AbstractExtractor(ABC):
 
     Implementations:
     - DOMExtractor: Uses Playwright for web DOM extraction
-    - VisionExtractor: Uses CV/ML for screenshot-based extraction
-    - AccessibilityExtractor: Uses OS accessibility APIs
+    - VisionExtractor: Uses CV for screenshot-based extraction
 
     Example usage:
         >>> extractor = VisionExtractor()

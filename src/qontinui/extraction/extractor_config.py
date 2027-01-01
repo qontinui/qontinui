@@ -2,7 +2,7 @@
 Unified configuration for the multi-backend extraction architecture.
 
 This module provides user-configurable extraction rules that work across
-all extraction backends (DOM, Vision, Accessibility).
+all extraction backends (DOM, Vision).
 """
 
 from collections.abc import Callable
@@ -17,7 +17,6 @@ class ExtractionBackend(Enum):
 
     DOM = "dom"  # Playwright/DOM-based
     VISION = "vision"  # Computer Vision
-    ACCESSIBILITY = "a11y"  # OS Accessibility APIs
     HYBRID = "hybrid"  # Combine multiple backends
     AUTO = "auto"  # Auto-select best backend
 
@@ -83,12 +82,11 @@ class VisionConfig:
 
     # Detection methods
     use_classical_cv: bool = True  # OpenCV-based detection
-    use_ml_detection: bool = False  # ML model detection (requires model)
+    use_ml_detection: bool = False  # Not implemented: VisionExtractor refuses it
     use_ocr: bool = True  # Text detection
-    use_segmentation: bool = False  # SAM/segmentation models
+    use_segmentation: bool = False  # Not implemented: VisionExtractor refuses it
 
     # Model settings
-    detection_model: str | None = None  # Path to custom detection model
     ocr_engine: str = "easyocr"  # easyocr, tesseract, paddleocr
 
     # Classical CV thresholds
@@ -153,37 +151,6 @@ class DOMConfig:
 
 
 @dataclass
-class AccessibilityConfig:
-    """Configuration specific to Accessibility extraction."""
-
-    # Platform-specific (auto-detected if not specified)
-    use_uia: bool = True  # Windows UI Automation
-    use_atspi: bool = True  # Linux AT-SPI
-    use_ax: bool = True  # macOS Accessibility
-
-    # Window targeting
-    window_title: str | None = None  # Filter by window title
-    process_name: str | None = None  # Filter by process name
-    process_id: int | None = None  # Filter by PID
-
-    # Filtering
-    include_invisible: bool = False
-    include_disabled: bool = True
-    include_offscreen: bool = False
-
-    # Tree traversal
-    max_depth: int = 50
-    include_children: bool = True
-
-    # Role filtering
-    include_roles: list[str] | None = None  # If set, only include these roles
-    exclude_roles: list[str] | None = None  # Roles to exclude
-
-    # Performance
-    timeout_ms: int = 10000
-
-
-@dataclass
 class HybridConfig:
     """Configuration for hybrid extraction."""
 
@@ -194,7 +161,6 @@ class HybridConfig:
     backend_order: list[ExtractionBackend] = field(
         default_factory=lambda: [
             ExtractionBackend.DOM,
-            ExtractionBackend.ACCESSIBILITY,
             ExtractionBackend.VISION,
         ]
     )
@@ -259,7 +225,6 @@ class ExtractorConfig:
     # Backend-specific configs
     vision: VisionConfig = field(default_factory=VisionConfig)
     dom: DOMConfig = field(default_factory=DOMConfig)
-    accessibility: AccessibilityConfig = field(default_factory=AccessibilityConfig)
     hybrid: HybridConfig = field(default_factory=HybridConfig)
 
     # Output

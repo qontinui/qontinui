@@ -1,11 +1,9 @@
 """
-Vision-based extraction using Computer Vision and Machine Learning.
+Vision-based extraction using Computer Vision.
 
 Analyzes screenshots to detect UI elements using:
 - Classical CV (OpenCV): edges, contours, templates
-- ML Models: object detection, icon recognition
 - OCR: text detection and recognition
-- Segmentation: SAM for precise boundaries
 """
 
 import logging
@@ -34,16 +32,14 @@ logger = logging.getLogger(__name__)
 
 class VisionExtractor(AbstractExtractor):
     """
-    Vision-based extraction using Computer Vision and ML.
+    Vision-based extraction using Computer Vision.
 
     Analyzes screenshots to detect UI elements. Works with ANY GUI
     since it only requires screenshots as input.
 
     This extractor combines multiple detection methods:
     1. Classical CV: Edge detection, contour analysis
-    2. ML Detection: Object detection models (optional)
-    3. OCR: Text detection and recognition
-    4. Segmentation: SAM/segment-anything (optional)
+    2. OCR: Text detection and recognition
 
     Example:
         >>> extractor = VisionExtractor()
@@ -54,8 +50,6 @@ class VisionExtractor(AbstractExtractor):
 
     def __init__(self) -> None:
         """Initialize the vision extractor."""
-        self._ml_detector = None  # Lazy loaded
-        self._segmenter = None  # Lazy loaded
         self._element_counter = 0
 
     async def extract(
@@ -83,6 +77,8 @@ class VisionExtractor(AbstractExtractor):
         )
 
         try:
+            self._refuse_missing_methods(config.vision)
+
             # Load screenshot
             screenshot = self._load_screenshot(context)
             if screenshot is None:
@@ -129,13 +125,14 @@ class VisionExtractor(AbstractExtractor):
 
         Combines results from:
         - Classical CV detection
-        - ML-based detection (if enabled)
         - OCR text detection (if enabled)
 
         Raises:
+            NotImplementedError: If ML detection or segmentation is asked for.
             OCRError: If the text could not be read. extract() warns instead and
                 returns what the other methods found.
         """
+        self._refuse_missing_methods(config.vision)
         screenshot = self._load_screenshot(context)
         if screenshot is None:
             return []
@@ -144,6 +141,20 @@ class VisionExtractor(AbstractExtractor):
         if ocr_error is not None:
             raise ocr_error
         return elements
+
+    @staticmethod
+    def _refuse_missing_methods(config: "VisionConfig") -> None:
+        """Raise if a detection method is asked for that does not exist."""
+        missing = [
+            option
+            for option in ("use_ml_detection", "use_segmentation")
+            if getattr(config, option)
+        ]
+        if missing:
+            raise NotImplementedError(
+                f"VisionExtractor cannot do {' and '.join(missing)}; "
+                "it has use_classical_cv and use_ocr"
+            )
 
     async def _detect_elements(
         self, screenshot: np.ndarray, config: "ExtractorConfig"
@@ -158,11 +169,6 @@ class VisionExtractor(AbstractExtractor):
                 screenshot, vision_config
             )
             all_elements.extend(cv_elements)
-
-        # ML-based detection
-        if vision_config.use_ml_detection and vision_config.detection_model:
-            ml_elements = await self._detect_with_ml(screenshot, vision_config)
-            all_elements.extend(ml_elements)
 
         # OCR text detection
         ocr_error: OCRError | None = None
@@ -355,21 +361,6 @@ class VisionExtractor(AbstractExtractor):
                 return "input"
 
         return "container"
-
-    async def _detect_with_ml(
-        self,
-        screenshot: np.ndarray,
-        config: "VisionConfig",
-    ) -> list[ExtractedElement]:
-        """
-        Detect elements using ML object detection model.
-
-        TODO: Implement ML detection
-        """
-        # Placeholder for ML detection
-        # Would use YOLO, DETR, or custom trained model
-        logger.debug("ML detection not yet implemented")
-        return []
 
     async def _detect_with_ocr(
         self,
