@@ -1,6 +1,5 @@
 """A shell gets a command as it was written, quotes included."""
 
-import locale
 import platform
 import subprocess
 import sys
@@ -83,7 +82,11 @@ def test_only_cmd_gets_one_line(
 
 @pytest.mark.parametrize(
     "shell, encoding",
-    [("bash", "utf-8"), ("powershell", "utf-8-sig"), ("cmd", locale.getpreferredencoding(False))],
+    [
+        ("bash", "utf-8"),
+        ("powershell", "utf-8-sig"),
+        ("cmd", "oem" if sys.platform == "win32" else "utf-8"),
+    ],
 )
 def test_a_script_is_written_as_its_shell_reads_it(
     run: Run, monkeypatch: pytest.MonkeyPatch, shell: str, encoding: str
@@ -103,6 +106,15 @@ def test_a_script_is_written_as_its_shell_reads_it(
     run(action("SHELL_SCRIPT", shell=shell, script=text))
 
     assert scripts == [text.encode(encoding)]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs cmd.exe")
+def test_cmd_keeps_the_letters_of_a_script(run: Run, tmp_path: Path):
+    script = f'@echo one> "{tmp_path}\\Schließen"\n'
+
+    run(action("SHELL_SCRIPT", shell="cmd", script=script, timeout=20_000))
+
+    assert (tmp_path / "Schließen").exists()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs Windows PowerShell")
