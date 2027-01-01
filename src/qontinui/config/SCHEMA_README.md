@@ -528,7 +528,7 @@ the checkpoint names of a custom expression, also see those.
 | `type` | Met if |
 |--------|--------|
 | `all_actions_pass` | no action failed |
-| `min_matches` | the searches of the run found at least `min_matches` matches. A state that `FIND_STATE` finds counts as one |
+| `min_matches` | what the run's actions found, and the states `FIND_STATE` found, come to at least `min_matches`. What `VANISH` searches and the state checks of `GO_TO_STATE` find is not counted; what the transition workflows it runs find is |
 | `max_failures` | at most `max_failures` actions failed. The run only reaches a later action if it goes on after a failure (see below) |
 | `checkpoint_passed` | every action named by `checkpoint_name` or `checkpoints` succeeded |
 | `required_states` | every state named in `required_states` was reached |
