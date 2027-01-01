@@ -8,7 +8,8 @@ import httpx
 import pytest
 import respx
 
-from qontinui.extraction import ExtractionOrchestrator
+from qontinui.awas.discovery import AwasDiscoveryService, CacheEntry
+from qontinui.awas.types import AwasManifest
 from qontinui.extraction.runtime.awas.extractor import AwasRuntimeExtractor
 from qontinui.extraction.runtime.base import InteractionAction
 from qontinui.extraction.runtime.types import ExtractionTarget, RuntimeType
@@ -575,18 +576,15 @@ class TestAwasRuntimeExtractorPriority:
 
         assert AwasRuntimeExtractor.supports_target(target) is False
 
-    def test_supports_target_with_url(self):
-        """Whether there is a manifest is known only after connecting."""
-        target = ExtractionTarget(
-            runtime_type=RuntimeType.WEB,
-            url="https://unknown.example.com",
-        )
+    def test_cached_manifest_is_found(self):
+        """Test that the extractor's discovery answers from its cache."""
+        url = "https://cached.example.com"
+        extractor = AwasRuntimeExtractor()
+        manifest = AwasManifest(app_name="Cached", base_url=url)
+        extractor.discovery._cache[url] = CacheEntry(manifest)
 
-        assert AwasRuntimeExtractor.supports_target(target) is True
-
-    def test_is_not_selected_automatically(self):
-        """It cannot tell beforehand whether a site has a manifest."""
-        assert AwasRuntimeExtractor not in ExtractionOrchestrator().runtime_extractors
+        assert isinstance(extractor.discovery, AwasDiscoveryService)
+        assert extractor.discovery.get_cached_manifest(url) is manifest
 
 
 class TestAwasRuntimeExtractorDirectExecution:

@@ -357,7 +357,7 @@ class AwasRuntimeExtractor(RuntimeExtractor):
         AWAS has medium-high priority.
 
         Higher than vision (lowest), lower than Playwright (highest for web).
-        AWAS should be used when available but falls back to DOM extraction.
+        There is no fallback: connect() fails on a site without a manifest.
 
         Returns:
             Priority value (higher = more preferred).
