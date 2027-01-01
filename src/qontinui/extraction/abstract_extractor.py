@@ -1,7 +1,7 @@
 """
 Abstract base class for unified GUI extraction.
 
-All extraction backends (DOM, Vision, Accessibility) implement this interface
+All extraction backends (DOM, Vision) implement this interface
 to provide consistent behavior and output format regardless of the underlying
 extraction technology.
 """
@@ -28,7 +28,7 @@ class ExtractionContext:
     # URL-based extraction (DOM)
     url: str | None = None
 
-    # Application-based extraction (Accessibility)
+    # Application-based extraction
     app_name: str | None = None
     window_title: str | None = None
     process_id: int | None = None
@@ -85,7 +85,7 @@ class ExtractedElement:
     attributes: dict[str, str] = field(default_factory=dict)
 
     # Extraction metadata
-    extraction_method: str = "unknown"  # dom, vision, accessibility
+    extraction_method: str = "unknown"  # dom, vision
     source_backend: str = "unknown"
     timestamp: datetime = field(default_factory=datetime.now)
 
@@ -245,7 +245,7 @@ class ExtractionResult:
     """
 
     extraction_id: str
-    extraction_method: str  # dom, vision, accessibility, hybrid
+    extraction_method: str  # dom, vision, hybrid
 
     # Extracted data
     elements: list[ExtractedElement] = field(default_factory=list)
@@ -321,8 +321,7 @@ class AbstractExtractor(ABC):
 
     Implementations:
     - DOMExtractor: Uses Playwright for web DOM extraction
-    - VisionExtractor: Uses CV/ML for screenshot-based extraction
-    - AccessibilityExtractor: Uses OS accessibility APIs
+    - VisionExtractor: Uses CV for screenshot-based extraction
 
     Example usage:
         >>> extractor = VisionExtractor()
@@ -457,7 +456,7 @@ class AbstractExtractor(ABC):
         Return the extractor name for logging and configuration.
 
         Returns:
-            String name of the extractor (e.g., "dom", "vision", "accessibility")
+            String name of the extractor (e.g., "dom", "vision")
         """
         pass
 

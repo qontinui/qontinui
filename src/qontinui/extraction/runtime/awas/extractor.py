@@ -9,15 +9,13 @@ implement the AWAS standard.
 from __future__ import annotations
 
 import logging
-import uuid
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from qontinui.awas.discovery import AwasDiscoveryService
 from qontinui.awas.executor import AwasExecutor
 from qontinui.awas.types import AwasAction, AwasElement, AwasManifest, HttpMethod
 
-from ...models.base import BoundingBox, Screenshot, Viewport
+from ...models.base import BoundingBox, Screenshot
 from ...web.models import BoundingBox as WebBoundingBox
 from ...web.models import ElementType, ExtractedElement, ExtractedState, StateType
 from ..base import DetectedRegion, InteractionAction, RuntimeExtractor, StateChange
@@ -27,6 +25,9 @@ if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger(__name__)
+
+# A manifest says what a site can do, not where: an empty box is no place on a page.
+NO_PLACE = WebBoundingBox(x=0, y=0, width=0, height=0)
 
 
 class AwasRuntimeExtractor(RuntimeExtractor):
@@ -130,7 +131,7 @@ class AwasRuntimeExtractor(RuntimeExtractor):
         state = ExtractedState(
             id=f"awas_state_{self._capture_counter:04d}",
             name=f"{self._manifest.app_name} (AWAS)",
-            bbox=WebBoundingBox(x=0, y=0, width=1920, height=1080),
+            bbox=NO_PLACE,
             state_type=StateType.PAGE,
             element_ids=[e.id for e in elements],
             screenshot_id=None,  # AWAS doesn't capture screenshots
@@ -150,8 +151,6 @@ class AwasRuntimeExtractor(RuntimeExtractor):
             url=self._target.url if self._target else None,
             elements=elements,
             states=[state],
-            viewport=(1920, 1080),
-            scroll_position=(0, 0),
             metadata={
                 "extraction_method": "awas",
                 "manifest": self._manifest.model_dump(),
@@ -172,14 +171,13 @@ class AwasRuntimeExtractor(RuntimeExtractor):
 
         elements: list[ExtractedElement] = []
 
-        for i, action in enumerate(self._manifest.actions):
-            element = self._action_to_element(action, i)
-            elements.append(element)
+        for action in self._manifest.actions:
+            elements.append(self._action_to_element(action))
 
         logger.info(f"Extracted {len(elements)} elements from AWAS manifest")
         return elements
 
-    def _action_to_element(self, action: AwasAction, index: int) -> ExtractedElement:
+    def _action_to_element(self, action: AwasAction) -> ExtractedElement:
         """Convert an AWAS action to an ExtractedElement."""
         # Determine element type based on action method
         element_type = self._infer_element_type(action)
@@ -189,9 +187,7 @@ class AwasRuntimeExtractor(RuntimeExtractor):
 
         return ExtractedElement(
             id=f"awas_elem_{action.id}",
-            bbox=WebBoundingBox(
-                x=0, y=index * 50, width=200, height=40
-            ),  # Placeholder bounds
+            bbox=NO_PLACE,
             element_type=element_type,
             selector=selector,
             tag_name="button" if action.side_effect else "a",
@@ -224,50 +220,17 @@ class AwasRuntimeExtractor(RuntimeExtractor):
         return ElementType.BUTTON
 
     async def detect_regions(self) -> list[DetectedRegion]:
-        """
-        Detect UI regions from AWAS manifest.
-
-        AWAS doesn't define regions explicitly, so this returns a single
-        region representing the API surface.
-
-        Returns:
-            List with a single region for the AWAS API surface.
-        """
-        if not self._manifest:
-            return []
-
-        # Group actions by intent/type
-        regions: list[DetectedRegion] = []
-
-        # Create a region for all actions
-        regions.append(
-            DetectedRegion(
-                id="awas_api_surface",
-                name=f"{self._manifest.app_name} API",
-                bbox=BoundingBox(x=0, y=0, width=1920, height=1080),
-                region_type="api_surface",
-                confidence=1.0,
-                metadata={
-                    "action_count": len(self._manifest.actions),
-                    "conformance_level": self._manifest.conformance_level.value,
-                },
-            )
-        )
-
-        return regions
+        """Return no regions: a manifest does not describe the page."""
+        return []
 
     async def capture_screenshot(self, region: BoundingBox | None = None) -> Screenshot:
         """
-        AWAS doesn't capture screenshots (it's API-based).
+        Refuse: a manifest has no picture.
 
-        Returns a placeholder Screenshot object.
+        Raises:
+            NotImplementedError: Always.
         """
-        return Screenshot(
-            id=f"awas_placeholder_{uuid.uuid4().hex[:8]}",
-            path=Path("/dev/null"),  # No actual file
-            viewport=Viewport(width=1920, height=1080),
-            metadata={"note": "AWAS extraction does not capture screenshots"},
-        )
+        raise NotImplementedError("AWAS extraction does not capture screenshots")
 
     async def navigate_to_route(self, route: str) -> None:
         """

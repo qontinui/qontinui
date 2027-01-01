@@ -5,6 +5,7 @@ Provides mock implementations of Tauri APIs so that Tauri applications
 can be tested in a browser environment using Playwright.
 """
 
+import json
 from typing import Any
 
 # Base Tauri mock script that gets injected into the browser
@@ -23,7 +24,7 @@ TAURI_MOCK_SCRIPT = """
         console.log('[Tauri Mock] invoke:', cmd, args);
 
         // Check for custom mock response
-        if (window.__TAURI_MOCKS__[cmd]) {
+        if (Object.hasOwn(window.__TAURI_MOCKS__, cmd)) {
             const mockFn = window.__TAURI_MOCKS__[cmd];
             if (typeof mockFn === 'function') {
                 return await mockFn(args);
@@ -265,15 +266,18 @@ def generate_mock_script(mock_responses: dict[str, Any] | None = None) -> str:
 
     Args:
         mock_responses: Dictionary mapping command names to mock responses.
-                       Responses can be values or callable functions.
+                       A response is a value that JSON can hold.
 
     Returns:
         JavaScript code to inject into the browser.
 
+    Raises:
+        TypeError: If a response is not such a value, for example a Python function.
+
     Example:
         >>> script = generate_mock_script({
         ...     'get_user': {'name': 'John', 'id': 123},
-        ...     'get_data': lambda args: {'result': args['query']}
+        ...     'get_data': {'result': []}
         ... })
     """
     script = TAURI_MOCK_SCRIPT
@@ -283,18 +287,14 @@ def generate_mock_script(mock_responses: dict[str, Any] | None = None) -> str:
         mocks_js = "window.__TAURI_MOCKS__ = window.__TAURI_MOCKS__ || {};\n"
 
         for cmd, response in mock_responses.items():
-            # Convert Python values to JavaScript
-            if callable(response):
-                # For functions, we can't directly inject them, so use a placeholder
-                mocks_js += (
-                    f"window.__TAURI_MOCKS__['{cmd}'] = null; // Function placeholder\n"
-                )
-            else:
-                # Convert to JSON
-                import json
-
-                response_json = json.dumps(response)
-                mocks_js += f"window.__TAURI_MOCKS__['{cmd}'] = {response_json};\n"
+            try:
+                value = json.dumps(response)
+            except TypeError as e:
+                raise TypeError(
+                    f"The mock of the Tauri command '{cmd}' must be a value "
+                    f"that JSON can hold, not a Python function or object: {e}"
+                ) from e
+            mocks_js += f"window.__TAURI_MOCKS__['{cmd}'] = {value};\n"
 
         script = mocks_js + "\n" + script
 
@@ -317,39 +317,4 @@ def get_default_mocks() -> dict[str, Any]:
         "list_files": [],
         "save_settings": True,
         "load_settings": {},
-    }
-
-
-def create_fs_mock(files: dict[str, str]) -> dict[str, Any]:
-    """
-    Create filesystem mock with predefined files.
-
-    Args:
-        files: Dictionary mapping file paths to their contents.
-
-    Returns:
-        Dictionary of fs-related mock responses.
-
-    Example:
-        >>> mocks = create_fs_mock({
-        ...     '/config.json': '{"theme": "dark"}',
-        ...     '/data.txt': 'Hello world'
-        ... })
-    """
-
-    # Mock exists for specified files
-    def exists_mock(args):
-        path = args.get("path", "")
-        return path in files
-
-    # Mock readTextFile for specified files
-    def read_text_mock(args):
-        path = args.get("path", "")
-        return files.get(path, "")
-
-    # Note: We can't directly add these as they're functions
-    # This would be used programmatically
-    return {
-        "exists": files.keys(),
-        "read_text_file": files,
     }

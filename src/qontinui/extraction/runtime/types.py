@@ -94,8 +94,8 @@ class RuntimeStateCapture:
     # Context
     url: str | None = None
     title: str | None = None
-    viewport: tuple[int, int] = (1920, 1080)
-    scroll_position: tuple[int, int] = (0, 0)
+    viewport: tuple[int, int] | None = None
+    scroll_position: tuple[int, int] | None = None
 
     # Metadata
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -111,8 +111,10 @@ class RuntimeStateCapture:
             ),
             "url": self.url,
             "title": self.title,
-            "viewport": list(self.viewport),
-            "scroll_position": list(self.scroll_position),
+            "viewport": list(self.viewport) if self.viewport else None,
+            "scroll_position": (
+                list(self.scroll_position) if self.scroll_position else None
+            ),
             "metadata": self.metadata,
         }
 

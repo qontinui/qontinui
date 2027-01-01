@@ -20,7 +20,9 @@ from ..playwright.extractor import PlaywrightExtractor
 from .mock import generate_mock_script, get_default_mocks
 
 if TYPE_CHECKING:
-    from ..types import ExtractionTarget, RuntimeStateCapture
+    from playwright.async_api import Page
+
+    from ..types import ExtractionTarget
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +33,8 @@ class TauriExtractor(PlaywrightExtractor):
 
     Works by:
     1. Starting the Tauri dev server (if app_dev_command provided)
-    2. Connecting to it via Playwright
-    3. Injecting Tauri API mocks
+    2. Opening a page with the Tauri API mocks
+    3. Loading the application in it via Playwright
     4. Using Playwright's DOM extraction capabilities
 
     This allows Tauri apps to be tested in a browser environment
@@ -55,12 +57,15 @@ class TauriExtractor(PlaywrightExtractor):
 
         Raises:
             ConnectionError: If unable to connect to the target.
+            TypeError: If a mock is not a value that JSON can hold.
         """
-        try:
-            # Load Tauri config if provided
-            if target.tauri_config_path:
-                await self._load_tauri_config(target.tauri_config_path)
+        # Load Tauri config if provided
+        if target.tauri_config_path:
+            await self._load_tauri_config(target.tauri_config_path)
 
+        self.mock_script = self._generate_mock_script(target)
+
+        try:
             # Start dev server if command provided
             if target.app_dev_command:
                 await self._start_dev_server(target.app_dev_command)
@@ -69,16 +74,8 @@ class TauriExtractor(PlaywrightExtractor):
             if target.url:
                 await self._wait_for_server(target.url)
 
-            # Generate mock script
-            self.mock_script = self._generate_mock_script(target)
-
             # Connect via Playwright (parent class)
             await super().connect(target)
-
-            # Inject Tauri mocks
-            if self.page and self.mock_script:
-                await self.page.add_init_script(self.mock_script)
-                logger.info("Tauri API mocks injected")
 
             logger.info("Connected to Tauri application")
 
@@ -89,6 +86,12 @@ class TauriExtractor(PlaywrightExtractor):
             logger.error(f"Failed to connect to Tauri app: {e}")
             await self.disconnect()
             raise ConnectionError("Failed to connect to Tauri app") from e
+
+    async def _prepare_page(self, page: Page) -> None:
+        """Put the Tauri mocks in place before the application starts."""
+        if self.mock_script:
+            await page.add_init_script(self.mock_script)
+            logger.info("Tauri API mocks injected")
 
     async def disconnect(self) -> None:
         """Disconnect from Tauri app and cleanup resources."""
@@ -118,7 +121,10 @@ class TauriExtractor(PlaywrightExtractor):
                 return
 
             with open(path, encoding="utf-8") as f:
-                self.tauri_config = json.load(f)
+                config = json.load(f)
+            if not isinstance(config.get("package", {}), dict):
+                raise ValueError("'package' is not an object")
+            self.tauri_config = config
 
             logger.info(f"Loaded Tauri config from {config_path}")
 
@@ -213,27 +219,6 @@ class TauriExtractor(PlaywrightExtractor):
 
         # Generate script
         return generate_mock_script(mocks)
-
-    async def extract_current_state(self) -> RuntimeStateCapture:
-        """
-        Extract current state of the Tauri application.
-
-        Returns:
-            RuntimeStateCapture with all extracted data.
-        """
-        # Ensure mocks are still active
-        if self.page and self.mock_script:
-            # Check if __TAURI__ exists
-            has_tauri = await self.page.evaluate(
-                "() => typeof window.__TAURI__ !== 'undefined'"
-            )
-            if not has_tauri:
-                # Re-inject mocks
-                await self.page.add_init_script(self.mock_script)
-                logger.debug("Re-injected Tauri mocks")
-
-        # Use parent class extraction
-        return await super().extract_current_state()
 
     @classmethod
     def supports_target(cls, target: ExtractionTarget) -> bool:

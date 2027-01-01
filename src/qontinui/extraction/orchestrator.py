@@ -930,7 +930,7 @@ class ExtractionOrchestrator:
             # Get bbox for state visualization
             bbox = getattr(extracted_state, "bbox", None)
             bbox_dict = None
-            if bbox:
+            if bbox and bbox.area:
                 # BoundingBox may have a to_dict() method or be a dataclass
                 if hasattr(bbox, "to_dict"):
                     bbox_dict = bbox.to_dict()

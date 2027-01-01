@@ -2,14 +2,14 @@
 Unified configuration for the multi-backend extraction architecture.
 
 This module provides user-configurable extraction rules that work across
-all extraction backends (DOM, Vision, Accessibility).
+all extraction backends (DOM, Vision).
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 
 class ExtractionBackend(Enum):
@@ -17,7 +17,6 @@ class ExtractionBackend(Enum):
 
     DOM = "dom"  # Playwright/DOM-based
     VISION = "vision"  # Computer Vision
-    ACCESSIBILITY = "a11y"  # OS Accessibility APIs
     HYBRID = "hybrid"  # Combine multiple backends
     AUTO = "auto"  # Auto-select best backend
 
@@ -83,12 +82,11 @@ class VisionConfig:
 
     # Detection methods
     use_classical_cv: bool = True  # OpenCV-based detection
-    use_ml_detection: bool = False  # ML model detection (requires model)
+    use_ml_detection: bool = False  # Not implemented: VisionExtractor refuses it
     use_ocr: bool = True  # Text detection
-    use_segmentation: bool = False  # SAM/segmentation models
+    use_segmentation: bool = False  # Not implemented: VisionExtractor refuses it
 
     # Model settings
-    detection_model: str | None = None  # Path to custom detection model
     ocr_engine: str = "easyocr"  # easyocr, tesseract, paddleocr
 
     # Classical CV thresholds
@@ -153,37 +151,6 @@ class DOMConfig:
 
 
 @dataclass
-class AccessibilityConfig:
-    """Configuration specific to Accessibility extraction."""
-
-    # Platform-specific (auto-detected if not specified)
-    use_uia: bool = True  # Windows UI Automation
-    use_atspi: bool = True  # Linux AT-SPI
-    use_ax: bool = True  # macOS Accessibility
-
-    # Window targeting
-    window_title: str | None = None  # Filter by window title
-    process_name: str | None = None  # Filter by process name
-    process_id: int | None = None  # Filter by PID
-
-    # Filtering
-    include_invisible: bool = False
-    include_disabled: bool = True
-    include_offscreen: bool = False
-
-    # Tree traversal
-    max_depth: int = 50
-    include_children: bool = True
-
-    # Role filtering
-    include_roles: list[str] | None = None  # If set, only include these roles
-    exclude_roles: list[str] | None = None  # Roles to exclude
-
-    # Performance
-    timeout_ms: int = 10000
-
-
-@dataclass
 class HybridConfig:
     """Configuration for hybrid extraction."""
 
@@ -194,7 +161,6 @@ class HybridConfig:
     backend_order: list[ExtractionBackend] = field(
         default_factory=lambda: [
             ExtractionBackend.DOM,
-            ExtractionBackend.ACCESSIBILITY,
             ExtractionBackend.VISION,
         ]
     )
@@ -259,7 +225,6 @@ class ExtractorConfig:
     # Backend-specific configs
     vision: VisionConfig = field(default_factory=VisionConfig)
     dom: DOMConfig = field(default_factory=DOMConfig)
-    accessibility: AccessibilityConfig = field(default_factory=AccessibilityConfig)
     hybrid: HybridConfig = field(default_factory=HybridConfig)
 
     # Output
@@ -271,90 +236,27 @@ class ExtractorConfig:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for serialization."""
-        return {
-            "backend": self.backend.value,
-            "fallback_backends": [b.value for b in self.fallback_backends],
-            "element_filter": self.element_filter.value,
-            "element_types": self.element_types,
-            "size_threshold": {
-                "min_width": self.size_threshold.min_width,
-                "min_height": self.size_threshold.min_height,
-                "max_width": self.size_threshold.max_width,
-                "max_height": self.size_threshold.max_height,
-            },
-            "confidence": {
-                "element_min": self.confidence.element_min,
-                "state_min": self.confidence.state_min,
-                "transition_min": self.confidence.transition_min,
-            },
-            "detect_states": self.detect_states,
-            "detect_transitions": self.detect_transitions,
-            "capture_screenshots": self.capture_screenshots,
-            "output_dir": str(self.output_dir) if self.output_dir else None,
-            "extraction_name": self.extraction_name,
-            "tags": self.tags,
-            "metadata": self.metadata,
-        }
+        """
+        Convert to dictionary for serialization, the cookies and headers of dom included.
+
+        Raises:
+            ValueError: If there is a custom_filter, which is a function.
+        """
+        if self.custom_filter is not None:
+            raise ValueError("ExtractorConfig cannot save custom_filter, a function")
+        data: dict[str, Any] = _plain(self)
+        del data["custom_filter"]
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ExtractorConfig":
-        """Create from dictionary."""
-        config = cls()
+        """
+        Create from what to_dict() gives. What is left out has its default.
 
-        if "backend" in data:
-            config.backend = ExtractionBackend(data["backend"])
-
-        if "fallback_backends" in data:
-            config.fallback_backends = [
-                ExtractionBackend(b) for b in data["fallback_backends"]
-            ]
-
-        if "element_filter" in data:
-            config.element_filter = ElementFilter(data["element_filter"])
-
-        if "element_types" in data:
-            config.element_types = data["element_types"]
-
-        if "size_threshold" in data:
-            st = data["size_threshold"]
-            config.size_threshold = SizeThreshold(
-                min_width=st.get("min_width", 10),
-                min_height=st.get("min_height", 10),
-                max_width=st.get("max_width", 10000),
-                max_height=st.get("max_height", 10000),
-            )
-
-        if "confidence" in data:
-            ct = data["confidence"]
-            config.confidence = ConfidenceThreshold(
-                element_min=ct.get("element_min", 0.5),
-                state_min=ct.get("state_min", 0.5),
-                transition_min=ct.get("transition_min", 0.5),
-            )
-
-        if "detect_states" in data:
-            config.detect_states = data["detect_states"]
-
-        if "detect_transitions" in data:
-            config.detect_transitions = data["detect_transitions"]
-
-        if "capture_screenshots" in data:
-            config.capture_screenshots = data["capture_screenshots"]
-
-        if "output_dir" in data and data["output_dir"]:
-            config.output_dir = Path(data["output_dir"])
-
-        if "extraction_name" in data:
-            config.extraction_name = data["extraction_name"]
-
-        if "tags" in data:
-            config.tags = data["tags"]
-
-        if "metadata" in data:
-            config.metadata = data["metadata"]
-
-        return config
+        Raises:
+            ValueError: If there is a setting that does not exist.
+        """
+        return cast(ExtractorConfig, _read(cls, data))
 
     @classmethod
     def from_yaml(cls, yaml_path: Path) -> "ExtractorConfig":
@@ -366,8 +268,51 @@ class ExtractorConfig:
         return cls.from_dict(data)
 
     def to_yaml(self, yaml_path: Path) -> None:
-        """Save configuration to YAML file."""
+        """Save configuration to YAML file, the cookies and headers of dom included."""
         import yaml
 
-        with open(yaml_path, "w") as f:
-            yaml.dump(self.to_dict(), f, default_flow_style=False)
+        text = yaml.safe_dump(self.to_dict(), default_flow_style=False)
+        yaml_path.write_text(text)
+
+
+_READERS: dict[str, Callable[[Any], Any]] = {
+    "backend": ExtractionBackend,
+    "fallback_backends": lambda names: [ExtractionBackend(name) for name in names],
+    "backend_order": lambda names: [ExtractionBackend(name) for name in names],
+    "element_filter": ElementFilter,
+    "strategy": HybridStrategy,
+    "viewport": tuple,
+    "output_dir": lambda path: Path(path) if path else None,
+    "size_threshold": lambda data: _read(SizeThreshold, data),
+    "confidence": lambda data: _read(ConfidenceThreshold, data),
+    "vision": lambda data: _read(VisionConfig, data),
+    "dom": lambda data: _read(DOMConfig, data),
+    "hybrid": lambda data: _read(HybridConfig, data),
+}
+
+
+def _read(kind: type, data: dict[str, Any]) -> Any:
+    """Create a configuration class from plain values, and refuse unknown names."""
+    if not isinstance(data, dict):
+        raise ValueError(f"{kind.__name__} needs its settings by name, got {data!r}")
+    known = {item.name for item in fields(kind)} - {"custom_filter"}
+    if unknown := sorted(data.keys() - known):
+        raise ValueError(f"{kind.__name__} has no setting {', '.join(unknown)}")
+    return kind(
+        **{name: _READERS.get(name, lambda v: v)(value) for name, value in data.items()}
+    )
+
+
+def _plain(value: Any) -> Any:
+    """Give a setting as JSON and YAML can hold it."""
+    if is_dataclass(value):
+        return {item.name: _plain(getattr(value, item.name)) for item in fields(value)}
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain(item) for item in value]
+    return value

@@ -36,7 +36,7 @@
         console.log('[Tauri Mock] invoke:', cmd, args);
 
         // Check for custom mock response
-        if (window.__TAURI_MOCKS__[cmd]) {
+        if (Object.hasOwn(window.__TAURI_MOCKS__, cmd)) {
             const mockFn = window.__TAURI_MOCKS__[cmd];
             if (typeof mockFn === 'function') {
                 return await mockFn(args);
