@@ -35,7 +35,7 @@ def extract_conditional_renders(
     """
     return [
         ConditionalRender(
-            id=f"{file_path}:{component_name}:{found.line}",
+            id=f"{file_path}:{component_name}:{found.line}:{found.column}",
             file_path=file_path,
             line_number=found.line,
             condition=found.condition,
