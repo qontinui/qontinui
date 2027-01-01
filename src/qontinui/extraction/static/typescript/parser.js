@@ -15,6 +15,20 @@ const STATE_HOOKS = new Set([
   'useState', 'useReducer', 'useContext', 'useRef', 'useMemo', 'useCallback',
 ]);
 
+// Calls that change the object they get first
+const MERGES = /assign|merge|extend/i;
+
+// Methods of objects and arrays that leave them as they are
+const READ_METHODS = new Set([
+  'at', 'concat', 'entries', 'every', 'filter', 'find', 'flatMap', 'forEach', 'hasOwnProperty',
+  'includes', 'indexOf', 'join', 'keys', 'map', 'reduce', 'slice', 'some', 'toString', 'values',
+]);
+
+// Modules whose `Link` opens another page
+const LINK_MODULES = new Set([
+  'next/link', 'next/navigation', 'react-router', 'react-router-dom',
+]);
+
 // Hooks whose result opens another page
 const NAVIGATION_HOOKS = new Set(['useNavigate', 'useRouter', 'useHistory']);
 
@@ -94,7 +108,7 @@ class TypeScriptParser {
           const source = path.node.source.value;
 
           // Track navigation-related imports
-          if (source === 'next/link' || source === 'next/navigation' || source === 'react-router-dom') {
+          if (LINK_MODULES.has(source)) {
             path.node.specifiers.forEach(spec => {
               const localName = spec.local.name;
               if (localName === 'Link' || localName === 'useRouter' || localName === 'useNavigate') {
@@ -191,18 +205,13 @@ class TypeScriptParser {
           }
         },
 
-        'ArrowFunctionExpression|FunctionExpression'(path) {
+        'ArrowFunctionExpression|FunctionExpression|ClassExpression'(path) {
           if (!extractTypes.includes('components')) return;
 
-          // Check if this is assigned to a variable or is the default export
-          const { parent } = self.skipComponentWrappers(path);
-          if (parent.type === 'VariableDeclarator' ||
-              parent.type === 'ExportDefaultDeclaration') {
-            const component = path.isArrowFunctionExpression() ?
-              self.extractArrowComponent(path) : self.extractFunctionComponent(path);
-            if (component) {
-              fileResult.components.push(component);
-            }
+          const component = path.isClass() ?
+            self.extractClassComponent(path) : self.extractFunctionComponent(path);
+          if (component && self.isDefinition(path, component)) {
+            fileResult.components.push(component);
           }
         },
 
@@ -355,6 +364,7 @@ class TypeScriptParser {
                          `${value} === ${self.getSource(switchCase.test)}` :
                          `default of ${value}`,
               line: switchCase.loc?.start.line || 0,
+              column: switchCase.loc?.start.column || 0,
               pattern: 'SWITCH',
               renders: self.getRenderedComponents(returned),
             });
@@ -421,16 +431,28 @@ class TypeScriptParser {
   }
 
   /**
-   * The outermost path that is the same component as the given function, with a type
-   * added to it or in calls such as `memo(...)`
+   * Whether a function or class expression defines the given component: it is the value of
+   * a variable or the default export, itself or in calls such as `memo(...)`
    */
-  skipComponentWrappers(path) {
+  isDefinition(path, component) {
+    // Other calls also take functions, so only what is a component beyond doubt counts there
+    const isView = (component.returns_jsx || component.extends === 'React.Component') &&
+                   (component.name === 'default' || this.isCapitalized(component.name));
+    const isWrapped = value => {
+      if (!value.parentPath.isCallExpression() || value.listKey !== 'arguments') return false;
+      const { callee } = value.parent;
+      const name = this.getCalleeName(callee) ?? '';
+      if (COMPONENT_WRAPPERS.has(name)) return true;
+      const before = value.container.slice(0, value.key);
+      return isView && !before.some(({ type }) => /Function/.test(type)) &&
+             (/^with[A-Z]/.test(name) ||
+              callee.type !== 'MemberExpression' && !/^use[A-Z]/.test(name));
+    };
+
     let value = this.wrapType(path);
-    while (value.parentPath.isCallExpression() && value.listKey === 'arguments' &&
-           COMPONENT_WRAPPERS.has(this.getCalleeName(value.parent.callee))) {
-      value = this.wrapType(value.parentPath);
-    }
-    return value;
+    while (isWrapped(value)) value = this.wrapType(value.parentPath);
+    return value.parentPath.isVariableDeclarator() ||
+           value.parentPath.isExportDefaultDeclaration();
   }
 
   /**
@@ -464,16 +486,8 @@ class TypeScriptParser {
       ));
     }
     if (!path.isFunction() && !path.isClass()) return new Set();
-    const name = path.isClass() ? this.className(path) : this.functionName(path);
+    const name = this.functionName(path);
     return new Set(components.has(name) ? [name] : []);
-  }
-
-  /**
-   * The name a class is declared under, or null
-   */
-  className(path) {
-    return path.node.id?.name ??
-           (path.parent.type === 'ExportDefaultDeclaration' ? 'default' : null);
   }
 
   /**
@@ -483,69 +497,27 @@ class TypeScriptParser {
     const name = this.functionName(path);
     if (!name) return null;
 
-    // Check if it returns JSX
-    let returnsJSX = false;
+    let returnsJSX = path.isArrowFunctionExpression() && this.canBeJSX(path.get('body'));
     const self = this;
     path.traverse({
       ReturnStatement(returnPath) {
-        if (self.isJSXExpression(returnPath.node.argument)) {
+        if (returnPath.node.argument && self.canBeJSX(returnPath.get('argument'))) {
           returnsJSX = true;
           returnPath.stop();
         }
       },
     });
 
-    if (!returnsJSX && !this.isCapitalized(name)) return null;
-
-    const props = this.extractProps(path.node.params);
-    const children = this.extractChildComponents(path);
-
-    return {
-      name,
-      type: 'function',
-      line: path.node.loc?.start.line || 0,
-      props,
-      children,
-      returns_jsx: returnsJSX,
-    };
-  }
-
-  /**
-   * Extract arrow function component information
-   */
-  extractArrowComponent(path) {
-    const name = this.functionName(path);
-    if (!name) return null;
-
-    let returnsJSX = false;
-    const self = this;
-
-    // Check direct JSX return
-    if (this.isJSXExpression(path.node.body)) {
-      returnsJSX = true;
-    } else {
-      // Check for JSX in return statements
-      path.traverse({
-        ReturnStatement(returnPath) {
-          if (self.isJSXExpression(returnPath.node.argument)) {
-            returnsJSX = true;
-            returnPath.stop();
-          }
-        },
-      });
-    }
-
-    if (!returnsJSX && !this.isCapitalized(name)) return null;
-
-    const props = this.extractProps(path.node.params);
-    const children = this.extractChildComponents(path);
+    // In another function, one with a small first letter helps to render that one
+    const isHelper = path.getFunctionParent() !== null;
+    if (!this.isCapitalized(name) && (!returnsJSX || isHelper)) return null;
 
     return {
       name,
-      type: 'arrow_function',
+      type: path.isArrowFunctionExpression() ? 'arrow_function' : 'function',
       line: path.node.loc?.start.line || 0,
-      props,
-      children,
+      props: this.extractProps(path.node.params),
+      children: this.extractChildComponents(path),
       returns_jsx: returnsJSX,
     };
   }
@@ -554,7 +526,7 @@ class TypeScriptParser {
    * Extract class component information
    */
   extractClassComponent(path) {
-    const name = this.className(path);
+    const name = this.functionName(path);
     if (!name) return null;
 
     // Check if it extends React.Component or Component
@@ -646,19 +618,20 @@ class TypeScriptParser {
    * exports. Gives its value, which is undefined if it is not set, or that it is computed.
    */
   readSetting(ast, name) {
-    let exported = null;
-    traverse.default(ast, {
-      ExportDefaultDeclaration(path) {
-        exported = path.get('declaration');
-      },
-      AssignmentExpression(path) {
-        if (path.get('left').matchesPattern('module.exports')) exported = path.get('right');
-      },
-    });
+    const keys = name.split('.');
+    const [first, ...others] = this.configurations(this.exportedValue(ast, keys[0]), keys[0])
+      .map(configuration => this.readMember(configuration, keys));
+    const isUnset = setting => !setting.computed && setting.value === undefined;
+    // Then the configuration can be one of the others
+    return isUnset(first) && !others.every(isUnset) ? { computed: true } : first;
+  }
 
-    let value = exported && this.exportedObject(exported);
-    for (const key of name.split('.')) {
-      value = value && this.followConstants(value);
+  /**
+   * Read the value under the given keys in an object literal
+   */
+  readMember(object, keys) {
+    let value = object;
+    for (const [depth, key] of keys.entries()) {
       if (!value?.isObjectExpression()) return { computed: true };
       const properties = value.get('properties');
       const index = properties.findLastIndex(({ node }) =>
@@ -669,27 +642,71 @@ class TypeScriptParser {
         return { computed: true };
       }
       if (index === -1) return {};
-      value = properties[index].isObjectProperty() ? properties[index].get('value') : null;
+      value = properties[index].isObjectProperty() ?
+              this.followConstants(properties[index].get('value'), keys[depth + 1]) : null;
     }
-    const result = value && this.followConstants(value).evaluate();
+    const result = value?.evaluate();
     return result?.confident ? { value: result.value } : { computed: true };
   }
 
   /**
-   * The object literal that an exported value stands for, or null: also in a call that
-   * adds to it, such as `withMDX(config)`, or as what a function returns
+   * What a file exports by default or as `module.exports`. Null if it does not show that,
+   * as when it exports in several places, in a condition, or changes the key afterwards.
    */
-  exportedObject(path) {
-    path = this.followConstants(path);
-    if (path.isObjectExpression()) return path;
+  exportedValue(ast, key) {
+    const exported = [];
+    let isChanged = false;
+    const self = this;
+    traverse.default(ast, {
+      ExportDefaultDeclaration(path) {
+        exported.push(path.get('declaration'));
+      },
+      'MemberExpression|Identifier'(path) {
+        if (!path.matchesPattern('module.exports') &&
+            !(path.isReferencedIdentifier() && path.node.name === 'exports')) {
+          return;
+        }
+        const { parentPath } = path;
+        if (!parentPath.isAssignmentExpression() || path.key !== 'left') {
+          isChanged ||= self.changesValue(path, key);
+        } else if (path.isMemberExpression()) {
+          let outer = parentPath;
+          while (outer.parentPath.isAssignmentExpression()) outer = outer.parentPath;
+          const isAlways = parentPath.node.operator === '=' &&
+                           (outer.parentPath.isExpressionStatement() ||
+                            outer.parentPath.isVariableDeclarator()) &&
+                           outer.findParent(around => around.isStatement()).parentPath.isProgram();
+          exported.push(isAlways ? parentPath.get('right') : null);
+        }
+      },
+    });
+    return exported.length === 1 && !isChanged ? exported[0] : null;
+  }
+
+  /**
+   * The object literals that can be the configuration which a value stands for, and null
+   * for each that the file does not show. In a call that adds to a configuration, such as
+   * `withMDX(config, options)`, that is any of the arguments; the first is the most likely.
+   */
+  configurations(path, key, seen = new Set()) {
+    path = path && this.followConstants(path, key);
+    if (!path || seen.has(path.node)) return [null];
+    seen.add(path.node);
+
+    if (path.isObjectExpression()) return [path];
     if (path.isCallExpression()) {
-      for (const argument of path.get('arguments')) {
-        const found = this.exportedObject(argument);
-        if (found) return found;
-      }
+      const callee = this.followConstants(path.get('callee'));
+      if (callee?.isFunction()) return this.configurations(callee, key, seen);
+      if (MERGES.test(this.getCalleeName(path.node.callee))) return [null];
+      const found = path.get('arguments')
+        .filter(argument => !argument.isLiteral() && !argument.isArrayExpression())
+        .flatMap(argument => this.configurations(argument, key, seen));
+      return found.length > 0 ? found : [null];
     }
     if (path.isFunction()) {
-      if (!path.get('body').isBlockStatement()) return this.exportedObject(path.get('body'));
+      if (!path.get('body').isBlockStatement()) {
+        return this.configurations(path.get('body'), key, seen);
+      }
       const returned = [];
       path.traverse({
         Function(inner) {
@@ -699,24 +716,57 @@ class TypeScriptParser {
           returned.push(inner.get('argument'));
         },
       });
-      return returned.length === 1 && returned[0].node ? this.exportedObject(returned[0]) : null;
+      return returned.length === 1 && returned[0].node ?
+             this.configurations(returned[0], key, seen) : [null];
     }
-    return null;
+    return [null];
   }
 
   /**
-   * Skip types, and follow a variable that is set only once to its value
+   * Skip types, and follow a variable that is set only once to its value. Null if the
+   * object in it changes later, at least under the key if one is given.
    */
-  followConstants(path, seen = new Set()) {
+  followConstants(path, key, seen = new Set()) {
     path = this.unwrapType(path);
     if (!path.isIdentifier()) return path;
     const binding = path.scope.getBinding(path.node.name);
     if (!binding?.constant || seen.has(binding)) return path;
     seen.add(binding);
     if (binding.path.isFunctionDeclaration()) return binding.path;
-    return binding.path.isVariableDeclarator() && binding.path.node.init &&
-           binding.path.node.id.type === 'Identifier' ?
-           this.followConstants(binding.path.get('init'), seen) : path;
+    if (!binding.path.isVariableDeclarator() || !binding.path.node.init ||
+        binding.path.node.id.type !== 'Identifier') {
+      return path;
+    }
+    if (binding.referencePaths.some(reference => this.changesValue(reference, key))) return null;
+    return this.followConstants(binding.path.get('init'), key, seen);
+  }
+
+  /**
+   * Whether the code around an occurrence of an object or array changes it, as in
+   * `config.basePath = '/a'`, `locales.push('de')` and `Object.assign(config, more)`.
+   * What changes only under another key than the given one does not count.
+   */
+  changesValue(path, key) {
+    const members = [];
+    let value = this.wrapType(path);
+    while ((value.parentPath.isMemberExpression() ||
+            value.parentPath.isOptionalMemberExpression()) && value.key === 'object') {
+      const { property, computed } = value.parent;
+      members.push(computed ? property.value : property.name);
+      value = this.wrapType(value.parentPath);
+    }
+
+    const { parentPath } = value;
+    const isCalled = (parentPath.isCallExpression() || parentPath.isOptionalCallExpression()) &&
+                     value.key === 'callee' && members.length > 0;
+    if (isCalled && READ_METHODS.has(members.pop())) return false;
+    if (key && members.length > 0 && members[0] !== undefined && members[0] !== key) return false;
+    return isCalled ||
+           parentPath.isAssignmentExpression() && value.key === 'left' ||
+           parentPath.isUpdateExpression() ||
+           parentPath.isUnaryExpression({ operator: 'delete' }) ||
+           parentPath.isCallExpression() && value.listKey === 'arguments' && value.key === 0 &&
+           MERGES.test(this.getCalleeName(parentPath.node.callee));
   }
 
   /**
@@ -770,7 +820,7 @@ class TypeScriptParser {
   }
 
   /**
-   * The name a function is defined under, or null for an anonymous one
+   * The name a function or class is defined under, or null for an anonymous one
    */
   functionName(path) {
     if (path.node.id) return path.node.id.name;
@@ -1002,8 +1052,8 @@ class TypeScriptParser {
    * function, or null
    */
   enclosingComponentName(path, components) {
-    const nameOf = around => around.isFunction() ? this.functionName(around) :
-                             around.isClass() ? this.className(around) : null;
+    const nameOf = around =>
+      around.isFunction() || around.isClass() ? this.functionName(around) : null;
     const around = path.findParent(parent =>
       components.some(component => component.name === nameOf(parent)));
     return around ? nameOf(around) : this.enclosingFunctionName(path);
@@ -1102,6 +1152,7 @@ class TypeScriptParser {
     const handler = {
       event: event === 'doubleclick' ? 'dblclick' : event,
       line: path.node.loc?.start.line || 0,
+      column: path.node.loc?.start.column || 0,
       name: (!isFunction && this.getCalleeName(named)) || 'inline',
       navigation: null,
       requests: [],
@@ -1311,6 +1362,20 @@ class TypeScriptParser {
   }
 
   /**
+   * Whether an expression is JSX in at least one case, as in `open ? <Menu /> : null`
+   */
+  canBeJSX(path) {
+    path = this.unwrapType(path);
+    if (path.isConditionalExpression()) {
+      return this.canBeJSX(path.get('consequent')) || this.canBeJSX(path.get('alternate'));
+    }
+    if (path.isLogicalExpression()) {
+      return this.canBeJSX(path.get('left')) || this.canBeJSX(path.get('right'));
+    }
+    return this.isJSXExpression(path.node);
+  }
+
+  /**
    * What the kinds of conditional rendering have in common
    */
   describeCondition(path, condition, components) {
@@ -1325,6 +1390,7 @@ class TypeScriptParser {
       condition: this.getSource(condition.node),
       variables: [...variables],
       line: path.node.loc?.start.line || 0,
+      column: path.node.loc?.start.column || 0,
       component: this.enclosingComponentName(path, components),
     };
   }
