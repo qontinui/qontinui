@@ -93,6 +93,7 @@ def find_best_positions(
     threshold: float,
     overlaps: OverlapRule,
     limit: int = MAX_MATCHES,
+    accepts: Callable[[BestPosition], bool] | None = None,
 ) -> tuple[list[BestPosition], bool]:
     """Find the positions at or above the threshold that do not overlap a better one.
 
@@ -106,12 +107,16 @@ def find_best_positions(
         overlaps: Which boxes overlap a match too much. Boxes that share no pixel
             with it are never ruled out.
         limit: Most positions to return
+        accepts: Whether a position is a match, asked for the best ones first and for
+            MAX_MATCHES at most. One that is not rules out what overlaps it on its own
+            map only, as the image can be there in another size.
 
     Returns:
         Tuple of (positions, limit_reached):
         - positions: By descending score. Equal scores keep the order of the maps,
           and on a map the order from top left to bottom right.
-        - limit_reached: True if there are more than the ones returned
+        - limit_reached: True if there are more than the ones returned, or than
+          accepts was asked for
     """
     edges = [
         (
@@ -142,23 +147,31 @@ def find_best_positions(
     )[np.argsort(-scores, kind="stable")]
 
     positions: list[BestPosition] = []
+    refused = 0
     for first in range(0, len(candidates), POSITIONS_PER_STEP):
         step = candidates[first : first + POSITIONS_PER_STEP]
         while True:
             step = step[~ruled_out[step]]
             if len(step) == 0:
                 break
-            if len(positions) >= limit:
+            if len(positions) >= limit or (accepts and len(positions) + refused >= MAX_MATCHES):
                 return positions, True
             best, step = int(step[0]), step[1:]
             index = int(np.searchsorted(starts, best, side="right")) - 1
             kept = maps[index]
             row, column = divmod(best - int(starts[index]), kept.scores.shape[1])
             left, top = int(edges[index][0][column]), int(edges[index][1][row])
-            positions.append(
-                BestPosition(index, left, top, float(kept.scores[row, column]))
-            )
-            for m, (lefts, tops), marks in zip(maps, edges, ruled_out_maps, strict=True):
+            position = BestPosition(index, left, top, float(kept.scores[row, column]))
+            accepted = accepts is None or accepts(position)
+            if accepted:
+                positions.append(position)
+            else:
+                refused += 1
+            for i, (m, (lefts, tops), marks) in enumerate(
+                zip(maps, edges, ruled_out_maps, strict=True)
+            ):
+                if not accepted and i != index:
+                    continue
                 # The boxes that share a pixel with the match
                 x1, x2 = np.searchsorted(lefts, (left - m.width + 1, left + kept.width))
                 y1, y2 = np.searchsorted(tops, (top - m.height + 1, top + kept.height))

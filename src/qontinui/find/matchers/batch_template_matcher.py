@@ -22,8 +22,11 @@ import numpy as np
 from ...exceptions import ImageProcessingError
 from ...model.element import Location, Pattern, Region
 from ...model.match import Match as MatchObject
-from ...util.common.template_checks import is_unscorable
+from ...util.common.best_positions import MAX_MATCHES, BestPosition
+from ...util.common.content_check import ContentCheck
+from ...util.common.template_checks import active_mask, is_unscorable
 from ..match import Match
+from ..match_list import MatchList
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +84,7 @@ class BatchTemplateMatcher:
         patterns: list[Pattern],
         similarity: float = 0.8,
         search_region: tuple[int, int, int, int] | None = None,
-    ) -> dict[str, list[Match]]:
+    ) -> dict[str, MatchList[Match]]:
         """Find all patterns in a single screenshot using batch matching.
 
         Args:
@@ -131,7 +134,7 @@ class BatchTemplateMatcher:
             else:
                 unmasked_patterns.append(p)
 
-        results: dict[str, list[Match]] = {p.name: [] for p in patterns}
+        results = {p.name: MatchList[Match]() for p in patterns}
 
         # Batch match unmasked patterns via MTM
         if unmasked_patterns:
@@ -167,12 +170,12 @@ class BatchTemplateMatcher:
         similarity: float,
         offset_x: int,
         offset_y: int,
-    ) -> dict[str, list[Match]]:
+    ) -> dict[str, MatchList[Match]]:
         """Run MTM batch matching on unmasked patterns.
 
         Chunks patterns into batches of MAX_BATCH_SIZE to limit memory.
         """
-        all_results: dict[str, list[Match]] = {p.name: [] for p in patterns}
+        all_results = {p.name: MatchList[Match]() for p in patterns}
 
         # Chunk patterns to limit memory usage
         for chunk_start in range(0, len(patterns), MAX_BATCH_SIZE):
@@ -197,8 +200,8 @@ class BatchTemplateMatcher:
 
             method_id = self._METHOD_MAP[self.method]
 
-            # MTM.matchTemplates returns list of (label, bbox, score) tuples
-            hits = self._match_templates(
+            # A hit is a (label, bbox, score) tuple
+            hits, cut_short = self._match_templates(
                 list_templates,
                 names,
                 search_img,
@@ -229,6 +232,8 @@ class BatchTemplateMatcher:
                     name=label,
                 )
                 all_results[label].append(Match(match_obj))
+            for name in cut_short:
+                all_results[name].limit_reached = True
 
         # Sort each pattern's matches by score descending
         for name in all_results:
@@ -244,33 +249,96 @@ class BatchTemplateMatcher:
         similarity: float,
         method_id: int,
         max_overlap: float,
-    ) -> list[Any]:
+    ) -> tuple[list[Any], set[str]]:
         """Run MTM, removing overlaps across patterns or within each one.
+
+        Matches with other content than their template are removed first, so that
+        they do not hide a match of another pattern or size.
 
         names holds the pattern name of each template, since a label may
         carry a scale.
+
+        Returns:
+            Tuple of (hits, names of the patterns that have more than were checked)
         """
         import MTM
 
         if self.cross_template_nms:
-            groups = [list_templates]
+            groups = [list(range(len(names)))]
         else:
-            by_name: dict[str, list[tuple[str, np.ndarray]]] = {}
-            for name, template in zip(names, list_templates, strict=True):
-                by_name.setdefault(name, []).append(template)
+            by_name: dict[str, list[int]] = {}
+            for index, name in enumerate(names):
+                by_name.setdefault(name, []).append(index)
             groups = list(by_name.values())
 
-        return [
-            hit
-            for group in groups
-            for hit in MTM.matchTemplates(
-                group,
-                search_img,
-                score_threshold=similarity,
-                method=method_id,
+        check = ContentCheck(search_img)
+        for _, template in list_templates:
+            check.add_image(template)
+        hits = []
+        cut_short: set[str] = set()
+        for group in groups:
+            # Two patterns can share a name, so the hits are labelled by number
+            numbered = [(str(index), list_templates[index][1]) for index in group]
+            found, cut = self._with_content(
+                MTM.findMatches(
+                    numbered, search_img, method=method_id, score_threshold=similarity
+                ),
+                check,
+                max_overlap,
+                lowest_first=method_id == cv2.TM_SQDIFF_NORMED,
+            )
+            cut_short |= {names[index] for index in cut}
+            found = [
+                (list_templates[int(index)][0], box, score) for index, box, score in found
+            ]
+            hits += MTM.NMS(
+                found,
+                scoreThreshold=similarity,
+                sortAscending=method_id == cv2.TM_SQDIFF_NORMED,
                 maxOverlap=max_overlap,
             )
-        ]
+        if check.refused:
+            logger.debug("%d matches show other content than the image", len(check.refused))
+        return hits, cut_short
+
+    @staticmethod
+    def _with_content(
+        hits: list[Any], check: ContentCheck, max_overlap: float, lowest_first: bool
+    ) -> tuple[list[Any], list[int]]:
+        """The hits that show the content of their template.
+
+        Takes the best first, and leaves out those that overlap a hit it has checked of
+        the same template too much: a plain edge gives thousands of hits. Checks
+        MAX_MATCHES of each template at most, and returns the templates with more too.
+        """
+        kept = []
+        cut = []
+        by_template: dict[str, list[Any]] = {}
+        for hit in hits:
+            by_template.setdefault(hit[0], []).append(hit)
+        for index, own in by_template.items():
+            own.sort(key=lambda hit: hit[2], reverse=not lowest_first)
+            lefts, tops = np.array([hit[1][:2] for hit in own]).T
+            width, height = own[0][1][2:]
+            left_out = np.zeros(len(own), dtype=bool)
+            checked = 0
+            for i, hit in enumerate(own):
+                if left_out[i]:
+                    continue
+                if checked == MAX_MATCHES:
+                    logger.warning(
+                        "A pattern has more than %d matches; only the best ones are checked",
+                        MAX_MATCHES,
+                    )
+                    cut.append(int(index))
+                    break
+                checked += 1
+                x, y = hit[1][:2]
+                if check.accepts(BestPosition(int(index), x, y, float(hit[2]))):
+                    kept.append(hit)
+                shared = (width - abs(lefts - x)).clip(0) * (height - abs(tops - y)).clip(0)
+                left_out |= shared > max_overlap * (2 * width * height - shared)
+        return kept, cut
 
     @staticmethod
     def _warn_unmatchable(pattern: Pattern, reason: str) -> None:
@@ -279,17 +347,9 @@ class BatchTemplateMatcher:
 
     def _has_active_mask(self, pattern: Pattern) -> bool:
         """Check if pattern has an active mask (not all-opaque)."""
-        if pattern.mask is not None:
-            if not (np.all(pattern.mask == 1.0) or np.all(pattern.mask == 255)):
-                return True
-
-        if pattern.pixel_data is not None:
-            if len(pattern.pixel_data.shape) == 3 and pattern.pixel_data.shape[2] == 4:
-                alpha = pattern.pixel_data[:, :, 3]
-                if not np.all(alpha == 255):
-                    return True
-
-        return False
+        if pattern.pixel_data is None:
+            return False
+        return active_mask(pattern.pixel_data, pattern.mask) is not None
 
     def _get_template_bgr(self, pattern: Pattern) -> np.ndarray:
         """Extract BGR template from pattern (stripping alpha if present)."""
@@ -356,7 +416,7 @@ class BatchTemplateMatcher:
         similarity: float = 0.8,
         search_region: tuple[int, int, int, int] | None = None,
         scales: list[float] | None = None,
-    ) -> dict[str, list[Match]]:
+    ) -> dict[str, MatchList[Match]]:
         """Find all patterns at multiple scales in a single screenshot.
 
         Generates scaled variants of each template, feeds the full set to
@@ -407,7 +467,7 @@ class BatchTemplateMatcher:
             else:
                 unmasked_patterns.append(p)
 
-        results: dict[str, list[Match]] = {p.name: [] for p in patterns}
+        results = {p.name: MatchList[Match]() for p in patterns}
 
         # Build scaled template list for all unmasked patterns
         if unmasked_patterns:
@@ -436,7 +496,7 @@ class BatchTemplateMatcher:
 
                 # Run MTM on the full set of scaled templates
                 # Use a generous maxOverlap here — we do our own cross-scale NMS
-                hits = self._match_templates(
+                hits, cut_short = self._match_templates(
                     list_templates,
                     names,
                     search_img,
@@ -471,9 +531,10 @@ class BatchTemplateMatcher:
                 # Cross-scale NMS per pattern
                 for name in list(results.keys()):
                     if len(results[name]) > 1:
-                        results[name] = self._nms_matches(
-                            results[name], self.nms_overlap_threshold
+                        results[name] = MatchList(
+                            self._nms_matches(results[name], self.nms_overlap_threshold)
                         )
+                    results[name].limit_reached = name in cut_short
 
         # Sequential fallback for masked patterns (no multi-scale via MTM)
         if masked_patterns:

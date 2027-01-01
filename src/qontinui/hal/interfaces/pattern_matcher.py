@@ -224,19 +224,3 @@ class IPatternMatcher(ABC):
             set if there are more matches
         """
         pass
-
-    @abstractmethod
-    def detect_edges(
-        self, image: Image.Image, low_threshold: int = 50, high_threshold: int = 150
-    ) -> Image.Image:
-        """Detect edges in image.
-
-        Args:
-            image: Input image
-            low_threshold: Low threshold for edge detection
-            high_threshold: High threshold for edge detection
-
-        Returns:
-            Edge-detected image
-        """
-        pass
