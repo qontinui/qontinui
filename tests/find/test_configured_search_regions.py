@@ -172,6 +172,7 @@ def _context(
     return SimpleNamespace(
         config=SimpleNamespace(state_map=state_map, states=states, image_map={}),
         within_action_timeout=lambda seconds: seconds,
+        partly_done=None,
         matches_found=0,
         state_executor=object(),
         monitor_index=monitor,
@@ -947,6 +948,31 @@ async def test_the_finds_of_the_library_follow_the_linked_image(draw, pointer, m
     for found, why in await _library_finds():
         assert not found
         assert "linked to image 'panel'" in why
+
+
+async def test_the_options_of_the_basic_find_can_have_a_linked_region(draw, pointer):
+    load(button(box(ELSEWHERE)), panel())
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+    regions = SearchRegions()
+    regions.linked_images = ["panel"]
+    options = PatternFindOptionsBuilder().set_search_regions(regions).build()
+
+    async def find() -> ActionResult:
+        found = ActionResultBuilder(options)
+        objects = ObjectCollectionBuilder().with_images(state_image).build()
+        await Find().perform(found, objects)
+        return found.build()
+
+    put(draw(COPY), (-700, 300))
+    assert (await find()).success
+    put(draw(COPY), (-700, 300), icon=False)
+    result = await find()
+    assert (result.success, result.output_text) == (False, "")
+    draw(COPY)
+    result = await find()
+    assert not result.success
+    assert "linked to image 'panel'" in result.output_text
 
 
 @pytest.mark.parametrize("more", [(), (box(ELSEWHERE),)], ids=["alone", "and-more"])

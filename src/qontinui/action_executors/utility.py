@@ -9,7 +9,7 @@ from typing import Any
 
 from ..config.schema import Action, ScreenshotActionConfig, WaitActionConfig
 from ..exceptions import ActionExecutionError, ScreenCaptureException
-from .base import ActionExecutorBase
+from .base import ActionExecutorBase, ActionOutcome
 from .registry import register_executor
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ class UtilityActionExecutor(ActionExecutorBase):
         """
         return ["WAIT", "SCREENSHOT"]
 
-    async def execute(self, action: Action, typed_config: Any) -> bool:
+    async def execute(self, action: Action, typed_config: Any) -> bool | ActionOutcome:
         """Execute utility action with validated configuration.
 
         Args:
@@ -80,7 +80,9 @@ class UtilityActionExecutor(ActionExecutorBase):
                 action_id=action.id,
             )
 
-    def _execute_wait(self, action: Action, typed_config: WaitActionConfig) -> bool:
+    def _execute_wait(
+        self, action: Action, typed_config: WaitActionConfig
+    ) -> bool | ActionOutcome:
         """Execute WAIT action - pause execution for specified duration.
 
         Args:
@@ -88,7 +90,7 @@ class UtilityActionExecutor(ActionExecutorBase):
             typed_config: Pre-validated WaitActionConfig
 
         Returns:
-            bool: True if wait completed successfully
+            True, or a failure if a timeout ended the wait
 
         Raises:
             ActionExecutionError: If duration is invalid
@@ -115,10 +117,18 @@ class UtilityActionExecutor(ActionExecutorBase):
 
             # Convert milliseconds to seconds
             duration_seconds = self.context.within_action_timeout(duration_ms / 1000.0)
-            duration_ms = round(duration_seconds * 1000)
+            wanted_ms, duration_ms = duration_ms, round(duration_seconds * 1000)
 
             logger.info(f"Waiting {duration_ms}ms ({duration_seconds}s)")
             self.context.wait(duration_seconds)
+            if duration_ms < wanted_ms:
+                cut_short = ActionExecutionError(
+                    action_type="WAIT",
+                    reason=f"the timeout ended the wait after {duration_ms} of "
+                    f"{wanted_ms} ms",
+                    action_id=action.id,
+                )
+                return ActionOutcome(success=False, error=cut_short)
 
             self._emit_action_success(
                 action,

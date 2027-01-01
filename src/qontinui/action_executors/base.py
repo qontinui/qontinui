@@ -78,7 +78,14 @@ class ActionOutcome:
 class TargetNotFoundError(RuntimeError):
     """An action did nothing, because its target is not there."""
 
-    def __init__(self, target: Any) -> None:
+    def __init__(self, target: Any, limit_ms: int | None = None) -> None:
+        """Describe the target.
+
+        Args:
+            target: Target configuration
+            limit_ms: How long it was looked for, if the timeout of the action ended
+                that before the timeout of the target
+        """
         names: list[str] = []
         for name in ("region_id", "location_id", "image_id", "text"):
             names += filter(None, [getattr(target, name, None)])
@@ -91,10 +98,13 @@ class TargetNotFoundError(RuntimeError):
         options = getattr(target, "search_options", None)
         timeout = options and options.timeout
         minimum = options and options.min_matches
+        within = f" with a timeout of {timeout} ms" if timeout else ""
+        if limit_ms is not None:
+            within = f" in the {limit_ms} ms that the timeout of the action left"
         super().__init__(
             f"the {getattr(target, 'type', 'given')} target was not found"
             + (f" at least {minimum} times" if minimum and minimum > 1 else "")
-            + (f" with a timeout of {timeout} ms" if timeout else "")
+            + within
             + (f": {', '.join(names)}" if names else "")
         )
 
@@ -196,6 +206,10 @@ class ExecutionContext:
     # Whether a search of the action under way failed in a way that looking again
     # cannot change, such as without an OCR engine
     search_failed_for_good: bool = field(default=False)
+
+    # The matches that a failed attempt of the action under way was to act on, and how
+    # many of them it did act on
+    partly_done: tuple[list[ActionResult], int] | None = field(default=None)
 
     # How many matches the searches for targets have found so far
     matches_found: int = field(default=0)

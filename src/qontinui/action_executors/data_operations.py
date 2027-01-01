@@ -102,9 +102,10 @@ class DataOperationsExecutorAdapter(ActionExecutorBase):
         monitor = getattr(self.context, "monitor_index", None)
         if target is None:
             return await read_text(monitor)
-        located = await TargetResolver(self.context).wait_for(target)
+        targets = TargetResolver(self.context)
+        located = await targets.wait_for(target)
         if located is None or not located.matches:
-            raise TargetNotFoundError(target)
+            raise targets.not_found(target)
         match = located.matches[0]
         if found_text := match.match_object.ocr_text:
             return found_text

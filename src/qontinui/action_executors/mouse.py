@@ -7,6 +7,8 @@ point of the screen a target leads to.
 
 import logging
 import time
+from collections.abc import Awaitable, Callable
+from functools import cached_property
 from typing import Any
 
 from ..actions.action_result import ActionResult
@@ -158,7 +160,7 @@ class MouseActionExecutor(ActionExecutorBase):
             return
         location = await self._targets.point(target)
         if location is None:
-            raise TargetNotFoundError(target)
+            raise self._targets.not_found(target)
         self.context.note_press()
         require(self.context.mouse.click(*location), "mouse_click", f"{location}")
 
@@ -195,7 +197,7 @@ class MouseActionExecutor(ActionExecutorBase):
 
     # Helper methods
 
-    @property
+    @cached_property
     def _targets(self) -> TargetResolver:
         return TargetResolver(self.context)
 
@@ -253,7 +255,7 @@ class MouseActionExecutor(ActionExecutorBase):
         """
         location = await self._targets.point(typed_config.target)
         if not location:
-            raise TargetNotFoundError(typed_config.target)
+            raise self._targets.not_found(typed_config.target)
 
         # Get duration from config (convert milliseconds to seconds)
         duration_ms = typed_config.move_duration or 0
@@ -294,7 +296,7 @@ class MouseActionExecutor(ActionExecutorBase):
         if typed_config.target:
             location = await self._targets.point(typed_config.target)
             if location is None and self._names_a_place(typed_config.target):
-                raise TargetNotFoundError(typed_config.target)
+                raise self._targets.not_found(typed_config.target)
         elif typed_config.coordinates:
             location = (typed_config.coordinates.x, typed_config.coordinates.y)
 
@@ -337,7 +339,7 @@ class MouseActionExecutor(ActionExecutorBase):
             if location is None and self._names_a_place(typed_config.target):
                 self._release(button)
                 # Not raised, which would say that nothing was done
-                error = TargetNotFoundError(typed_config.target)
+                error = self._targets.not_found(typed_config.target)
                 logger.error(f"MOUSE_UP at the current position: {error}")
                 return ActionOutcome(success=False, error=error)
         elif typed_config.coordinates:
@@ -378,7 +380,7 @@ class MouseActionExecutor(ActionExecutorBase):
                 self.context.pointed_at = None
                 self._move(location)
             elif self._names_a_place(typed_config.target):
-                raise TargetNotFoundError(typed_config.target)
+                raise self._targets.not_found(typed_config.target)
 
         logger.info(f"Scrolling {direction} by {clicks} clicks")
         amount = clicks if direction in ("up", "right") else -clicks
@@ -410,22 +412,59 @@ class MouseActionExecutor(ActionExecutorBase):
         Raises:
             ActionExecutionError: If some matches were clicked, but not all
         """
-        several = await self._targets.several_results(typed_config.target)
-        if several is None:
+        acted = await self._act_on_several(
+            action,
+            typed_config.target,
+            "clicked",
+            lambda result: self._click_once(action, typed_config, result),
+        )
+        if not acted:
             await self._click_once(action, typed_config, None)
-            return True
-        for clicked, result in enumerate(several):
+        return True
+
+    async def _act_on_several(
+        self,
+        action: Action,
+        target: Any,
+        done: str,
+        act: Callable[[ActionResult], Awaitable[None]],
+    ) -> bool:
+        """Act on each match of a target of which several are meant.
+
+        Another attempt goes on with the match that failed, without a new search.
+
+        Args:
+            action: Action model
+            target: Target configuration
+            done: What was done to a match, for the error
+            act: Acts on the one match of a result
+
+        Returns:
+            False, without doing anything, if the action acts on one match only
+
+        Raises:
+            ActionExecutionError: If some matches were acted on, but not all
+        """
+        several: list[ActionResult] | None
+        several, before = self.context.partly_done or (
+            await self._targets.several_results(target),
+            0,
+        )
+        if several is None:
+            return False
+        for count, result in enumerate(several[before:], before):
             try:
-                if clicked and (halted := self.context.halt_reason()):
+                if count and (halted := self.context.halt_reason()):
                     raise halted
-                await self._click_once(action, typed_config, result)
+                await act(result)
             except Exception as e:
-                if not clicked:
+                if not count:
                     raise
+                self.context.partly_done = several, count
                 # Without the error as cause, which would be reported in its place
                 raise ActionExecutionError(
                     action_type=action.type,
-                    reason=f"{clicked} of {len(several)} matches were clicked, then: "
+                    reason=f"{count} of {len(several)} matches were {done}, then: "
                     + failure_reason(e),
                     action_id=action.id,
                 ) from None
@@ -482,7 +521,7 @@ class MouseActionExecutor(ActionExecutorBase):
             location = await self._targets.point(typed_config.target)
             logger.debug(f"Got location: {location}")
             if not location:
-                raise TargetNotFoundError(typed_config.target)
+                raise self._targets.not_found(typed_config.target)
         else:
             logger.debug(
                 "No target specified - clicking at current position (pure action)"
@@ -697,7 +736,7 @@ class MouseActionExecutor(ActionExecutorBase):
         # Get start location
         start = await self._targets.point(typed_config.source)
         if not start:
-            raise TargetNotFoundError(typed_config.source)
+            raise self._targets.not_found(typed_config.source)
 
         # Get destination - can be TargetConfig, Coordinates, or Region
         destination = typed_config.destination
@@ -707,7 +746,7 @@ class MouseActionExecutor(ActionExecutorBase):
             destination = RegionTarget(region=destination)
         end = await self._targets.point(destination)
         if not end:
-            raise TargetNotFoundError(typed_config.destination)
+            raise self._targets.not_found(typed_config.destination)
 
         # Get timing values (convert milliseconds to seconds)
         duration = (
@@ -764,24 +803,13 @@ class MouseActionExecutor(ActionExecutorBase):
         """
         from .highlight_overlay import HighlightOverlay
 
-        several = await self._targets.several_results(typed_config.target)
-        locations: list[tuple[int, int]] = []
-        for result in several or []:
-            point = await self._targets.screen_point(result, result.matches[0])
-            locations.append((point.x, point.y))
-        if several is None:
-            location = await self._targets.point(typed_config.target)
-            if not location:
-                raise TargetNotFoundError(typed_config.target)
-            locations = [location]
-
         # Extract configuration with defaults
         duration = typed_config.duration or 2000  # Default 2 seconds
         color = typed_config.color or "#FF0000"  # Default red
         thickness = typed_config.thickness or 3  # Default 3px
         style = typed_config.style or "box"  # Default box style
 
-        for x, y in locations:
+        def show(x: int, y: int) -> None:
             logger.info(
                 f"Highlighting at ({x}, {y}) - duration={duration}ms, color={color}, "
                 f"thickness={thickness}px, style={style}"
@@ -794,4 +822,15 @@ class MouseActionExecutor(ActionExecutorBase):
                 thickness=thickness,
                 style=style,
             ).show()
+
+        async def show_match(result: ActionResult) -> None:
+            point = await self._targets.screen_point(result, result.matches[0])
+            show(point.x, point.y)
+
+        target = typed_config.target
+        if not await self._act_on_several(action, target, "highlighted", show_match):
+            location = await self._targets.point(target)
+            if not location:
+                raise self._targets.not_found(target)
+            show(*location)
         return True

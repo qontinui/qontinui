@@ -18,7 +18,7 @@ from ..config.schema import Action
 from ..exceptions import ActionExecutionError
 from ..hal.services.accessibility_session import TreeUnsettledError
 from ..linked_regions import UnplacedRegionError
-from .base import ActionExecutorBase, ActionOutcome, TargetNotFoundError
+from .base import ActionExecutorBase, ActionOutcome
 from .registry import register_executor
 from .target_resolver import TargetResolver
 
@@ -112,7 +112,7 @@ class VisionActionExecutor(ActionExecutorBase):
             return self._failed(action, e)
 
         if result is None or not result.success:
-            error = TargetNotFoundError(target)
+            error = self.target_resolver.not_found(target)
             logger.warning(f"{action.type} action failed: {error}")
             return ActionOutcome(success=False, error=error, did_nothing=True)
 

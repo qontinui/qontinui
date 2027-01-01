@@ -1,5 +1,6 @@
 """Find and MoveMouse see every image of a StateImage, not only the first."""
 
+import asyncio
 from typing import Any
 
 import numpy as np
@@ -446,6 +447,24 @@ async def test_a_find_looks_again_for_its_search_duration(
 
     assert result.build().success is found
     assert len(find_action.calls) == looks
+
+
+async def test_other_tasks_run_before_a_find_looks_again(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(TimeWrapper, "is_mock_mode", lambda _self: False)
+    find_action = _FindAction()
+    looks_before: list[int] = []
+
+    async def other() -> None:
+        await asyncio.sleep(0.01)
+        looks_before.append(len(find_action.calls))
+
+    builder = PatternFindOptionsBuilder().set_search_duration(0.2)
+    find = Find(find_action=find_action)
+    result = ActionResultBuilder(builder.build())
+    await asyncio.gather(find.perform(result, _collection(_state_image("a"))), other())
+
+    assert len(find_action.calls) == 2
+    assert looks_before == [1]
 
 
 async def test_move_mouse_does_not_look_outside_the_regions(

@@ -154,6 +154,7 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
         They replace the search regions of every StateImage. Without them each image
         is searched in its own, and one that has none on the entire screen. They have
         no effect with use_defined_region, which takes those of the StateImages.
+        Regions that are linked to a StateImage are where that one is found.
 
         Args:
             search_regions: The regions to search within

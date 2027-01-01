@@ -1088,11 +1088,12 @@
           "type": "object"
         },
         "ExecutionSettings": {
-          "description": "Execution control settings of one action.\n\nAttributes:\n    timeout: For how many milliseconds the action may wait for something and be\n        tried again; 0 is no limit. An attempt that is under way goes on after it,\n        and an action that succeeded does not fail because of it. The actions\n        inside the action have this limit too.\n    continue_on_error: Whether the run goes on after this action failed. It\n        wins over the failure strategy of the configuration; error connections\n        of the action win over both. The action has failed either way.",
+          "description": "Execution control settings of one action.\n\nAttributes:\n    timeout: For how many milliseconds the action may wait for something and be\n        tried again, a year at most; 0 is no limit. No action inside the action\n        starts after it, and a loop ends. An attempt that is under way goes on. The\n        action fails if it did not do all that it was to do, and not otherwise.\n    continue_on_error: Whether the run goes on after this action failed. It\n        wins over the failure strategy of the configuration; error connections\n        of the action win over both. The action has failed either way.",
           "properties": {
             "timeout": {
               "anyOf": [
                 {
+                  "maximum": 31536000000,
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -1460,7 +1461,7 @@
       "type": "object"
     },
     "AllResultsTarget": {
-      "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+      "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
       "properties": {
         "type": {
           "const": "allResults",
@@ -1977,7 +1978,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -4287,7 +4288,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -5826,11 +5827,12 @@
           "type": "object"
         }
       },
-      "description": "Execution control settings of one action.\n\nAttributes:\n    timeout: For how many milliseconds the action may wait for something and be\n        tried again; 0 is no limit. An attempt that is under way goes on after it,\n        and an action that succeeded does not fail because of it. The actions\n        inside the action have this limit too.\n    continue_on_error: Whether the run goes on after this action failed. It\n        wins over the failure strategy of the configuration; error connections\n        of the action win over both. The action has failed either way.",
+      "description": "Execution control settings of one action.\n\nAttributes:\n    timeout: For how many milliseconds the action may wait for something and be\n        tried again, a year at most; 0 is no limit. No action inside the action\n        starts after it, and a loop ends. An attempt that is under way goes on. The\n        action fails if it did not do all that it was to do, and not otherwise.\n    continue_on_error: Whether the run goes on after this action failed. It\n        wins over the failure strategy of the configuration; error connections\n        of the action win over both. The action has failed either way.",
       "properties": {
         "timeout": {
           "anyOf": [
             {
+              "maximum": 31536000000,
               "minimum": 0,
               "type": "integer"
             },
@@ -6021,7 +6023,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -7570,7 +7572,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -10230,7 +10232,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -12703,7 +12705,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -14282,7 +14284,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -16009,7 +16011,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -17362,7 +17364,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -18706,7 +18708,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -20795,7 +20797,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -22751,7 +22753,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -24521,7 +24523,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -27587,7 +27589,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -30014,7 +30016,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -31443,7 +31445,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -32788,7 +32790,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -34180,7 +34182,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -35581,7 +35583,7 @@
           ]
         },
         "AllResultsTarget": {
-          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action. CLICK clicks each match, best\nfirst, and HIGHLIGHT draws a box around each. The other mouse actions use\nonly the best match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
+          "description": "Target all matches from last action result.\n\nThis target type enables actions to operate on all matches from the\nActionResult of a previous FIND action, in the order that they have there. CLICK\nclicks each match, and HIGHLIGHT draws a box around each. The other mouse actions\nuse only the first match.\n\nAttributes:\n    type: Literal type discriminator for this target type.\n\nExample:\n    To click every match from a FIND action:\n    {\n        \"type\": \"allResults\"\n    }",
           "properties": {
             "type": {
               "const": "allResults",
@@ -37482,11 +37484,12 @@
           "x-from-qontinui-schemas": true
         },
         "ExecutionSettings": {
-          "description": "Execution control settings of one action.\n\nAttributes:\n    timeout: For how many milliseconds the action may wait for something and be\n        tried again; 0 is no limit. An attempt that is under way goes on after it,\n        and an action that succeeded does not fail because of it. The actions\n        inside the action have this limit too.\n    continue_on_error: Whether the run goes on after this action failed. It\n        wins over the failure strategy of the configuration; error connections\n        of the action win over both. The action has failed either way.",
+          "description": "Execution control settings of one action.\n\nAttributes:\n    timeout: For how many milliseconds the action may wait for something and be\n        tried again, a year at most; 0 is no limit. No action inside the action\n        starts after it, and a loop ends. An attempt that is under way goes on. The\n        action fails if it did not do all that it was to do, and not otherwise.\n    continue_on_error: Whether the run goes on after this action failed. It\n        wins over the failure strategy of the configuration; error connections\n        of the action win over both. The action has failed either way.",
           "properties": {
             "timeout": {
               "anyOf": [
                 {
+                  "maximum": 31536000000,
                   "minimum": 0,
                   "type": "integer"
                 },

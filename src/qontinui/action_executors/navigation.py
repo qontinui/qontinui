@@ -222,7 +222,8 @@ class NavigationActionExecutor(ActionExecutorBase):
             How the action ended. Without untilSuccess it succeeds if every run does;
             a failed run ends the repetition unless the run goes on after such a
             failure, past this action and not at an error connection of it. With
-            untilSuccess the failures before the success are tolerated.
+            untilSuccess the failures before the success are tolerated. A timeout that
+            ends the repetition before the last run is a failure too.
 
         Raises:
             ActionExecutionError: If workflow_id is missing or unknown
@@ -281,6 +282,7 @@ class NavigationActionExecutor(ActionExecutorBase):
 
         tolerated: list[dict[str, str]] = []
         failed_runs: list[tuple[int, ActionOutcome]] = []
+        cut_short = None
         run_num = 0
         while run_num < total_runs:
             run_num += 1
@@ -300,10 +302,11 @@ class NavigationActionExecutor(ActionExecutorBase):
                     failed_runs.append((run_num + 1, ActionOutcome(False, halted)))
                     break
                 if not self.context.may_try_again_in(delay_seconds):
-                    logger.warning(
-                        f"Action {action.id}: its timeout ends the repetition after "
-                        f"{run_num} of {total_runs} runs"
+                    cut_short = (
+                        f"the timeout ended the repetition after {run_num} of "
+                        f"{total_runs} runs"
                     )
+                    logger.warning(f"Action {action.id}: {cut_short}")
                     break
                 if delay_seconds > 0:
                     logger.debug(f"Waiting {delay_ms}ms before next run")
@@ -317,13 +320,15 @@ class NavigationActionExecutor(ActionExecutorBase):
         if until_success and outcome.success:
             tolerated += [{"action_id": action.id, "error": r} for r in reasons]
             reasons = []
+        if cut_short and not until_success:
+            reasons.insert(0, cut_short)
         if not reasons:
             return ActionOutcome(success=True, tolerated=tuple(tolerated))
 
         # The last run is the one that untilSuccess gave up after
         reason = reasons[-1 if until_success else 0]
-        if len(reasons) > 1:
-            reason += f" ({len(reasons)} runs failed)"
+        if len(failed_runs) > 1 or (failed_runs and reason == cut_short):
+            reason += f" ({len(failed_runs)} runs failed)"
         return ActionOutcome(
             success=False,
             error=ActionExecutionError(

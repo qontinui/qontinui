@@ -253,7 +253,7 @@ class DelegatingActionExecutor:
             outcome = await self._with_retries(action)
         finally:
             self.context.waits_until = waits_until
-        if outcome.success or not self.context.halt_reason():
+        if outcome.success or not self._why_none_may_start(action):
             return outcome
         # Whatever it says itself, a stop may have made it fail
         return replace(outcome, halted=True)
@@ -262,7 +262,7 @@ class DelegatingActionExecutor:
         """Run the action as run_action() does, without a look at why the run is over."""
         import time
 
-        if halted := self.context.halt_reason():
+        if halted := self._why_none_may_start(action):
             return self._not_started(halted)
 
         action_start_time = time.time()
@@ -338,10 +338,12 @@ class DelegatingActionExecutor:
             logger.debug(f"Waiting {pause_before}ms before action")
             self._pause(pause_before / 1000.0)
 
-        if halted := self.context.halt_reason():
+        if halted := self._why_none_may_start(action):
             return self._not_started(halted)
 
+        limit_around = self.context.waits_until
         self.context.limit_waits(action.execution.timeout if action.execution else None)
+        self.context.partly_done = None
 
         # The action's own retry count, else that of the configuration, which must not
         # repeat what a failed attempt did, a wait for a target, nor a search that
@@ -405,6 +407,8 @@ class DelegatingActionExecutor:
                             f"[PAUSE] Applying pause_after_end: {pause_after}ms ({pause_after / 1000.0}s) for action {action.type}"
                         )
                         logger.debug(f"Waiting {pause_after}ms after action")
+                        # Its own timeout is for what comes before
+                        self.context.waits_until = limit_around
                         self._pause(pause_after / 1000.0)
                         logger.debug(
                             "[PAUSE_DEBUG] Completed pause for %s", action.type
@@ -428,16 +432,20 @@ class DelegatingActionExecutor:
                 is_enough = not is_own and (
                     self.context.waited_in_vain or self.context.search_failed_for_good
                 )
+                is_last = attempt == total_attempts - 1
                 may_repeat_this = may_repeat or outcome.did_nothing
-                if is_enough or not may_repeat_this or self._is_out_of_time(action):
+                if (
+                    is_last
+                    or is_enough
+                    or not may_repeat_this
+                    or self._is_out_of_time(action)
+                ):
                     total_attempts = attempt + 1
                     break
 
-                # Action failed, retry if attempts remain
-                if attempt < total_attempts - 1:
-                    logger.info(
-                        f"Action failed, retrying... (attempt {attempt + 2}/{total_attempts})"
-                    )
+                logger.info(
+                    f"Action failed, retrying... (attempt {attempt + 2}/{total_attempts})"
+                )
 
             except (BreakLoop, ContinueLoop) as signal:
                 # The action did its part; the enclosing loop does the rest
@@ -503,6 +511,18 @@ class DelegatingActionExecutor:
             success=False, error=type(halted)(f"not started: {halted}"), started=False
         )
 
+    def _why_none_may_start(self, action: Action) -> Exception | None:
+        """Why this action may not start, or None if it may.
+
+        After the timeout of an action around it none may. BREAK and CONTINUE may: they
+        only say that an iteration is over.
+        """
+        if halted := self.context.halt_reason():
+            return halted
+        if action.type in ("BREAK", "CONTINUE") or self.context.may_try_again_in(0):
+            return None
+        return TimeoutError("the timeout of an action around it is over")
+
     def _is_out_of_time(self, action: Action) -> bool:
         """Whether the timeout of the action would be over before another attempt."""
         if self.context.may_try_again_in(_RETRY_PAUSE_S):
@@ -511,8 +531,9 @@ class DelegatingActionExecutor:
         return True
 
     def _pause(self, seconds: float) -> None:
-        """Wait between actions, no longer than the run may go on."""
+        """Wait between actions, no longer than the run and the actions around may."""
         seconds = self.context.within_time_limit(seconds)
+        seconds = self.context.within_action_timeout(seconds)
         self.time_wrapper.wait(seconds, self.context.stop_event)
 
     def _outcome_of(self, action: Action, result: Any) -> ActionOutcome:

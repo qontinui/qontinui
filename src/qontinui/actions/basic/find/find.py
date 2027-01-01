@@ -8,6 +8,7 @@ The ActionInterface pattern is preserved for compatibility with the Brobot-style
 
 import asyncio
 from dataclasses import replace
+from functools import partial
 
 from ....actions.find import FindAction, FindResult
 from ....actions.find import FindOptions as NewFindOptions
@@ -202,11 +203,15 @@ class Find(ActionInterface):
         look = defined_regions
         if not config.use_defined_region:
             look = find_state_images
-            options = replace(
-                options,
-                search_regions=config.search_regions.get_regions(fixed=True),
-                search_regions_monitor=config.search_regions.monitor_index,
-            )
+            regions = config.search_regions
+            if regions.unplaced_links:
+                look = partial(find_state_images, instead=regions)
+            else:
+                options = replace(
+                    options,
+                    search_regions=regions.get_regions(fixed=True),
+                    search_regions_monitor=regions.monitor_index,
+                )
 
         if strategy == FindStrategy.FIRST:
             results: list[FindResult] = []
