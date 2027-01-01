@@ -369,7 +369,7 @@ class ExtractionOrchestrator:
             Detected framework type
         """
         try:
-            with open(package_json_path) as f:
+            with open(package_json_path, encoding="utf-8") as f:
                 package_data = json.load(f)
 
             dependencies = {

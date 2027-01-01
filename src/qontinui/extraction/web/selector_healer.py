@@ -432,7 +432,7 @@ class HealingHistory:
                 "records": [r.to_dict() for r in self.records],
             }
             self.storage_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.storage_path, "w") as f:
+            with open(self.storage_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
         except Exception as e:
             logger.warning(f"Failed to save healing history: {e}")
@@ -443,7 +443,7 @@ class HealingHistory:
             return
 
         try:
-            with open(self.storage_path) as f:
+            with open(self.storage_path, encoding="utf-8") as f:
                 data = json.load(f)
 
             for record_data in data.get("records", []):
