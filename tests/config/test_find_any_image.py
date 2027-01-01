@@ -119,9 +119,16 @@ def test_any_other_workflow_stays_as_it_is(workflow: Any):
     assert workflow == before
 
 
-def test_empty_settings_are_none():
-    empty = {"execution": {}, "base": {}, "expectations": None, "name": "Look", "position": [1, 2]}
-
+@pytest.mark.parametrize(
+    "empty",
+    [
+        {"execution": {}, "base": {}, "expectations": None, "name": "Look", "position": [1, 2]},
+        {"retryCount": 0, "continueOnError": False},
+        {"expectations": {"is_terminal_on_failure": False}},
+    ],
+    ids=["empty", "no-retries", "not-terminal"],
+)
+def test_settings_that_ask_for_nothing_are_none(empty: dict[str, Any]):
     [find] = find_any_image_as_find(helper({**check("one"), **empty}))["actions"]
 
     assert find["type"] == "FIND"

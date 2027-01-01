@@ -95,4 +95,5 @@ def _plain_config[Config: BaseModel](
     beside = parsed.model_dump(
         include={"base", "execution", "expectations"}, exclude_defaults=True
     )
-    return None if any(beside.values()) else config
+    asks_for_something = any(any(settings.values()) for settings in beside.values() if settings)
+    return None if asks_for_something else config
