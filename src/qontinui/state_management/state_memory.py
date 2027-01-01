@@ -135,30 +135,32 @@ class StateMemory:
     def add_active_state(self, state_id: int) -> None:
         """Add a state to the active state list.
 
-        The UNKNOWN state stands for no known state: any other state ends it, and
-        it is not added beside one.
-
         Args:
             state_id: ID of state to activate
         """
         if state_id and state_id > 0:
-            state = self.state_service.get_state(state_id) if self.state_service else None
-            unknown = str(SpecialStateType.UNKNOWN)
-            if state and state.name == unknown and self.active_states - {state_id}:
-                logger.debug("UNKNOWN not added: a known state is active")
-                return
-
             self.active_states.add(state_id)
             logger.debug(f"Added state {state_id} to active states")
 
             # Update state probability and visit count
-            if state:
-                state.set_probability_to_base_probability()
-                state.add_visit()
+            if self.state_service:
+                state = self.state_service.get_state(state_id)
+                if state:
+                    state.set_probability_to_base_probability()
+                    state.add_visit()
 
-                for other in self.get_active_state_list():
-                    if other is not state and other.name == unknown and other.id:
-                        self.remove_active_state(other.id)
+            self.settle_unknown_state()
+
+    def settle_unknown_state(self) -> None:
+        """Deactivate the UNKNOWN state if a known state is active.
+
+        UNKNOWN stands for no known state. During a transition both are active.
+        """
+        if len(self.active_states) < 2:
+            return
+        for state in self.get_active_state_list():
+            if state.name == str(SpecialStateType.UNKNOWN) and state.id is not None:
+                self.remove_active_state(state.id)
 
     def remove_active_state(self, state_id: int) -> None:
         """Remove a state from the active state list.
