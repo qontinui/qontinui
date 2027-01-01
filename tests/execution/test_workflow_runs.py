@@ -324,6 +324,38 @@ def test_a_repetition_is_also_read_as_the_web_exporter_writes_it(
     assert ran.count("c") == runs
 
 
+@pytest.mark.parametrize("key", ["repetition", "workflowRepetition"])
+@pytest.mark.parametrize(
+    "repetition, field",
+    [
+        ({"maxRepeats": -1}, "maxRepeats"),
+        ({"maxRepeats": -3, "untilSuccess": True}, "maxRepeats"),
+        ({"maxRepeats": 2, "delay": -1}, "delay"),
+    ],
+)
+def test_a_negative_repetition_is_refused(
+    load: Load,
+    capsys: pytest.CaptureFixture[str],
+    key: str,
+    repetition: Spec,
+    field: str,
+):
+    config = {"workflowId": "called", key: {"enabled": True, **repetition}}
+    rep = {"type": "RUN_WORKFLOW", "config": config}
+    load(workflow("wf", rep=rep), workflow("called", c=ok()), loads=False)
+
+    problem = f"{key}.{field}: Input should be greater than or equal to 0"
+    assert f"action 'rep': {problem}" in capsys.readouterr().out
+
+
+def test_a_repetition_of_zero_runs_the_workflow_once(load: Load, ran: list[str]):
+    rep = call("called", maxRepeats=0, delay=0)
+    runner = load(workflow("wf", rep=rep), workflow("called", c=ok()))
+
+    assert summary_of(runner)["success"]
+    assert ran.count("c") == 1
+
+
 @pytest.mark.parametrize("repetition, runs", [({}, 1), ({"untilSuccess": True}, 3)])
 @pytest.mark.parametrize("strategy", ["stop", "continue"])
 def test_a_repeated_workflow_with_an_error_route_goes_only_there(

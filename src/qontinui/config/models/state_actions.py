@@ -36,8 +36,8 @@ class WorkflowRepetition(BaseModel):
     """Workflow repetition configuration."""
 
     enabled: bool
-    max_repeats: int = Field(alias="maxRepeats")
-    delay: int | None = None
+    max_repeats: int = Field(alias="maxRepeats", ge=0)
+    delay: int | None = Field(None, ge=0)
     until_success: bool | None = Field(None, alias="untilSuccess")
 
     model_config = {"populate_by_name": True}
