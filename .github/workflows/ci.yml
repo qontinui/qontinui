@@ -240,6 +240,76 @@ jobs:
           # keyboard_operations → from pynput import keyboard).
           xvfb-run -a poetry run pytest --cov=src/qontinui --cov-report=xml --cov-report=term
 
+  tests-windows:
+    # The suite of `tests` on Windows, where a path, a console encoding or a process that
+    # behaves differently is invisible to Linux (qontinui#200 fixed four such defects, all
+    # found by hand). Like `tests`, without the [ml] extra.
+    #
+    # Hosted: free for a public repository, a clean machine for every run, and no
+    # self-hosted Windows runner serves this repository.
+    # Not on merge candidates: coord waits there for every check, and hosted Windows can
+    # queue for an hour or more. A Windows defect that only two changes together cause
+    # therefore shows on main, after the landing.
+    # Budget: 40 minutes for the whole job, no owner yet. The last step reports it.
+    # Plan: qontinui-dev-notes plans/2026-12-30-the-qontinui-test-suite-runs-on-windows-in-ci.md
+    if: ${{ !startsWith(github.ref, 'refs/heads/merge-candidate') }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Record the start of the job
+        shell: bash
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+
+      # Same sibling-repo path-deps as the tests job (see tests job comment).
+      - name: Checkout sibling repo (qontinui-schemas)
+        shell: bash
+        run: |
+          cd "$GITHUB_WORKSPACE/.."
+          git clone --depth 1 https://github.com/qontinui/qontinui-schemas.git
+
+      - name: Checkout sibling repo (multistate)
+        shell: bash
+        run: |
+          cd "$GITHUB_WORKSPACE/.."
+          git clone --depth 1 https://github.com/qontinui/multistate.git
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Poetry
+        run: pipx install poetry==2.5.3
+
+      # No cache: a cold install takes about half a minute.
+      - name: Install dependencies
+        run: poetry install --no-interaction --no-ansi
+
+      # Rationale: see the tests job.
+      - name: Enforce owners of contested packages (cv2)
+        run: poetry run python scripts/enforce_package_owners.py
+
+      - name: Install Playwright browsers
+        run: poetry run playwright install chromium
+
+      - name: Install the TypeScript parser
+        run: npm ci --prefix src/qontinui/extraction/static/typescript --no-audit --no-fund
+
+      # No PYTHONUTF8 here: the suite must meet the encoding a Windows user has.
+      - name: Run tests
+        run: poetry run pytest --no-cov -rs --junitxml=junit.xml
+
+      # Also after a red or a failed step, so that every run reports what it ran. Raise
+      # --min-ran as the suite grows; it guards against a run that is green and empty.
+      - name: Check that the suite ran
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: python scripts/check_test_run.py junit.xml --min-ran 8300 --budget-minutes 40 --started-at "$JOB_STARTED"
+
   imagegen:
     # The image provider (docker/imagegen): its licence manifest and recipe tests (plan
     # 2026-10-13-image-generation-and-visual-judgment, Phase 2) and the image facade's tests

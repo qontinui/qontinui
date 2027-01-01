@@ -98,6 +98,10 @@
 # 8. NO actions/cache EQUIVALENT. The Actions lane restores ~/.cache/pypoetry
 #    between runs; a cold CI node resolves and downloads the full dependency set,
 #    which is why the install step below carries the maximum per-step timeout.
+#
+# 9. ci.yml's `tests-windows` job — the suite on Windows. This manifest has no
+#    field that asks for an operating system, so a step here runs on whatever
+#    machine takes the dispatch. A green run on Linux would not be this gate.
 # ===========================================================================
 
 version = 1
