@@ -80,6 +80,17 @@ class IScreenCapture(ABC):
         """
         pass
 
+    def get_desktop_origin(self) -> tuple[int, int]:
+        """Get the screen position of a capture of all monitors.
+
+        Override this if such a capture can start left of or above every monitor.
+        """
+        monitors = self.get_monitors()
+        return (
+            min((m.x for m in monitors), default=0),
+            min((m.y for m in monitors), default=0),
+        )
+
     @abstractmethod
     def get_screen_size(self) -> tuple[int, int]:
         """Get screen size.

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ....primary_monitor import marked_primary
 from ...models.base import BoundingBox, Screenshot, Viewport
 from ...web.models import ExtractedElement
 from ..base import DetectedRegion, InteractionAction, RuntimeExtractor, StateChange
@@ -99,6 +100,8 @@ class UITARSExplorer(RuntimeExtractor):
         self._target: ExtractionTarget | None = None
         self._screen_capture: Any = None
         self._current_screenshot: np.ndarray[Any, Any] | None = None
+        # Where the last capture of a whole monitor is on the screen
+        self._captured_origin = (0, 0)
 
     @property
     def provider(self) -> UITARSProviderBase:
@@ -199,7 +202,10 @@ class UITARSExplorer(RuntimeExtractor):
         pass
 
     async def simulate_interaction(self, action: InteractionAction) -> StateChange:
-        """Simulate a user interaction and observe state changes."""
+        """Simulate a user interaction and observe state changes.
+
+        The ``x`` and ``y`` of its metadata are absolute screen coordinates.
+        """
         screenshot_before = await self._capture_screenshot_array()
 
         # Execute the action
@@ -460,8 +466,10 @@ class UITARSExplorer(RuntimeExtractor):
                 "height": region.height,
             }
         else:
-            # Primary monitor
-            monitor = self._screen_capture.monitors[1]
+            # The primary monitor, or the first one if the system marks none
+            monitors = self._screen_capture.monitors
+            monitor = monitors[(marked_primary(monitors) or 0) + 1]
+            self._captured_origin = (monitor["left"], monitor["top"])
 
         screenshot = self._screen_capture.grab(monitor)
 
@@ -474,23 +482,25 @@ class UITARSExplorer(RuntimeExtractor):
         """Execute a UI-TARS action through the HAL controllers.
 
         Args:
-            action: UITARSAction to execute
+            action: UITARSAction to execute, with coordinates in the last capture
+                of a whole monitor
 
         Returns:
             True if action succeeded
         """
+        left, top = self._captured_origin
         try:
             return await self._execute_hal_action(
                 action.action_type.value,
-                x=action.x,
-                y=action.y,
+                x=None if action.x is None else action.x + left,
+                y=None if action.y is None else action.y + top,
                 text=action.text,
                 scroll_direction=action.scroll_direction,
                 scroll_amount=action.scroll_amount,
                 keys=action.keys,
                 duration=action.duration,
-                end_x=action.end_x,
-                end_y=action.end_y,
+                end_x=None if action.end_x is None else action.end_x + left,
+                end_y=None if action.end_y is None else action.end_y + top,
             )
         except Exception as e:
             logger.error(f"Action execution failed: {e}")

@@ -28,6 +28,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
 
+from ..find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
 from ..hal.interfaces.keyboard_controller import IKeyboardController
 from ..hal.interfaces.mouse_controller import IMouseController, MouseButton
 from ..hal.interfaces.screen_capture import IScreenCapture
@@ -266,8 +267,7 @@ class VgaRuntime:
         pred_bbox = self._ground_element(sm, screenshot, element)
         drift = self._drift.check(pred_bbox, element.bbox, screenshot=screenshot)
 
-        cx, cy = pred_bbox.center
-        clicked = self._mouse.click_at(cx, cy, button=MouseButton.LEFT)
+        clicked = self._click_center(pred_bbox)
         status: Literal["ok", "drift", "failed"]
         error: str | None = None
         if not clicked:
@@ -285,6 +285,12 @@ class VgaRuntime:
             status=status,
             error=error,
         )
+
+    def _click_center(self, bbox: BBox) -> bool:
+        """Click the center of a box found on a capture of the screen."""
+        left, top = PureActionsScreenshotProvider(self._capture).frame_origin()
+        x, y = bbox.center
+        return self._mouse.click_at(left + x, top + y, button=MouseButton.LEFT)
 
     def _do_type(
         self,
@@ -311,8 +317,7 @@ class VgaRuntime:
             prompt = element.prompt
 
             # Click to focus before typing.
-            cx, cy = pred_bbox.center
-            if not self._mouse.click_at(cx, cy, button=MouseButton.LEFT):
+            if not self._click_center(pred_bbox):
                 return VgaStepEvent(
                     action=action,
                     prompt=prompt,

@@ -135,8 +135,9 @@ def test_coordinate_service_real_monitors():
     # Should detect at least one monitor
     assert len(desktop.monitors) > 0
 
-    # At least one should be primary
-    assert any(m.is_primary for m in desktop.monitors)
+    # The system may mark none, as under Xvfb
+    assert sum(m.is_primary for m in desktop.monitors) <= 1
+    assert desktop.get_primary_monitor() is not None
 
     # Test round-trip conversion
     original = VirtualPoint(100, 200)

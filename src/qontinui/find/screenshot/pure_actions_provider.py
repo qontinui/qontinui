@@ -73,21 +73,18 @@ class PureActionsScreenshotProvider(ScreenshotProvider):
     def frame_origin(self, monitor: int | None = None) -> tuple[int, int]:
         """Get the absolute screen position of a full capture's top-left pixel.
 
-        Without a monitor this is the top-left of all monitors, which is
+        Without a monitor this is the top-left of the whole desktop, which is
         negative when a monitor lies left of or above the primary.
         """
         config = getattr(self.screen, "config", None)
         if monitor is not None:
-            monitors = [self.screen.get_monitors()[monitor]]
+            captured = self.screen.get_monitors()[monitor]
         elif getattr(config, "enable_multi_monitor", True):
-            monitors = self.screen.get_monitors()
+            return self.screen.get_desktop_origin()
         else:
             # The HAL then captures the primary monitor only
-            monitors = [self.screen.get_primary_monitor()]
-        return (
-            min((m.x for m in monitors), default=0),
-            min((m.y for m in monitors), default=0),
-        )
+            captured = self.screen.get_primary_monitor()
+        return captured.x, captured.y
 
     def monitor_area(self, monitor: int) -> Region:
         """Get the rectangle of a monitor, in absolute screen coordinates.
