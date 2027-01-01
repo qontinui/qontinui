@@ -286,22 +286,6 @@ class TestWorkflowOrchestrator:
         assert result.success
         assert result.completed_actions == 1
 
-    def test_execute_parallel_sequential_fallback(self):
-        """Test parallel execution (currently sequential fallback)."""
-        executor = MockActionExecutor(success_sequence=[True, True, True])
-        orchestrator = WorkflowOrchestrator(action_executor=executor)
-
-        action_groups = [
-            [MockAction("g1_a1"), MockAction("g1_a2")],
-            [MockAction("g2_a1")],
-        ]
-        results = orchestrator.execute_parallel(action_groups)
-
-        assert len(results) == 2
-        assert all(r.success for r in results)
-        assert results[0].completed_actions == 2
-        assert results[1].completed_actions == 1
-
     def test_retry_policy_override(self):
         """Test that retry policy can be overridden per workflow."""
         executor = MockActionExecutor(success_sequence=[False, True])

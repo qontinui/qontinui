@@ -299,16 +299,6 @@ class SnapshotRecorder:
                 if match.region
                 else None
             ),
-            "search_area": (
-                {
-                    "x": match.search_area.x,
-                    "y": match.search_area.y,
-                    "width": match.search_area.w,
-                    "height": match.search_area.h,
-                }
-                if match.search_area
-                else None
-            ),
             "image_name": match.image.name if match.image else None,
         }
 

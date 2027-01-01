@@ -400,16 +400,6 @@ class StateImage:
         """
         return self.owner_state_name
 
-    def get_all_match_snapshots(self) -> list[Any]:
-        """Get all match snapshots for this state image.
-
-        Returns:
-            List of match snapshots
-        """
-        # This would typically return historical match data
-        # For now, return empty list
-        return []
-
     def __str__(self) -> str:
         """String representation."""
         state_name = self.owner_state.name if self.owner_state else "None"

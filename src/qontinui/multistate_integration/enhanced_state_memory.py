@@ -19,7 +19,7 @@ from qontinui.state_management.state_memory import StateMemory
 from .multistate_adapter import MultiStateAdapter
 
 if TYPE_CHECKING:
-    from qontinui.state_management.state_memory import StateService
+    from qontinui.model.state.state_service import StateService
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,6 @@ class OcclusionInfo:
 
     covering_state_id: int
     hidden_state_ids: set[int]
-    occlusion_type: str  # 'modal', 'spatial', 'logical'
     confidence: float = 1.0
 
 
@@ -92,7 +91,6 @@ class EnhancedStateMemory(StateMemory):
         if activate:
             self.active_states.add(state_id)
             self._update_occlusions()
-            self._check_dynamic_transitions()
 
     def remove_state(self, state_id: int) -> None:
         """Remove a state and handle reveal transitions.
@@ -178,9 +176,8 @@ class EnhancedStateMemory(StateMemory):
         # Update MultiState
         self.multistate_adapter.sync_with_state_memory()
 
-        # Check for occlusions and dynamic transitions
+        # Check for occlusions
         self._update_occlusions()
-        self._check_dynamic_transitions()
 
     def deactivate_group(self, group_name: str) -> None:
         """Deactivate all states in a group atomically.
@@ -238,21 +235,6 @@ class EnhancedStateMemory(StateMemory):
         occluded = self.get_occluded_states()
         return cast(set[int], self.active_states - occluded)
 
-    def get_dynamic_transitions(self) -> list[StateTransition]:
-        """Get currently available dynamic transitions.
-
-        Returns:
-            List of dynamically generated transitions
-        """
-        # Filter out expired transitions
-        valid_transitions = []
-        for trans in self.dynamic_transitions:
-            # Check if transition is still valid
-            # (Would check temporal validity here)
-            valid_transitions.append(trans)
-
-        return valid_transitions
-
     def _update_occlusions(self) -> None:
         """Update occlusion tracking based on current active states."""
         # Detect occlusions using MultiState
@@ -265,7 +247,6 @@ class EnhancedStateMemory(StateMemory):
                 new_occlusions[covering_id] = OcclusionInfo(
                     covering_state_id=covering_id,
                     hidden_state_ids=set(),
-                    occlusion_type="modal",  # Simplified - would detect type
                 )
             new_occlusions[covering_id].hidden_state_ids.add(occluded_id)
 
@@ -273,15 +254,6 @@ class EnhancedStateMemory(StateMemory):
 
         if new_occlusions:
             logger.debug(f"Updated occlusions: {len(new_occlusions)} covering states")
-
-    def _check_dynamic_transitions(self) -> None:
-        """Check for and generate dynamic transitions based on current state."""
-        # This would check for:
-        # 1. Reveal transitions for occluded states
-        # 2. Self-transitions for validation
-        # 3. Discovered service transitions
-        # 4. Temporal transitions that have become valid
-        pass
 
     def get_statistics(self) -> dict[str, Any]:
         """Get enhanced statistics about state memory.

@@ -128,14 +128,10 @@ class MonitorManager:
         """
         self.properties = properties
         self.monitor_cache: dict[int, MonitorInfo] = {}
-        self.operation_monitor_map: dict[str, int] = {}
         self.headless_mode = False
         self.primary_monitor_index = 0
 
         self._initialize_monitors()
-
-        if properties and properties.monitor.operation_monitor_map:
-            self.operation_monitor_map.update(properties.monitor.operation_monitor_map)
 
     def _detect_primary_monitor(self) -> int:
         """Detect the primary monitor based on position.
@@ -263,72 +259,6 @@ class MonitorManager:
             )
             self.monitor_cache[0] = info
 
-    def get_screen(
-        self, monitor_index: int | None = None, operation_name: str | None = None
-    ) -> Optional["Screen"]:
-        """Get Screen object for specified monitor or operation.
-
-        Args:
-            monitor_index: Optional monitor index (0-based)
-            operation_name: Optional operation name for specific monitor assignment
-
-        Returns:
-            Screen object for the specified monitor or None in headless mode
-        """
-        if self.headless_mode:
-            logger.debug("Running in headless mode - returning None Screen")
-            return None
-
-        # Determine which monitor to use
-        if operation_name and operation_name in self.operation_monitor_map:
-            monitor_index = self.operation_monitor_map[operation_name]
-            if self.properties and self.properties.monitor.log_monitor_info:
-                logger.debug(
-                    f"Operation '{operation_name}' assigned to monitor {monitor_index}"
-                )
-        elif monitor_index is None:
-            # Use default monitor from configuration or primary
-            if self.properties and self.properties.monitor.default_screen_index >= 0:
-                monitor_index = self.properties.monitor.default_screen_index
-            elif self.properties and self.properties.monitor.default_screen_index == -1:
-                monitor_index = self.primary_monitor_index
-                logger.debug(f"Using detected primary monitor: Monitor {monitor_index}")
-            else:
-                monitor_index = 0
-
-        if not self.is_valid_monitor_index(monitor_index):
-            logger.warning(
-                f"Invalid monitor index: {monitor_index}. Using primary monitor."
-            )
-            monitor_index = self.primary_monitor_index
-
-        if self.properties and self.properties.monitor.log_monitor_info:
-            info = self.monitor_cache.get(monitor_index)
-            if info:
-                logger.debug(
-                    f"Using monitor {monitor_index}: {info.device_id} for operation"
-                )
-
-        # Return a Screen-like object (would need actual implementation)
-        # For now, return None to indicate we're not using SikuliX screens
-        return None
-
-    def get_all_screens(self) -> list[Optional["Screen"]]:
-        """Get all available screens for multi-monitor search.
-
-        Returns:
-            List of all Screen objects
-        """
-        screens: list[Screen | None] = []
-        if self.headless_mode:
-            logger.debug("Running in headless mode - returning empty screen list")
-            return screens
-
-        for i in range(self.get_monitor_count()):
-            screens.append(self.get_screen(monitor_index=i))
-
-        return screens
-
     def is_valid_monitor_index(self, index: int) -> bool:
         """Check if monitor index is valid.
 
@@ -374,24 +304,6 @@ class MonitorManager:
             List of all MonitorInfo objects
         """
         return list(self.monitor_cache.values())
-
-    def set_operation_monitor(self, operation_name: str, monitor_index: int) -> None:
-        """Set monitor for specific operation.
-
-        Args:
-            operation_name: Name of operation
-            monitor_index: Monitor index to use
-        """
-        if self.is_valid_monitor_index(monitor_index):
-            self.operation_monitor_map[operation_name] = monitor_index
-            logger.info(
-                f"Assigned operation '{operation_name}' to monitor {monitor_index}"
-            )
-        else:
-            logger.error(
-                f"Cannot assign operation '{operation_name}' to invalid monitor index: "
-                f"{monitor_index}"
-            )
 
     def get_monitor_at_point(self, x: int, y: int) -> int:
         """Get the monitor containing a specific point.
@@ -465,14 +377,3 @@ class MonitorProperties:
         """Initialize monitor properties."""
         self.multi_monitor_enabled = False
         self.log_monitor_info = False
-        self.default_screen_index = 0
-        self.operation_monitor_map: dict[str, int] = {}
-
-
-class Screen:
-    """Placeholder for Screen class.
-
-    Would represent a SikuliX Screen or equivalent.
-    """
-
-    pass

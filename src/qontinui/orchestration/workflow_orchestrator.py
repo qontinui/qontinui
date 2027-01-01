@@ -268,32 +268,6 @@ class WorkflowOrchestrator:
 
         return self.execute_workflow(actions, context)
 
-    def execute_parallel(
-        self,
-        action_groups: list[list[Any]],
-        context: ExecutionContext | None = None,
-    ) -> list[WorkflowResult]:
-        """Execute multiple action sequences in parallel.
-
-        Note: This is a placeholder for future parallel execution.
-        Currently executes sequentially.
-
-        Args:
-            action_groups: List of action sequences
-            context: Optional shared execution context
-
-        Returns:
-            List of WorkflowResult instances
-        """
-        context = context or ExecutionContext()
-        results = []
-
-        for actions in action_groups:
-            result = self.execute_workflow(actions, context)
-            results.append(result)
-
-        return results
-
     def _get_action_name(self, action: Any) -> str:
         """Get a descriptive name for an action.
 

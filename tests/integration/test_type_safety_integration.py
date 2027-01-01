@@ -354,22 +354,21 @@ class TestTypeAnnotationCoverage:
                     "__repr__",
                 ], f"Method {name} missing return type hint"
 
-    def test_public_functions_have_type_hints(self):
-        """Test that public functions have type hints."""
+    def test_builder_methods_have_type_hints(self):
+        """Test that the methods of the result builder have type hints."""
         import inspect
 
-        from qontinui.actions import result_builder
+        from qontinui.actions import ActionResultBuilder
 
-        # Check builder functions
         for name, func in inspect.getmembers(
-            result_builder, predicate=inspect.isfunction
+            ActionResultBuilder, predicate=inspect.isfunction
         ):
             if not name.startswith("_"):
                 sig = inspect.signature(func)
                 # Should have return annotation
                 assert (
                     sig.return_annotation != inspect.Signature.empty
-                ), f"Function {name} missing return type hint"
+                ), f"Method {name} missing return type hint"
 
 
 class TestOptionalTypeHandling:
