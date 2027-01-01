@@ -644,18 +644,22 @@ def find_any_image(*image_ids: str, wait: bool, workflow_id: str = "helper") -> 
 
 
 def helper_config(helper: dict[str, Any], *, inline: bool, loop: bool) -> dict[str, Any]:
-    """A run that reaches the helper by a transition, or by RUN_WORKFLOW inside a LOOP."""
-    config = menu_config(inline=inline)
-    transition = config["transitions"][0]
+    """A click opens Menu, then the helper looks for it.
+
+    They run by a transition, or in a LOOP that reaches the helper by RUN_WORKFLOW.
+    """
+    config = menu_config(click("open", 1), inline=inline)
+    [transition] = config["transitions"]
     if inline:
-        transition["inlineWorkflows"] = [helper]
+        transition["inlineWorkflows"].append(helper)
     else:
-        transition["workflows"] = [helper["id"]]
-        config["workflows"][1] = helper
+        transition["workflows"].append(helper["id"])
+        config["workflows"].append(helper)
     if loop:
         call = {"id": "call", "type": "RUN_WORKFLOW", "config": {"workflowId": helper["id"]}}
-        body = {"loopType": "FOR", "iterations": 1, "actions": ["call"]}
-        config["workflows"][0] = workflow({"id": "loop", "type": "LOOP", "config": body}, call)
+        body = {"loopType": "FOR", "iterations": 1, "actions": ["first", "call"]}
+        steps = {"id": "loop", "type": "LOOP", "config": body}
+        config["workflows"][0] = workflow(steps, click("first", 1), call)
 
     def image(image_id: str, shown: np.ndarray) -> dict[str, Any]:
         png = io.BytesIO()
@@ -676,6 +680,19 @@ def helper_config(helper: dict[str, Any], *, inline: bool, loop: bool) -> dict[s
     return config
 
 
+@pytest.fixture
+def opens_on_click(monkeypatch: pytest.MonkeyPatch, mouse: FakeInput) -> None:
+    """Show BUTTON only after a click: a state that is there already is not navigated to."""
+    capture = FakeScreen.capture_screen
+
+    def capture_screen(self: FakeScreen, monitor: int | None = None) -> Image.Image:
+        frame = capture(self, monitor)
+        return frame if mouse.clicks else Image.new("RGB", frame.size, (128, 128, 128))
+
+    monkeypatch.setattr(FakeScreen, "capture_screen", capture_screen)
+
+
+@pytest.mark.usefixtures("opens_on_click")
 @pytest.mark.parametrize("loop", [False, True], ids=["transition", "loop"])
 @pytest.mark.parametrize("inline", [False, True], ids=["workflows", "inlineWorkflows"])
 @pytest.mark.parametrize("wait", [False, True], ids=["ifs", "ifs-and-wait"])
@@ -697,6 +714,7 @@ def test_a_find_any_image_helper_fails_when_no_image_is_there(
     result = invoke(tmp_path, "run", **helper_config(helper, inline=inline, loop=loop))
 
     assert (result.exit_code == 0) is found, result.output
+    assert "optimized-find-if-0" in result.output  # The helper did run
     if not found:
         for image_id in image_ids:
             assert image_id in result.output
@@ -710,20 +728,20 @@ def test_a_helper_that_finds_nothing_ends_the_run(tmp_path: Path, mouse: FakeInp
         main(["run", write_config(tmp_path / "config.json", **config)])
 
     assert exit_info.value.code == 1
-    assert mouse.clicks == []
+    assert mouse.clicks == [(1, 1)]
 
 
 def test_an_inline_helper_that_finds_nothing_ends_the_loop(tmp_path: Path, mouse: FakeInput):
     config = helper_config(find_any_image("gone", "other", wait=False), inline=True, loop=True)
-    loop, call = config["workflows"][0]["actions"]
-    loop["config"] |= {"actions": ["call", "after"], "breakOnError": True}
-    config["workflows"][0] = workflow(loop, call, click("after", 2))
+    [steps] = config["workflows"]
+    steps["actions"][0]["config"] |= {"actions": ["first", "call", "after"], "breakOnError": True}
+    steps["actions"].append(click("after", 2))
 
     with pytest.raises(SystemExit) as exit_info:
         main(["run", write_config(tmp_path / "config.json", **config)])
 
     assert exit_info.value.code == 1
-    assert mouse.clicks == []
+    assert mouse.clicks == [(1, 1)]
 
 
 def test_nothing_runs_after_a_refused_configuration(tmp_path: Path, mouse: FakeInput):
