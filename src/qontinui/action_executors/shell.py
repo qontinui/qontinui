@@ -638,7 +638,7 @@ class ShellActionExecutor(ActionExecutorBase):
 
             # Log execution metadata
             try:
-                with open(execution_json) as f:
+                with open(execution_json, encoding="utf-8") as f:
                     metadata = json.load(f)
                 logger.info(
                     f"Found results for workflow: {metadata.get('workflow_name', 'unknown')}"
