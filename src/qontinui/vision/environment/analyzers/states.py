@@ -143,7 +143,7 @@ class VisualStateLearner(BaseAnalyzer[VisualStates]):
                 before = self._ensure_bgr(before)
 
                 # Analyze the before state
-                signature = self._extract_visual_signature(before)
+                signature = self.extract_visual_signature(before)
 
                 # Determine if this was enabled or disabled
                 if obs.get("click_succeeded", True):
@@ -154,7 +154,7 @@ class VisualStateLearner(BaseAnalyzer[VisualStates]):
             # If there's a hover state captured
             if obs.get("hover_image") is not None:
                 hover_img = self._ensure_bgr(obs["hover_image"])
-                hover_sig = self._extract_visual_signature(hover_img)
+                hover_sig = self.extract_visual_signature(hover_img)
                 hover_samples.append({"image": hover_img, "signature": hover_sig})
 
         # Create enabled state
@@ -209,12 +209,12 @@ class VisualStateLearner(BaseAnalyzer[VisualStates]):
 
             if focused is not None:
                 focused = self._ensure_bgr(focused)
-                signature = self._extract_visual_signature(focused)
+                signature = self.extract_visual_signature(focused)
                 focused_samples.append({"image": focused, "signature": signature})
 
             if unfocused is not None:
                 unfocused = self._ensure_bgr(unfocused)
-                signature = self._extract_visual_signature(unfocused)
+                signature = self.extract_visual_signature(unfocused)
                 unfocused_samples.append({"image": unfocused, "signature": signature})
 
         if len(focused_samples) >= self.min_observations:
@@ -267,14 +267,14 @@ class VisualStateLearner(BaseAnalyzer[VisualStates]):
 
             if checked is not None:
                 checked = self._ensure_bgr(checked)
-                signature = self._extract_visual_signature(checked)
+                signature = self.extract_visual_signature(checked)
                 # Add checkbox-specific analysis
                 signature = self._analyze_checkbox_interior(checked, signature)
                 checked_samples.append({"image": checked, "signature": signature})
 
             if unchecked is not None:
                 unchecked = self._ensure_bgr(unchecked)
-                signature = self._extract_visual_signature(unchecked)
+                signature = self.extract_visual_signature(unchecked)
                 signature = self._analyze_checkbox_interior(unchecked, signature)
                 unchecked_samples.append({"image": unchecked, "signature": signature})
 
@@ -297,7 +297,7 @@ class VisualStateLearner(BaseAnalyzer[VisualStates]):
             total_observations=total,
         )
 
-    def _extract_visual_signature(
+    def extract_visual_signature(
         self,
         image: NDArray[np.uint8],
     ) -> VisualSignature:
