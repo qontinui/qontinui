@@ -41,9 +41,9 @@ class ComponentAnalyzer:
         self.components.extend(components)
         return components
 
-    def classify_components(self) -> None:
+    def classify_components(self, source_root: Path) -> None:
         """Classify components as states (page-level) or widgets (UI elements)."""
-        comp_module.classify_components(self.components)
+        comp_module.classify_components(self.components, source_root)
 
     def get_components(self) -> list[ComponentDefinition]:
         """Get all extracted components."""

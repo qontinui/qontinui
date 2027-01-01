@@ -274,6 +274,7 @@ def test_a_render_helper_belongs_to_the_component_around_it(tmp_path: Path) -> N
         _component(
             "  const [isOpen, setIsOpen] = useState(false);\n"
             "  const renderRow = row => <li onClick={() => setIsOpen(true)}>{isOpen && <On />}</li>;\n"
+            "  const _row = () => <i />;\n"
             "  function renderEnd() { return <b onClick={() => setIsOpen(false)} />; }\n"
             "  return <ul>{rows.map(renderRow)}{renderEnd()}</ul>;"
         )
