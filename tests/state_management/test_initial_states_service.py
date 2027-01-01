@@ -66,6 +66,49 @@ async def test_only_the_named_initial_states_are_searched_when_one_is_found(serv
     assert detector.state_memory.get_active_state_names() == ["Login"]
 
 
+@pytest.mark.parametrize("named", [True, False])
+async def test_initial_states_are_found_again_from_unknown(service, named):
+    UnknownState(service)
+    detector = _detector(service, screen := _Screen("Login"))
+    detector.state_memory.add_active_state(service.get_state_by_name("unknown").id)
+    initial = InitialStates(detector, detector.state_memory, service)
+    if named:
+        initial.add_state_set(70, "Login")
+
+    await initial.find_initial_states()
+
+    assert detector.state_memory.get_active_state_names() == ["Login"]
+    assert screen.searched == (["Login"] if named else ["Login", "Menu", "Settings"])
+
+
+async def test_the_likeliest_states_are_searched_first(service):
+    detector = _detector(service, screen := _Screen("Login"))
+    initial = InitialStates(detector, detector.state_memory, service)
+    initial.add_state_set(10, "Login", "Menu")
+    initial.add_state_set(20, "Settings")
+    initial.add_state_set(15, "Menu")
+
+    await initial.find_initial_states()
+
+    assert screen.searched == ["Settings", "Menu", "Login"]
+
+
+def test_mock_mode_draws_by_the_sum_of_the_weights(service, monkeypatch):
+    memory = StateMemory(service)
+    initial = InitialStates(None, memory, service)
+    for weight, name in ((1, "Login"), (5, "Menu"), (2, "Login")):
+        initial.add_state_set(weight, name)
+    drawn = []
+    monkeypatch.setattr(
+        "random.choices", lambda sets, weights: drawn.append(weights) or [sets[1]]
+    )
+
+    initial._mock_initial_states()
+
+    assert drawn == [[3, 5]]
+    assert memory.get_active_state_names() == ["Menu"]
+
+
 @pytest.mark.parametrize("rebuild", ["rebuild_active_states", "rebuild_active_states_async"])
 async def test_a_state_that_left_the_screen_is_replaced(service, rebuild):
     detector = _detector(service, _Screen("Settings"))
