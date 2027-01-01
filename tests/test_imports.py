@@ -1,6 +1,7 @@
 """Test that modules can be imported without errors."""
 
 import sys
+from importlib.util import find_spec
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,6 +14,14 @@ def test_import_state_management():
     assert QontinuiStateManager is not None
     assert State is not None
     assert Element is not None
+
+
+def test_the_startup_stand_in_is_gone():
+    """It set the process DPI-unaware and printed that physical pixels are used."""
+    import qontinui
+
+    assert not hasattr(qontinui, "PhysicalResolutionInitializer")
+    assert find_spec("qontinui.startup") is None
 
 
 def test_import_perception():
