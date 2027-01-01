@@ -50,7 +50,7 @@ def extract_components(parsed: FileParseResult, file_path: Path) -> list[Compone
     ]
 
 
-def classify_component(component: ComponentDefinition) -> ComponentCategory:
+def classify_component(component: ComponentDefinition, source_root: Path) -> ComponentCategory:
     """
     Classify a component as either a STATE (page-level) or WIDGET (UI element).
 
@@ -69,11 +69,12 @@ def classify_component(component: ComponentDefinition) -> ComponentCategory:
 
     Args:
         component: ComponentDefinition to classify
+        source_root: The root of the project. Folders above it say nothing.
 
     Returns:
         ComponentCategory.STATE or ComponentCategory.WIDGET
     """
-    file_path_str = str(component.file_path)
+    file_path_str = f"/{component.file_path.relative_to(source_root).as_posix()}"
     name = component.name
 
     # 1. Check if component has an associated route - strong indicator of STATE
@@ -157,7 +158,7 @@ def classify_component(component: ComponentDefinition) -> ComponentCategory:
     return ComponentCategory.WIDGET
 
 
-def classify_components(components: list[ComponentDefinition]) -> None:
+def classify_components(components: list[ComponentDefinition], source_root: Path) -> None:
     """
     Classify all components in place, updating their category field.
 
@@ -168,4 +169,4 @@ def classify_components(components: list[ComponentDefinition]) -> None:
         components: List of ComponentDefinition objects to classify
     """
     for component in components:
-        component.category = classify_component(component)
+        component.category = classify_component(component, source_root)

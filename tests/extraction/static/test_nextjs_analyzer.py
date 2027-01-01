@@ -467,7 +467,8 @@ SHELL = "const Shell = () => <p />;\n"
         ("export default withAuth((request, response) => response.end());", None),
         ("const Rows = items.map(item => <li />);\nexport default Rows;", None),
         ("const Page = lazy(() => import('./view'));\nexport default Page;", None),
-        ("export default build(() => 1, () => <p />);", None),
+        ("const Rows = map(items, item => <li />);\nexport default Rows;", None),
+        ("export default debounce(() => <p />);", None),
         ("export { default } from './view';", None),
         ("import View from './view';\nexport default memo(View);", None),
         ("const total = useMemo(() => 1);\nexport default total;", None),
@@ -732,6 +733,13 @@ def test_the_base_path_and_the_locales(tmp_path: Path, name: str, source: str) -
         "const withBase = config => ({ ...config, basePath: '/docs' });\n"
         "module.exports = withBase({ output: 'export' });",
         "module.exports = withSentryConfig({ basePath: '/docs' }, sentry);",
+        "const basePath = '/docs';\nconst assets = basePath.replace('/', '');\n"
+        "if (!basePath.startsWith('/')) fail(basePath);\nmodule.exports = { basePath };",
+        "const c = { basePath: '/docs' };\nconst name = c.basePath.slice(1);\nmodule.exports = c;",
+        "const withLog = c => { log(c); return c; };\n"
+        "module.exports = withLog({ basePath: '/docs' });",
+        "const c = { basePath: '/docs' };\nconst d = c;\nd.env = {};\nshow(c);\n"
+        "function show(x) { print(x); x.env.a = 1; }\nconsole.log(c);\nexport default withX(c);",
     ],
 )
 def test_a_base_path_that_the_file_shows(tmp_path: Path, source: str) -> None:
@@ -776,6 +784,27 @@ def test_a_base_path_that_the_file_shows(tmp_path: Path, source: str) -> None:
             "const i18n = { locales: ['en'] };\ndelete i18n.locales;\nexport default { i18n };",
             "i18n.locales",
         ),
+        ("const c = {};\nconst d = c;\nd.basePath = '/a';\nmodule.exports = c;", "basePath"),
+        ("const c = {};\nlet d;\nd = c;\nd.basePath = '/a';\nmodule.exports = c;", "basePath"),
+        ("const c = module.exports = {};\nc.basePath = '/a';", "basePath"),
+        ("module.exports = {};\nconst c = module.exports;\nc.basePath = '/a';", "basePath"),
+        (
+            "const c = { i18n: { locales: ['en'] } };\nconst { i18n } = c;\n"
+            "i18n.locales.push('de');\nmodule.exports = c;",
+            "i18n.locales",
+        ),
+        ("const c = {};\nsetup(c);\nmodule.exports = c;", BOTH),
+        (
+            "const c = {};\nsetup(1, c);\nfunction setup(n, x) { x.basePath = '/a'; }\n"
+            "module.exports = c;",
+            "basePath",
+        ),
+        (
+            "const withBase = c => { c.basePath = '/a'; return c; };\n"
+            "module.exports = withBase({});",
+            "basePath",
+        ),
+        ("const f = x => x(x);\nf(f);\nmodule.exports = f();", BOTH),
         ("module.exports = {};\nmodule.exports.basePath = '/a';", "basePath"),
         ("module.exports = {};\nexports.basePath = '/a';", "basePath"),
         ("module.exports = {};\nif (a) module.exports = { basePath: '/a' };", BOTH),

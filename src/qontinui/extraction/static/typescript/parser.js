@@ -18,10 +18,12 @@ const STATE_HOOKS = new Set([
 // Calls that change the object they get first
 const MERGES = /assign|merge|extend/i;
 
-// Methods of objects and arrays that leave them as they are
-const READ_METHODS = new Set([
-  'at', 'concat', 'entries', 'every', 'filter', 'find', 'flatMap', 'forEach', 'hasOwnProperty',
-  'includes', 'indexOf', 'join', 'keys', 'map', 'reduce', 'slice', 'some', 'toString', 'values',
+// Functions that only look at what they get, by how their names begin
+const READERS = /^(log|debug|info|warn|error|print|assert|validate|freeze)/i;
+
+// Methods of arrays that change them
+const CHANGING_METHODS = new Set([
+  'push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin',
 ]);
 
 // Modules whose `Link` opens another page
@@ -435,18 +437,16 @@ class TypeScriptParser {
    * a variable or the default export, itself or in calls such as `memo(...)`
    */
   isDefinition(path, component) {
-    // Other calls also take functions, so only what is a component beyond doubt counts there
+    // `debounce(...)` and others also take functions, so only what is a component beyond
+    // doubt counts there, in a call such as `withUser(...)` or `connect(state)(...)`
     const isView = (component.returns_jsx || component.extends === 'React.Component') &&
                    (component.name === 'default' || this.isCapitalized(component.name));
     const isWrapped = value => {
       if (!value.parentPath.isCallExpression() || value.listKey !== 'arguments') return false;
       const { callee } = value.parent;
-      const name = this.getCalleeName(callee) ?? '';
-      if (COMPONENT_WRAPPERS.has(name)) return true;
-      const before = value.container.slice(0, value.key);
-      return isView && !before.some(({ type }) => /Function/.test(type)) &&
-             (/^with[A-Z]/.test(name) ||
-              callee.type !== 'MemberExpression' && !/^use[A-Z]/.test(name));
+      const name = this.getCalleeName(callee);
+      return COMPONENT_WRAPPERS.has(name) ||
+             isView && (/^with[A-Z]/.test(name) || callee.type === 'CallExpression');
     };
 
     let value = this.wrapType(path);
@@ -677,6 +677,7 @@ class TypeScriptParser {
                             outer.parentPath.isVariableDeclarator()) &&
                            outer.findParent(around => around.isStatement()).parentPath.isProgram();
           exported.push(isAlways ? parentPath.get('right') : null);
+          isChanged ||= self.isAliasChanged(parentPath.get('right'), key);
         }
       },
     });
@@ -688,24 +689,35 @@ class TypeScriptParser {
    * for each that the file does not show. In a call that adds to a configuration, such as
    * `withMDX(config, options)`, that is any of the arguments; the first is the most likely.
    */
-  configurations(path, key, seen = new Set()) {
+  configurations(path, key, seen = new Set(), calls = new Map()) {
     path = path && this.followConstants(path, key);
     if (!path || seen.has(path.node)) return [null];
     seen.add(path.node);
 
     if (path.isObjectExpression()) return [path];
+    if (path.isIdentifier()) {
+      // A parameter of a function of this file stands for what the call gives
+      const binding = path.scope.getBinding(path.node.name);
+      if (!binding?.constant || this.isBindingChanged(binding, key)) return [null];
+      const index = binding.scope.block.params?.indexOf(binding.identifier) ?? -1;
+      const given = index === -1 ? null : calls.get(binding.scope.block)?.[index];
+      return this.configurations(given, key, seen, calls);
+    }
     if (path.isCallExpression()) {
-      const callee = this.followConstants(path.get('callee'));
-      if (callee?.isFunction()) return this.configurations(callee, key, seen);
+      const callee = this.calledFunction(path);
+      if (callee) {
+        calls.set(callee.node, path.get('arguments'));
+        return this.configurations(callee, key, seen, calls);
+      }
       if (MERGES.test(this.getCalleeName(path.node.callee))) return [null];
       const found = path.get('arguments')
         .filter(argument => !argument.isLiteral() && !argument.isArrayExpression())
-        .flatMap(argument => this.configurations(argument, key, seen));
+        .flatMap(argument => this.configurations(argument, key, seen, calls));
       return found.length > 0 ? found : [null];
     }
     if (path.isFunction()) {
       if (!path.get('body').isBlockStatement()) {
-        return this.configurations(path.get('body'), key, seen);
+        return this.configurations(path.get('body'), key, seen, calls);
       }
       const returned = [];
       path.traverse({
@@ -717,7 +729,7 @@ class TypeScriptParser {
         },
       });
       return returned.length === 1 && returned[0].node ?
-             this.configurations(returned[0], key, seen) : [null];
+             this.configurations(returned[0], key, seen, calls) : [null];
     }
     return [null];
   }
@@ -737,16 +749,28 @@ class TypeScriptParser {
         binding.path.node.id.type !== 'Identifier') {
       return path;
     }
-    if (binding.referencePaths.some(reference => this.changesValue(reference, key))) return null;
-    return this.followConstants(binding.path.get('init'), key, seen);
+    const value = this.followConstants(binding.path.get('init'), key, seen);
+    const { confident, value: known } = value?.evaluate() ?? {};
+    const isPrimitive = confident && Object(known) !== known;
+    return isPrimitive || !this.isBindingChanged(binding, key) ? value : null;
+  }
+
+  /**
+   * Whether the code changes the object or array in a variable, as `changesValue` says
+   */
+  isBindingChanged(binding, key, seen = new Set()) {
+    if (!binding || seen.has(binding)) return false;
+    seen.add(binding);
+    return binding.referencePaths.some(reference => this.changesValue(reference, key, seen));
   }
 
   /**
    * Whether the code around an occurrence of an object or array changes it, as in
-   * `config.basePath = '/a'`, `locales.push('de')` and `Object.assign(config, more)`.
+   * `config.basePath = '/a'`, `locales.push('de')` and `Object.assign(config, more)`, also
+   * through another variable, or can change it, as in `setup(config);`.
    * What changes only under another key than the given one does not count.
    */
-  changesValue(path, key) {
+  changesValue(path, key, seen = new Set()) {
     const members = [];
     let value = this.wrapType(path);
     while ((value.parentPath.isMemberExpression() ||
@@ -757,16 +781,68 @@ class TypeScriptParser {
     }
 
     const { parentPath } = value;
-    const isCalled = (parentPath.isCallExpression() || parentPath.isOptionalCallExpression()) &&
-                     value.key === 'callee' && members.length > 0;
-    if (isCalled && READ_METHODS.has(members.pop())) return false;
+    const isCall = parentPath.isCallExpression() || parentPath.isOptionalCallExpression();
+    if (isCall && value.key === 'callee' && !CHANGING_METHODS.has(members.pop())) return false;
     if (key && members.length > 0 && members[0] !== undefined && members[0] !== key) return false;
-    return isCalled ||
-           parentPath.isAssignmentExpression() && value.key === 'left' ||
+    if (isCall) {
+      return value.key === 'callee' ||
+             value.listKey === 'arguments' &&
+             this.changesArgument(parentPath, value.key, members.length > 0 ? null : key, seen);
+    }
+    return parentPath.isAssignmentExpression() && value.key === 'left' ||
            parentPath.isUpdateExpression() ||
            parentPath.isUnaryExpression({ operator: 'delete' }) ||
-           parentPath.isCallExpression() && value.listKey === 'arguments' && value.key === 0 &&
-           MERGES.test(this.getCalleeName(parentPath.node.callee));
+           this.isAliasChanged(value, members.length > 0 ? null : key, seen);
+  }
+
+  /**
+   * The function of this file that a call runs, or null
+   */
+  calledFunction(call) {
+    let callee = this.unwrapType(call.get('callee'));
+    if (callee.isIdentifier()) {
+      const binding = callee.scope.getBinding(callee.node.name);
+      if (!binding?.constant) return null;
+      callee = binding.path.isVariableDeclarator() ?
+               this.unwrapType(binding.path.get('init')) : binding.path;
+    }
+    return callee.isFunction() ? callee : null;
+  }
+
+  /**
+   * Whether a call changes or can change the argument at an index
+   */
+  changesArgument(call, index, key, seen) {
+    const name = this.getCalleeName(call.node.callee);
+    if (MERGES.test(name)) return index === 0;
+    const callee = this.calledFunction(call);
+    if (callee) {
+      const parameter = callee.node.params[index];
+      return parameter?.type === 'Identifier' &&
+             this.isBindingChanged(callee.scope.getBinding(parameter.name), key, seen);
+    }
+    // A call whose result is not used is there for what it does
+    const outer = call.parentPath.isAwaitExpression() ? call.parentPath : call;
+    return outer.parentPath.isExpressionStatement() && !READERS.test(name);
+  }
+
+  /**
+   * Whether a variable that gets the given value, as in `const other = config`, is used to
+   * change it
+   */
+  isAliasChanged(value, key, seen = new Set()) {
+    const targets = [];
+    while (value.parentPath.isAssignmentExpression() && value.key === 'right') {
+      targets.push(value.parent.left);
+      value = this.wrapType(value.parentPath);
+    }
+    if (value.parentPath.isVariableDeclarator()) targets.push(value.parent.id);
+    return targets.some(target =>
+      target.type === 'Identifier' ?
+      this.isBindingChanged(value.scope.getBinding(target.name), key, seen) :
+      target.type === 'ObjectPattern' && this.extractPatternProperties(target).some(
+        ({ property, name }) => (!key || property === key) &&
+          this.isBindingChanged(value.scope.getBinding(name), null, seen)));
   }
 
   /**
@@ -1471,7 +1547,7 @@ class TypeScriptParser {
    * Check if name is capitalized (likely a component)
    */
   isCapitalized(name) {
-    return name && name[0] === name[0].toUpperCase();
+    return /^\p{Lu}/u.test(name);
   }
 
   /**
