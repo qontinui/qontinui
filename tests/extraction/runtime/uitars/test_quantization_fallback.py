@@ -34,4 +34,5 @@ def test_the_warning_reports_the_import_error(monkeypatch, quantization):
     warning.assert_called_once()
     assert "sentinel" in warning.call_args.args[0]
     assert models.from_pretrained.call_count == 2
+    assert "quantization_config" not in models.from_pretrained.call_args.kwargs
     assert local.is_available()
