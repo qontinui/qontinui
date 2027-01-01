@@ -1,5 +1,6 @@
 """How often transitions succeed, and what that does to the choice of a path."""
 
+import itertools
 import sys
 import tempfile
 from pathlib import Path
@@ -73,25 +74,49 @@ def _outcomes(transition):
     return transition.times_successful, transition.times_failed
 
 
-def test_a_failed_arrival_counts_as_a_failure():
+def test_a_failed_arrival_counts_as_a_failure(clock):
     _table, executor, arrives, cheap, _dear = _two_ways()
     arrives[0] = False
 
     assert executor.execute_transition(cheap).successful is False
 
     assert _outcomes(cheap) == (0, 1)
-    assert cheap.get_success_rate() == pytest.approx(0.5, abs=0.01)
+    assert cheap.get_success_rate() == 0.5
 
 
 @pytest.fixture
 def clock(monkeypatch):
     """The seconds on the clock that failures are forgotten by, as the only item."""
     seconds = [1000.0]
-    monkeypatch.setattr(
-        "qontinui.model.transition.enhanced_state_transition.time",
-        SimpleNamespace(monotonic=lambda: seconds[0]),
-    )
+    time = SimpleNamespace(monotonic=lambda: seconds[0])
+    for module in (
+        "model.transition.enhanced_state_transition",
+        "model.transition.state_transitions",
+        "multistate_integration.multistate_adapter",
+        "navigation.hybrid_path_finder",
+    ):
+        monkeypatch.setattr(f"qontinui.{module}.time", time)
     return seconds
+
+
+@pytest.mark.parametrize(
+    "strategy", [PathStrategy.OPTIMAL, PathStrategy.ALL_PATHS, PathStrategy.MOST_RELIABLE]
+)
+def test_the_first_of_equal_routes_is_taken_while_time_passes(monkeypatch, strategy):
+    table = StateTransitionsJointTable()
+    for name in ("first", "second"):
+        transition = CodeStateTransition(name=name, activate={SETTINGS}, times_failed=1)
+        transition._failed_at = 0.0
+        table.add_transition(transition, MENU)
+    monkeypatch.setattr("time.monotonic", itertools.count(1).__next__)
+
+    path = HybridPathFinder(table).find_path_to_states({MENU}, {SETTINGS}, strategy)
+
+    assert _names(path) == ["first"]
+
+
+def test_failures_given_at_the_start_count_from_then(clock):
+    assert CodeStateTransition(times_failed=1).get_success_rate() == 0.5
 
 
 def test_failures_are_forgotten_the_slower_the_more_there_are(clock):

@@ -408,8 +408,9 @@ def test_states_known_only_by_name_are_refused():
 def test_an_error_after_the_arrival_takes_everything_back(monkeypatch):
     active, memory = EnhancedActiveStateSet(), StateMemory()
     for number in (1, 3):
-        active.add_state(number)
+        active.add_state(number, blocking=number == 1)
         memory.active_states.add(number)
+    active.active_groups["open"] = {1}
     active.hide_state(1)
 
     def remove(_state_id):
@@ -432,5 +433,27 @@ def test_an_error_after_the_arrival_takes_everything_back(monkeypatch):
     assert result.errors == ["Transition execution failed: no memory"]
     assert (result.activated_states, result.deactivated_states) == (set(), set())
     assert active.get_active_states() == memory.active_states == {1, 3}
-    assert active.get_hidden_states() == {1}
+    assert active.get_hidden_states() == active.get_blocking_states() == {1}
+    assert active.get_group_states("open") == {1}
+    assert (transition.times_successful, transition.times_failed) == (0, 1)
+
+
+def test_an_error_after_a_failed_arrival_is_not_a_second_failure(monkeypatch):
+    table = StateTransitionsJointTable()
+    table.add_incoming_transition(_by_action(False), 2)
+    active = EnhancedActiveStateSet()
+    active.add_state(1)
+
+    def remove(_state_id):
+        raise RuntimeError("no states")
+
+    monkeypatch.setattr(active, "remove_state", remove)
+    transition = _by_action(True)
+
+    result = TransitionExecutor(joint_table=table, active_states=active).execute_transition(
+        transition
+    )
+
+    assert result.errors[-1] == "Transition execution failed: no states"
+    assert active.get_active_states() == {1}
     assert (transition.times_successful, transition.times_failed) == (0, 1)

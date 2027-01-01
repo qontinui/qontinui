@@ -212,6 +212,25 @@ def test_a_transition_of_a_refused_state_is_not_given_to_its_namesake(towards):
     assert table.get_registered_states() == set()
 
 
+def test_a_state_that_was_never_processed_is_not_taken_for_its_namesake():
+    @state(name="Menu")
+    class OtherMenu:
+        pass
+
+    @transition_set(to_states=SettingsState)
+    class Away:
+        @outgoing_transition(from_state=OtherMenu)
+        def go(self): ...
+
+    table = StateTransitionsJointTable()
+    with pytest.raises(ExceptionGroup) as raised:
+        _process(MenuState, SettingsState, Away, table=table)
+
+    [error] = raised.value.exceptions
+    assert str(error).startswith("Transition 'Away.go' names states that were not registered: ")
+    assert table.get_registered_states() == set()
+
+
 def test_a_state_that_was_processed_before_is_kept():
     service = StateService()
     processor = _processor(StateTransitionsJointTable(), service)

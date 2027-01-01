@@ -13,6 +13,7 @@ Thread Safety:
 import heapq
 import logging
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
@@ -229,6 +230,8 @@ class HybridPathFinder:
         Returns:
             Shortest path or None
         """
+        now = time.monotonic()
+
         # BFS to find shortest path
         queue: deque[tuple[int, Path]] = deque()
 
@@ -256,7 +259,7 @@ class HybridPathFinder:
                     # Found a valid path
                     final_path = current_path.copy()
                     final_path.add_state(-1, transition)  # -1 placeholder for targets
-                    self._calculate_path_score(final_path)
+                    self._calculate_path_score(final_path, now)
                     return final_path
 
                 # Otherwise, explore states this transition activates
@@ -281,6 +284,8 @@ class HybridPathFinder:
         Returns:
             Optimal path or None
         """
+        now = time.monotonic()
+
         # Priority queue: (cost, counter, state_id, path), -1 for the targets
         heap: list[tuple[float, int, int, Path]] = []
         counter = 0
@@ -298,7 +303,7 @@ class HybridPathFinder:
             _, _, current_state, current_path = heapq.heappop(heap)
 
             if current_state == -1:
-                self._calculate_path_score(current_path)
+                self._calculate_path_score(current_path, now)
                 return current_path
 
             # The first path to a state is the cheapest
@@ -319,7 +324,7 @@ class HybridPathFinder:
                     final_path = current_path.copy()
                     final_path.add_state(-1, transition)
                     counter += 1
-                    cost = self._calculate_path_cost(final_path)
+                    cost = self._calculate_path_cost(final_path, now)
                     heapq.heappush(heap, (cost, counter, -1, final_path))
                     continue
 
@@ -329,7 +334,7 @@ class HybridPathFinder:
                     new_path.add_state(next_state, transition)
 
                     counter += 1
-                    cost = self._calculate_path_cost(new_path)
+                    cost = self._calculate_path_cost(new_path, now)
                     heapq.heappush(heap, (cost, counter, next_state, new_path))
 
         return None
@@ -347,6 +352,7 @@ class HybridPathFinder:
         Returns:
             List of all valid paths
         """
+        now = time.monotonic()
         all_paths: list[Path] = []
 
         def recurse(current_state: int, current_path: Path, visited: set[int]):
@@ -365,7 +371,7 @@ class HybridPathFinder:
                     # Found a valid path
                     final_path = current_path.copy()
                     final_path.add_state(-1, transition)
-                    self._calculate_path_score(final_path)
+                    self._calculate_path_score(final_path, now)
                     all_paths.append(final_path)
 
                     if len(all_paths) >= max_paths:
@@ -423,7 +429,7 @@ class HybridPathFinder:
                 self.transition_cost_weight = old_transition_cost
                 self.probability_weight = old_probability
 
-    def _calculate_path_score(self, path: Path) -> None:
+    def _calculate_path_score(self, path: Path, now: float) -> None:
         """Calculate comprehensive path score.
 
         Combines:
@@ -434,6 +440,7 @@ class HybridPathFinder:
 
         Args:
             path: Path to score
+            now: What time.monotonic() gave, the same for the whole search
 
         Thread Safety:
             Protected by lock for consistent weight access.
@@ -454,7 +461,7 @@ class HybridPathFinder:
         # Sum transition costs and calculate probabilities
         for transition in path.transitions:
             transition_cost += transition.path_cost
-            total_reliability *= transition.get_success_rate()
+            total_reliability *= transition.get_success_rate(now)
 
         # Calculate weighted score with lock
         with self._lock:
@@ -466,7 +473,7 @@ class HybridPathFinder:
             )
         path.total_probability = total_probability
 
-    def _calculate_path_cost(self, path: Path) -> float:
+    def _calculate_path_cost(self, path: Path, now: float) -> float:
         """Calculate the cost that the search for the optimal path compares.
 
         It weighs states, transitions and failures as the score of a finished path
@@ -474,6 +481,7 @@ class HybridPathFinder:
 
         Args:
             path: Path to evaluate
+            now: What time.monotonic() gave, the same for the whole search
 
         Returns:
             Path cost
@@ -487,7 +495,7 @@ class HybridPathFinder:
                         state_cost += state.path_score
 
         transition_cost = sum(t.path_cost for t in path.transitions)
-        unreliability = sum(1.0 - t.get_success_rate() for t in path.transitions)
+        unreliability = sum(1.0 - t.get_success_rate(now) for t in path.transitions)
         with self._lock:
             return (
                 state_cost * self.state_cost_weight
