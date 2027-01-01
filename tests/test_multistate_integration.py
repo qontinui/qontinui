@@ -101,7 +101,7 @@ def test_enhanced_state_memory():
     # Remove modal (should reveal hidden states)
     memory.remove_state(10)
     print(f"After removing modal: {memory.active_states}")
-    print(f"Dynamic transitions: {len(memory.get_dynamic_transitions())}")
+    print(f"Dynamic transitions: {len(memory.dynamic_transitions)}")
 
     # Get statistics
     stats = memory.get_statistics()

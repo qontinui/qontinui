@@ -127,7 +127,7 @@ def load_configuration(config_dict: dict[str, Any]) -> bool:
         states = state_service.get_all_states()
         logger.info(f"Loaded {len(states)} states from configuration")
 
-        state_memory = StateMemory(state_service=state_service)  # type: ignore[arg-type]
+        state_memory = StateMemory(state_service=state_service)
 
         # States marked with is_initial = True are activated as starting states
         initial_states = []

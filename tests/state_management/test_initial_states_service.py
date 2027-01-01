@@ -1,0 +1,111 @@
+"""Initial states and state detection with the real StateService."""
+
+import logging
+
+import pytest
+
+from qontinui.actions import ActionResultBuilder
+from qontinui.config.framework_settings import FrameworkSettings
+from qontinui.model.element import Image
+from qontinui.model.state import State, StateImage
+from qontinui.model.state.special.unknown_state import UnknownState
+from qontinui.model.state.state_service import StateService
+from qontinui.state_management import InitialStates, StateDetector, StateMemory
+
+
+class _Screen:
+    """Stands for Action: finds the images that are on the screen."""
+
+    def __init__(self, *visible):
+        self.visible = set(visible)
+        self.searched = []
+
+    async def perform(self, _config, collection):
+        names = [image.name for image in collection.state_images]
+        self.searched += names
+        return ActionResultBuilder().with_success(bool(self.visible & set(names))).build()
+
+
+@pytest.fixture
+def service():
+    service = StateService()
+    for name in ("Login", "Menu", "Settings"):
+        state = State(name=name)
+        state.add_state_image(StateImage(image=Image(name=name), name=name))
+        service.add_state(state)
+    return service
+
+
+@pytest.fixture(autouse=True)
+def _search_the_screen(monkeypatch):
+    monkeypatch.setattr(FrameworkSettings.get_instance().core, "mock", False)
+
+
+def _detector(service, screen):
+    return StateDetector(service, StateMemory(service), screen)
+
+
+async def test_initial_states_are_found_in_the_real_service(service):
+    detector = _detector(service, screen := _Screen("Menu"))
+    memory = detector.state_memory
+
+    await InitialStates(detector, memory, service).find_initial_states()
+
+    assert sorted(screen.searched) == ["Login", "Menu", "Settings"]
+    assert memory.get_active_state_names() == ["Menu"]
+
+
+async def test_only_the_named_initial_states_are_searched_when_one_is_found(service):
+    detector = _detector(service, screen := _Screen("Login", "Menu"))
+    initial = InitialStates(detector, detector.state_memory, service)
+    initial.add_state_set(70, "Login")
+
+    await initial.find_initial_states()
+
+    assert screen.searched == ["Login"]
+    assert detector.state_memory.get_active_state_names() == ["Login"]
+
+
+@pytest.mark.parametrize("rebuild", ["rebuild_active_states", "rebuild_active_states_async"])
+async def test_a_state_that_left_the_screen_is_replaced(service, rebuild):
+    detector = _detector(service, _Screen("Settings"))
+    detector.state_memory.add_active_state(service.get_state_by_name("Login").id)
+
+    await getattr(detector, rebuild)()
+
+    assert detector.state_memory.get_active_state_names() == ["Settings"]
+
+
+@pytest.mark.parametrize("rebuild", ["rebuild_active_states", "rebuild_active_states_async"])
+@pytest.mark.parametrize("has_unknown", [True, False])
+async def test_only_the_unknown_state_is_active_when_nothing_is_found(
+    service, rebuild, has_unknown
+):
+    if has_unknown:
+        UnknownState(service)
+    detector = _detector(service, _Screen())
+
+    await getattr(detector, rebuild)()
+
+    names = detector.state_memory.get_active_state_names()
+    assert names == (["unknown"] if has_unknown else [])
+
+
+async def test_a_refresh_names_the_states_it_found(service, caplog):
+    caplog.set_level(logging.INFO)
+    detector = _detector(service, _Screen("Login"))
+
+    found = await detector.refresh_active_states()
+
+    assert found == {service.get_state_by_name("Login").id}
+    assert "Active states: Login" in caplog.text
+
+
+async def test_a_state_that_is_still_there_is_not_visited_again(service):
+    detector = _detector(service, _Screen("Login"))
+    login = service.get_state_by_name("Login")
+    detector.state_memory.add_active_state(login.id)
+
+    await detector.check_for_active_states()
+
+    assert login.times_visited == 1

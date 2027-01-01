@@ -24,7 +24,7 @@ from .manager import QontinuiStateManager
 from .state_automator import StateAutomator
 from .state_detector import StateDetector
 from .state_id_resolver import StateIdResolver
-from .state_memory import StateMemory, StateMemoryEnum, StateService
+from .state_memory import StateMemory, StateMemoryEnum
 from .state_visibility_manager import StateVisibilityManager
 from .zone_condition import ZoneCondition, ZoneConditionEvaluator
 
@@ -38,7 +38,6 @@ except ImportError:
 __all__ = [
     "StateMemory",
     "StateMemoryEnum",
-    "StateService",
     "ActiveStateSet",
     "AdjacentStates",
     "InitialStates",

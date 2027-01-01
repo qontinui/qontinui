@@ -345,7 +345,7 @@ class State:
     def get_boundaries(self) -> Region:
         """Get the boundaries of the state using StateRegion, StateImage, and StateLocation objects.
 
-        Snapshots and SearchRegion(s) are used for StateImages.
+        The fixed regions of their search regions are used for StateImages.
 
         Returns:
             The boundaries of the state

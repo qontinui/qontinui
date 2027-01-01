@@ -300,16 +300,6 @@ class Pattern:
         """
         return self.path
 
-    def get_b_image(self) -> Any:
-        """Get the secondary/background image if available.
-
-        Returns:
-            Secondary image or None
-        """
-        # This is a placeholder - actual implementation may vary
-        # depending on pattern type (some patterns may have background images)
-        return None
-
     def get_effective_similarity(
         self,
         find_options_similarity: float | None = None,

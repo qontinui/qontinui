@@ -10,6 +10,8 @@ Thread Safety:
     HybridPathFinder is thread-safe. All cache and mutable state access is protected by RLock.
 """
 
+from __future__ import annotations
+
 import heapq
 import logging
 import threading
@@ -17,10 +19,13 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, cast
+from typing import TYPE_CHECKING, cast
 
 from qontinui.model.transition.enhanced_joint_table import StateTransitionsJointTable
 from qontinui.model.transition.enhanced_state_transition import StateTransition, times_failed
+
+if TYPE_CHECKING:
+    from qontinui.model.state.state_service import StateService
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +56,7 @@ class Path:
         if transition:
             self.transitions.append(transition)
 
-    def copy(self) -> "Path":
+    def copy(self) -> Path:
         """Create a deep copy of the path."""
         new_path = Path()
         new_path.states = self.states.copy()
@@ -105,7 +110,7 @@ class HybridPathFinder:
     """
 
     joint_table: StateTransitionsJointTable
-    state_service: Optional["StateService"] = None  # For state metadata
+    state_service: StateService | None = None  # For state metadata
 
     # Configuration
     max_depth: int = 20
@@ -456,7 +461,7 @@ class HybridPathFinder:
                 if state_id != -1:  # Skip placeholder
                     state = self.state_service.get_state(state_id)
                     if state:
-                        state_cost += state.path_cost
+                        state_cost += state.path_score
 
         # Sum transition costs and calculate probabilities
         for transition in path.transitions:
@@ -540,12 +545,3 @@ class HybridPathFinder:
                 f"max_depth={self.max_depth}, "
                 f"cache_size={len(self._path_cache)})"
             )
-
-
-# Placeholder for StateService
-class StateService:
-    """Placeholder for state service."""
-
-    def get_state(self, state_id: int):
-        """Get state by ID."""
-        return None

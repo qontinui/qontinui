@@ -211,8 +211,6 @@ class Action:
             and not hasattr(result, "match_list")
         ):
             # This is a pure.ActionResult, convert to action_result.ActionResult
-            from .result_builder import ActionResultBuilder
-
             builder = ActionResultBuilder()
             builder.with_success(result.success)
             if hasattr(result, "error") and result.error:

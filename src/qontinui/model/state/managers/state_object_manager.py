@@ -135,7 +135,7 @@ class StateObjectManager:
     def get_boundaries(self) -> Region:
         """Get the boundaries of the state using StateRegion, StateImage, and StateLocation objects.
 
-        Snapshots and SearchRegion(s) are used for StateImages.
+        The fixed regions of their search regions are used for StateImages.
 
         Returns:
             The boundaries of the state
@@ -149,12 +149,6 @@ class StateObjectManager:
                 fixed_region = state_image.search_regions.get_fixed_region()
                 if fixed_region and fixed_region.is_defined():
                     image_regions.append(fixed_region)
-
-            # Add snapshot locations
-            snapshots = state_image.get_all_match_snapshots()
-            for snapshot in snapshots:
-                for match in snapshot.match_list:
-                    image_regions.append(match.get_region())
 
         # Add regions from StateRegions
         for state_region in self.state_regions:
