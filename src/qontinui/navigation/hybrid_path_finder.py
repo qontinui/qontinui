@@ -19,7 +19,7 @@ from enum import Enum
 from typing import Optional, cast
 
 from qontinui.model.transition.enhanced_joint_table import StateTransitionsJointTable
-from qontinui.model.transition.enhanced_state_transition import StateTransition
+from qontinui.model.transition.enhanced_state_transition import StateTransition, times_failed
 
 logger = logging.getLogger(__name__)
 
@@ -117,8 +117,8 @@ class HybridPathFinder:
     probability_weight: float = 0.2
     reliability_weight: float = 0.2
 
-    # Cache
-    _path_cache: dict[tuple[frozenset[int], frozenset[int]], Path] = field(
+    # Cache: each path with the failures its transitions had when it was found
+    _path_cache: dict[tuple[frozenset[int], frozenset[int]], tuple[Path, int]] = field(
         default_factory=dict
     )
 
@@ -158,8 +158,11 @@ class HybridPathFinder:
         cache_key = (frozenset(start_states), frozenset(target_states))
         with self._lock:
             if self.enable_caching and cache_key in self._path_cache:
-                logger.debug("Returning cached path")
-                return self._path_cache[cache_key]
+                cached_path, failures = self._path_cache[cache_key]
+                if times_failed(cached_path.transitions) == failures:
+                    logger.debug("Returning cached path")
+                    return cached_path
+                del self._path_cache[cache_key]
 
             # Select strategy
             strategy = strategy or self.strategy
@@ -185,7 +188,7 @@ class HybridPathFinder:
         # Cache result with lock
         if self.enable_caching and path:
             with self._lock:
-                self._path_cache[cache_key] = path
+                self._path_cache[cache_key] = (path, times_failed(path.transitions))
 
         if path:
             logger.info(
@@ -275,7 +278,7 @@ class HybridPathFinder:
         Returns:
             Optimal path or None
         """
-        # Priority queue: (negative_score, counter, state_id, path)
+        # Priority queue: (estimated cost, counter, state_id, path), -1 for the targets
         heap: list[tuple[float, int, int, Path]] = []
         counter = 0
 
@@ -286,17 +289,19 @@ class HybridPathFinder:
             heapq.heappush(heap, (0.0, counter, state_id, path))
             counter += 1
 
-        visited: dict[int, float] = {}  # state_id -> best_cost
+        visited: set[int] = set()
 
         while heap:
-            neg_score, _, current_state, current_path = heapq.heappop(heap)
-            current_cost = -neg_score
+            _, _, current_state, current_path = heapq.heappop(heap)
 
-            # Check if we've seen this state with better cost
-            if current_state in visited and visited[current_state] <= current_cost:
+            if current_state == -1:
+                self._calculate_path_score(current_path)
+                return current_path
+
+            # The first path to a state is the cheapest
+            if current_state in visited:
                 continue
-
-            visited[current_state] = current_cost
+            visited.add(current_state)
 
             # Check depth limit
             if len(current_path) > self.max_depth:
@@ -306,13 +311,14 @@ class HybridPathFinder:
             transitions = self.joint_table.get_transitions_from(current_state)
 
             for transition in transitions:
-                # Check if this transition activates ALL target states
+                # A path that reaches ALL target states waits for the cheaper ones
                 if transition.activates_all(target_states):
-                    # Found a valid path
                     final_path = current_path.copy()
                     final_path.add_state(-1, transition)
-                    self._calculate_path_score(final_path)
-                    return final_path
+                    counter += 1
+                    cost = self._calculate_path_cost(final_path)
+                    heapq.heappush(heap, (cost, counter, -1, final_path))
+                    continue
 
                 # Explore states this transition activates
                 for next_state in transition.activate:
@@ -329,7 +335,7 @@ class HybridPathFinder:
                     total_cost = path_cost + heuristic
 
                     counter += 1
-                    heapq.heappush(heap, (-total_cost, counter, next_state, new_path))
+                    heapq.heappush(heap, (total_cost, counter, next_state, new_path))
 
         return None
 

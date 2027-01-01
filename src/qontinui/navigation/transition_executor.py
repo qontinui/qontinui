@@ -138,6 +138,7 @@ class TransitionExecutor:
                         overall_result.successful = False
 
                 if not overall_result.successful:
+                    transition.record_failed_arrival()
                     self._deactivate_states(activated_states - active_before)
                     logger.error(f"Transition failed on arrival: {overall_result.errors}")
                     return overall_result

@@ -76,6 +76,9 @@ class AnnotationProcessor:
         Forward references to a module processed later are not supported: such a
         transition is refused and not kept for later.
 
+        A state class that was registered before, such as one that the module imports,
+        is not registered again.
+
         Args:
             module: Module to scan for annotations. If None, scans
                    the entire application.
@@ -84,9 +87,9 @@ class AnnotationProcessor:
             Event with registration statistics
 
         Raises:
-            ExceptionGroup: If classes could not be constructed or transitions name
-                states that are not registered. It holds every error; everything else
-                is registered.
+            ExceptionGroup: If classes could not be constructed, states were refused,
+                as for a name that another one has, or transitions name states that are
+                not registered. It holds every error; everything else is registered.
         """
         errors: list[Exception] = []
         logger.info("=== ANNOTATION PROCESSOR START ===")
@@ -130,7 +133,8 @@ class AnnotationProcessor:
 
         Args:
             module: Module to scan
-            errors: Receives the error of each class that cannot be constructed
+            errors: Receives the error of each class that cannot be constructed or
+                registered
 
         Returns:
             Map of state classes to instances
@@ -143,9 +147,11 @@ class AnnotationProcessor:
         logger.info(f"Found {len(state_classes)} classes with @state decorator")
 
         for state_class in state_classes:
-            # Create instance if needed
+            if state_class in self._state_instances:
+                continue
+
             try:
-                state_instance = self._get_or_create_instance(state_class)
+                state_instance = self._create_instance(state_class)
             except Exception as e:
                 errors.append(e)
                 continue
@@ -161,9 +167,11 @@ class AnnotationProcessor:
             state = self.state_builder.build_state(state_instance, metadata)
 
             # Register the state with the StateService
-            registered = self.registration_service.register_state(state)
-            if not registered:
-                logger.error(f"Failed to register state: {state.name}")
+            try:
+                self.registration_service.register_state(state)
+            except Exception as e:
+                e.add_note(f"While registering {state_class.__module__}.{state_class.__qualname__}")
+                errors.append(e)
                 continue
 
             state_name = state.name
@@ -269,8 +277,8 @@ class AnnotationProcessor:
 
         return classes
 
-    def _get_or_create_instance(self, cls: type) -> Any:
-        """Get or create an instance of a class.
+    def _create_instance(self, cls: type) -> Any:
+        """Create an instance of a class.
 
         Args:
             cls: Class to instantiate, without arguments
@@ -281,9 +289,6 @@ class AnnotationProcessor:
         Raises:
             Exception: What the constructor raises, with a note that names the class
         """
-        if cls in self._state_instances:
-            return self._state_instances[cls]
-
         try:
             return cls()
         except Exception as e:

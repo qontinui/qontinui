@@ -55,6 +55,7 @@ class ExecutionContext:
     successful_incoming: set[int] | None = None
     failed_incoming: set[int] | None = None
     rollback_needed: bool = False
+    halted: bool = False  # The run was stopped, which says nothing about the transition
     error_message: str | None = None
 
     def __post_init__(self):
@@ -93,7 +94,9 @@ class EnhancedTransitionExecutor:
         Args:
             state_memory: Qontinui's state memory
             multistate_adapter: MultiState adapter for advanced features
-            workflow_executor: Executor that can run workflows (e.g., ActionExecutor)
+            workflow_executor: Executor that can run workflows (e.g., ActionExecutor).
+                A failure it returns with "halted" set, because the run was stopped,
+                does not count as one of the transition
             success_policy: Policy for determining success
             success_threshold: Threshold for THRESHOLD policy (0.0-1.0)
         """
@@ -149,6 +152,7 @@ class EnhancedTransitionExecutor:
                 outgoing_succeeded = self._execute_outgoing(context)
             if not outgoing_succeeded:
                 logger.warning(f"Outgoing transitions failed for {transition.name}")
+                self._record_outcome(context, False)
                 return False
 
             # Phase 3: ACTIVATE (infallible - just memory operation)
@@ -175,11 +179,14 @@ class EnhancedTransitionExecutor:
 
             # Record execution
             self.execution_history.append(context)
+            self._record_outcome(context, success)
             return success
 
         except Exception as e:
             logger.error(f"Error executing transition {transition.name}: {e}")
             context.error_message = str(e)
+            if context.phase != ExecutionPhase.VALIDATE:
+                self._record_outcome(context, False)
 
             # Attempt rollback on error
             if context.phase in [ExecutionPhase.ACTIVATE, ExecutionPhase.INCOMING]:
@@ -189,6 +196,14 @@ class EnhancedTransitionExecutor:
 
             self.execution_history.append(context)
             return False
+
+    @staticmethod
+    def _record_outcome(context: ExecutionContext, success: bool) -> None:
+        """Record on the transition how it ended, for the choice of later paths."""
+        if success:
+            context.transition.record_success()
+        elif not context.halted:
+            context.transition.record_failure()
 
     def _mock_screen_shows(
         self, state_ids: set[int] | None
@@ -324,6 +339,7 @@ class EnhancedTransitionExecutor:
                         workflow_id, transition_context
                     )
                     if not result.get("success", False):
+                        context.halted = bool(result.get("halted"))
                         logger.error(
                             f"Workflow '{workflow_id}' failed: {result.get('error')}"
                         )
@@ -491,6 +507,7 @@ class EnhancedTransitionExecutor:
                 logger.debug(f"Workflow '{workflow_id}' returned: {result}")
 
                 if not result.get("success", False):
+                    context.halted = bool(result.get("halted"))
                     logger.error(
                         f"Incoming workflow '{workflow_id}' failed for state "
                         f"'{state.name}': {result.get('error')}"
