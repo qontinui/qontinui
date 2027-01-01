@@ -82,11 +82,7 @@ def test_only_cmd_gets_one_line(
 
 @pytest.mark.parametrize(
     "shell, encoding",
-    [
-        ("bash", "utf-8"),
-        ("powershell", "utf-8-sig"),
-        ("cmd", "oem" if sys.platform == "win32" else "utf-8"),
-    ],
+    [("bash", "utf-8"), ("powershell", "utf-8-sig")],
 )
 def test_a_script_is_written_as_its_shell_reads_it(
     run: Run, monkeypatch: pytest.MonkeyPatch, shell: str, encoding: str
@@ -94,10 +90,8 @@ def test_a_script_is_written_as_its_shell_reads_it(
     """Windows PowerShell knows UTF-8 only by the mark at the start of a file."""
     scripts = []
 
-    def read_the_script(command: str | list[str], **options: object) -> object:
-        words = command.split('"') if isinstance(command, str) else command
-        [path] = [word for word in words if word.endswith((".sh", ".ps1", ".bat"))]
-        scripts.append(Path(path).read_bytes())
+    def read_the_script(command: list[str], **options: object) -> object:
+        scripts.append(Path(command[1]).read_bytes())
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(shell_actions, "run_command", read_the_script)
@@ -109,12 +103,15 @@ def test_a_script_is_written_as_its_shell_reads_it(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs cmd.exe")
-def test_cmd_keeps_the_letters_of_a_script(run: Run, tmp_path: Path):
-    script = f'@echo one> "{tmp_path}\\Schließen"\n'
+@pytest.mark.parametrize(
+    "name, comment", [("Schließen", ""), ("Close", "@rem 5 €, which the console may not have")]
+)
+def test_cmd_keeps_the_letters_of_a_script(run: Run, tmp_path: Path, name: str, comment: str):
+    script = f'{comment}\n@echo one> "{tmp_path / name}"\n'
 
     run(action("SHELL_SCRIPT", shell="cmd", script=script, timeout=20_000))
 
-    assert (tmp_path / "Schließen").exists()
+    assert (tmp_path / name).exists()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs Windows PowerShell")

@@ -4,11 +4,13 @@ This module handles SHELL and SHELL_SCRIPT actions, enabling automation
 workflows to execute command-line tools and capture their output.
 """
 
+import ctypes
 import json
 import logging
 import os
 import platform
 import subprocess
+import sys
 import tempfile
 from typing import Any
 
@@ -269,7 +271,7 @@ class ShellActionExecutor(ActionExecutorBase):
                 mode="w",
                 suffix=extension,
                 delete=False,
-                encoding=self._get_script_encoding(shell),
+                encoding=self._get_script_encoding(shell, script),
             ) as script_file:
                 script_file.write(script)
                 script_path = script_file.name
@@ -415,12 +417,19 @@ class ShellActionExecutor(ActionExecutorBase):
         return extensions.get(shell, ".sh")
 
     @staticmethod
-    def _get_script_encoding(shell: str) -> str:
-        """Get the encoding in which a shell reads a script."""
+    def _get_script_encoding(shell: str, script: str) -> str | None:
+        """Get the encoding in which a shell reads a script; None for that of the system."""
         if shell == "powershell":
             return "utf-8-sig"  # Windows PowerShell takes a file without a mark for ANSI
-        if shell == "cmd" and platform.system() == "Windows":
-            return "oem"  # the code page of the console, which is not that of the system
+        if shell == "cmd" and sys.platform == "win32":
+            # That of its console, which is not that of the system
+            code_page = ctypes.windll.kernel32.GetConsoleOutputCP()
+            encoding = f"cp{code_page}" if code_page else "oem"
+            try:
+                script.encode(encoding)
+            except (LookupError, UnicodeEncodeError):
+                return None  # a letter that only a comment has must not stop the script
+            return encoding
         return "utf-8"
 
     def _build_environment(self, extra_env: dict[str, str] | None) -> dict[str, str]:
