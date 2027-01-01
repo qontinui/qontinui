@@ -220,7 +220,7 @@ class TrainingDataExporter:
         # Write classes.txt
         classes = self._build_yolo_classes(include_states)
         classes_path = output_dir / "classes.txt"
-        with open(classes_path, "w") as f:
+        with open(classes_path, "w", encoding="utf-8") as f:
             f.write("\n".join(classes))
 
         # Group elements/states by screenshot
@@ -265,7 +265,7 @@ class TrainingDataExporter:
 
             # Write label file
             label_path = labels_dir / f"{screenshot_id}.txt"
-            with open(label_path, "w") as f:
+            with open(label_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines))
 
             # Symlink or copy image

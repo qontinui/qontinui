@@ -190,7 +190,7 @@ class ConfigurationManager:
         elif suffix == ".json":
             import json
 
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 config = json.load(f)
             self.settings.update_from_dict(config)
         elif suffix == ".env":
@@ -385,7 +385,7 @@ class ConfigurationManager:
         elif format == "json":
             import json
 
-            with open(path, "w") as f:
+            with open(path, "w", encoding="utf-8") as f:
                 json.dump(self.settings.to_dict(), f, indent=2)
         elif format == "env":
             self.settings.save_to_env_file(path)

@@ -241,7 +241,7 @@ class ExecutionRecorder:
                 "session_id": session_id,
                 "records": [r.to_dict() for r in records],
             }
-            filepath.write_text(json.dumps(data, indent=2))
+            filepath.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
         else:  # text format
             lines = [
@@ -264,7 +264,7 @@ class ExecutionRecorder:
                     lines.append(f"  Error: {record.error_message}")
                 lines.append("")
 
-            filepath.write_text("\n".join(lines))
+            filepath.write_text("\n".join(lines), encoding="utf-8")
 
     def get_statistics(self, session_id: str | None = None) -> dict[str, Any]:
         """Get execution statistics.

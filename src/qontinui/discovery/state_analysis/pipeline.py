@@ -774,7 +774,7 @@ def load_session_from_video(
     # Load events
     events = []
     try:
-        with open(events_path) as f:
+        with open(events_path, encoding="utf-8") as f:
             events_data = json.load(f)
             for event_dict in events_data:
                 events.append(
@@ -822,7 +822,7 @@ def save_analysis_result(result: AnalysisResult, output_dir: str) -> Path:
 
     # Save processing result as JSON
     result_file = output_path / f"{result.session.session_id}_result.json"
-    with open(result_file, "w") as f:
+    with open(result_file, "w", encoding="utf-8") as f:
         json.dump(result.to_dict(), f, indent=2)
 
     logger.info("Saved analysis result to: %s", result_file)
