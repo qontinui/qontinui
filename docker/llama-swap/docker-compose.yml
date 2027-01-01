@@ -53,7 +53,7 @@ services:
       # override (README "Local LLM candidates", step 3), which pins 127.0.0.1, sets it.
     volumes:
       - llama-swap-hf-cache:/root/.cache/huggingface
-      # Mount config for hot-reload without rebuild.
+      # Mount config so that changing it needs a container restart but no rebuild.
       # The relative defaults below are resolved against the COMPOSE FILE's
       # directory — so deploying from a worktree or a non-canonical clone
       # silently mounts the wrong config / an empty /models. Override with an
