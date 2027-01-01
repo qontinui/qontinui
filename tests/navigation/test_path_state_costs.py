@@ -1,4 +1,4 @@
-"""The cost of the states on a path counts when the path is chosen."""
+"""The cost of the states on a path counts when ALL_PATHS chooses among the paths."""
 
 from qontinui.model.state import State
 from qontinui.model.state.state_service import StateService
