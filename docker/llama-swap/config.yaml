@@ -125,10 +125,11 @@ models:
     aliases:
       - grounding-v5
 
-  # Placeholder for v6 — uncomment once the v6 merged model lands at
-  # /models/qontinui-grounding-v6. Retrain trigger: per-domain >=200 corrections
-  # OR aggregate >=500; ship gate: beats v5 by >=5pp Acc@center on EVERY
-  # per-domain held-out split (see plan section 13).
+  # The shape of an entry for v6. Do not uncomment it for an evaluation: the
+  # correction-loop daemon in qontinui-finetune adds and removes that entry itself.
+  # Whether v6 ships is decided by its evaluation report: how it does on corrected
+  # calls, how often it agrees with v5 on other calls, and whether there is enough
+  # of both in every domain.
   # qontinui-grounding-v6:
   #   cmd: >
   #     /opt/venvs/vllm/bin/vllm serve /models/qontinui-grounding-v6
