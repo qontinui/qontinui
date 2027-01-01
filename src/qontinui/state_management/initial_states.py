@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import logging
 import random
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from ..config.framework_settings import FrameworkSettings
+from ..model.state.special.special_state_type import SpecialStateType
 from ..model.state.state import State
 from .state_detector import StateDetector
 from .state_memory import StateMemory
@@ -46,7 +48,7 @@ class InitialStates:
 
     Probability management:
     - Each state set has an integer probability weight (not percentage)
-    - Weights are cumulative for random selection algorithm
+    - Weights of a state set that is added again are summed
     - Higher weights indicate more likely initial configurations
     - Sum can exceed 100 as these are relative weights, not percentages
 
@@ -95,22 +97,8 @@ class InitialStates:
         self.state_memory = state_memory
         self.all_states_in_project_service = all_states_in_project_service
 
-        self.sum_of_probabilities = 0
-        """Running total of all probability weights for normalization."""
-
         self.potential_active_states: dict[frozenset[int], int] = {}
-        """Maps potential state sets to their cumulative probability thresholds.
-
-        Each entry maps a set of state IDs to an integer representing the upper
-        bound of its probability range. When selecting randomly, a value between
-        1 and sum_of_probabilities is chosen, and the first entry with a threshold
-        greater than or equal to this value is selected.
-
-        Example: If three sets have weights 50, 30, 20:
-        - Set 1: threshold = 50 (range 1-50)
-        - Set 2: threshold = 80 (range 51-80)
-        - Set 3: threshold = 100 (range 81-100)
-        """
+        """Maps each potential set of state IDs to its probability weight."""
 
     def add_state_set_from_states(self, probability: int, *states: State) -> None:
         """Add a potential initial state set with its probability weight.
@@ -127,9 +115,7 @@ class InitialStates:
         if probability <= 0:
             return
 
-        self.sum_of_probabilities += probability
-        state_ids = frozenset(state.id for state in states if state.id is not None)
-        self.potential_active_states[state_ids] = self.sum_of_probabilities
+        self._add_state_ids(probability, (state.id for state in states))
 
     def add_state_set(self, probability: int, *state_names: str) -> None:
         """Add a potential initial state set using state names.
@@ -148,21 +134,14 @@ class InitialStates:
         if not self.all_states_in_project_service:
             return
 
-        self.sum_of_probabilities += probability
-        state_ids = set()
+        states = map(self.all_states_in_project_service.get_state_by_name, state_names)
+        self._add_state_ids(probability, (state.id for state in states if state))
 
-        for name in state_names:
-            state = self.all_states_in_project_service.get_state_by_name(name)
-            if state:
-                state_ids.add(state.id)
-
-        if state_ids:
-            # Filter out None values before creating frozenset
-            valid_ids = {id for id in state_ids if id is not None}
-            if valid_ids:
-                self.potential_active_states[frozenset(valid_ids)] = (
-                    self.sum_of_probabilities
-                )
+    def _add_state_ids(self, probability: int, state_ids: Iterable[int | None]) -> None:
+        ids = frozenset(id for id in state_ids if id is not None)
+        if ids:
+            weight = self.potential_active_states.get(ids, 0)
+            self.potential_active_states[ids] = weight + probability
 
     async def find_initial_states(self) -> None:
         """Discover and activate the initial states for automation.
@@ -191,11 +170,7 @@ class InitialStates:
         potential states. Selected states are activated in StateMemory without
         actual screen verification, enabling unit testing and development.
 
-        Selection algorithm:
-        1. Generate random number between 1 and sum_of_probabilities
-        2. Find first state set with threshold >= random value
-        3. Activate all states in the selected set
-        4. Reset their probabilities to base values
+        The probabilities of the selected states are reset to their base values.
         """
         if not self.potential_active_states:
             logger.warning("No potential active states defined")
@@ -204,31 +179,21 @@ class InitialStates:
         if not self.state_memory or not self.all_states_in_project_service:
             return
 
-        # Generate a random number between 1 and sum_of_probabilities
-        random_value = random.randint(1, self.sum_of_probabilities)
-        logger.debug(
-            f"Randomly selected value: {random_value} out of {self.sum_of_probabilities}"
+        [state_ids] = random.choices(
+            list(self.potential_active_states),
+            weights=list(self.potential_active_states.values()),
         )
+        logger.info(f"Selected {len(state_ids)} initial states")
 
-        # Find the state set whose probability range contains the random value
-        for state_ids, threshold in self.potential_active_states.items():
-            if random_value <= threshold:
-                # Activate the selected states
-                logger.info(f"Selected {len(state_ids)} initial states")
+        for state_id in state_ids:
+            self.state_memory.add_active_state(state_id)
+            state = self.all_states_in_project_service.get_state(state_id)
+            if state:
+                state.set_probability_to_base_probability()
+                logger.debug(f"Activated state: {state.name} (ID: {state_id})")
 
-                for state_id in state_ids:
-                    self.state_memory.add_active_state(state_id)
-                    state = self.all_states_in_project_service.get_state(state_id)
-                    if state:
-                        state.set_probability_to_base_probability()
-                        logger.debug(f"Activated state: {state.name} (ID: {state_id})")
-
-                active_names = self.state_memory.get_active_state_names()
-                logger.info(f"Initial states are: {', '.join(active_names)}")
-                return
-
-        # This should never happen if potential_active_states is properly populated
-        logger.error("Failed to select any initial states")
+        active_names = self.state_memory.get_active_state_names()
+        logger.info(f"Initial states are: {', '.join(active_names)}")
 
     async def _search_for_initial_states(self) -> None:
         """Search for initial states on the actual screen.
@@ -238,35 +203,37 @@ class InitialStates:
         known states individually. This two-phase approach balances efficiency
         with completeness.
         """
-        await self._search_for_states(self.potential_active_states)
+        likely_first = sorted(
+            self.potential_active_states,
+            key=lambda state_ids: self.potential_active_states[state_ids],
+            reverse=True,
+        )
+        found = await self._search_for_states(
+            state_id for state_ids in likely_first for state_id in sorted(state_ids)
+        )
 
-        if self.state_memory and not self.state_memory.active_states:
-            # Fall back to searching all states
-            if self.all_states_in_project_service:
-                potential = {}
-                for state in self.all_states_in_project_service.get_all_states():
-                    if state.id is not None:
-                        potential[frozenset([state.id])] = 1
-                await self._search_for_states(potential)
+        if not found and self.all_states_in_project_service:
+            await self._search_for_states(
+                state.id
+                for state in self.all_states_in_project_service.get_all_states()
+                if state.id is not None and state.name != str(SpecialStateType.UNKNOWN)
+            )
 
-    async def _search_for_states(
-        self, potential_active_states_and_probabilities: dict[frozenset[int], int]
-    ) -> None:
-        """Execute state searches for all states in the provided sets.
+    async def _search_for_states(self, state_ids: Iterable[int]) -> bool:
+        """Search the screen for each of the states, once and in the given order.
 
-        Collects all unique states from the potential state sets and uses
-        StateFinder to search for each one on the screen. Found states are
-        automatically added to StateMemory by StateFinder.
+        Found states are added to StateMemory by the StateDetector.
 
         Args:
-            potential_active_states_and_probabilities: Map of state sets to search
+            state_ids: States to search for
+
+        Returns:
+            True if any of them was found
         """
         if not self.state_finder:
-            return
+            return False
 
-        all_potential_states: set[int] = set()
-        for state_ids in potential_active_states_and_probabilities.keys():
-            all_potential_states.update(state_ids)
-
-        for state_id in all_potential_states:
-            await self.state_finder.find_state(state_id)
+        found = False
+        for state_id in dict.fromkeys(state_ids):
+            found |= await self.state_finder.find_state(state_id)
+        return found
