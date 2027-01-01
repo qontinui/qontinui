@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
+from ....primary_monitor import marked_primary
 from .config import UITARSSettings
 from .hal_dispatch import execute_hal_action
 from .models import (
@@ -567,7 +568,9 @@ class UITARSExecutor:
             return None
 
         try:
-            monitor = self._screen_capture.monitors[1]  # Primary monitor
+            monitors = self._screen_capture.monitors
+            # The primary monitor, or the first one if the system marks none
+            monitor = monitors[(marked_primary(monitors) or 0) + 1]
             screenshot = self._screen_capture.grab(monitor)
             img = np.array(screenshot)
             # BGRA to RGB

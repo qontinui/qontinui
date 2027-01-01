@@ -238,13 +238,14 @@ def captured_areas(
         return None
     if monitor_index is not None:
         return [_monitor_area(monitor_index)]
+    desktop = CoordinateService.get_instance().get_virtual_desktop()
     if get_config().enable_multi_monitor:
-        desktop = CoordinateService.get_instance().get_virtual_desktop()
         captured = Region(
             desktop.origin_x, desktop.origin_y, desktop.width, desktop.height
         )
     else:
-        captured = _monitor_area(0)
+        primary = desktop.get_primary_monitor()
+        captured = _monitor_area(primary.index if primary is not None else 0)
     if not only_monitors:
         return [captured]
     on_capture = [shared_area(_monitor_area(m), captured) for m in only_monitors]

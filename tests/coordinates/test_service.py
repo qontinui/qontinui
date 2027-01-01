@@ -160,7 +160,8 @@ class TestCoordinateServiceMatchToScreen:
 
 
 class TestCoordinateServiceMultiMonitorOff:
-    """With multi-monitor support off, a capture holds the first monitor only."""
+    """With multi-monitor support off, a capture holds one monitor: the primary one,
+    or the first one if none is marked, as here."""
 
     def test_match_is_relative_to_the_first_monitor(
         self, monkeypatch: pytest.MonkeyPatch

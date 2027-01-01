@@ -20,7 +20,8 @@ class TestVirtualDesktopInfo:
         assert vd.width == 1920
         assert vd.height == 1080
         assert len(vd.monitors) == 1
-        assert vd.monitors[0].is_primary is True
+        assert vd.monitors[0].is_primary is False  # MSS gives no mark here
+        assert vd.get_primary_monitor() is vd.monitors[0]
 
     def test_two_monitors_horizontal_standard_layout(self) -> None:
         """Test primary at (0,0) with secondary to the RIGHT."""
@@ -207,7 +208,7 @@ class TestVirtualDesktopInfo:
         assert vd.get_monitor(100) is None
 
     def test_get_primary_monitor(self) -> None:
-        """Test getting primary monitor."""
+        """Without a mark, the first monitor stands in for the primary one."""
         mss_monitors = [
             {
                 "left": 0,
@@ -215,7 +216,7 @@ class TestVirtualDesktopInfo:
                 "width": 3840,
                 "height": 1080,
             },  # Virtual desktop
-            {"left": 0, "top": 0, "width": 1920, "height": 1080},  # Monitor 0 (primary)
+            {"left": 0, "top": 0, "width": 1920, "height": 1080},  # Monitor 0
             {"left": 1920, "top": 0, "width": 1920, "height": 1080},  # Monitor 1
         ]
 
@@ -224,7 +225,7 @@ class TestVirtualDesktopInfo:
         primary = vd.get_primary_monitor()
         assert primary is not None
         assert primary.index == 0
-        assert primary.is_primary is True
+        assert primary.is_primary is False
 
     def test_get_primary_monitor_no_monitors(self) -> None:
         """Test getting primary monitor when no monitors exist."""
