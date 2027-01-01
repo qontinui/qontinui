@@ -138,6 +138,85 @@ def test_focus_is_told_by_what_the_learner_saw():
     assert not _is("focused", _shown(_input(False)), fields)
 
 
+def _button(colour: str, text: int | None = None, width: int = 120, chars: int = 6):
+    button = np.empty((40, width, 3), dtype=np.uint8)
+    button[:] = _bgr(colour)
+    if text is not None:
+        left = (width - 9 * chars) // 2
+        for x in range(left, left + 9 * chars, 9):
+            button[13:27, x : x + 5] = text
+    return button
+
+
+def _learn_buttons(enabled: np.ndarray, disabled: np.ndarray) -> GUIEnvironment:
+    return _learn(
+        click_observations=[
+            {"before_image": image, "click_succeeded": works}
+            for image, works in ((enabled, True), (disabled, False))
+        ]
+        * 3
+    )
+
+
+def _detect(element: np.ndarray, environment: GUIEnvironment | None = None):
+    bounds = BoundingBox(x=0, y=0, width=element.shape[1], height=element.shape[0])
+    detector = StateDetector(environment=environment)
+    return lambda state: getattr(detector, f"is_{state}")(bounds, element)[0]
+
+
+BLUE_AND_GREY = _learn_buttons(_button("#2563EB", 255), _button("#CCCCCC", 120))
+
+
+@pytest.mark.parametrize("colour, text", [("#FFFFFF", 0), ("#F0F0F0", 0), ("#FFFFFF", None)])
+def test_learned_buttons_do_not_decide_about_others(colour, text):
+    assert _detect(_button(colour, text), BLUE_AND_GREY)("enabled")
+
+
+def test_learned_buttons_decide_about_their_like():
+    grey = _button("#CCCCCC", 120, width=200, chars=12)
+    assert _detect(grey)("enabled")
+    assert not _detect(grey, BLUE_AND_GREY)("enabled")
+    assert _detect(_button("#2563EB", 255, width=200), BLUE_AND_GREY)("enabled")
+
+
+def test_the_amount_of_text_does_not_disable_a_button():
+    environment = _learn_buttons(_button("#FFFFFF", 0), _button("#FFFFFF", 160))
+    assert _detect(_button("#FFFFFF", 0, width=300, chars=2), environment)("enabled")
+
+
+def _switch(on: bool, track: str = "#374151") -> np.ndarray:
+    switch = np.full((24, 44, 3), (39, 24, 17), dtype=np.uint8)
+    for x in range(12, 33):
+        cv2.circle(switch, (x, 12), 11, _bgr(track), -1)
+    cv2.circle(switch, (32 if on else 12, 12), 9, (255, 255, 255), -1)
+    return switch
+
+
+def test_learned_light_boxes_do_not_decide_about_dark_ones():
+    boxes = _learn(
+        toggle_observations=[
+            {"checked_image": _checkbox(True), "unchecked_image": _checkbox(False)}
+        ]
+        * 3
+    )
+    for environment in (boxes, None):
+        assert not _detect(_button("#1F2937", width=40), environment)("checked")
+        assert not _detect(_switch(False), environment)("checked")
+        assert _detect(_switch(True), environment)("checked")
+        assert _detect(_switch(True, "#2563EB"), environment)("checked")
+
+
+def test_learned_inputs_do_not_decide_about_a_button():
+    fields = _learn(
+        focus_observations=[
+            {"focused_image": _input(True), "unfocused_image": _input(False)}
+        ]
+        * 3
+    )
+    assert not _detect(_button("#2563EB", 255), fields)("focused")
+    assert not _detect(_button("#2563EB"), fields)("focused")
+
+
 @pytest.mark.parametrize("extra", ["hover", "unfocused", "unselected"])
 def test_a_state_without_a_name_of_its_own_changes_no_other(extra):
     environment = _environment(

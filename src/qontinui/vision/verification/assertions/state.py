@@ -22,6 +22,7 @@ from qontinui.vision.environment.analyzers.states import VisualStateLearner
 from qontinui.vision.verification.assertions.unsearchable import report_unsearchable
 
 if TYPE_CHECKING:
+    from qontinui_schemas.testing.environment import ElementState as LearnedState
     from qontinui_schemas.testing.environment import GUIEnvironment, VisualSignature
 
     from qontinui.vision.verification.config import VisionConfig
@@ -61,8 +62,11 @@ _LEARNED_STATES = {
     "collapsed": ElementState.COLLAPSED,
 }
 
-# Distance in BGR space below which two learned colors tell nothing apart
-_CLEAR_COLOR_DIFFERENCE = 30.0
+# Distance in RGB space up to which two colors pass for the same. Two learned
+# states that are no further apart tell nothing, and an element that is further
+# from a learned state does not show it. Shades of one element vary by less, and
+# white is 88 from the #CCCCCC of many disabled buttons.
+_SAME_COLOR_DISTANCE = 30.0
 
 
 def _colors(signature: "VisualSignature") -> list[NDArray[np.float64] | None]:
@@ -76,6 +80,17 @@ def _colors(signature: "VisualSignature") -> list[NDArray[np.float64] | None]:
             (profile.background, profile.foreground) if profile else (None, None)
         )
     ]
+
+
+def _state_colors(state: "LearnedState") -> list[NDArray[np.float64] | None]:
+    """The colors that tell a learned state.
+
+    The foreground is the mean of the center. There it shows the mark of a box,
+    but for other elements only how much text they have.
+    """
+    background, foreground = _colors(state.visual_signature)
+    has_mark = state.state_type.value in ("checked", "unchecked")
+    return [background, foreground if has_mark else None]
 
 
 def _nearness(
@@ -94,12 +109,23 @@ def _nearness(
     for seen_color, color, other_color in zip(seen, state, other, strict=True):
         if seen_color is None or color is None or other_color is None:
             continue
-        if np.linalg.norm(color - other_color) >= _CLEAR_COLOR_DIFFERENCE:
+        if np.linalg.norm(color - other_color) > _SAME_COLOR_DISTANCE:
             to_state += float(np.sum((seen_color - color) ** 2))
             to_other += float(np.sum((seen_color - other_color) ** 2))
     if to_state == to_other:
         return 0.5
     return float(np.sqrt(to_other) / (np.sqrt(to_state) + np.sqrt(to_other)))
+
+
+def _shows(
+    seen: list[NDArray[np.float64] | None], state: list[NDArray[np.float64] | None]
+) -> bool:
+    """Whether the seen colors are those of a state, as far as it has them."""
+    return all(
+        np.linalg.norm(seen_color - color) <= _SAME_COLOR_DISTANCE
+        for seen_color, color in zip(seen, state, strict=True)
+        if seen_color is not None and color is not None
+    )
 
 
 @dataclass
@@ -169,9 +195,9 @@ class StateDetector:
         """Find which of the named learned states an element shows.
 
         The element is measured as the learner measured its samples. A state
-        matches only if the element is clearly nearer to it than to each other
-        named state of the same element type, so a state learned without an
-        alternative decides nothing.
+        matches only if the element has its colors and is clearly nearer to it
+        than to each other named state of the same element type, so a state
+        learned without an alternative decides nothing.
 
         Args:
             region: Element region.
@@ -187,13 +213,13 @@ class StateDetector:
         matches: list[tuple[str, float]] = []
         for element_type in self._environment.visual_states.element_states.values():
             learned = {
-                state.state_type.value: _colors(state.visual_signature)
+                state.state_type.value: _state_colors(state)
                 for state in element_type.states.values()
                 if state.state_type.value in names
             }
             for name, colors in learned.items():
                 others = [c for other, c in learned.items() if other != name]
-                if others:
+                if others and _shows(seen, colors):
                     confidence = min(_nearness(seen, colors, c) for c in others)
                     matches.append((name, confidence))
 
@@ -376,6 +402,13 @@ class StateDetector:
 
         return bool(is_focused), float(confidence)
 
+    @staticmethod
+    def _knob_is_right(switch: NDArray[np.uint8]) -> bool:
+        """Whether what stands out from the track of a switch is on its right."""
+        gray = cv2.cvtColor(switch, cv2.COLOR_BGR2GRAY).astype(int)
+        _, columns = np.nonzero(np.abs(gray - np.median(gray)) > 25)
+        return bool(columns.size and columns.mean() > (switch.shape[1] - 1) / 2)
+
     def is_checked(
         self,
         bounds: BoundingBox,
@@ -399,7 +432,11 @@ class StateDetector:
         dy, dx = region.shape[0] // 5, region.shape[1] // 5
         interior = region[dy : region.shape[0] - dy, dx : region.shape[1] - dx]
 
-        has_mark = cv2.cvtColor(interior, cv2.COLOR_BGR2GRAY).std() > 25
+        height, width = region.shape[:2]
+        if 1.5 <= width / height <= 2.5:
+            has_mark = self._knob_is_right(region)
+        else:
+            has_mark = cv2.cvtColor(interior, cv2.COLOR_BGR2GRAY).std() > 25
         # Not the saturation, which is high for the nearly black boxes of dark themes
         colorfulness = interior.max(axis=2).astype(int) - interior.min(axis=2)
         has_fill = colorfulness.mean() > 50

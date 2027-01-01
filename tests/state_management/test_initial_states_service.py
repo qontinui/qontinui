@@ -10,6 +10,13 @@ from qontinui.model.element import Image
 from qontinui.model.state import State, StateImage
 from qontinui.model.state.special.unknown_state import UnknownState
 from qontinui.model.state.state_service import StateService
+from qontinui.model.transition import CodeStateTransition
+from qontinui.multistate_integration.enhanced_state_memory import EnhancedStateMemory
+from qontinui.multistate_integration.enhanced_transition_executor import (
+    EnhancedTransitionExecutor,
+    ExecutionContext,
+    ExecutionPhase,
+)
 from qontinui.state_management import InitialStates, StateDetector, StateMemory
 
 
@@ -152,3 +159,40 @@ async def test_a_state_that_is_still_there_is_not_visited_again(service):
     await detector.check_for_active_states()
 
     assert login.times_visited == 1
+
+
+@pytest.mark.parametrize("unknown_first", [True, False])
+def test_unknown_is_never_active_beside_a_known_state(service, unknown_first):
+    UnknownState(service)
+    ids = [service.get_state_by_name(name).id for name in ("unknown", "Login")]
+    memory = StateMemory(service)
+
+    for state_id in ids if unknown_first else reversed(ids):
+        memory.add_active_state(state_id)
+    assert memory.get_active_state_names() == ["Login"]
+
+    memory.set_active_states(set(ids))
+    assert memory.get_active_state_names() == ["Login"]
+
+
+@pytest.mark.parametrize("how", ["state", "group", "transition"])
+def test_multistate_activation_ends_unknown(service, how):
+    UnknownState(service)
+    memory = EnhancedStateMemory(service)
+    unknown, login = (service.get_state_by_name(name).id for name in ("unknown", "Login"))
+    memory.add_state(unknown)
+    assert memory.active_states == {unknown}
+
+    if how == "state":
+        memory.add_state(login)
+    elif how == "group":
+        memory.state_groups["start"] = {login}
+        memory.activate_group("start")
+    else:
+        executor = EnhancedTransitionExecutor(memory, memory.multistate_adapter)
+        transition = CodeStateTransition(from_states={unknown}, activate={login})
+        executor._execute_activate(
+            ExecutionContext(transition, ExecutionPhase.ACTIVATE, {unknown}, set())
+        )
+
+    assert memory.active_states == {login}
