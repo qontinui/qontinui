@@ -65,6 +65,15 @@ class RealBrowser:
             time.sleep(0.05)
 
 
+def chosen_port(profile: Path) -> int | None:
+    """Get the port that a browser chose for its devtools, once it has written it down."""
+    try:
+        port, ended, _ = (profile / "DevToolsActivePort").read_text().partition("\n")
+    except (FileNotFoundError, PermissionError):
+        return None  # Windows lets no one read it while it is being written
+    return int(port) if ended else None
+
+
 @contextmanager
 def real_browser(profile: Path) -> Iterator[RealBrowser]:
     class Handler(BaseHTTPRequestHandler):
@@ -98,13 +107,12 @@ def real_browser(profile: Path) -> Iterator[RealBrowser]:
     web = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=web.serve_forever, daemon=True).start()
     try:
-        chosen = profile / "DevToolsActivePort"
         end = time.monotonic() + 60
-        while not (chosen.exists() and "\n" in chosen.read_text()):
+        while (port := chosen_port(profile)) is None:
             is_starting = process.poll() is None and time.monotonic() < end
             assert is_starting, f"No browser: {errors.read_text(errors='replace')[-2000:]}"
             time.sleep(0.1)
-        browser = RealBrowser(int(chosen.read_text().splitlines()[0]), web)
+        browser = RealBrowser(port, web)
         # It answers before it has opened its first tab, which show() has to close
         browser.wait_until(browser.tabs)
         yield browser
