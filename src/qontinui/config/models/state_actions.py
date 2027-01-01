@@ -7,7 +7,7 @@ application state, workflows, and screenshots.
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 from .geometry import Region
 
@@ -50,14 +50,17 @@ class RunWorkflowActionConfig(BaseModel):
         workflow_id: Workflow to run
         variables: Local variables to pass to it; "${name}" stands for a variable of
             the calling workflow
-        repetition: How often to run it
+        repetition: How often to run it. Also read from "workflowRepetition",
+            which qontinui-web's exporter writes
         output_variable: Variable of the calling workflow that is set to whether the
             called one succeeded
     """
 
     workflow_id: str = Field(alias="workflowId")
     variables: dict[str, Any] | None = None
-    repetition: WorkflowRepetition | None = None
+    repetition: WorkflowRepetition | None = Field(
+        None, validation_alias=AliasChoices("repetition", "workflowRepetition")
+    )
     output_variable: str | None = Field(None, alias="outputVariable")
 
     model_config = {"populate_by_name": True}

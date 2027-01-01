@@ -20455,7 +20455,7 @@
           "type": "object"
         }
       },
-      "description": "RUN_WORKFLOW action configuration.\n\nAttributes:\n    workflow_id: Workflow to run\n    variables: Local variables to pass to it; \"${name}\" stands for a variable of\n        the calling workflow\n    repetition: How often to run it\n    output_variable: Variable of the calling workflow that is set to whether the\n        called one succeeded",
+      "description": "RUN_WORKFLOW action configuration.\n\nAttributes:\n    workflow_id: Workflow to run\n    variables: Local variables to pass to it; \"${name}\" stands for a variable of\n        the calling workflow\n    repetition: How often to run it. Also read from \"workflowRepetition\",\n        which qontinui-web's exporter writes\n    output_variable: Variable of the calling workflow that is set to whether the\n        called one succeeded",
       "properties": {
         "workflowId": {
           "title": "Workflowid",

@@ -56,7 +56,7 @@ def workflow(
 def call(workflow_id: str, **repetition: Any) -> Spec:
     config: Spec = {"workflowId": workflow_id}
     if repetition:
-        config["workflowRepetition"] = {"enabled": True, **repetition}
+        config["repetition"] = {"enabled": True, **repetition}
     return {"type": "RUN_WORKFLOW", "config": config}
 
 
@@ -290,6 +290,38 @@ def test_a_repeated_workflow_succeeds_only_if_its_runs_did(
     assert ran.count("c") == runs
     assert summary["success"] is success
     assert len(summary["tolerated_errors"]) == tolerated
+
+
+def test_a_repetition_is_read_as_the_format_defines_it(load: Load, ran: list[str]):
+    repetition = {"enabled": True, "maxRepeats": 2, "delay": None, "untilSuccess": None}
+    rep = {"type": "RUN_WORKFLOW", "config": {"workflowId": "called", "repetition": repetition}}
+    runner = load(workflow("wf", rep=rep), workflow("called", c=ok()))
+
+    assert summary_of(runner)["success"]
+    assert ran.count("c") == 3
+
+
+@pytest.mark.parametrize(
+    "repeats, runs",
+    [
+        # what qontinui-web's exporter writes
+        ({"workflowRepetition": 2}, 3),
+        # the format's name wins, in either order
+        ({"repetition": 1, "workflowRepetition": 3}, 2),
+        ({"workflowRepetition": 3, "repetition": 1}, 2),
+    ],
+)
+def test_a_repetition_is_also_read_as_the_web_exporter_writes_it(
+    load: Load, ran: list[str], repeats: dict[str, int], runs: int
+):
+    config: Spec = {"workflowId": "called"}
+    for key, max_repeats in repeats.items():
+        config[key] = {"enabled": True, "maxRepeats": max_repeats}
+    rep = {"type": "RUN_WORKFLOW", "config": config}
+    runner = load(workflow("wf", rep=rep), workflow("called", c=ok()))
+
+    assert summary_of(runner)["success"]
+    assert ran.count("c") == runs
 
 
 @pytest.mark.parametrize("repetition, runs", [({}, 1), ({"untilSuccess": True}, 3)])

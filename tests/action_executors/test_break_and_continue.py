@@ -364,7 +364,7 @@ def test_no_repetition_starts_after_the_time_limit(
     action = Action(
         id="run",
         type="RUN_WORKFLOW",
-        config={"workflowId": "w", "workflowRepetition": repetition},
+        config={"workflowId": "w", "repetition": repetition},
     )
     executor = DelegatingActionExecutor(
         SimpleNamespace(action_index=ActionIndex(), workflow_map={"w": called})

@@ -527,7 +527,7 @@ these that applies:
 
 The same rules hold for the actions that a control-flow action runs. When the run goes on
 after that action itself, a failed action inside it is also followed by its `main`
-connections. A `RUN_WORKFLOW` with `workflowRepetition` runs the workflow again after a
+connections. A `RUN_WORKFLOW` with an enabled `repetition` runs the workflow again after a
 failure only by rules 2 to 4, or with `untilSuccess`: its `error` connections are followed
 after the first failed run, or with `untilSuccess` after the last. A workflow runs in
 the same way whether the CLI, `JSONRunner` or a `RUN_WORKFLOW` action runs it.
@@ -537,6 +537,24 @@ follows its own `errorHandling`: `"skip"` goes on without its result, `"fallback
 `fallbackValue` for it, and `"retry"` tries again up to `retries` times. Without `retries`
 that is the action's `retryCount` or the configuration's, and at least once. What code
 changed before it failed is undone.
+
+## Repeating a called workflow
+
+The `repetition` object of a `RUN_WORKFLOW` config runs the workflow more than once:
+
+```json
+{"workflowId": "login", "repetition": {"enabled": true, "maxRepeats": 2, "delay": 500}}
+```
+
+| Field | Effect |
+|-------|--------|
+| `enabled` | Required. `false` runs the workflow once |
+| `maxRepeats` | Required. Runs after the first one, so `2` means up to three runs |
+| `delay` | Milliseconds between two runs (default 0) |
+| `untilSuccess` | `true` ends the repetition at the first successful run, and the failures before it are tolerated (default `false`) |
+
+The key is `repetition`. `workflowRepetition` is read as well, because the exporter of
+qontinui-web writes that name. If a config has both, `repetition` applies.
 
 ## Schedules
 

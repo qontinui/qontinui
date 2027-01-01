@@ -764,7 +764,7 @@ STOPPED = {
             "l": loop("c", 1, breakOnError=False),
             "c": {
                 "type": "RUN_WORKFLOW",
-                "config": {"workflowId": "waits", "workflowRepetition": _REPEATED},
+                "config": {"workflowId": "waits", "repetition": _REPEATED},
             },
         },
         {},

@@ -259,11 +259,8 @@ class NavigationActionExecutor(ActionExecutorBase):
                 action_type="RUN_WORKFLOW", reason=str(e), action_id=action.id
             ) from e
 
-        # Get repetition configuration
-        repetition_config = action.config.get("workflowRepetition", {})
-        repetition_enabled = repetition_config.get("enabled", False)
-
-        if not repetition_enabled:
+        repetition = typed_config.repetition
+        if repetition is None or not repetition.enabled:
             # No repetition - execute once
             logger.debug("Executing workflow once (no repetition)")
             return await self._execute_workflow_once(
@@ -271,9 +268,9 @@ class NavigationActionExecutor(ActionExecutorBase):
             )
 
         # Repetition enabled
-        max_repeats = repetition_config.get("maxRepeats", 10)
-        delay_ms = repetition_config.get("delay", 0)
-        until_success = repetition_config.get("untilSuccess", False)
+        max_repeats = repetition.max_repeats
+        delay_ms = repetition.delay or 0
+        until_success = bool(repetition.until_success)
         delay_seconds = delay_ms / 1000.0
         total_runs = max_repeats + 1
 

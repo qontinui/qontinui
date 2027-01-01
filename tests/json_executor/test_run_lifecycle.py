@@ -701,7 +701,7 @@ LONG = 1000 * SOON  # Milliseconds
             "RUN_WORKFLOW",
             {
                 "workflowId": "second",
-                "workflowRepetition": {
+                "repetition": {
                     "enabled": True,
                     "maxRepeats": 2,
                     "delay": LONG,

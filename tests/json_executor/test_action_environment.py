@@ -267,7 +267,7 @@ def test_a_called_workflow_only_initializes_shared_variables(load: Load):
     twice = {"enabled": True, "maxRepeats": 1}
     after = "assert (workflow_vars, global_vars) == ({'n': 12}, {'g': 2})"
     caller = steps(
-        call("called", workflowRepetition=twice),
+        call("called", repetition=twice),
         code("y", after),
         variables={"process": {"n": 10}},
     )
