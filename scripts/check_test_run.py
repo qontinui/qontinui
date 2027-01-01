@@ -60,7 +60,8 @@ def read_run(junit: Path) -> TestRun:
             outcome_of[test] = "failed"
         elif error is not None:
             after_it = error.get("message", "").startswith("failed on teardown")
-            outcome_of[test] = "failed" if after_it else "not started"
+            did_run = after_it and skipped is None
+            outcome_of[test] = "failed" if did_run else "not started"
         elif skipped is None:
             outcome_of.setdefault(test, "passed")
         elif skipped.get("type") == "pytest.xfail":
