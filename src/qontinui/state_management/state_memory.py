@@ -9,7 +9,7 @@ import logging
 from enum import Enum, IntEnum
 from typing import TYPE_CHECKING
 
-from ..actions.action_result import ActionResult
+from ..model.state.special.special_state_type import SpecialStateType
 from ..model.state.state import State
 
 if TYPE_CHECKING:
@@ -57,7 +57,6 @@ class StateMemory:
     Key responsibilities:
     - Active State Tracking: Maintains a set of currently visible/active states
     - State Transitions: Updates active states as the GUI changes
-    - Match Integration: Adjusts active states based on what is found during Find operations
     - State Probability: Manages probability values for mock testing and uncertainty handling
     - Visit Tracking: Records state visit counts for analysis and optimization
 
@@ -133,30 +132,10 @@ class StateMemory:
         """
         return ", ".join(self.get_active_state_names())
 
-    def adjust_active_states_with_matches(self, matches: ActionResult) -> None:
-        """Update active states based on matches found during Find operations.
-
-        When the Find action discovers state objects on screen, this method
-        ensures their owning states are marked as active. This automatic
-        state discovery helps maintain accurate state tracking even when
-        states change unexpectedly.
-
-        Side effects:
-        - Adds states to active list based on found matches
-        - Updates state probabilities and visit counts
-        - Ignores matches without valid state ownership data
-
-        Args:
-            matches: ActionResult containing found state objects
-        """
-        for match in matches.get_match_list():  # type: ignore[attr-defined]
-            if match.state_object_data:
-                owner_state_id = match.state_object_data.owner_state_id
-                if owner_state_id and owner_state_id > 0:
-                    self.add_active_state(owner_state_id)
-
     def add_active_state(self, state_id: int) -> None:
         """Add a state to the active state list.
+
+        The UNKNOWN state stands for no known state, so any other state ends it.
 
         Args:
             state_id: ID of state to activate
@@ -171,6 +150,15 @@ class StateMemory:
                 if state:
                     state.set_probability_to_base_probability()
                     state.add_visit()
+                    self._end_unknown_state(state)
+
+    def _end_unknown_state(self, active: State) -> None:
+        unknown = str(SpecialStateType.UNKNOWN)
+        if active.name == unknown:
+            return
+        for state in self.get_active_state_list():
+            if state.name == unknown and state.id is not None:
+                self.remove_active_state(state.id)
 
     def remove_active_state(self, state_id: int) -> None:
         """Remove a state from the active state list.
