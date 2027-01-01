@@ -1017,6 +1017,7 @@ def test_an_image_without_a_threshold_is_searched_at_one_similarity(
     finally:
         navigation_api.reset_for_tests()
     assert rig.run("FIND_STATE", stateIds=["s"]) is True
+    assert rig.context.matches_found == 1, "a state that was found is a match"
     registry.clear_images()
     assert rig.run("FIND", target=image("button")) is True
     assert rig.run("CLICK", target=image("button")) is True
