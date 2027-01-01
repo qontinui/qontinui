@@ -1,4 +1,4 @@
-"""Cancelling a runtime extraction leaves neither a browser nor a dev server."""
+"""Cancelling an extraction leaves neither a browser, a driver nor a dev server."""
 
 import asyncio
 from types import SimpleNamespace
@@ -10,6 +10,7 @@ from qontinui.extraction.hybrid.tauri_typescript import TauriTypeScriptExtractor
 from qontinui.extraction.runtime.playwright.extractor import PlaywrightExtractor
 from qontinui.extraction.runtime.tauri import extractor as tauri
 from qontinui.extraction.runtime.tauri.extractor import TauriExtractor
+from qontinui.extraction.web.playwright_driver import running_driver
 from qontinui.util.cancellation import finish_even_if_cancelled
 
 
@@ -211,3 +212,44 @@ def test_a_step_that_fails_does_not_replace_the_cancellation():
         await _cancel_at(started, finish_even_if_cancelled(fail()))
 
     asyncio.run(run())
+
+
+def test_a_driver_of_a_block_cancelled_while_starting_is_stopped():
+    calls: list[str] = []
+
+    async def run():
+        started = asyncio.Event()
+        driver = SimpleNamespace(stop=_record(calls, "stop"))
+
+        async def start():
+            started.set()
+            await asyncio.sleep(0.05)
+            return driver
+
+        async def use():
+            async with running_driver(SimpleNamespace(start=start)):
+                await asyncio.Event().wait()
+
+        await _cancel_at(started, use())
+
+    asyncio.run(run())
+
+    assert calls == ["stop"]
+
+
+def test_the_driver_of_a_block_is_stopped_when_the_block_fails():
+    calls: list[str] = []
+    driver = SimpleNamespace(stop=_record(calls, "stop"))
+
+    async def start():
+        return driver
+
+    async def run():
+        async with running_driver(SimpleNamespace(start=start)) as given:
+            assert given is driver
+            raise ValueError("no page")
+
+    with pytest.raises(ValueError):
+        asyncio.run(run())
+
+    assert calls == ["stop"]

@@ -22,6 +22,7 @@ from PIL import Image as PILImage
 from playwright.async_api import Browser, BrowserContext, ElementHandle, Page, async_playwright
 
 from .interactive_element_extractor import ExtractionOptions, InteractiveElementExtractor
+from .playwright_driver import running_driver
 from .safety import ActionRisk, ConfirmationDialogHandler, ElementSafetyAnalyzer, SafetyConfig
 from .verification import BatchVerifier, ClickableVerifier, ExtractedClickable
 
@@ -332,7 +333,7 @@ class SafePlaywrightStateCollector:
         errors: list[str] = []
 
         try:
-            async with async_playwright() as p:
+            async with running_driver(async_playwright()) as p:
                 self._browser = await p.chromium.launch(headless=True)
                 self._context = await self._browser.new_context(
                     viewport={"width": 1920, "height": 1080}
@@ -541,7 +542,7 @@ class SafePlaywrightStateCollector:
         errors: list[str] = []
 
         try:
-            async with async_playwright() as p:
+            async with running_driver(async_playwright()) as p:
                 browser = await p.chromium.launch(headless=True)
                 context = await browser.new_context(
                     viewport={"width": 1920, "height": 1080}
@@ -682,7 +683,7 @@ async def collect_with_enhanced_extraction(
     from .dom_stability import wait_for_stable_extraction
     from .frame_manager import extract_across_frames
 
-    async with async_playwright() as p:
+    async with running_driver(async_playwright()) as p:
         browser = await p.chromium.launch(headless=True)
         context = await browser.new_context(viewport={"width": 1920, "height": 1080})
         page = await context.new_page()

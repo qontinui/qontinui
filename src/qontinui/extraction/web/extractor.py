@@ -27,6 +27,7 @@ from .models import (
     StateType,
     TransitionType,
 )
+from .playwright_driver import running_driver
 from .region_detector import DetectedRegion, RegionDetector
 from .visibility_tracker import VisibilityTracker
 
@@ -123,7 +124,7 @@ class WebExtractor:
         self._is_running = True
 
         try:
-            async with async_playwright() as playwright:
+            async with running_driver(async_playwright()) as playwright:
                 # Launch browser
                 self.browser = await playwright.chromium.launch(
                     headless=True,
