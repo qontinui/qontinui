@@ -214,7 +214,7 @@ def register_function_file(
     if not path.exists():
         raise FileNotFoundError(f"Function file not found: {file_path}")
 
-    code = path.read_text()
+    code = path.read_text(encoding="utf-8")
 
     return register_function_code(
         function_id=function_id,

@@ -843,7 +843,7 @@ class QontinuiDSLParser:
         Returns:
             Parsed representation
         """
-        with open(filepath) as f:
+        with open(filepath, encoding="utf-8") as f:
             script = f.read()
         return self.parse(script)
 

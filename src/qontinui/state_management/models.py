@@ -381,12 +381,12 @@ class StateGraph:
 
     def save(self, filepath: str):
         """Save graph to JSON file."""
-        with open(filepath, "w") as f:
+        with open(filepath, "w", encoding="utf-8") as f:
             json.dump(self.to_dict(), f, indent=2)
 
     @classmethod
     def load(cls, filepath: str) -> "StateGraph":
         """Load graph from JSON file."""
-        with open(filepath) as f:
+        with open(filepath, encoding="utf-8") as f:
             data = json.load(f)
         return cls.from_dict(data)

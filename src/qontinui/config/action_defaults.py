@@ -238,7 +238,7 @@ def load_defaults_from_file(file_path: str) -> ActionDefaults:
     if not path.exists():
         raise FileNotFoundError(f"Configuration file not found: {file_path}")
 
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         config_dict = json.load(f)
 
     defaults = ActionDefaults.from_dict(config_dict)
