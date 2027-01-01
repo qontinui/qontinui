@@ -248,13 +248,15 @@ class TauriExtractor(PlaywrightExtractor):
         """
         from ..types import RuntimeType
 
-        # Support Tauri targets
-        if target.runtime_type == RuntimeType.TAURI:
+        # Support Tauri targets. The orchestrator's own target has neither of the
+        # fields read here.
+        if getattr(target, "runtime_type", None) == RuntimeType.TAURI:
             return True
 
         # Also support if URL is provided and Tauri config exists
-        if target.url and target.tauri_config_path:
-            config_path = Path(target.tauri_config_path)
+        tauri_config_path = getattr(target, "tauri_config_path", None)
+        if target.url and tauri_config_path:
+            config_path = Path(tauri_config_path)
             if config_path.exists():
                 return True
 
