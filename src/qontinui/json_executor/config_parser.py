@@ -1155,7 +1155,7 @@ class QontinuiConfig(BaseModel):
 
 def read_config_file(file_path: str) -> dict[str, Any]:
     """Read a configuration file; .yaml and .yml are YAML, all else is JSON."""
-    with open(file_path) as f:
+    with open(file_path, encoding="utf-8") as f:
         if Path(file_path).suffix in (".yaml", ".yml"):
             import yaml
 
