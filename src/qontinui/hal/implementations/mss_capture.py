@@ -11,7 +11,7 @@
 #   ...
 #
 # The Virtual Desktop (monitors[0]) is crucial for multi-monitor automation:
-# - Its origin is at (min_x, min_y) across all physical monitors
+# - Its origin is (min_x, min_y) across the monitors, or the root window's on X11
 # - It contains the ENTIRE screen area across all monitors
 # - Coordinates in the virtual desktop can be negative (for monitors left of primary)
 #
@@ -285,8 +285,8 @@ class MSSScreenCapture(IScreenCapture):
                 if self.config.enable_multi_monitor:
                     # Capture all monitors (virtual desktop)
                     # monitors[0] is the combined virtual desktop - coordinates in the
-                    # resulting screenshot are relative to the virtual desktop origin
-                    # (min_x, min_y across all monitors). See module docstring.
+                    # resulting screenshot are relative to the virtual desktop origin.
+                    # See module docstring.
                     sct_img = self.sct.grab(self.sct.monitors[0])
                 else:
                     # Capture primary monitor only
@@ -386,6 +386,11 @@ class MSSScreenCapture(IScreenCapture):
             List of Monitor objects
         """
         return self._monitors.copy()
+
+    def get_desktop_origin(self) -> tuple[int, int]:
+        """Get the screen position of a capture of all monitors."""
+        desktop = self.sct.monitors[0]
+        return desktop["left"], desktop["top"]
 
     def get_primary_monitor(self) -> Monitor:
         """Get primary monitor.

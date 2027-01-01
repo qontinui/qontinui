@@ -298,6 +298,7 @@ class TestLimit:
         columns = 1920 // 15
         tile = ICON[:15, :15]
         shown = MagicMock()
+        shown.get_desktop_origin.return_value = (0, 0)
         shown.capture_screen.return_value = PILImage.fromarray(
             np.tile(tile, (rows, columns, 1))
         )

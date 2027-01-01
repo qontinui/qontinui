@@ -60,12 +60,12 @@ class TestIntegrationRealMonitors:
         assert desktop.width > 0
         assert desktop.height > 0
 
-        # Origin should match min X and Y across all monitors
+        # No monitor starts before the desktop does (on X11 there can be a gap)
         if len(desktop.monitors) > 0:
             min_x = min(m.x for m in desktop.monitors)
             min_y = min(m.y for m in desktop.monitors)
-            assert desktop.origin_x == min_x
-            assert desktop.origin_y == min_y
+            assert desktop.origin_x <= min_x
+            assert desktop.origin_y <= min_y
 
     def test_coordinate_conversions_real_system(self) -> None:
         """Test coordinate conversions work on real system."""

@@ -77,6 +77,9 @@ class FakeScreen:
     def get_monitors(self) -> list[SimpleNamespace]:
         return [SimpleNamespace(index=0, x=0, y=0, width=800, height=600)]
 
+    def get_desktop_origin(self) -> tuple[int, int]:
+        return 0, 0
+
 
 @pytest.fixture(autouse=True)
 def mouse(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[FakeInput]:

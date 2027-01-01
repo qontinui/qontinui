@@ -82,6 +82,28 @@ def _use(monkeypatch: pytest.MonkeyPatch, marks: tuple[bool | None, ...]) -> Fak
     return fake
 
 
+def test_a_desktop_that_starts_before_every_monitor_gives_the_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On X11 the whole-desktop picture is of the root window, gaps included."""
+    fake = _use(monkeypatch, SECOND_MARKED)
+    for monitor in fake.monitors[1:]:
+        monitor["left"] += 7
+        monitor["top"] += 9
+    config = HALConfig(enable_multi_monitor=True)
+    monkeypatch.setattr(hal_config, "_config", config)
+    monkeypatch.setattr(linked_regions, "_is_mock", lambda: False)
+
+    capture = MSSScreenCapture(config)
+    capture.capture_screen(None)
+
+    assert fake.grabbed == [BOUNDS[0]]
+    assert PureActionsScreenshotProvider(capture).frame_origin() == (0, 0)
+    service = CoordinateService.get_instance()
+    assert service.match_to_screen(3, 4) == ScreenPoint(3, 4)
+    assert captured_areas(None) == [Region(*BOUNDS[0])]
+
+
 @pytest.mark.parametrize(
     "marks, marked, used",
     [(SECOND_MARKED, 1, 1), (NONE_MARKED, None, 0), (NO_KEY, None, 0)],

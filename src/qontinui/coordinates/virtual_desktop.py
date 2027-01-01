@@ -32,8 +32,8 @@ class VirtualDesktopInfo:
     """Immutable representation of the virtual desktop coordinate space.
 
     The virtual desktop is the bounding box containing all physical monitors.
-    Its origin point (origin_x, origin_y) is at (min_x, min_y) across all
-    monitors - NOT necessarily at (0, 0).
+    Its origin point (origin_x, origin_y) is where a capture of all monitors
+    starts - NOT necessarily at (0, 0).
 
     This is critical for understanding FIND results: when FIND captures the
     entire virtual desktop (MSS monitors[0]), the resulting screenshot has
@@ -52,11 +52,12 @@ class VirtualDesktopInfo:
             height = 2160     # 0 to 2160
 
         Note: The virtual desktop origin is NOT the left monitor's position!
-        It's calculated as (min_x, min_y) across ALL monitors.
+        It's where MSS starts a capture of all monitors. That is (min_x, min_y)
+        across them, or on X11 the root window, which can start before that.
 
     Attributes:
-        origin_x: Virtual desktop origin X (min X across all monitors)
-        origin_y: Virtual desktop origin Y (min Y across all monitors)
+        origin_x: Virtual desktop origin X (where a capture of all monitors starts)
+        origin_y: Virtual desktop origin Y (where a capture of all monitors starts)
         width: Total virtual desktop width in pixels
         height: Total virtual desktop height in pixels
         monitors: Tuple of all physical monitors (immutable)
@@ -78,9 +79,9 @@ class VirtualDesktopInfo:
             - monitors[0] = Virtual desktop (all monitors combined)
             - monitors[1..n] = Physical monitors
 
-        IMPORTANT: The virtual desktop origin is calculated from ALL physical
-        monitors, NOT just taken from monitors[0]. This is because MSS might
-        not always calculate it correctly for all multi-monitor configurations.
+        The origin and size are those of monitors[0], because that is the
+        rectangle MSS captures. On X11 it is the root window, which can start
+        left of or above every monitor.
 
         Args:
             mss_monitors: List of monitors from mss.mss().monitors
@@ -107,12 +108,6 @@ class VirtualDesktopInfo:
                 monitors=(),
             )
 
-        # Calculate virtual desktop origin as (min_x, min_y) across ALL monitors
-        min_x = min(mon["left"] for mon in physical_monitors)
-        min_y = min(mon["top"] for mon in physical_monitors)
-        max_x = max(mon["left"] + mon["width"] for mon in physical_monitors)
-        max_y = max(mon["top"] + mon["height"] for mon in physical_monitors)
-
         # Build MonitorInfo objects (0-based indexing)
         primary = marked_primary(mss_monitors)
         monitor_infos = []
@@ -128,10 +123,10 @@ class VirtualDesktopInfo:
             monitor_infos.append(info)
 
         return cls(
-            origin_x=min_x,
-            origin_y=min_y,
-            width=max_x - min_x,
-            height=max_y - min_y,
+            origin_x=mss_monitors[0]["left"],
+            origin_y=mss_monitors[0]["top"],
+            width=mss_monitors[0]["width"],
+            height=mss_monitors[0]["height"],
             monitors=tuple(monitor_infos),
         )
 

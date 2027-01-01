@@ -14,7 +14,7 @@ Qontinui uses three coordinate systems:
 
 2. **VirtualPoint** - Relative to virtual desktop origin
    - What FIND results use (screenshot pixel coordinates)
-   - Relative to (min_x, min_y) across all monitors
+   - Relative to where a capture of all monitors starts
    - Example: `VirtualPoint(x=65, y=1372)`
 
 3. **MonitorPoint** - Relative to a specific monitor's origin
@@ -35,7 +35,7 @@ The package also re-exports schema types from qontinui-schemas for configuration
 ## Virtual Desktop
 
 The virtual desktop is the bounding box containing all monitors. Its origin
-is at (min_x, min_y) across all physical monitors - NOT necessarily (0, 0).
+is where a capture of all monitors starts - NOT necessarily (0, 0).
 
 When FIND captures the entire virtual desktop, match coordinates are relative
 to this origin point.
@@ -89,7 +89,7 @@ Monitor layout:
     Right:   x=3840,  y=702,  1920x1080
 
 Virtual desktop:
-    origin: (-1920, 0)     # min_x, min_y across all monitors
+    origin: (-1920, 0)     # where a capture of all monitors starts
     size:   (7680, 2160)   # from -1920 to 5760, from 0 to 2160
 
 FIND match at (65, 1372) in screenshot:
