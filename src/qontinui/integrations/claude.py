@@ -360,6 +360,7 @@ def _run_native_claude(
         stdin=subprocess.DEVNULL,
         timeout=timeout_seconds,
         cwd=str(cwd),
+        encoding="utf-8",
     )
 
     result: ClaudeResult = {
@@ -413,7 +414,7 @@ timeout -k 5 {timeout_seconds} claude -p "$PROMPT" --output-format {output_forma
 
     # Write script to temp file with Unix line endings
     with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".sh", delete=False, newline="\n"
+        mode="w", suffix=".sh", delete=False, newline="\n", encoding="utf-8"
     ) as f:
         f.write(script_content)
         script_path = f.name
@@ -429,6 +430,7 @@ timeout -k 5 {timeout_seconds} claude -p "$PROMPT" --output-format {output_forma
             cmd,
             stdin=subprocess.DEVNULL,
             timeout=timeout_seconds,
+            encoding="utf-8",
         )
 
         result: ClaudeResult = {
@@ -602,7 +604,8 @@ def _run_native_claude_streaming(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         cwd=str(cwd),
         bufsize=1,  # Line buffered
         env=env,
@@ -792,7 +795,7 @@ timeout -k 5 {timeout_seconds} claude -p "$PROMPT" --output-format stream-json -
 
     # Write script to temp file with Unix line endings
     with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".sh", delete=False, newline="\n"
+        mode="w", suffix=".sh", delete=False, newline="\n", encoding="utf-8"
     ) as f:
         f.write(script_content)
         script_path = f.name
@@ -810,7 +813,8 @@ timeout -k 5 {timeout_seconds} claude -p "$PROMPT" --output-format stream-json -
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
         )
 
