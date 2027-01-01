@@ -237,7 +237,7 @@ class ExtractorConfig:
 
     def to_dict(self) -> dict[str, Any]:
         """
-        Convert to dictionary for serialization.
+        Convert to dictionary for serialization, the cookies and headers of dom included.
 
         Raises:
             ValueError: If there is a custom_filter, which is a function.
@@ -268,11 +268,11 @@ class ExtractorConfig:
         return cls.from_dict(data)
 
     def to_yaml(self, yaml_path: Path) -> None:
-        """Save configuration to YAML file."""
+        """Save configuration to YAML file, the cookies and headers of dom included."""
         import yaml
 
-        with open(yaml_path, "w") as f:
-            yaml.dump(self.to_dict(), f, default_flow_style=False)
+        text = yaml.safe_dump(self.to_dict(), default_flow_style=False)
+        yaml_path.write_text(text)
 
 
 _READERS: dict[str, Callable[[Any], Any]] = {
@@ -293,6 +293,8 @@ _READERS: dict[str, Callable[[Any], Any]] = {
 
 def _read(kind: type, data: dict[str, Any]) -> Any:
     """Create a configuration class from plain values, and refuse unknown names."""
+    if not isinstance(data, dict):
+        raise ValueError(f"{kind.__name__} needs its settings by name, got {data!r}")
     known = {item.name for item in fields(kind)} - {"custom_filter"}
     if unknown := sorted(data.keys() - known):
         raise ValueError(f"{kind.__name__} has no setting {', '.join(unknown)}")
@@ -309,6 +311,8 @@ def _plain(value: Any) -> Any:
         return value.value
     if isinstance(value, Path):
         return str(value)
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [_plain(item) for item in value]
     return value

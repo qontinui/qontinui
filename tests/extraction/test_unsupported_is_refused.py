@@ -164,9 +164,24 @@ def test_a_setting_that_does_not_exist_is_refused(data):
         ExtractorConfig.from_dict(data)
 
 
-def test_a_filter_function_is_not_lost_when_saving():
+@pytest.mark.parametrize("text", ["", "vision:\n"])
+def test_an_empty_section_is_refused(tmp_path, text):
+    path = tmp_path / "config.yaml"
+    path.write_text(text)
+
+    with pytest.raises(ValueError, match="needs its settings"):
+        ExtractorConfig.from_yaml(path)
+
+
+def test_a_filter_function_is_refused_and_the_old_file_stays(tmp_path):
+    path = tmp_path / "config.yaml"
+    config = ExtractorConfig(metadata={"source": Path("a")})
+    config.to_yaml(path)
+
     with pytest.raises(ValueError, match="custom_filter"):
-        ExtractorConfig(custom_filter=bool).to_dict()
+        ExtractorConfig(custom_filter=bool).to_yaml(path)
+
+    assert ExtractorConfig.from_yaml(path).metadata == {"source": "a"}
 
 
 async def test_the_mocks_are_there_before_the_application_loads(monkeypatch):

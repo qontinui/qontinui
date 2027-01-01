@@ -80,8 +80,8 @@ Extracts UI state from Tauri applications by connecting to their dev server and 
 
 **How it works:**
 1. Starts the Tauri dev server (if `app_dev_command` provided)
-2. Connects to it via Playwright
-3. Injects Tauri API mocks so the app runs in browser
+2. Opens a page with Tauri API mocks, so the app runs in a browser
+3. Loads the app in it via Playwright
 4. Uses Playwright's DOM extraction capabilities
 
 **Features:**
