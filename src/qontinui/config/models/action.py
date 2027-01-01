@@ -8,6 +8,7 @@ along with utilities for type-safe configuration access.
 from typing import Any, Self
 
 from pydantic import BaseModel, ValidationError, model_validator
+from pydantic_core import ErrorDetails
 
 from .code_actions import CodeBlockActionConfig, CustomFunctionActionConfig
 from .control_flow import (
@@ -103,7 +104,7 @@ class Action(BaseModel):
 
     @model_validator(mode="after")
     def _refuse_invalid_options(self) -> Self:
-        """Say what is wrong with search options or a repetition before a run."""
+        """Say what is wrong with search options or a negative repetition before a run."""
         config_class = ACTION_CONFIG_MAP.get(self.type)
         try:
             if config_class:
@@ -120,8 +121,7 @@ class Action(BaseModel):
                 + (": " if problem["loc"] else "")
                 + problem["msg"]
                 for problem in e.errors()
-                if not problem["loc"]
-                or _CHECKED_ON_LOADING & set(problem["loc"])
+                if _refused_on_loading(problem)
             }
             if problems:
                 raise ValueError(
@@ -130,13 +130,17 @@ class Action(BaseModel):
         return self
 
 
-# Parts of a config that must be valid for the configuration to load
-_CHECKED_ON_LOADING = {
-    "searchOptions",
-    "search_options",
-    "repetition",
-    "workflowRepetition",
-}
+def _refused_on_loading(problem: ErrorDetails) -> bool:
+    """Any other problem fails only its action, when a run comes to it."""
+    place = set(problem["loc"])
+    return (
+        not place
+        or bool({"searchOptions", "search_options"} & place)
+        # A negative number of repeats or delay
+        or problem["type"] == "greater_than_equal"
+        and bool({"repetition", "workflowRepetition"} & place)
+    )
+
 
 # Mapping of action types to their config models
 ACTION_CONFIG_MAP: dict[str, type[BaseModel]] = {

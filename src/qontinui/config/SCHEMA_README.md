@@ -554,8 +554,8 @@ The `repetition` object of a `RUN_WORKFLOW` config runs the workflow more than o
 | `untilSuccess` | `true` ends the repetition at the first successful run, and the failures before it are tolerated (default `false`) |
 
 The key is `repetition`. `workflowRepetition` is read as well, because the exporter of
-qontinui-web writes that name. If a config has both, `repetition` applies. One that is not
-valid, such as a negative `maxRepeats` or `delay`, is refused when the configuration is loaded.
+qontinui-web writes that name. If a config has both, `repetition` applies. A negative
+`maxRepeats` or `delay` is refused when the configuration is loaded, also if `enabled` is `false`.
 
 ## Schedules
 
