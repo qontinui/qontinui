@@ -331,6 +331,7 @@ def test_a_repetition_is_also_read_as_the_web_exporter_writes_it(
         ({"maxRepeats": -1}, "maxRepeats"),
         ({"maxRepeats": -3, "untilSuccess": True}, "maxRepeats"),
         ({"maxRepeats": 2, "delay": -1}, "delay"),
+        ({"enabled": False, "maxRepeats": -1}, "maxRepeats"),
     ],
 )
 def test_a_negative_repetition_is_refused(
@@ -346,6 +347,27 @@ def test_a_negative_repetition_is_refused(
 
     problem = f"{key}.{field}: Input should be greater than or equal to 0"
     assert f"action 'rep': {problem}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("key", ["repetition", "workflowRepetition"])
+@pytest.mark.parametrize(
+    "repetition", [{"enabled": False}, {"enabled": True, "maxRepeats": 2.5}, False]
+)
+def test_another_invalid_repetition_fails_only_its_action(
+    load: Load,
+    ran: list[str],
+    capsys: pytest.CaptureFixture[str],
+    key: str,
+    repetition: Any,
+):
+    config = {"workflowId": "called", key: repetition}
+    rep = {"type": "RUN_WORKFLOW", "config": config}
+    runner = load(workflow("wf", rep=rep), workflow("called", c=ok()))
+
+    assert "action rep of workflow wf cannot run" in capsys.readouterr().out
+    assert summary_of(runner, "called")["success"]
+    assert ran == ["c"]
+    assert not summary_of(runner)["success"]
 
 
 def test_a_repetition_of_zero_runs_the_workflow_once(load: Load, ran: list[str]):
