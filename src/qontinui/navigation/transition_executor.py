@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -97,6 +98,7 @@ class TransitionExecutor:
 
         # Initialize result
         overall_result = TransitionResult(successful=True)
+        restore: Callable[[], None] | None = None
 
         try:
             # Phase 1: Execute outgoing transition
@@ -115,6 +117,7 @@ class TransitionExecutor:
 
             # Phase 2: Activate all target states
             active_before = self._get_current_active_states()
+            restore = self._restorer()
             if self.batch_activation:
                 activated_states = self._activate_states_batch(transition.activate)
             else:
@@ -165,9 +168,14 @@ class TransitionExecutor:
             logger.info("Transition execution completed successfully")
 
         except Exception as e:
-            overall_result.successful = False
             overall_result.add_error(f"Transition execution failed: {str(e)}")
             logger.exception("Transition execution failed with exception")
+            if restore is not None:
+                transition.record_failed_arrival()
+                restore()
+                overall_result.activated_states = set()
+                overall_result.deactivated_states = set()
+                overall_result.hidden_states = set()
 
         finally:
             if self.track_timing:
@@ -175,6 +183,28 @@ class TransitionExecutor:
                 logger.debug(f"Execution time: {overall_result.execution_time:.3f}s")
 
         return overall_result
+
+    def _restorer(self) -> Callable[[], None]:
+        """Get what makes the active states, and which are hidden, what they are now."""
+        active, memory = self.active_states, self.state_memory
+        states = active.get_active_states() if active else set()
+        hidden = active.get_hidden_states() if active else set()
+        remembered = set(memory.active_states) if memory else set()
+
+        def restore() -> None:
+            if active:
+                active.remove_states(active.get_active_states() - states)
+                active.add_states(states)
+                for state_id in states:
+                    if state_id in hidden:
+                        active.hide_state(state_id)
+                    else:
+                        active.show_state(state_id)
+            if memory:
+                memory.active_states.clear()
+                memory.active_states.update(remembered)
+
+        return restore
 
     def _execute_outgoing(
         self, transition: StateTransition, context: TransitionContext

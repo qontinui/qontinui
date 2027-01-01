@@ -1,6 +1,7 @@
 """A transition method that takes longer than its timeout, and one within it."""
 
 import asyncio
+import re
 import threading
 import time
 
@@ -88,15 +89,40 @@ def test_an_async_method_that_never_pauses_fails_too():
     assert "from_menu took longer than its timeout" in result.errors[0]
 
 
-@pytest.mark.parametrize(("required", "successful"), [(True, False), (False, True)])
-def test_a_late_verification_is_a_failed_one(required, successful):
-    async def arrive():
-        await asyncio.sleep(30)
+async def _never_arrive():
+    await asyncio.sleep(30)
 
-    result, _ = _open_settings(lambda: True, arrive, arrive_limit=0.05, required=required)
+
+async def _raise_on_arrival():
+    raise RuntimeError("no settings")
+
+
+@pytest.mark.parametrize(("required", "successful"), [(True, False), (False, True)])
+@pytest.mark.parametrize(
+    ("arrive", "reason"),
+    [
+        (_never_arrive, "TimeoutError: .*verify took longer than its timeout of 0.5 s"),
+        (_raise_on_arrival, "RuntimeError: no settings"),
+    ],
+)
+def test_a_verification_that_raises_is_a_failed_one(
+    caplog, required, successful, arrive, reason
+):
+    result, _ = _open_settings(lambda: True, arrive, arrive_limit=0.5, required=required)
 
     assert result.successful is successful
-    assert [e for e in result.errors if "verify took longer" not in e] == []
+    warnings = [r.getMessage() for r in caplog.records if "Optional incoming" in r.getMessage()]
+    [told] = result.errors if required else warnings
+    assert re.search(reason, told)
+
+
+def test_a_thread_that_a_method_leaves_behind_does_not_make_it_late():
+    async def go():
+        asyncio.get_running_loop().run_in_executor(None, time.sleep, 2)
+
+    result, _ = _open_settings(go, go_limit=1)
+
+    assert result.errors == []
 
 
 def test_a_timeout_of_the_method_itself_keeps_its_message():

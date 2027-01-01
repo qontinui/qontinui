@@ -514,6 +514,22 @@ async def test_a_defined_region_off_the_monitors_of_the_image_is_reported(fixed:
     assert "is outside of" in failed.output_text
 
 
+async def test_a_fixed_region_on_a_monitor_that_does_not_exist_is_reported():
+    state_image = _state_image("light")
+    regions = SearchRegions()
+    regions.set_fixed_region(Region(300, 20, 10, 10))
+    regions.monitor_index = 9
+    state_image.set_search_regions(regions)
+    builder = PatternFindOptionsBuilder().set_use_defined_region(True)
+    result = ActionResultBuilder(builder.build())
+    await Find(find_action=_FindAction()).perform(result, _collection(state_image))
+
+    failed = result.build()
+    assert not failed.success
+    assert "image 'light': " in failed.output_text
+    assert "onitor" in failed.output_text and "9" in failed.output_text
+
+
 async def test_a_state_image_without_a_region_has_none_to_use():
     builder = PatternFindOptionsBuilder().set_use_defined_region(True)
     result = ActionResultBuilder(builder.build())

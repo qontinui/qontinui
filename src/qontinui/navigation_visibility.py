@@ -362,7 +362,7 @@ class ImageSearcher:
             )
         if not regions.unplaced_links:
             return PlacedRegions(regions)
-        searched = self._monitors_of(search)
+        searched = self.monitors_of(search)
         return await self.place(regions, pattern, searched.capture, searched.only)
 
     def options_for(
@@ -382,7 +382,7 @@ class ImageSearcher:
                 configured for the image
             find_all: Whether to find every match. None leaves it to the options
         """
-        searched = self._monitors_of(search)
+        searched = self.monitors_of(search)
         options = build_find_options(
             CascadeContext(
                 search_options=search_options,
@@ -400,7 +400,8 @@ class ImageSearcher:
             options = replace(options, image=self._picture, monitor_index=None)
         return options
 
-    def _monitors_of(self, search: ImageSearch) -> SearchedMonitors:
+    def monitors_of(self, search: ImageSearch) -> SearchedMonitors:
+        """Get the monitors that a search looks at."""
         return monitor_to_search(
             search.monitors, search.image_id, default=self._monitor_index
         )
@@ -458,7 +459,7 @@ class ImageSearcher:
             raise LinkedImageUnknownError("found no region")
         if self._picture is not None:
             return region
-        return on_screen(region, self._monitors_of(search).capture)
+        return on_screen(region, self.monitors_of(search).capture)
 
 
 def _could_not_build(error: Exception) -> str:

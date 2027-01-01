@@ -16,11 +16,13 @@ from qontinui.annotations.transition_set import (
 from qontinui.model.transition.enhanced_joint_table import StateTransitionsJointTable
 from qontinui.model.transition.enhanced_state_transition import (
     CodeStateTransition,
+    StaysVisible,
     TransitionContext,
 )
 from qontinui.model.transition.state_transitions import StateTransitions
 from qontinui.navigation.transition_executor import TransitionExecutor
 from qontinui.state_management.enhanced_active_state_set import EnhancedActiveStateSet
+from qontinui.state_management.state_memory import StateMemory
 
 
 @state()
@@ -401,3 +403,34 @@ def test_states_known_only_by_name_are_refused():
     assert result.successful is False
     assert "'open'" in result.errors[0]
     assert active == {1}
+
+
+def test_an_error_after_the_arrival_takes_everything_back(monkeypatch):
+    active, memory = EnhancedActiveStateSet(), StateMemory()
+    for number in (1, 3):
+        active.add_state(number)
+        memory.active_states.add(number)
+    active.hide_state(1)
+
+    def remove(_state_id):
+        raise RuntimeError("no memory")
+
+    monkeypatch.setattr(memory, "remove_active_state", remove)
+    transition = CodeStateTransition(
+        name="open",
+        activate={2},
+        exit={1},
+        stays_visible=StaysVisible.FALSE,
+        action=lambda: True,
+    )
+    executor = TransitionExecutor(
+        joint_table=StateTransitionsJointTable(), active_states=active, state_memory=memory
+    )
+
+    result = executor.execute_transition(transition)
+
+    assert result.errors == ["Transition execution failed: no memory"]
+    assert (result.activated_states, result.deactivated_states) == (set(), set())
+    assert active.get_active_states() == memory.active_states == {1, 3}
+    assert active.get_hidden_states() == {1}
+    assert (transition.times_successful, transition.times_failed) == (0, 1)

@@ -39,8 +39,9 @@ def outgoing_transition(
         description: Optional description of this transition.
                     Useful for documentation and debugging.
         timeout: Timeout for this transition in seconds. Default is 10 seconds.
-                 An ``async`` method is cancelled then. A plain one runs to its
-                 end, and the transition fails if that took longer.
+                 An ``async`` method is cancelled then, but one that waits for a
+                 thread ends only when the thread does. A plain one runs to its end.
+                 The transition fails if it took longer.
 
     Returns:
         The decorated method with transition metadata attached.

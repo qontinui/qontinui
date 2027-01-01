@@ -117,10 +117,10 @@ class HybridPathFinder:
     probability_weight: float = 0.2
     reliability_weight: float = 0.2
 
-    # Cache: each path with the failures its transitions had when it was found
-    _path_cache: dict[
-        tuple[frozenset[int], frozenset[int], PathStrategy], tuple[Path, int]
-    ] = field(default_factory=dict)
+    # Cache: paths found while no transition had failed
+    _path_cache: dict[tuple[frozenset[int], frozenset[int], PathStrategy], Path] = (
+        field(default_factory=dict)
+    )
 
     # Thread safety
     _lock: threading.RLock = field(
@@ -159,8 +159,8 @@ class HybridPathFinder:
         cache_key = (frozenset(start_states), frozenset(target_states), strategy)
         with self._lock:
             if self.enable_caching and cache_key in self._path_cache:
-                cached_path, failures = self._path_cache[cache_key]
-                if times_failed(cached_path.transitions) == failures:
+                cached_path = self._path_cache[cache_key]
+                if not times_failed(cached_path.transitions):
                     logger.debug("Returning cached path")
                     return cached_path
                 del self._path_cache[cache_key]
@@ -183,10 +183,15 @@ class HybridPathFinder:
         elif strategy == PathStrategy.MOST_RELIABLE:
             path = self._find_most_reliable_path(start_states, target_states)
 
-        # Cache result with lock
-        if self.enable_caching and path:
+        # Cache result with lock. Once a transition has failed, its cost changes with
+        # time. A path found before stays the best one if its own transitions have not.
+        if (
+            self.enable_caching
+            and path
+            and not times_failed(self.joint_table.get_all_transitions())
+        ):
             with self._lock:
-                self._path_cache[cache_key] = (path, times_failed(path.transitions))
+                self._path_cache[cache_key] = path
 
         if path:
             logger.info(

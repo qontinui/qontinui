@@ -10,7 +10,7 @@ import pytest
 from qontinui import linked_regions
 from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
 from qontinui.find.search_frame import crop_to_search_regions
-from qontinui.linked_regions import captured_areas
+from qontinui.linked_regions import captured_areas, cut_to_monitors
 from qontinui.model.element import Region
 from qontinui.monitor_areas import joined_areas, shared_area
 
@@ -96,9 +96,10 @@ def test_regions_that_only_touch_share_nothing():
     assert shared_area(FIRST, Region(90, 70, 50, 80)) == Region(90, 70, 10, 10)
 
 
-def test_the_areas_of_a_capture(monkeypatch: pytest.MonkeyPatch):
-    bounds = [(-800, 0, 2600, 900), (0, 0, 1000, 900), (-800, 100, 800, 700)]
-    bounds.append((1000, 0, 800, 900))
+def _show_monitors(
+    monkeypatch: pytest.MonkeyPatch, bounds: list[tuple[int, int, int, int]]
+) -> SimpleNamespace:
+    """Set up a desktop, whose own bounds are the first. Returns the configuration."""
     keys = ("left", "top", "width", "height")
     service = CoordinateService.__new__(CoordinateService)
     service._virtual_desktop = VirtualDesktopInfo.from_mss_monitors(
@@ -108,6 +109,45 @@ def test_the_areas_of_a_capture(monkeypatch: pytest.MonkeyPatch):
     config = SimpleNamespace(enable_multi_monitor=True)
     monkeypatch.setattr(linked_regions, "get_config", lambda: config)
     monkeypatch.setattr(linked_regions, "_is_mock", lambda: False)
+    return config
+
+
+@pytest.mark.parametrize("named", [(), (0, 1, 2)])
+@pytest.mark.parametrize(
+    "region, part",
+    [
+        # Across the edge between the first two, on rows that both have
+        (Region(-50, 200, 150, 50), Region(-50, 200, 150, 50)),
+        # The same, but it begins above the second one
+        (Region(-50, 50, 150, 100), Region(0, 50, 100, 100)),
+        (Region(-90, 50, 100, 100), Region(-90, 100, 100, 50)),
+        # From one monitor over the gap to another
+        (Region(900, 200, 300, 50), Region(900, 200, 100, 50)),
+        (Region(950, 200, 300, 50), Region(1100, 200, 150, 50)),
+        # In the gap, and above the second one
+        (Region(1020, 200, 50, 50), None),
+        (Region(-700, 10, 50, 50), None),
+    ],
+)
+def test_a_region_gives_one_part_on_the_monitors(
+    monkeypatch: pytest.MonkeyPatch,
+    region: Region,
+    part: Region | None,
+    named: tuple[int, ...],
+):
+    bounds = [(-800, 0, 2700, 900), (0, 0, 1000, 900), (-800, 100, 800, 700)]
+    _show_monitors(monkeypatch, [*bounds, (1100, 0, 800, 900)])
+
+    parts, causes = cut_to_monitors([region], None, named)
+
+    assert parts == ([part] if part else [])
+    assert len(causes) == (0 if part else 1)
+
+
+def test_the_areas_of_a_capture(monkeypatch: pytest.MonkeyPatch):
+    bounds = [(-800, 0, 2600, 900), (0, 0, 1000, 900), (-800, 100, 800, 700)]
+    bounds.append((1000, 0, 800, 900))
+    config = _show_monitors(monkeypatch, bounds)
 
     desktop, primary, _, right = (Region(*bound) for bound in bounds)
     assert captured_areas(None) == [desktop]
