@@ -474,6 +474,11 @@ class StaticAnalysisResult:
     state_image_hints: list[StateImageHint] = field(default_factory=list)
     transition_hints: list[TransitionHint] = field(default_factory=list)
 
+    # What a URL has before the path of a route: the path that the site is served under,
+    # such as "/docs", and then maybe one of the locales
+    base_path: str = ""
+    locales: list[str] = field(default_factory=list)
+
     # Files that could not be parsed, and why
     warnings: list[str] = field(default_factory=list)
 
