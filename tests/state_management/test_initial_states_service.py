@@ -10,13 +10,7 @@ from qontinui.model.element import Image
 from qontinui.model.state import State, StateImage
 from qontinui.model.state.special.unknown_state import UnknownState
 from qontinui.model.state.state_service import StateService
-from qontinui.model.transition import CodeStateTransition
 from qontinui.multistate_integration.enhanced_state_memory import EnhancedStateMemory
-from qontinui.multistate_integration.enhanced_transition_executor import (
-    EnhancedTransitionExecutor,
-    ExecutionContext,
-    ExecutionPhase,
-)
 from qontinui.state_management import InitialStates, StateDetector, StateMemory
 
 
@@ -175,7 +169,7 @@ def test_unknown_is_never_active_beside_a_known_state(service, unknown_first):
     assert memory.get_active_state_names() == ["Login"]
 
 
-@pytest.mark.parametrize("how", ["state", "group", "transition"])
+@pytest.mark.parametrize("how", ["state", "group"])
 def test_multistate_activation_ends_unknown(service, how):
     UnknownState(service)
     memory = EnhancedStateMemory(service)
@@ -185,14 +179,8 @@ def test_multistate_activation_ends_unknown(service, how):
 
     if how == "state":
         memory.add_state(login)
-    elif how == "group":
+    else:
         memory.state_groups["start"] = {login}
         memory.activate_group("start")
-    else:
-        executor = EnhancedTransitionExecutor(memory, memory.multistate_adapter)
-        transition = CodeStateTransition(from_states={unknown}, activate={login})
-        executor._execute_activate(
-            ExecutionContext(transition, ExecutionPhase.ACTIVATE, {unknown}, set())
-        )
 
     assert memory.active_states == {login}

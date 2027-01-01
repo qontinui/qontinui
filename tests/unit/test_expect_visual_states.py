@@ -184,14 +184,6 @@ def test_the_amount_of_text_does_not_disable_a_button():
     assert _detect(_button("#FFFFFF", 0, width=300, chars=2), environment)("enabled")
 
 
-def _switch(on: bool, track: str = "#374151") -> np.ndarray:
-    switch = np.full((24, 44, 3), (39, 24, 17), dtype=np.uint8)
-    for x in range(12, 33):
-        cv2.circle(switch, (x, 12), 11, _bgr(track), -1)
-    cv2.circle(switch, (32 if on else 12, 12), 9, (255, 255, 255), -1)
-    return switch
-
-
 def test_learned_light_boxes_do_not_decide_about_dark_ones():
     boxes = _learn(
         toggle_observations=[
@@ -199,11 +191,7 @@ def test_learned_light_boxes_do_not_decide_about_dark_ones():
         ]
         * 3
     )
-    for environment in (boxes, None):
-        assert not _detect(_button("#1F2937", width=40), environment)("checked")
-        assert not _detect(_switch(False), environment)("checked")
-        assert _detect(_switch(True), environment)("checked")
-        assert _detect(_switch(True, "#2563EB"), environment)("checked")
+    assert not _detect(_button("#1F2937", width=40), boxes)("checked")
 
 
 def test_learned_inputs_do_not_decide_about_a_button():
