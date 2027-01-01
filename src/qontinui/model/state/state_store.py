@@ -15,7 +15,6 @@ from .state_lifecycle_manager import StateLifecycleManager, StateStatus
 from .state_metadata_tracker import StateMetadata, StateMetadataTracker
 from .state_relationship_manager import StateRelationshipManager
 from .state_repository import StateRepository
-from .state_validator import StateValidator
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +28,6 @@ class StateStore:
     - StateRelationshipManager: Parent-child and transition relationships
     - StateMetadataTracker: Access counts, tags, and metadata
     - StateCacheManager: LRU caching for performance
-    - StateValidator: Consistency validation
 
     Thread safety:
     - All public methods are thread-safe
@@ -65,16 +63,6 @@ class StateStore:
         self._relationships = StateRelationshipManager()
         self._metadata = StateMetadataTracker()
         self._cache = StateCacheManager(max_cache_size)
-
-        # Validator with callbacks to other components
-        self._validator = StateValidator(
-            repository_contains_func=self._repository.contains,
-            lifecycle_current_state_func=self._lifecycle.get_current_state,
-            lifecycle_active_states_func=self._lifecycle.get_active_states,
-            relationship_validate_func=lambda states: self._relationships.validate_relationships(
-                states
-            ),
-        )
 
         # Statistics
         self._total_transitions = 0
@@ -444,7 +432,6 @@ class StateStore:
         # Get valid states for relationship validation
         valid_states = set(self._repository.get_names())
 
-        # Update validator with current valid states
         errors = []
 
         # Check current state exists

@@ -255,28 +255,6 @@ class CLIPDescriptionGenerator(DescriptionGenerator):
 
         return descriptions
 
-    def generate_free_form(
-        self,
-        image: np.ndarray[Any, Any],
-        mask: np.ndarray[Any, Any] | None = None,
-        bbox: tuple[Any, ...] | None = None,
-    ) -> str:
-        """Generate free-form description using image captioning.
-
-        Note: This would require a different model like BLIP or GPT-4V.
-        CLIP alone doesn't generate free-form captions.
-
-        Args:
-            image: Input image
-            mask: Optional mask
-            bbox: Optional bounding box
-
-        Returns:
-            Free-form description
-        """
-        # For now, fall back to classification
-        return self.generate(image, mask, bbox)
-
     def is_available(self) -> bool:
         """Check if CLIP is available.
 

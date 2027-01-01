@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 class ElementPatternDetector(BaseAnalyzer[ElementPatterns]):
     """Detects and classifies UI element patterns from screenshots.
 
-    Uses object detection or heuristics to identify common UI elements
+    Uses heuristics to identify common UI elements
     and learn their visual patterns.
     """
 
@@ -39,20 +39,16 @@ class ElementPatternDetector(BaseAnalyzer[ElementPatterns]):
         self,
         min_element_size: int = 20,
         max_element_size: int = 800,
-        use_ml_detection: bool = True,
     ) -> None:
         """Initialize the element pattern detector.
 
         Args:
             min_element_size: Minimum element dimension (pixels).
             max_element_size: Maximum element dimension (pixels).
-            use_ml_detection: Whether to use ML-based detection if available.
         """
         super().__init__("ElementPatternDetector")
         self.min_element_size = min_element_size
         self.max_element_size = max_element_size
-        self.use_ml_detection = use_ml_detection
-        self._detector = None
 
     async def analyze(
         self,
@@ -136,45 +132,11 @@ class ElementPatternDetector(BaseAnalyzer[ElementPatterns]):
         Returns:
             List of detected element dictionaries.
         """
-        elements = []
-
-        # Try ML-based detection first
-        if self.use_ml_detection:
-            ml_elements = await self._ml_detect_elements(screenshot)
-            if ml_elements:
-                for elem in ml_elements:
-                    elem["screenshot_idx"] = screenshot_idx
-                return ml_elements
-
-        # Fallback to heuristic detection
         elements = self._heuristic_detect_elements(screenshot)
         for elem in elements:
             elem["screenshot_idx"] = screenshot_idx
 
         return elements
-
-    async def _ml_detect_elements(
-        self,
-        screenshot: NDArray[np.uint8],
-    ) -> list[dict[str, Any]] | None:
-        """Detect elements using ML model (YOLO, etc.).
-
-        Args:
-            screenshot: BGR screenshot.
-
-        Returns:
-            List of detected elements or None if unavailable.
-        """
-        # TODO: Use ultralytics YOLO if available with UI-specific model
-        # For now, return None to use heuristics
-        if self._detector is None:
-            return None
-
-        # Would need a fine-tuned model for UI elements
-        # results = self._detector(screenshot)
-        # ...process results...
-
-        return None
 
     def _heuristic_detect_elements(
         self,

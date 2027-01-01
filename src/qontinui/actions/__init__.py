@@ -7,7 +7,7 @@ from .action import Action
 from .action_config import ActionConfig, ActionConfigBuilder, Illustrate, LoggingOptions
 from .action_interface import ActionInterface
 from .action_options import KeyModifier, KeyUpOptions
-from .action_result import ActionResult
+from .action_result import ActionResult, ActionResultBuilder
 from .action_type import ActionType
 
 # Import unified Actions class
@@ -47,7 +47,6 @@ from .object_collection import ObjectCollection, ObjectCollectionBuilder
 # Import pure and fluent actions
 from .pure import PureActions
 from .repetition_options import RepetitionOptions, RepetitionOptionsBuilder
-from .result_builder import ActionResultBuilder
 from .result_extractors import ResultExtractor
 from .result_mergers import ResultMerger
 from .verification_options import Event, VerificationOptions, VerificationOptionsBuilder

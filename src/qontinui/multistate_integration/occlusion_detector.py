@@ -27,7 +27,6 @@ class OcclusionType(Enum):
     MODAL = "modal"  # Modal dialog blocking everything
     SPATIAL = "spatial"  # Spatially overlapping UI
     LOGICAL = "logical"  # Logically exclusive states
-    HIERARCHICAL = "hierarchical"  # Parent-child relationships
 
 
 @dataclass
@@ -67,7 +66,6 @@ class OcclusionDetector:
     2. Multiple occlusion types (modal, spatial, logical)
     3. Dynamic reveal transition generation
     4. Occlusion confidence scoring
-    5. Hierarchical state management
     """
 
     def __init__(
@@ -118,7 +116,6 @@ class OcclusionDetector:
         self._detect_modal_occlusions(state_ids)
         self._detect_spatial_occlusions(state_ids)
         self._detect_logical_occlusions(state_ids)
-        self._detect_hierarchical_occlusions(state_ids)
 
         return list(self.occlusions.values())
 
@@ -213,24 +210,6 @@ class OcclusionDetector:
                     occlusion_type=OcclusionType.LOGICAL,
                     confidence=0.9,
                 )
-
-    def _detect_hierarchical_occlusions(self, state_ids: set[int]) -> None:
-        """Detect hierarchical parent-child occlusions.
-
-        Parent states that contain and potentially hide child states.
-
-        Args:
-            state_ids: Active state IDs
-        """
-        # This would analyze parent-child relationships
-        # For now, we use group information as a proxy
-
-        if not hasattr(self.state_memory, "state_groups"):
-            return
-
-        # States in same group don't occlude each other
-        # But states from different groups might
-        pass  # Simplified for now
 
     def _is_modal_state(self, state: State) -> bool:
         """Check if a state is modal (blocks everything).
@@ -421,10 +400,9 @@ class OcclusionDetector:
             OcclusionType.MODAL: 1.0,
             OcclusionType.LOGICAL: 0.9,
             OcclusionType.SPATIAL: 0.7,
-            OcclusionType.HIERARCHICAL: 0.5,
         }
 
-        weight = type_weights.get(relation.occlusion_type, 0.5)
+        weight = type_weights[relation.occlusion_type]
 
         return coverage_ratio * weight * relation.confidence
 

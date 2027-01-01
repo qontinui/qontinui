@@ -363,23 +363,6 @@ class Match:
         """
         self.metadata.timestamp = value
 
-    @property
-    def search_area(self) -> Region | None:
-        """Get search area region.
-
-        For compatibility, returns the region where search was performed.
-        In the current implementation, this is the same as the match region.
-
-        Returns:
-            Region or None
-
-        Thread Safety:
-            Protected by lock for concurrent access.
-        """
-        # For now, return the match region as the search area
-        # This can be refined if we track the actual search area separately
-        return self.get_region()
-
     def set_image_with_scene(self) -> None:
         """Set image from scene if available.
 

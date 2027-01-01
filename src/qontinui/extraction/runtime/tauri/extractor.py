@@ -283,21 +283,6 @@ class TauriExtractor(PlaywrightExtractor):
 
         logger.debug(f"Injected custom mock for command: {command}")
 
-    async def get_tauri_logs(self) -> list[str]:
-        """
-        Get Tauri mock logs from the console.
-
-        Returns:
-            List of log messages from Tauri mock calls.
-        """
-        if not self.page:
-            return []
-
-        # Get console logs (would need to set up console listener)
-        # This is a placeholder - actual implementation would require
-        # setting up console message listeners when creating the page
-        return []
-
     async def simulate_tauri_event(self, event: str, payload: Any) -> None:
         """
         Simulate a Tauri event being emitted.
