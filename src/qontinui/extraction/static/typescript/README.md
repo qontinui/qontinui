@@ -6,7 +6,7 @@ A robust TypeScript and JavaScript parser that extracts React component structur
 
 - **Component Detection**: Identifies function, arrow function, and class components
 - **React Hooks Analysis**: Extracts `useState`, `useReducer`, `useContext`, `useRef`, `useMemo`, `useCallback`
-- **Conditional Rendering**: Detects logical AND (`&&`), ternary operators, and early returns
+- **Conditional Rendering**: Detects logical AND (`&&`), ternary operators, early returns, and switch statements
 - **Event Handlers**: Identifies onClick, onChange, and other event handlers with state changes
 - **Import/Export Tracking**: Maps module dependencies
 - **JSX Hierarchy**: Extracts component composition and parent-child relationships
@@ -167,8 +167,10 @@ StateVariableInfo(
     setter="setIsOpen",
     hook="useState",
     line=12,
+    component="App",  # the component around it
     initial_value="false",
     type="boolean",
+    context=None,  # for `useContext`: what it reads
 )
 ```
 
@@ -178,7 +180,9 @@ StateVariableInfo(
 ConditionalRenderInfo(
     condition="isOpen",
     line=25,
-    pattern="AND",  # or "TERNARY", "EARLY_RETURN"
+    pattern="AND",  # or "TERNARY", "EARLY_RETURN", "SWITCH"
+    component="App",
+    variables=["isOpen"],  # the names in the condition
     renders=["Modal"],
     renders_true=[],  # For ternary
     renders_false=[],  # For ternary
@@ -191,8 +195,12 @@ ConditionalRenderInfo(
 EventHandlerInfo(
     event="click",
     line=18,
-    name="handleClick",
+    name="handleClick",  # "inline" for a function without a name
+    element="Button",
+    component="App",
     state_changes=["setIsOpen"],
+    navigation="/about",  # as by `router.push("/about")`
+    requests=[],
 )
 ```
 
@@ -219,7 +227,7 @@ ExportInfo(
         column=15,
         is_async=False,
         parameters=["{title}"],
-        requests=[RequestInfo(caller="fetch", line=52, url="/api/items", method="GET")],
+        requests=[RequestInfo(caller="fetch", line=52, url="/api/items", method="GET", function="App")],
         returned_props=[],
     ),
 )
@@ -244,10 +252,16 @@ HookCallInfo(
     line=8,
     component="Search",
     name="searchParams",
+    elements=[],  # what `const [a, b] = useHook()` takes out
     properties=[],  # what `const { a } = useHook()` takes out
     uses=[HookUseInfo(member="get", argument="q")],
 )
 ```
+
+### Requests
+
+`FileParseResult.requests` lists the `fetch` and `axios` calls of the file, as
+`RequestInfo` objects.
 
 ## Example: Complete Analysis
 
