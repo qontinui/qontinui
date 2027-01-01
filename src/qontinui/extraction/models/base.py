@@ -320,6 +320,10 @@ class StaticAnalysisResult:
     event_handlers: list[dict[str, Any]] = field(default_factory=list)
     navigation_flows: list[dict[str, Any]] = field(default_factory=list)
 
+    # As in models.static.StaticAnalysisResult
+    base_path: str = ""
+    locales: list[str] = field(default_factory=list)
+
     # Metadata
     analyzed_files: int = 0
     analysis_duration_ms: float = 0.0
@@ -432,6 +436,8 @@ class ExtractionResult:
                     "state_definitions": self.static_analysis.state_definitions,
                     "event_handlers": self.static_analysis.event_handlers,
                     "navigation_flows": self.static_analysis.navigation_flows,
+                    "base_path": self.static_analysis.base_path,
+                    "locales": self.static_analysis.locales,
                     "analyzed_files": self.static_analysis.analyzed_files,
                     "analysis_duration_ms": self.static_analysis.analysis_duration_ms,
                     "errors": self.static_analysis.errors,
