@@ -629,11 +629,12 @@ class ExtractionOrchestrator:
                 if handler.navigation
             ]
             for opening in openings:
-                # Only one whose page can be told is a flow
+                # Only one whose page can be told is a flow. Next.js adds the base path to
+                # the target, but not to that of an `<a>`.
                 to_path = route_of(
                     opening["target"],
                     [r.path for r in routes],
-                    result.base_path,
+                    result.base_path if opening["type"] == "anchor" else "",
                     result.locales,
                 )
                 if to_path is not None:
@@ -760,11 +761,8 @@ class ExtractionOrchestrator:
 
             # Calculate average correlation score, which is 0 if nothing correlates. Where
             # there are pages, they are the states; what they show does not count.
-            scores = [
-                s.correlation_score
-                for s in correlated_states
-                if s.route_path is not None or not result.static_analysis.routes
-            ]
+            pages = [s for s in correlated_states if s.route_path is not None]
+            scores = [s.correlation_score for s in pages or correlated_states]
             avg_score = sum(scores) / max(1, len(scores))
             logger.info(f"Average correlation score: {avg_score:.2f}")
 
