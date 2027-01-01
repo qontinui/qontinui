@@ -181,6 +181,88 @@ def test_a_page_under_the_base_path_is_matched(
     }
 
 
+@pytest.mark.usefixtures("parser_can_run")
+def test_only_links_of_next_leave_the_base_path_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    page = "export default function {}() {{ return <p />; }}\n"
+    _write(
+        tmp_path,
+        {
+            "package.json": '{"dependencies": {"next": "15"}}',
+            "next.config.js": "module.exports = { basePath: '/docs' };\n",
+            "pages/index.tsx": (
+                "import Link from 'next/link';\n"
+                "export default function Home() {\n"
+                "  const router = useRouter();\n"
+                "  return <>\n"
+                "    <Link href='/docs' />\n"
+                "    <a href='/docs' />\n"
+                "    <a href='/about' />\n"
+                "    <a href='/docs/about' />\n"
+                "    <b onClick={() => router.push('/docs')} />\n"
+                "  </>;\n}\n"
+            ),
+            "pages/about.tsx": page.format("About"),
+            "pages/docs.tsx": page.format("Docs"),
+        },
+    )
+
+    result = _extract(tmp_path, url, ExtractionMode.STATIC_ONLY)
+
+    assert result.static_analysis is not None
+    flows = result.static_analysis.navigation_flows
+    assert [(flow["line"], flow["type"], flow["to"]) for flow in flows] == [
+        (5, "link", "/docs"),
+        (6, "anchor", "/"),
+        (8, "anchor", "/about"),
+        (9, "handler", "/docs"),
+    ]
+
+
+@pytest.mark.usefixtures("parser_can_run")
+def test_a_folder_named_pages_makes_no_routes_without_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setitem(
+        PAGES, "/", "<button data-testid='app'>A</button><button data-testid='home'>B</button>"
+    )
+    _write(
+        tmp_path,
+        {
+            "package.json": '{"dependencies": {"react": "19"}, "devDependencies": {"vite": "7"}}',
+            "src/App.tsx": (
+                "import Home from './pages/Home';\n"
+                "export default function App() { return <main><Home /></main>; }\n"
+            ),
+            "src/pages/Home.tsx": "export default function Home() { return <button />; }\n",
+        },
+    )
+
+    result = _extract(tmp_path, url)
+
+    assert (result.errors, result.warnings) == ([], [])
+    assert result.static_analysis is not None
+    assert result.static_analysis.routes == []
+    assert sorted(state.name for state in result.states) == ["App", "Home"]
+    assert min(state.correlation_score for state in result.states) > 0.8
+
+
+def test_without_a_visited_page_the_components_count(
+    project: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setitem(PAGES, "/shop", "<button data-testid='unseen'>X</button>")
+
+    result = _extract(project, f"{url}/shop")
+
+    assert result.errors == []
+    assert result.warnings == ["No running page was matched to these routes: /, /about"]
+    [part] = result.states
+    assert (part.name, part.route_path) == ("Unseen", None)
+
+
 def test_without_correlation_the_static_states_stay_beside_the_error(
     project: Path, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
@@ -369,8 +451,8 @@ def test_an_anonymous_page_has_the_name_of_its_route() -> None:
         ("/docs/pt-br/about", "/about"),
         ("/docs/EN", "/"),
         ("/docsabout", None),
-        # A link of Next.js leaves the base path out
-        ("/about", "/about"),
+        ("/about", None),
+        ("/", None),
         ("/docs/de/about", None),
     ],
 )
@@ -393,6 +475,28 @@ def test_the_route_under_a_base_path_and_a_locale(path: str, route: str | None) 
 )
 def test_the_locale_of_a_route_can_be_missing_in_the_url(path: str, route: str) -> None:
     routes = ["/[locale]", "/[locale]/about", "/[locale]/news/[id]", "/imprint"]
+    assert route_of(f"http://a{path}", routes) == route
+
+
+@pytest.mark.parametrize(
+    ("path", "route"),
+    [
+        ("/go", "/[locale]/go"),
+        ("/fil", "/[locale]"),
+        ("/fil/about", "/[locale]/about"),
+        ("/en/go", "/[locale]/go"),
+        ("/en/a/b", "/[locale]/[...rest]"),
+        ("/terms", "/[locale]/[slug]"),
+    ],
+)
+def test_the_route_with_the_most_fixed_segments_goes_first(path: str, route: str) -> None:
+    routes = [
+        "/[locale]",
+        "/[locale]/go",
+        "/[locale]/about",
+        "/[locale]/[slug]",
+        "/[locale]/[...rest]",
+    ]
     assert route_of(f"http://a{path}", routes) == route
 
 

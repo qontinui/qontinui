@@ -241,7 +241,7 @@ class ReactStaticAnalyzer(StaticAnalyzer):
         Process a parse result for a single file.
 
         This method extracts components, state, conditionals, handlers,
-        API calls, and routes from the parse result.
+        and API calls from the parse result.
 
         Args:
             parse_result: The FileParseResult from the batch parser
@@ -280,9 +280,6 @@ class ReactStaticAnalyzer(StaticAnalyzer):
 
         # Extract API calls
         self.route_analyzer.extract_api_calls(parse_result, file_path)
-
-        # Extract routes (for Next.js App Router, Pages Router, etc.)
-        self.route_analyzer.extract_routes(file_path)
 
         # Extract navigation links (Link elements with href)
         self.route_analyzer.extract_navigation_links(parse_result, file_path)

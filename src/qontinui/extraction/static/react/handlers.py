@@ -37,7 +37,10 @@ def extract_event_handlers(
     """
     return [
         EventHandler(
-            id=f"{file_path}:{component_name}:{found.line}:{found.event}:{found.name}",
+            id=(
+                f"{file_path}:{component_name}:{found.line}:{found.column}:"
+                f"{found.event}:{found.name}"
+            ),
             file_path=file_path,
             line_number=found.line,
             handler_name=found.name,
