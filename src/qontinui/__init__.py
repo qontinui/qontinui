@@ -49,8 +49,6 @@ else:
 os.environ.setdefault("USE_HUB_KERNELS", "0")
 
 # Discovery System
-# CRITICAL: Initialize DPI awareness BEFORE any other imports
-# This ensures physical resolution capture on Windows
 # Actions (Brobot-style)
 # Navigation API
 from . import discovery, navigation_api, registry

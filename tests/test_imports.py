@@ -1,7 +1,7 @@
 """Test that modules can be imported without errors."""
 
 import sys
-from importlib.util import find_spec
+from importlib import import_module
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,7 +21,8 @@ def test_the_startup_stand_in_is_gone():
     import qontinui
 
     assert not hasattr(qontinui, "PhysicalResolutionInitializer")
-    assert find_spec("qontinui.startup") is None
+    with pytest.raises(ModuleNotFoundError):
+        import_module("qontinui.startup.qontinui_startup")
 
 
 def test_import_perception():
