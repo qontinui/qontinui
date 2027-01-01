@@ -536,7 +536,7 @@ class LocalTransformersProvider(UITARSProviderBase):
                         device_map="auto",
                     )
                 except ImportError as e:
-                    # bitsandbytes or accelerate: the error says which
+                    # Usually bitsandbytes. Without accelerate, device_map raises ValueError first.
                     logger.warning(f"Cannot load with int4, falling back to float16: {e}")
                     self._model = AutoModelForImageTextToText.from_pretrained(
                         model_id,
