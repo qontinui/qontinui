@@ -390,7 +390,7 @@ class EnhancedTransitionExecutor:
         # Activate ALL states together (atomic operation)
         if transition.activate is not None:
             for state_id in transition.activate:
-                self.state_memory.active_states.add(state_id)
+                self.state_memory.add_active_state(state_id)
                 if context.activated_states is not None:
                     context.activated_states.add(state_id)
 
