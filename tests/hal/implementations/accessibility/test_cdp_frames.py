@@ -40,6 +40,7 @@ from qontinui.hal import config as hal_config
 from qontinui.hal.config import HALConfig
 from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
 from qontinui.mock.mock_mode_manager import MockModeManager
+from tests.real_browser import chosen_port
 
 # One browser serves all tests, as starting and closing it is slow
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -278,13 +279,16 @@ async def chromium(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[in
         f"--user-data-dir={profile}",
         stderr=asyncio.subprocess.DEVNULL,
     )
-    chosen = profile / "DevToolsActivePort"
     try:
         async with asyncio.timeout(60):
-            while not (chosen.exists() and "\n" in chosen.read_text()):
+            while (port := chosen_port(profile)) is None:
                 assert process.returncode is None, "The browser did not start"
                 await asyncio.sleep(0.1)
-        yield int(chosen.read_text().splitlines()[0])
+            # It answers before it has opened its first tab, which the first test has to close
+            async with aiohttp.ClientSession() as session:
+                while not await pages_of(session, f"http://127.0.0.1:{port}/json"):
+                    await asyncio.sleep(0.05)
+        yield port
     finally:
         if process.returncode is None:
             process.terminate()
