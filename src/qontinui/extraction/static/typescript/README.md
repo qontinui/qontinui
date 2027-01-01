@@ -120,7 +120,7 @@ Specify which information to extract:
 - `handlers`: Event handlers
 - `imports`: Import and export statements
 
-Directives are always extracted.
+Directives and requests are always extracted.
 
 ### File Patterns
 
@@ -180,6 +180,7 @@ StateVariableInfo(
 ConditionalRenderInfo(
     condition="isOpen",
     line=25,
+    column=7,  # counted from 0
     pattern="AND",  # or "TERNARY", "EARLY_RETURN", "SWITCH"
     component="App",
     variables=["isOpen"],  # the names in the condition
@@ -195,6 +196,7 @@ ConditionalRenderInfo(
 EventHandlerInfo(
     event="click",
     line=18,
+    column=23,  # counted from 0
     name="handleClick",  # "inline" for a function without a name
     element="Button",
     component="App",

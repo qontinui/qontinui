@@ -454,6 +454,20 @@ SHELL = "const Shell = () => <p />;\n"
             "export default class extends React.Component { render() { return <p />; } }",
             "default",
         ),
+        ("export default withAuth(() => <p />);", "default"),
+        ("export default Sentry.withProfiler(() => <p />);", "default"),
+        ("export default connect(state)(withUser(() => <p />));", "default"),
+        ("export default withAuth(function Page() { return <p />; });", "Page"),
+        ("const Page = withAuth(() => <p />);\nexport default Page;", "Page"),
+        ("const Page = class extends Component {};\nexport default Page;", "Page"),
+        ("export default withAuth(class Page extends React.Component {});", "Page"),
+        ("export default () => user ? <p /> : <b />;", "default"),
+        ("export default () => { return user && (open ? null : <b />); };", "default"),
+        # These functions are no components
+        ("export default withAuth((request, response) => response.end());", None),
+        ("const Rows = items.map(item => <li />);\nexport default Rows;", None),
+        ("const Page = lazy(() => import('./view'));\nexport default Page;", None),
+        ("export default build(() => 1, () => <p />);", None),
         ("export { default } from './view';", None),
         ("import View from './view';\nexport default memo(View);", None),
         ("const total = useMemo(() => 1);\nexport default total;", None),
@@ -679,6 +693,9 @@ def test_a_parser_that_cannot_run_is_an_error(tmp_path: Path) -> None:
         asyncio.run(analyzer.analyze(StaticConfig(source_root=tmp_path)))
 
 
+BOTH = "basePath and i18n.locales"
+
+
 @pytest.mark.parametrize(
     "name, source",
     [
@@ -705,14 +722,70 @@ def test_the_base_path_and_the_locales(tmp_path: Path, name: str, source: str) -
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        "exports = module.exports = { basePath: '/docs' };",
+        "const config = { basePath: '/docs' };\nconfig.env = { a: 1 };\n"
+        "config.i18n.locales.push('de');\nconfig.env.list.map(log);\nmodule.exports = config;",
+        "module.exports = { basePath: '/docs' };\nmodule.exports.env = { a: 1 };",
+        "module.exports = withPlugins([withImages], { basePath: '/docs' });",
+        "const withBase = config => ({ ...config, basePath: '/docs' });\n"
+        "module.exports = withBase({ output: 'export' });",
+        "module.exports = withSentryConfig({ basePath: '/docs' }, sentry);",
+    ],
+)
+def test_a_base_path_that_the_file_shows(tmp_path: Path, source: str) -> None:
+    result = _analyze(tmp_path, {"next.config.js": source})
+
+    assert result.base_path == "/docs"
+    assert [w for w in result.warnings if "basePath" in w] == []
+
+
+@pytest.mark.parametrize(
     "source, names",
     [
         ("module.exports = { output: 'export' };", ""),
+        ("module.exports = withSentryConfig({ output: 'export' }, { org: 'a' });", ""),
+        (
+            "import base from './base';\nexport default withSentryConfig(base, { org: 'a' });",
+            BOTH,
+        ),
+        ("module.exports = withSentryConfig(require('./base'), { org: 'a' });", BOTH),
+        (
+            "module.exports = withX(async phase => {\n"
+            "  if (phase) return { basePath: '/a' };\n  return {};\n}, { org: 'a' });",
+            BOTH,
+        ),
+        ("module.exports = Object.assign({}, base, { output: 'export' });", BOTH),
+        ("module.exports = withX({}, ...more);", BOTH),
+        ("module.exports = withX({ enabled: true }, { basePath: '/a', i18n: {} });", "basePath"),
+        ("const c = { basePath: '/a' };\nc.basePath = process.env.BP;\nexport default c;", "basePath"),
+        ("const c = {};\nif (a) c.basePath = '/a';\nmodule.exports = c;", "basePath"),
+        ("const c = {};\nObject.assign(c, more);\nmodule.exports = c;", BOTH),
+        ("const c = {};\nc[name] = '/a';\nmodule.exports = c;", BOTH),
+        (
+            "const locales = ['en'];\nlocales.push('de');\nexport default { i18n: { locales } };",
+            "i18n.locales",
+        ),
+        (
+            "const c = { i18n: { locales: ['en'] } };\nc.i18n.locales.push('de');\n"
+            "export default c;",
+            "i18n.locales",
+        ),
+        (
+            "const i18n = { locales: ['en'] };\ndelete i18n.locales;\nexport default { i18n };",
+            "i18n.locales",
+        ),
+        ("module.exports = {};\nmodule.exports.basePath = '/a';", "basePath"),
+        ("module.exports = {};\nexports.basePath = '/a';", "basePath"),
+        ("module.exports = {};\nif (a) module.exports = { basePath: '/a' };", BOTH),
+        ("if (a) module.exports = { basePath: '/a' };", BOTH),
+        ("a && (module.exports = { basePath: '/a' });", BOTH),
         ("module.exports = { basePath: process.env.BASE };", "basePath"),
         ("let base = '/a'; base = '/b';\nexport default { basePath: base };", "basePath"),
         ("module.exports = { i18n };", "i18n.locales"),
         ("module.exports = { basePath: '/a', ...rest, i18n: {} };", "basePath"),
-        ("module.exports = require('./base');", "basePath and i18n.locales"),
+        ("module.exports = require('./base');", BOTH),
     ],
 )
 def test_a_computed_setting_is_a_warning(tmp_path: Path, source: str, names: str) -> None:
