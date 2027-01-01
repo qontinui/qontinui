@@ -67,6 +67,11 @@ def test_a_helper_becomes_one_find(image_ids: list[str], last: list[Any]):
         helper(check("one", condition={"type": "image_exists"})),
         helper(check("one", condition=None)),
         helper(check("one"), expectations={"success_criteria": {"type": "all_actions_pass"}}),
+        helper({**check("one"), "expectations": {"max_duration_ms": 5}}),
+        helper({**check("one"), "retryCount": 3}),
+        helper({**check("one"), "base": {"pauseBeforeBegin": 5}}),
+        helper(check("one"), {**WAIT, "expectations": {"max_duration_ms": 5}}),
+        helper({k: v for k, v in check("one").items() if k != "id"}),
         helper(WAIT),
         helper(),
         helper("not an action"),
@@ -93,6 +98,11 @@ def test_a_helper_becomes_one_find(image_ids: list[str], last: list[Any]):
         "no-image",
         "no-condition",
         "expectations",
+        "expectations-of-an-if",
+        "retries",
+        "pause",
+        "expectations-of-the-wait",
+        "no-id",
         "wait-alone",
         "no-actions",
         "not-an-action",
@@ -107,6 +117,14 @@ def test_any_other_workflow_stays_as_it_is(workflow: Any):
 
     assert find_any_image_as_find(workflow) is workflow
     assert workflow == before
+
+
+def test_empty_settings_are_none():
+    empty = {"execution": {}, "base": {}, "expectations": None, "name": "Look", "position": [1, 2]}
+
+    [find] = find_any_image_as_find(helper({**check("one"), **empty}))["actions"]
+
+    assert find["type"] == "FIND"
 
 
 def test_a_configuration_keeps_the_rest_of_the_file():
