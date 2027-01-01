@@ -1,6 +1,7 @@
 """State transitions with multi-state activation support."""
 
 import logging
+import math
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
@@ -231,7 +232,8 @@ class StateTransition(ABC):
             return 1.0
         failures = self.times_failed / (self.times_successful + self.times_failed + 1)
         age = time.monotonic() - self._failed_at
-        return 1.0 - failures * 0.5 ** (age / (FAILURE_HALF_LIFE * self.times_failed))
+        half_lives = age / (FAILURE_HALF_LIFE * self.times_failed)
+        return 1.0 - failures * math.exp2(-half_lives)
 
     @property
     def probability(self) -> float:
