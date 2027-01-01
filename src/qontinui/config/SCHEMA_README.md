@@ -347,15 +347,21 @@ milliseconds, a year at most; 0 is no limit. After it the action does not wait f
 target any longer and is not tried again. An attempt that is under way goes on.
 
 The actions inside a LOOP, an IF, a TRY_CATCH, a workflow or a GO_TO_STATE have this limit
-too: after it none of them starts, not even those in `catchActions` and `finallyActions`. Only
-BREAK and CONTINUE do. A LOOP starts no other iteration, and the `repetition` of a RUN_WORKFLOW
+too: after it none of them starts, not even those in `catchActions`. Only BREAK and CONTINUE do,
+so one of them in the `catchActions` of a TRY_CATCH inside the loop also makes up for what the
+timeout cut short there. A LOOP starts no other iteration, and the `repetition` of a RUN_WORKFLOW
 no other run.
+
+The `finallyActions` start after a timeout too, so that they can release what the action holds,
+such as a mouse button, but not after the run was stopped. They have no time left: a search looks
+once, a wait ends at once and a loop starts no iteration. What a timeout cuts short there fails,
+and the other `finallyActions` still run.
 
 An action that could not do all that it was to do because of its timeout has failed, and the
 error says how far it came: "the timeout ended the loop after 3 of 8 iterations". That holds
 for a WAIT that is cut short as well. A loop that BREAK ended or that had all its iterations has
 not failed, and neither has any other action that was done later than its timeout. A
-`repetition` with `untilSuccess` ends as the last run did.
+`repetition` with `untilSuccess` ends as the last run did, and names the timeout if that failed.
 
 The `pauseBeforeBegin` and `pauseAfterEnd` of the action itself, and `execution.actionDelay`
 before it, do not count: its time starts after the one and ends before the other. Those of

@@ -67,8 +67,13 @@ class ActionOutcome:
     """False if the run was over before the action began."""
 
     halted: bool = False
-    """Whether the run was over when it had failed, by a stop or the time limit: no
-    loop, error connection or setting makes up for such a failure."""
+    """Whether the run was over when it had failed, by a stop or the time limit, or the
+    timeout of an action around it cut it short: no loop, error connection or setting
+    makes up for such a failure."""
+
+    cut_short: bool = False
+    """Whether it failed because the timeout of an action around it ended it or kept
+    something in it from starting."""
 
     def __bool__(self) -> bool:
         """True if it succeeded, as the plain answer of an executor is."""
@@ -189,6 +194,17 @@ class ExecutionContext:
     # Until when the action under way may wait and try again, by the clock of `time`
     waits_until: datetime | None = field(default=None)
 
+    # When the action under way began if it has a timeout, until its first wait: see
+    # time_allowed()
+    attempt_began: datetime | None = field(default=None)
+
+    # A limit that is over does not keep the finally actions of a TRY_CATCH from
+    # starting, if it is this one
+    finally_limit: datetime | None = field(default=None)
+
+    # How often a timeout has ended something early or kept it from starting so far
+    times_cut_short: int = field(default=0)
+
     # Once set, by any thread, no action starts, however deeply nested
     stop_event: threading.Event = field(default_factory=threading.Event)
 
@@ -272,8 +288,10 @@ class ExecutionContext:
         Args:
             timeout_ms: Its `execution.timeout`; None or 0 is no limit
         """
+        self.attempt_began = None
         if timeout_ms:
-            own = self.time.now() + timedelta(milliseconds=timeout_ms)
+            self.attempt_began = self.time.now()
+            own = self.attempt_began + timedelta(milliseconds=timeout_ms)
             self.waits_until = min(own, self.waits_until or own)
 
     def within_action_timeout(self, seconds: float) -> float:
@@ -281,6 +299,19 @@ class ExecutionContext:
         if self.waits_until is None:
             return seconds
         left = (self.waits_until - self.time.now()).total_seconds()
+        return float(max(0.0, min(seconds, left)))
+
+    def time_allowed(self, seconds: float) -> float:
+        """This long, or as long as a wait that starts now may take if that is shorter.
+
+        The first wait of an action with a timeout counts from when the action began. So
+        the time it takes to start does not shorten a wait as long as the timeout.
+        """
+        began = self.attempt_began or self.time.now()
+        self.attempt_began = None
+        if self.waits_until is None:
+            return seconds
+        left = (self.waits_until - began).total_seconds()
         return float(max(0.0, min(seconds, left)))
 
     def may_try_again_in(self, seconds: float) -> bool:

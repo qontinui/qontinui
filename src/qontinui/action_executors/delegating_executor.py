@@ -248,15 +248,24 @@ class DelegatingActionExecutor:
             ... )
             >>> outcome = await executor.run_action(action)
         """
-        waits_until = self.context.waits_until
+        context = self.context
+        limit, cut_short_before = context.waits_until, context.times_cut_short
         try:
             outcome = await self._with_retries(action)
         finally:
-            self.context.waits_until = waits_until
-        if outcome.success or not self._why_none_may_start(action):
+            context.waits_until = limit
+            context.attempt_began = None
+        if outcome.success:
             return outcome
-        # Whatever it says itself, a stop may have made it fail
-        return replace(outcome, halted=True)
+        if context.halt_reason():
+            # Whatever it says itself, a stop may have made it fail
+            return replace(outcome, halted=True)
+        if context.times_cut_short == cut_short_before or context.may_try_again_in(0):
+            return outcome
+        if limit == context.finally_limit:
+            # The other finally actions still run
+            return replace(outcome, cut_short=True, goes_on=True)
+        return replace(outcome, cut_short=True, halted=True)
 
     async def _with_retries(self, action: Action) -> ActionOutcome:
         """Run the action as run_action() does, without a look at why the run is over."""
@@ -372,6 +381,7 @@ class DelegatingActionExecutor:
                     self._pause(_RETRY_PAUSE_S)
                 if halted := self.context.halt_reason():
                     return replace(outcome, error=outcome.error or halted)
+                self.context.attempt_began = None
             self._reported_errors.pop(action.id, None)
             self.context.waited_in_vain = False
             self.context.search_failed_for_good = False
@@ -505,8 +515,9 @@ class DelegatingActionExecutor:
         )
         return outcome
 
-    @staticmethod
-    def _not_started(halted: Exception) -> ActionOutcome:
+    def _not_started(self, halted: Exception) -> ActionOutcome:
+        if not self.context.halt_reason():
+            self.context.times_cut_short += 1
         return ActionOutcome(
             success=False, error=type(halted)(f"not started: {halted}"), started=False
         )
@@ -515,11 +526,15 @@ class DelegatingActionExecutor:
         """Why this action may not start, or None if it may.
 
         After the timeout of an action around it none may. BREAK and CONTINUE may: they
-        only say that an iteration is over.
+        only say that an iteration is over. So may finally actions, which release what
+        the action holds.
         """
-        if halted := self.context.halt_reason():
+        context = self.context
+        if halted := context.halt_reason():
             return halted
-        if action.type in ("BREAK", "CONTINUE") or self.context.may_try_again_in(0):
+        if action.type in ("BREAK", "CONTINUE") or context.may_try_again_in(0):
+            return None
+        if context.waits_until == context.finally_limit:
             return None
         return TimeoutError("the timeout of an action around it is over")
 

@@ -189,6 +189,10 @@ class TryCatchExecutor:
 
         # Execute finally block (always executed)
         if config.finally_actions:
+            running = self.context.action_context
+            limit_around = running.finally_limit if running else None
+            if running:
+                running.finally_limit = running.waits_until
             try:
                 logger.debug(
                     "Executing FINALLY block with %d actions",
@@ -200,6 +204,9 @@ class TryCatchExecutor:
                 result["finally_actions_executed"] = finally_result["actions_executed"]
 
                 if finally_result["errors"]:
+                    for error in finally_result["errors"]:
+                        # Only the finally actions themselves go on after a timeout
+                        error["goes_on"] &= not error.get("cut_short")
                     result["errors"].extend(finally_result["errors"])
                     result["success"] = False
 
@@ -221,6 +228,10 @@ class TryCatchExecutor:
                     )
                 # Finally failures always mark as failed
                 result["success"] = False
+
+            finally:
+                if running:
+                    running.finally_limit = limit_around
 
         if loop_signal is not None:
             # Every failure that no CATCH handled, whichever block sent the signal
