@@ -30,15 +30,21 @@ class MatchImageOps:
 
     @staticmethod
     def set_image_from_scene(match: Match) -> None:
-        """Set image from scene if available.
+        """Set the image to the part of the scene that the match covers.
+
+        Without an image of the scene, or if the match is not on it, the image
+        stays as it is.
 
         Args:
             match: Match object to update
         """
-        if match.metadata.scene is None:
+        from ...find.search_frame import crop_to_region
+        from ..element.image import Image
+
+        scene, region = match.metadata.scene, match.get_region()
+        if scene is None or not scene.has_pattern() or region is None:
             return
 
-        # Extract sub-image from scene
-        # This would need implementation of BufferedImageUtilities
-        # For now, just a placeholder
-        pass
+        crop = crop_to_region(scene.pattern.pixel_data, region)
+        if crop is not None:
+            match.image = Image.from_numpy(crop[0], name=match.name or None)

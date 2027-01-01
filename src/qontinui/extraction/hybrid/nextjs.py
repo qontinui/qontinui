@@ -674,9 +674,9 @@ class NextJSExtractor(TechStackExtractor):
     async def extract_state_images_for_selector(
         self,
         selector: str,
+        raw_pixels_dir: Path,
         capture_hover: bool = True,
         capture_focus: bool = True,
-        raw_pixels_dir: Path | None = None,
     ) -> list[StateImage]:
         """
         Extract StateImage patterns for a specific CSS selector.
@@ -795,7 +795,7 @@ class NextJSExtractor(TechStackExtractor):
         element: Any,
         pattern_name: str,
         bbox: BoundingBox,
-        raw_pixels_dir: Path | None,
+        raw_pixels_dir: Path,
         image_id: str,
     ) -> ImagePattern | None:
         """Capture a visual pattern for an element and save raw pixels."""
@@ -808,12 +808,8 @@ class NextJSExtractor(TechStackExtractor):
                 screenshot_bytes, usedforsecurity=False
             ).hexdigest()
 
-            # Save to file if directory provided
-            if raw_pixels_dir:
-                pixel_data_path = raw_pixels_dir / f"{image_id}_{pattern_name}.png"
-                pixel_data_path.write_bytes(screenshot_bytes)
-            else:
-                pixel_data_path = Path("/dev/null")
+            pixel_data_path = raw_pixels_dir / f"{image_id}_{pattern_name}.png"
+            pixel_data_path.write_bytes(screenshot_bytes)
 
             return ImagePattern(
                 id=f"pattern_{uuid.uuid4().hex[:6]}",
