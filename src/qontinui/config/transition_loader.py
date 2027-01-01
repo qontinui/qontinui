@@ -173,6 +173,10 @@ def _register_inline_workflows(
             continue
 
         name = definition.get("name") or workflow_id
+        if not isinstance(name, str):
+            errors.append(f"{label} ('{workflow_id}'): 'name' must be a string")
+            continue
+
         # Before both registrations: the definition's actions are the ones that run
         definition = find_any_image_as_find(definition)
         registry.register_workflow(workflow_id, definition["actions"], name)
