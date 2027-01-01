@@ -18,6 +18,7 @@ from pydantic import (
 )
 from qontinui_schemas.config.models import Category
 
+from ..config.find_any_image import find_any_image_as_find
 from ..config.models.nesting import ActionIndex
 from ..config.schema import Workflow
 from ..scheduling.schedule_config import ScheduleConfig
@@ -1058,6 +1059,12 @@ class QontinuiConfig(BaseModel):
         ]
     ] = Field(default_factory=list)
     settings: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("workflows", mode="before")
+    @classmethod
+    def _read_helpers(cls, v: Any) -> Any:
+        """Let a "Find Any Image" helper fail when none of its images is there."""
+        return [find_any_image_as_find(w) for w in v] if isinstance(v, list) else v
 
     @field_validator("categories", mode="before")
     @classmethod
