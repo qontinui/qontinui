@@ -20419,12 +20419,14 @@
               "type": "boolean"
             },
             "maxRepeats": {
+              "minimum": 0,
               "title": "Maxrepeats",
               "type": "integer"
             },
             "delay": {
               "anyOf": [
                 {
+                  "minimum": 0,
                   "type": "integer"
                 },
                 {
@@ -38852,12 +38854,14 @@
           "type": "boolean"
         },
         "maxRepeats": {
+          "minimum": 0,
           "title": "Maxrepeats",
           "type": "integer"
         },
         "delay": {
           "anyOf": [
             {
+              "minimum": 0,
               "type": "integer"
             },
             {
