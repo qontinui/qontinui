@@ -23,11 +23,7 @@ def screen(tmp_path):
     return ExtractionContext(screenshot_path=path)
 
 
-@pytest.mark.parametrize("option", ["use_ml_detection", "use_segmentation"])
-async def test_ml_detection_asked_for_is_refused(screen, option, monkeypatch):
-    monkeypatch.setattr(
-        VisionExtractor, "_load_screenshot", lambda *_: pytest.fail("work started")
-    )
+async def _assert_refused(screen, option):
     config = ExtractorConfig(vision=VisionConfig(use_ocr=False, **{option: True}))
 
     with pytest.raises(NotImplementedError, match=option):
@@ -37,6 +33,21 @@ async def test_ml_detection_asked_for_is_refused(screen, option, monkeypatch):
 
     result = await VisionExtractor().extract(screen, config)
     assert [option in error for error in result.errors] == [True]
+
+
+@pytest.fixture
+def no_work(monkeypatch):
+    monkeypatch.setattr(
+        VisionExtractor, "_load_screenshot", lambda *_: pytest.fail("work started")
+    )
+
+
+async def test_ml_detection_asked_for_is_refused(screen, no_work):
+    await _assert_refused(screen, "use_ml_detection")
+
+
+async def test_segmentation_asked_for_is_refused(screen, no_work):
+    await _assert_refused(screen, "use_segmentation")
 
 
 async def test_the_methods_that_exist_are_not_refused(screen):
