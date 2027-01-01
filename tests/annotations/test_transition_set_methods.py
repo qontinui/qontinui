@@ -194,6 +194,31 @@ def test_a_state_that_was_processed_before_is_kept():
     assert service.get_state_by_name("Menu") is menu
 
 
+def test_a_second_processing_registers_only_what_was_refused():
+    @transition_set(to_states=SettingsState)
+    class ToSettings:
+        @outgoing_transition(from_state=MenuState)
+        def go(self): ...
+
+        @outgoing_transition(from_state=SettingsState)
+        def reload(self): ...
+
+    table = StateTransitionsJointTable()
+    processor = _processor(table, StateService())
+    with pytest.raises(ExceptionGroup):
+        processor.process_annotations(_module(Settings=SettingsState, To=ToSettings))
+    everything = _module(Menu=MenuState, Settings=SettingsState, To=ToSettings)
+
+    assert processor.process_annotations(everything).transition_count == 1
+    assert processor.process_annotations(everything).transition_count == 0
+
+    registered = {
+        name: len(transitions.get_transitions())
+        for name, transitions in table.get_all_transitions().items()
+    }
+    assert registered == {"Menu": 1, "Settings": 1}
+
+
 def test_classes_that_cannot_be_constructed_are_reported_together():
     @state(name="Broken")
     class BrokenState:

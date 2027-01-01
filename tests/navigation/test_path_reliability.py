@@ -15,6 +15,8 @@ from qontinui import navigation_api, registry  # noqa: E402
 from qontinui.json_executor.navigation_setup import (  # noqa: E402
     TransitionWorkflowExecutor,
 )
+from qontinui.model.state.state import State  # noqa: E402
+from qontinui.model.state.state_service import StateService  # noqa: E402
 from qontinui.model.transition.enhanced_joint_table import (  # noqa: E402
     StateTransitionsJointTable,
 )
@@ -121,6 +123,73 @@ def test_the_cheapest_path_is_found_before_one_that_is_listed_earlier():
     path = HybridPathFinder(table).find_path_to_states({1}, {4})
 
     assert [one.name for one in path.transitions] == ["cheap", "from the cheap one"]
+
+
+def _two_step_routes(*routes, direct_cost=None):
+    """A table with a way from state 1 to state 4 over each (state, cost) of routes."""
+    table = StateTransitionsJointTable()
+
+    def add(source, target, cost):
+        name = f"{source}-{target}"
+        transition = CodeStateTransition(name=name, activate={target}, path_cost=cost)
+        table.add_transition(transition, source)
+
+    if direct_cost is not None:
+        add(1, 4, direct_cost)
+    for over, cost in routes:
+        add(1, over, cost)
+        add(over, 4, 1)
+    return table
+
+
+def _names(path):
+    return [transition.name for transition in path.transitions]
+
+
+def test_a_path_of_another_strategy_is_not_taken_from_the_cache():
+    finder = HybridPathFinder(_two_step_routes((2, 1), direct_cost=20))
+
+    def route(strategy):
+        return _names(finder.find_path_to_states({1}, {4}, strategy))
+
+    assert route(PathStrategy.SHORTEST) == ["1-4"]
+    assert route(PathStrategy.ALL_PATHS) == ["1-2", "2-4"]
+    assert route(PathStrategy.SHORTEST) == ["1-4"]
+
+
+@pytest.fixture
+def scored_states(monkeypatch):
+    """States 1 to 4, of which state 2 is dear to pass through."""
+    # Only the choice of the route is looked at, not the score of the result
+    monkeypatch.setattr(HybridPathFinder, "_calculate_path_score", lambda *_: None)
+    service = StateService()
+    for number in range(1, 5):
+        one = State(name=f"S{number}", id=number)
+        one.path_score = 10 if number == 2 else 1
+        service.add_state(one)
+    return service
+
+
+@pytest.mark.parametrize("strategy", [PathStrategy.OPTIMAL, PathStrategy.MOST_RELIABLE])
+def test_a_dear_state_on_the_way_is_avoided(scored_states, strategy):
+    finder = HybridPathFinder(_two_step_routes((2, 1), (3, 2)), scored_states)
+
+    path = finder.find_path_to_states({1}, {4}, strategy)
+
+    assert _names(path) == ["1-3", "3-4"]
+
+
+def test_the_most_reliable_path_goes_through_a_dear_state(scored_states):
+    table = _two_step_routes((2, 1), (3, 1))
+    [_, over_the_cheap] = table.get_transitions_from(1)
+    over_the_cheap.times_successful, over_the_cheap.times_failed = 3, 1
+    finder = HybridPathFinder(table, scored_states)
+
+    def route(strategy):
+        return _names(finder.find_path_to_states({1}, {4}, strategy))
+
+    assert route(PathStrategy.OPTIMAL) == ["1-3", "3-4"]
+    assert route(PathStrategy.MOST_RELIABLE) == ["1-2", "2-4"]
 
 
 class _Workflows:
