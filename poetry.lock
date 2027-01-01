@@ -7195,4 +7195,4 @@ uitars = ["bitsandbytes", "torch", "torch", "transformers"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.14.1 || >3.14.1,<3.15"
-content-hash = "8fb33160ad608dc5ab26c327937aaa4eeaa75a98f1fbb3313dcc5fcc153d44db"
+content-hash = "5f0bf4c56ccab83134d9ab5e6bf846eb6f5f7160e43def35f67fecbdfa165a33"

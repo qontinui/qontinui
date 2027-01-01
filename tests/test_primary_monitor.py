@@ -1,0 +1,175 @@
+"""The monitor that the system calls the main one is the one that is marked and used."""
+
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import numpy as np
+import pytest
+
+from qontinui import linked_regions
+from qontinui.coordinates import CoordinateService, ScreenPoint
+from qontinui.extraction.runtime.uitars.executor import UITARSExecutor
+from qontinui.extraction.runtime.uitars.explorer import UITARSExplorer
+from qontinui.extraction.runtime.uitars.models import UITARSAction, UITARSActionType
+from qontinui.find.screenshot.pure_actions_provider import PureActionsScreenshotProvider
+from qontinui.hal import config as hal_config
+from qontinui.hal.config import HALConfig
+from qontinui.hal.implementations.mss_capture import MSSScreenCapture
+from qontinui.linked_regions import captured_areas
+from qontinui.model.element import Region
+from qontinui.monitor.monitor_manager import MonitorManager
+
+# The first monitor listed is the one at the origin, so neither "the first" nor "the
+# closest to (0, 0)" finds the second one
+BOUNDS = [(0, 0, 50, 30), (0, 0, 20, 30), (20, 10, 30, 20)]
+SECOND_MARKED = (False, True)
+NONE_MARKED = (False, False)
+NO_KEY = (None, None)
+
+
+class FakeMss:
+    """MSS with a given monitor list. It remembers what was grabbed."""
+
+    def __init__(self, marks: tuple[bool | None, ...]) -> None:
+        keys = ("left", "top", "width", "height")
+        self.monitors: list[dict[str, Any]] = [
+            dict(zip(keys, bound, strict=True)) for bound in BOUNDS
+        ]
+        for monitor, mark in zip(self.monitors[1:], marks, strict=True):
+            if mark is not None:
+                monitor["is_primary"] = mark
+        self.grabbed: list[tuple[int, int, int, int]] = []
+
+    def __enter__(self) -> "FakeMss":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def grab(self, monitor: dict[str, Any]) -> Any:
+        width, height = monitor["width"], monitor["height"]
+        self.grabbed.append((monitor["left"], monitor["top"], width, height))
+        return _Shot(width, height)
+
+
+class _Shot:
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self.bgra = bytes(width * height * 4)
+
+    def __array__(self, *args: Any, **kwargs: Any) -> np.ndarray[Any, Any]:
+        return np.zeros((self.height, self.width, 4), dtype=np.uint8)
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, marks: tuple[bool | None, ...]) -> FakeMss:
+    """Let everything that lists monitors see these, and no others."""
+    fake = FakeMss(marks)
+    monkeypatch.setenv("DISPLAY", ":0")  # Without it the manager detects nothing
+    monkeypatch.setattr("mss.mss", lambda *args, **kwargs: fake)
+    monkeypatch.setattr(
+        MSSScreenCapture, "_create_mss_instance", staticmethod(lambda: fake)
+    )
+    monkeypatch.setattr(CoordinateService, "_instance", None)
+    return fake
+
+
+@pytest.mark.parametrize(
+    "marks, marked, used",
+    [(SECOND_MARKED, 1, 1), (NONE_MARKED, None, 0), (NO_KEY, None, 0)],
+    ids=["second-marked", "none-marked", "no-key"],
+)
+def test_only_the_monitor_the_system_marks_is_marked(
+    monkeypatch: pytest.MonkeyPatch,
+    marks: tuple[bool | None, ...],
+    marked: int | None,
+    used: int,
+):
+    _use(monkeypatch, marks)
+    expected = [index == marked for index in range(2)]
+
+    capture = MSSScreenCapture(HALConfig())
+    assert [m.is_primary for m in capture.get_monitors()] == expected
+    assert capture.get_primary_monitor().index == used
+
+    desktop = CoordinateService.get_instance().get_virtual_desktop()
+    assert [m.is_primary for m in desktop.monitors] == expected
+    primary = desktop.get_primary_monitor()
+    assert primary is not None and primary.index == used
+
+    manager = MonitorManager()
+    assert [m.is_primary for m in manager.monitor_cache.values()] == expected
+    assert manager.primary_monitor_index == used
+
+
+def test_the_monitor_the_system_calls_main_is_the_one_marked(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _use(monkeypatch, SECOND_MARKED)
+    monitors = MSSScreenCapture(HALConfig()).get_monitors()
+    desktop = CoordinateService.get_instance().get_virtual_desktop()
+
+    assert [m.index for m in monitors if m.is_primary] == [1]
+    assert [m.index for m in desktop.monitors if m.is_primary] == [1]
+
+
+@pytest.mark.parametrize(
+    "marks, used",
+    [(SECOND_MARKED, 1), (NONE_MARKED, 0)],
+    ids=["second-marked", "none-marked"],
+)
+def test_with_multi_monitor_off_the_picture_and_its_origin_are_of_one_monitor(
+    monkeypatch: pytest.MonkeyPatch, marks: tuple[bool | None, ...], used: int
+):
+    fake = _use(monkeypatch, marks)
+    config = HALConfig(enable_multi_monitor=False)
+    monkeypatch.setattr(hal_config, "_config", config)
+    monkeypatch.setattr(linked_regions, "_is_mock", lambda: False)
+    left, top, width, height = bounds = BOUNDS[used + 1]
+
+    capture = MSSScreenCapture(config)
+    image = capture.capture_screen(None)
+
+    assert fake.grabbed == [bounds]
+    assert image.size == (width, height)
+    provider = PureActionsScreenshotProvider(capture)
+    assert provider.frame_origin() == (left, top)
+    service = CoordinateService.get_instance()
+    assert service.match_to_screen(3, 4) == ScreenPoint(left + 3, top + 4)
+    assert captured_areas(None) == [Region(*bounds)]
+
+
+@pytest.mark.parametrize(
+    "marks, used",
+    [(SECOND_MARKED, 1), (NO_KEY, 0)],
+    ids=["second-marked", "no-key"],
+)
+@pytest.mark.asyncio
+async def test_ui_tars_looks_at_the_main_monitor_and_acts_on_it(
+    marks: tuple[bool | None, ...], used: int
+):
+    fake = FakeMss(marks)
+    bounds = BOUNDS[used + 1]
+
+    executor = UITARSExecutor(MagicMock(), MagicMock())
+    executor._screen_capture = fake
+    assert await executor._capture_screenshot() is not None
+
+    explorer = UITARSExplorer(provider=MagicMock())
+    explorer._screen_capture = fake
+    await explorer._capture_screenshot_array()
+    assert fake.grabbed == [bounds, bounds]
+
+    acted = AsyncMock(return_value=True)
+    explorer._execute_hal_action = acted  # type: ignore[method-assign]
+    drag = UITARSAction(UITARSActionType.DRAG, x=1, y=2, end_x=5, end_y=6)
+    assert await explorer._execute_action(drag)
+    sent = acted.call_args.kwargs
+    left, top = bounds[:2]
+    assert (sent["x"], sent["y"]) == (left + 1, top + 2)
+    assert (sent["end_x"], sent["end_y"]) == (left + 5, top + 6)
+
+    await explorer._execute_action(UITARSAction(UITARSActionType.TYPE, text="a"))
+    assert acted.call_args.kwargs["x"] is None

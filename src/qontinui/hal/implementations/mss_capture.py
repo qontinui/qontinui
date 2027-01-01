@@ -56,6 +56,7 @@ from PIL import Image
 
 from ...exceptions import ScreenCaptureException
 from ...logging import get_logger
+from ...primary_monitor import marked_primary
 from ..config import HALConfig
 from ..interfaces.screen_capture import IScreenCapture, Monitor
 
@@ -151,12 +152,15 @@ class MSSScreenCapture(IScreenCapture):
             MSS monitors[0] is the virtual desktop (all monitors combined).
             We skip it here and only return physical monitors.
             See module docstring for details on the coordinate system.
+            A monitor is marked as primary only if the system marks it.
         """
         monitors = []
+        mss_monitors = self.sct.monitors
+        primary = marked_primary(mss_monitors)
 
         # Skip index 0 as it's the combined virtual monitor (see module docstring)
         # Physical monitors start at index 1
-        for i, mon in enumerate(self.sct.monitors[1:], 1):
+        for i, mon in enumerate(mss_monitors[1:], 1):
             monitor = Monitor(
                 index=i - 1,  # 0-based index
                 x=mon["left"],
@@ -166,7 +170,7 @@ class MSSScreenCapture(IScreenCapture):
                 scale=(
                     1.0 if not self.config.enable_dpi_scaling else self._get_dpi_scale()
                 ),
-                is_primary=(i == 1),  # First monitor is usually primary
+                is_primary=(i - 1 == primary),
                 name=f"Monitor {i}",
             )
             monitors.append(monitor)
@@ -261,7 +265,8 @@ class MSSScreenCapture(IScreenCapture):
         """Capture entire screen or specific monitor.
 
         Args:
-            monitor: Monitor index (0-based), None for all monitors
+            monitor: Monitor index (0-based), None for all monitors, or for the
+                primary one if multi-monitor support is off
 
         Returns:
             PIL Image of screenshot
@@ -285,7 +290,8 @@ class MSSScreenCapture(IScreenCapture):
                     sct_img = self.sct.grab(self.sct.monitors[0])
                 else:
                     # Capture primary monitor only
-                    sct_img = self.sct.grab(self.sct.monitors[1])
+                    primary = self.get_primary_monitor()
+                    sct_img = self.sct.grab(self.sct.monitors[primary.index + 1])
             else:
                 # Capture specific monitor
                 if 0 <= monitor < len(self._monitors):
@@ -385,7 +391,8 @@ class MSSScreenCapture(IScreenCapture):
         """Get primary monitor.
 
         Returns:
-            Primary Monitor object
+            The monitor that the system marks as primary, or the first one if it
+            marks none
 
         Raises:
             RuntimeError: If no monitors are available
