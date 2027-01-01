@@ -535,11 +535,9 @@ class LocalTransformersProvider(UITARSProviderBase):
                         quantization_config=quantization_config,
                         device_map="auto",
                     )
-                except ImportError:
-                    logger.warning(
-                        "bitsandbytes not installed, falling back to float16. "
-                        "Install with: pip install bitsandbytes"
-                    )
+                except ImportError as e:
+                    # bitsandbytes or accelerate: the error says which
+                    logger.warning(f"Cannot load with int4, falling back to float16: {e}")
                     self._model = AutoModelForImageTextToText.from_pretrained(
                         model_id,
                         torch_dtype=torch_dtype,
@@ -556,8 +554,8 @@ class LocalTransformersProvider(UITARSProviderBase):
                         quantization_config=quantization_config,
                         device_map="auto",
                     )
-                except ImportError:
-                    logger.warning("bitsandbytes not installed, falling back to float16")
+                except ImportError as e:
+                    logger.warning(f"Cannot load with int8, falling back to float16: {e}")
                     self._model = AutoModelForImageTextToText.from_pretrained(
                         model_id,
                         torch_dtype=torch_dtype,

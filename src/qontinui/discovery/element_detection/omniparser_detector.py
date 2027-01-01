@@ -523,6 +523,16 @@ class OmniParserDetector(BaseAnalyzer):
         if self._yolo_model is not None and self._caption_model is not None:
             return
 
+        # transformers 5 fails on these with "has no attribute image_token", which does not
+        # say what to change
+        name = self._settings.caption_model
+        if name.startswith("microsoft/Florence-2"):
+            raise ValueError(
+                f"OmniParser cannot load the caption model {name!r}: it is not in the format "
+                "built into transformers. Set QONTINUI_OMNIPARSER_CAPTION_MODEL to "
+                f"{name.replace('microsoft/', 'florence-community/', 1)!r}."
+            )
+
         self._ensure_yolo_loaded()
 
         with self._load_lock:

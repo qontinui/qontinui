@@ -50,6 +50,14 @@ ocr_reader: easyocr.Reader | None = None
 def load_models():
     global yolo_model, caption_processor, caption_model, ocr_reader
 
+    # transformers 5 fails on these with "has no attribute image_token"
+    if CAPTION_MODEL_ID.startswith("microsoft/Florence-2"):
+        raise ValueError(
+            f"OMNIPARSER_CAPTION_MODEL={CAPTION_MODEL_ID!r} is not in the format built into "
+            "transformers. Set it to "
+            f"{CAPTION_MODEL_ID.replace('microsoft/', 'florence-community/', 1)!r}."
+        )
+
     logger.info("Loading OmniParser models on device=%s ...", DEVICE)
 
     # YOLO

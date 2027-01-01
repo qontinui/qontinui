@@ -210,6 +210,22 @@ def _detector(device: str) -> OmniParserDetector:
 
 
 class TestEnsureLoaded:
+    def test_a_microsoft_florence_setting_names_its_replacement(self, loaded):
+        detector = OmniParserDetector(
+            settings=OmniParserSettings(
+                device="cpu", model_path="weights.pt", caption_model="microsoft/Florence-2-large"
+            )
+        )
+
+        message = "QONTINUI_OMNIPARSER_CAPTION_MODEL to 'florence-community/Florence-2-large'"
+        with pytest.raises(ValueError, match=message):
+            detector._ensure_loaded()
+
+        loaded.yolo_class.assert_not_called()
+
+        loaded.processors.from_pretrained.assert_not_called()
+        loaded.models.from_pretrained.assert_not_called()
+
     @pytest.mark.parametrize(
         "device, dtype, gpu", [("cpu", "float32", False), ("cuda", "float16", True)]
     )

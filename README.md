@@ -59,7 +59,7 @@ embeddings, OmniParser detection, and OCR naming is an opt-in extra:
 ```bash
 poetry install --extras ml          # full ML stack (multi-GB, pulls CUDA torch)
 poetry install --extras omniparser  # OmniParser detection (torch, transformers, ultralytics, easyocr + PaddleOCR)
-poetry install --extras uitars      # UI-TARS local inference (torch + transformers + bitsandbytes)
+poetry install --extras uitars      # UI-TARS local inference (torch + transformers + accelerate + bitsandbytes)
 ```
 
 Pick one, or combine them in one command (`poetry install --extras "ml uitars"`):

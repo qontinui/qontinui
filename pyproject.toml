@@ -124,8 +124,8 @@ ml = [
 ]  # Enable: poetry install -E ml / pip install qontinui[ml]
 # uitars: UI-TARS local inference imports torch + transformers
 # (extraction/runtime/uitars/provider.py), which are optional now — the extra
-# must carry them itself. Enable: poetry install -E uitars
-uitars = ["bitsandbytes", "torch", "transformers"]
+# must carry them itself, and accelerate, which its device_map needs. Enable: poetry install -E uitars
+uitars = ["accelerate", "bitsandbytes", "torch", "transformers"]
 # omniparser: OmniParserDetector needs torch/torchvision/transformers/
 # ultralytics/easyocr at runtime (discovery/element_detection/
 # omniparser_detector.py) — formerly core deps, now optional, so the extra
