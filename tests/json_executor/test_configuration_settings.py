@@ -677,9 +677,10 @@ def test_a_file_that_the_configuration_names_is_not_followed(
 
 def test_the_threshold_decides_whether_a_click_happens(run: Run, mouse: FakeInput):
     rng = np.random.default_rng(1)
-    noise = rng.integers(-110, 110, BUTTON.shape)
-    noisy = np.clip(BUTTON.astype(int) + noise, 0, 255).astype(np.uint8)
-    images = [{"id": "button", "name": "button.png", "data": png(noisy)}]
+    # Other blue values: about two thirds of the colours agree, and the grey levels almost all
+    recoloured = BUTTON.copy()
+    recoloured[:, :, 2] = rng.integers(0, 255, BUTTON.shape[:2])
+    images = [{"id": "button", "name": "button.png", "data": png(recoloured)}]
 
     run(click_image("a", "button"), images=images)
     assert mouse.clicks == []

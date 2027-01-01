@@ -1,6 +1,7 @@
 """OpenCV-based pattern matching implementation."""
 
-from typing import Any, cast
+from collections.abc import Iterator
+from typing import Any, NamedTuple, cast
 
 import cv2
 import numpy as np
@@ -9,11 +10,12 @@ from PIL import Image
 from ...logging import get_logger
 from ...util.common.best_positions import (
     MAX_MATCHES,
+    BestPosition,
     ScoreMap,
-    find_best_positions,
     iou_above,
 )
-from ...util.common.template_checks import unmatchable_reason
+from ...util.common.content_check import ContentCheck
+from ...util.common.template_checks import active_mask, unmatchable_reason
 from ..config import HALConfig
 from ..interfaces.pattern_matcher import Feature, IPatternMatcher, Match
 
@@ -23,6 +25,16 @@ logger = get_logger(__name__)
 _SAME_PLACE = iou_above(0.5, or_equal=True)
 
 
+class _Search(NamedTuple):
+    """The pattern in one size and rotation, and how well it matches where."""
+
+    needle: np.ndarray[Any, Any]
+    mask: np.ndarray[Any, Any] | None
+    scores: np.ndarray[Any, Any]
+    scale: float
+    angle: float
+
+
 class OpenCVMatcher(IPatternMatcher):
     """Pattern matching implementation using OpenCV.
 
@@ -30,7 +42,10 @@ class OpenCVMatcher(IPatternMatcher):
     - Multi-scale matching
     - Feature detection (ORB, SIFT, SURF)
     - Histogram comparison
-    - Edge detection
+
+    A match must show the content of the pattern inside its frame, whatever the
+    confidence is; see ContentCheck. What the pattern hides with its alpha channel is
+    left out of that comparison.
     """
 
     def __init__(self, config: HALConfig | None = None) -> None:
@@ -99,6 +114,26 @@ class OpenCVMatcher(IPatternMatcher):
         return Image.fromarray(rgb_image)
 
     @staticmethod
+    def _mask_of(needle: Image.Image) -> np.ndarray[Any, Any] | None:
+        """The alpha channel of the pattern, or None if it hides nothing."""
+        if "A" not in needle.getbands():
+            return None
+        return active_mask(np.dstack([np.array(needle.getchannel("A"))] * 4))
+
+    @staticmethod
+    def _to_match(position: BestPosition, needle: np.ndarray[Any, Any]) -> Match:
+        """The match of this pattern at a position."""
+        h, w = needle.shape[:2]
+        return Match(
+            x=position.left,
+            y=position.top,
+            width=w,
+            height=h,
+            confidence=position.score,
+            center=(position.left + w // 2, position.top + h // 2),
+        )
+
+    @staticmethod
     def _can_match(
         haystack: np.ndarray[Any, Any], needle: np.ndarray[Any, Any]
     ) -> bool:
@@ -143,26 +178,16 @@ class OpenCVMatcher(IPatternMatcher):
             result = cv2.matchTemplate(haystack_cv, needle_cv, cv2.TM_CCOEFF_NORMED)
 
             # Find best match
-            min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
+            best = ContentCheck(haystack_cv).find_best(
+                result, needle_cv, confidence, self._mask_of(needle)
+            )
+            if best is None:
+                return None
 
-            if max_val >= confidence:
-                h, w = needle_cv.shape[:2]
-                x, y = max_loc
-
-                match = Match(
-                    x=x,
-                    y=y,
-                    width=w,
-                    height=h,
-                    confidence=float(max_val),
-                    center=(x + w // 2, y + h // 2),
-                )
-
-                logger.debug("pattern_found", location=(x, y), confidence=max_val)
-
-                return match
-
-            return None
+            logger.debug(
+                "pattern_found", location=(best.left, best.top), confidence=best.score
+            )
+            return self._to_match(best, needle_cv)
 
         except Exception as e:
             logger.error(f"Pattern matching failed: {e}")
@@ -202,14 +227,16 @@ class OpenCVMatcher(IPatternMatcher):
                 needle_cv = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
 
             if not self._can_match(haystack_cv, needle_cv):
-                return self._best_matches([], confidence, limit)
+                return self._no_matches()
 
             # Perform template matching
             result = cv2.matchTemplate(haystack_cv, needle_cv, cv2.TM_CCOEFF_NORMED)
 
             h, w = needle_cv.shape[:2]
+            check = ContentCheck(haystack_cv)
+            check.add_image(needle_cv, self._mask_of(needle))
             matches = self._best_matches(
-                [ScoreMap(result, w, h)], confidence, limit or None
+                [ScoreMap(result, w, h)], confidence, limit or None, check
             )
 
             logger.debug("patterns_found", count=len(matches), confidence=confidence)
@@ -218,7 +245,7 @@ class OpenCVMatcher(IPatternMatcher):
 
         except Exception as e:
             logger.error(f"Pattern matching failed: {e}")
-            return self._best_matches([], confidence, limit)
+            return self._no_matches()
 
     def find_features(self, image: Image.Image, method: str = "orb") -> list[Feature]:
         """Detect features in image.
@@ -339,14 +366,15 @@ class OpenCVMatcher(IPatternMatcher):
         if scales is None:
             scales = [0.5, 0.75, 1.0, 1.25, 1.5]
 
-        best_match = None
-        best_confidence = 0.0
+        best_match: Match | None = None
 
         try:
             haystack_cv = self._pil_to_cv2(haystack)
             needle_cv = self._pil_to_cv2(needle)
             gray_haystack = cv2.cvtColor(haystack_cv, cv2.COLOR_BGR2GRAY)
             gray_needle = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
+            mask = self._mask_of(needle)
+            check = ContentCheck(gray_haystack)
 
             for scale in scales:
                 # Resize needle
@@ -370,24 +398,19 @@ class OpenCVMatcher(IPatternMatcher):
                 result = cv2.matchTemplate(
                     gray_haystack, resized_needle, cv2.TM_CCOEFF_NORMED
                 )
-                min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
-
-                if max_val >= confidence and max_val > best_confidence:
-                    x, y = max_loc
-                    best_match = Match(
-                        x=x,
-                        y=y,
-                        width=new_width,
-                        height=new_height,
-                        confidence=float(max_val),
-                        center=(x + new_width // 2, y + new_height // 2),
-                    )
-                    best_confidence = max_val
+                best = check.find_best(
+                    result,
+                    resized_needle,
+                    confidence,
+                    None if mask is None else cv2.resize(mask, (new_width, new_height)),
+                )
+                if best and (not best_match or best.score > best_match.confidence):
+                    best_match = self._to_match(best, resized_needle)
 
             if best_match:
                 logger.debug(
                     "multiscale_match_found",
-                    confidence=best_confidence,
+                    confidence=best_match.confidence,
                     size=(best_match.width, best_match.height),
                 )
 
@@ -479,31 +502,65 @@ class OpenCVMatcher(IPatternMatcher):
         Returns:
             Best Match if found, None otherwise
         """
+        check: ContentCheck | None = None
+        best_match: Match | None = None
+
+        for haystack_work, search in self._invariant_searches(
+            haystack, needle, scales, rotations, grayscale
+        ):
+            check = check or ContentCheck(haystack_work)
+            best = check.find_best(search.scores, search.needle, confidence, search.mask)
+            if best and (not best_match or best.score > best_match.confidence):
+                best_match = self._to_match(best, search.needle)
+
+                # Early exit on near-perfect match
+                if best.score >= self._EARLY_EXIT_CONFIDENCE:
+                    logger.debug(
+                        "invariant_early_exit",
+                        scale=search.scale,
+                        angle=search.angle,
+                        confidence=best.score,
+                    )
+                    return best_match
+
+        if best_match:
+            logger.debug(
+                "invariant_match_found",
+                confidence=best_match.confidence,
+                size=(best_match.width, best_match.height),
+            )
+
+        return best_match
+
+    def _invariant_searches(
+        self,
+        haystack: Image.Image,
+        needle: Image.Image,
+        scales: list[float] | None,
+        rotations: list[float] | None,
+        grayscale: bool,
+    ) -> Iterator[tuple[np.ndarray[Any, Any], _Search]]:
+        """Match the pattern in each size and rotation that fits, the native size first.
+
+        Yields:
+            The haystack as it is compared, and the search
+        """
         if scales is None:
             scales = self._DEFAULT_INVARIANT_SCALES
         if rotations is None:
             rotations = [0.0]
 
-        haystack_cv = self._pil_to_cv2(haystack)
-        needle_cv = self._pil_to_cv2(needle)
-
+        haystack_work = self._pil_to_cv2(haystack)
+        needle_work = self._pil_to_cv2(needle)
+        mask = self._mask_of(needle)
         if grayscale:
-            haystack_work = cv2.cvtColor(haystack_cv, cv2.COLOR_BGR2GRAY)
-            needle_work = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
-        else:
-            haystack_work = haystack_cv
-            needle_work = needle_cv
+            haystack_work = cv2.cvtColor(haystack_work, cv2.COLOR_BGR2GRAY)
+            needle_work = cv2.cvtColor(needle_work, cv2.COLOR_BGR2GRAY)
 
         h_h, h_w = haystack_work.shape[:2]
         n_h, n_w = needle_work.shape[:2]
 
-        best_match: Match | None = None
-        best_conf = 0.0
-
-        # Sort scales so 1.0 (most likely) is tried first
-        ordered_scales = sorted(scales, key=lambda s: abs(s - 1.0))
-
-        for scale in ordered_scales:
+        for scale in sorted(scales, key=lambda s: abs(s - 1.0)):
             new_w = int(n_w * scale)
             new_h = int(n_h * scale)
 
@@ -513,62 +570,28 @@ class OpenCVMatcher(IPatternMatcher):
             if new_w > h_w or new_h > h_h:
                 continue
 
-            # Choose interpolation method
             interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-            scaled_needle = cv2.resize(
-                needle_work, (new_w, new_h), interpolation=interp
-            )
-            if not self._can_match(haystack_work, scaled_needle):
+            scaled = cv2.resize(needle_work, (new_w, new_h), interpolation=interp)
+            if not self._can_match(haystack_work, scaled):
                 continue
+            scaled_mask = (
+                None
+                if mask is None
+                else cv2.resize(mask, (new_w, new_h), interpolation=interp)
+            )
 
             for angle in rotations:
+                image, image_mask = scaled, scaled_mask
                 if angle != 0.0:
-                    rotated = self._rotate_template(scaled_needle, angle)
-                    r_h, r_w = rotated.shape[:2]
-                    # Skip if rotated template exceeds haystack
-                    if r_w > h_w or r_h > h_h:
+                    image = self._rotate_template(scaled, angle)
+                    if image.shape[1] > h_w or image.shape[0] > h_h:
                         continue
-                    match_needle = rotated
-                    match_w, match_h = r_w, r_h
-                else:
-                    match_needle = scaled_needle
-                    match_w, match_h = new_w, new_h
-
-                result = cv2.matchTemplate(
-                    haystack_work, match_needle, cv2.TM_CCOEFF_NORMED
-                )
-                _, max_val, _, max_loc = cv2.minMaxLoc(result)
-
-                if max_val >= confidence and max_val > best_conf:
-                    x, y = max_loc
-                    best_match = Match(
-                        x=x,
-                        y=y,
-                        width=match_w,
-                        height=match_h,
-                        confidence=float(max_val),
-                        center=(x + match_w // 2, y + match_h // 2),
-                    )
-                    best_conf = max_val
-
-                    # Early exit on near-perfect match
-                    if best_conf >= self._EARLY_EXIT_CONFIDENCE:
-                        logger.debug(
-                            "invariant_early_exit",
-                            scale=scale,
-                            angle=angle,
-                            confidence=best_conf,
-                        )
-                        return best_match
-
-        if best_match:
-            logger.debug(
-                "invariant_match_found",
-                confidence=best_conf,
-                size=(best_match.width, best_match.height),
-            )
-
-        return best_match
+                    # The corners of the canvas are not part of the pattern
+                    if image_mask is None:
+                        image_mask = np.full((new_h, new_w), 255, np.uint8)
+                    image_mask = self._rotate_template(image_mask, angle)
+                scores = cv2.matchTemplate(haystack_work, image, cv2.TM_CCOEFF_NORMED)
+                yield haystack_work, _Search(image, image_mask, scores, scale, angle)
 
     @staticmethod
     def _rotate_template(
@@ -630,65 +653,23 @@ class OpenCVMatcher(IPatternMatcher):
             MatchList sorted by confidence (highest first), with limit_reached
             set if there are more matches.
         """
-        if scales is None:
-            scales = self._DEFAULT_INVARIANT_SCALES
-        if rotations is None:
-            rotations = [0.0]
-
-        haystack_cv = self._pil_to_cv2(haystack)
-        needle_cv = self._pil_to_cv2(needle)
-
-        if grayscale:
-            haystack_work = cv2.cvtColor(haystack_cv, cv2.COLOR_BGR2GRAY)
-            needle_work = cv2.cvtColor(needle_cv, cv2.COLOR_BGR2GRAY)
-        else:
-            haystack_work = haystack_cv
-            needle_work = needle_cv
-
-        h_h, h_w = haystack_work.shape[:2]
-        n_h, n_w = needle_work.shape[:2]
-
         score_maps: list[ScoreMap] = []
-        ordered_scales = sorted(scales, key=lambda s: abs(s - 1.0))
+        check: ContentCheck | None = None
 
-        for scale in ordered_scales:
-            new_w = int(n_w * scale)
-            new_h = int(n_h * scale)
+        for haystack_work, search in self._invariant_searches(
+            haystack, needle, scales, rotations, grayscale
+        ):
+            # The maps are kept until all are made, and one takes 32 MB on a
+            # 3840x2160 screen
+            if (search.scores >= confidence).any():
+                check = check or ContentCheck(haystack_work)
+                check.add_image(search.needle, search.mask)
+                h, w = search.needle.shape[:2]
+                score_maps.append(ScoreMap(search.scores, w, h))
 
-            if new_w < 10 or new_h < 10:
-                continue
-            if new_w > h_w or new_h > h_h:
-                continue
-
-            interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-            scaled_needle = cv2.resize(
-                needle_work, (new_w, new_h), interpolation=interp
-            )
-            if not self._can_match(haystack_work, scaled_needle):
-                continue
-
-            for angle in rotations:
-                if angle != 0.0:
-                    rotated = self._rotate_template(scaled_needle, angle)
-                    r_h, r_w = rotated.shape[:2]
-                    if r_w > h_w or r_h > h_h:
-                        continue
-                    match_needle = rotated
-                    match_w, match_h = r_w, r_h
-                else:
-                    match_needle = scaled_needle
-                    match_w, match_h = new_w, new_h
-
-                result = cv2.matchTemplate(
-                    haystack_work, match_needle, cv2.TM_CCOEFF_NORMED
-                )
-
-                # The maps are kept until all are made, and one takes 32 MB on a
-                # 3840x2160 screen
-                if (result >= confidence).any():
-                    score_maps.append(ScoreMap(result, match_w, match_h))
-
-        all_matches = self._best_matches(score_maps, confidence, limit)
+        if check is None:
+            return self._no_matches()
+        all_matches = self._best_matches(score_maps, confidence, limit, check)
 
         logger.debug(
             "invariant_find_all_done",
@@ -697,14 +678,28 @@ class OpenCVMatcher(IPatternMatcher):
         return all_matches
 
     @staticmethod
-    def _best_matches(
-        score_maps: list[ScoreMap], confidence: float, limit: int | None
-    ) -> list[Match]:
-        """Best matches that do not overlap, as a MatchList that knows if it was cut."""
+    def _no_matches() -> list[Match]:
         # Not at the top of the module: qontinui.find imports the HAL
         from ...find.match_list import MatchList
 
-        positions, limit_reached = find_best_positions(
+        return MatchList([], False)
+
+    @staticmethod
+    def _best_matches(
+        score_maps: list[ScoreMap],
+        confidence: float,
+        limit: int | None,
+        check: ContentCheck,
+    ) -> list[Match]:
+        """Best matches that do not overlap, as a MatchList that knows if it was cut.
+
+        The check has the patterns of the score maps, and refuses those that show
+        something else.
+        """
+        # Not at the top of the module: qontinui.find imports the HAL
+        from ...find.match_list import MatchList
+
+        positions, limit_reached = check.find(
             score_maps,
             confidence,
             _SAME_PLACE,
@@ -780,34 +775,3 @@ class OpenCVMatcher(IPatternMatcher):
         except Exception as e:
             logger.error(f"Histogram comparison failed: {e}")
             return 0.0
-
-    def detect_edges(
-        self, image: Image.Image, low_threshold: int = 50, high_threshold: int = 150
-    ) -> Image.Image:
-        """Detect edges in image using Canny edge detector.
-
-        Args:
-            image: Input image
-            low_threshold: Low threshold for edge detection
-            high_threshold: High threshold for edge detection
-
-        Returns:
-            Edge-detected image
-        """
-        try:
-            # Convert image
-            cv_image = self._pil_to_cv2(image)
-            gray = cv2.cvtColor(cv_image, cv2.COLOR_BGR2GRAY)
-
-            # Apply Gaussian blur to reduce noise
-            blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-
-            # Detect edges
-            edges = cv2.Canny(blurred, low_threshold, high_threshold)
-
-            # Convert back to PIL
-            return self._cv2_to_pil(edges)
-
-        except Exception as e:
-            logger.error(f"Edge detection failed: {e}")
-            return image

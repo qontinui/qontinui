@@ -18,7 +18,13 @@ from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import BoundingBox
 from qontinui_schemas.testing.environment import ElementPattern, ElementPatterns, GUIEnvironment
 
-from qontinui.util.common.template_checks import is_unscorable, unmatchable_reason
+from qontinui.util.common.best_positions import MAX_MATCHES, ScoreMap, centres_within_half
+from qontinui.util.common.content_check import ContentCheck
+from qontinui.util.common.template_checks import (
+    is_unscorable,
+    mask_of_file,
+    unmatchable_reason,
+)
 
 if TYPE_CHECKING:
     from qontinui.vision.verification.config import VisionConfig
@@ -96,7 +102,9 @@ class TemplateEngine:
             self._patterns = environment.element_patterns
 
         # Template cache (bounded to prevent memory leaks)
-        self._template_cache: OrderedDict[str, NDArray[np.uint8]] = OrderedDict()
+        self._template_cache: OrderedDict[
+            str, tuple[NDArray[np.uint8], NDArray[np.uint8] | None]
+        ] = OrderedDict()
         self._template_cache_max_size: int = 100
 
     def set_environment(self, environment: GUIEnvironment) -> None:
@@ -130,14 +138,16 @@ class TemplateEngine:
 
         return CV_METHODS.get(method_name, cv2.TM_CCOEFF_NORMED)
 
-    def _load_template(self, path: str | Path) -> NDArray[np.uint8]:
+    def _load_template(
+        self, path: str | Path
+    ) -> tuple[NDArray[np.uint8], NDArray[np.uint8] | None]:
         """Load and cache template image.
 
         Args:
             path: Path to template image.
 
         Returns:
-            Template image array.
+            Template image array, and its mask or None if it hides nothing.
 
         Raises:
             FileNotFoundError: If template not found.
@@ -161,7 +171,7 @@ class TemplateEngine:
         if len(self._template_cache) >= self._template_cache_max_size:
             self._template_cache.popitem(last=False)
 
-        self._template_cache[path_str] = template.astype(np.uint8)
+        self._template_cache[path_str] = (template.astype(np.uint8), mask_of_file(path, template))
         return self._template_cache[path_str]
 
     def _compute_template_hash(self, template: NDArray[np.uint8]) -> str:
@@ -204,7 +214,7 @@ class TemplateEngine:
         Returns:
             List of template matches.
         """
-        template = self._load_template(template_path)
+        template, mask = self._load_template(template_path)
         template_hash = self._compute_template_hash(template)
 
         if threshold is None:
@@ -224,12 +234,12 @@ class TemplateEngine:
         # Find matches
         if multi_scale:
             matches = self._find_multi_scale(
-                search_area, template, threshold, scale_range, scale_steps
+                search_area, template, threshold, scale_range, scale_steps, mask
             )
         elif self._should_use_coarse_to_fine(search_area):
-            matches = self._find_coarse_to_fine(search_area, template, threshold)
+            matches = self._find_coarse_to_fine(search_area, template, threshold, mask)
         else:
-            matches = self._find_single_scale(search_area, template, threshold)
+            matches = self._find_single_scale(search_area, template, threshold, mask)
 
         # Adjust coordinates and add metadata
         for match in matches:
@@ -249,6 +259,8 @@ class TemplateEngine:
         search_area: NDArray[np.uint8],
         template: NDArray[np.uint8],
         threshold: float,
+        mask: NDArray[np.uint8] | None = None,
+        check: ContentCheck | None = None,
     ) -> list[TemplateMatch]:
         """Find template at single scale.
 
@@ -256,6 +268,8 @@ class TemplateEngine:
             search_area: Area to search.
             template: Template image.
             threshold: Match threshold.
+            mask: 0 where the content of the template is not compared, or None.
+            check: An earlier search of the same area, whose edges are used again.
 
         Returns:
             List of matches.
@@ -277,15 +291,24 @@ class TemplateEngine:
             if method == cv2.TM_SQDIFF:
                 result = (result - result.min()) / (result.max() - result.min() + 1e-8)
 
-        # Find matches above threshold
-        locations = np.where(result >= threshold)
-        if len(locations[0]) == 0:
-            return []
-
-        # Apply non-maximum suppression
-        result_float = result.astype(np.float64)
-        locations_tuple = (locations[0], locations[1])
-        return self._non_max_suppression(result_float, locations_tuple, w, h, threshold)
+        # Best first, without those that overlap a better one or show other content
+        check = check.again() if check else ContentCheck(search_area)
+        check.add_image(template, mask)
+        positions, limit_reached = check.find(
+            [ScoreMap(result, w, h)], threshold, centres_within_half
+        )
+        if limit_reached and len(positions) >= MAX_MATCHES:
+            logger.warning(
+                "The template has more than %d matches; only the best ones are returned",
+                MAX_MATCHES,
+            )
+        return [
+            TemplateMatch(
+                bounds=BoundingBox(x=p.left, y=p.top, width=w, height=h),
+                confidence=p.score,
+            )
+            for p in positions
+        ]
 
     def _should_use_coarse_to_fine(self, search_area: NDArray[np.uint8]) -> bool:
         """Check if coarse-to-fine matching should be used.
@@ -317,6 +340,7 @@ class TemplateEngine:
         search_area: NDArray[np.uint8],
         template: NDArray[np.uint8],
         threshold: float,
+        mask: NDArray[np.uint8] | None = None,
     ) -> list[TemplateMatch]:
         """Find template using coarse-to-fine strategy.
 
@@ -328,6 +352,7 @@ class TemplateEngine:
             search_area: Area to search.
             template: Template image.
             threshold: Match threshold.
+            mask: 0 where the content of the template is not compared, or None.
 
         Returns:
             List of matches.
@@ -351,13 +376,13 @@ class TemplateEngine:
 
         # Check if small template fits
         if small_th > small_area.shape[0] or small_tw > small_area.shape[1]:
-            return self._find_single_scale(search_area, template, threshold)
+            return self._find_single_scale(search_area, template, threshold, mask)
 
         # Coarse pass
         method = self._get_method()
         # Shrinking can average a fine texture into one colour
         if is_unscorable(small_template, method):
-            return self._find_single_scale(search_area, template, threshold)
+            return self._find_single_scale(search_area, template, threshold, mask)
         result = cv2.matchTemplate(small_area, small_template, method)
         if method in (cv2.TM_SQDIFF, cv2.TM_SQDIFF_NORMED):
             result = 1 - result
@@ -391,7 +416,7 @@ class TemplateEngine:
             if th > region.shape[0] or tw > region.shape[1]:
                 continue
 
-            matches = self._find_single_scale(region, template, threshold)
+            matches = self._find_single_scale(region, template, threshold, mask)
             # Adjust coordinates to full image
             for match in matches:
                 match.bounds = BoundingBox(
@@ -457,6 +482,7 @@ class TemplateEngine:
         threshold: float,
         scale_range: tuple[float, float],
         scale_steps: int,
+        mask: NDArray[np.uint8] | None = None,
     ) -> list[TemplateMatch]:
         """Find template across multiple scales.
 
@@ -466,11 +492,13 @@ class TemplateEngine:
             threshold: Match threshold.
             scale_range: Scale range (min, max).
             scale_steps: Number of scale steps.
+            mask: 0 where the content of the template is not compared, or None.
 
         Returns:
             List of matches from all scales.
         """
         all_matches: list[TemplateMatch] = []
+        check = ContentCheck(search_area)
         scales = np.linspace(scale_range[0], scale_range[1], scale_steps)
 
         for scale in scales:
@@ -488,8 +516,13 @@ class TemplateEngine:
             )
             scaled_template_uint8: NDArray[np.uint8] = scaled_template.astype(np.uint8)
 
+            scaled_mask = (
+                None
+                if mask is None
+                else cv2.resize(mask, (new_w, new_h)).astype(np.uint8)
+            )
             matches = self._find_single_scale(
-                search_area, scaled_template_uint8, threshold
+                search_area, scaled_template_uint8, threshold, scaled_mask, check
             )
 
             # Add scale info
@@ -500,60 +533,6 @@ class TemplateEngine:
 
         # Deduplicate across scales
         return self._deduplicate_matches(all_matches)
-
-    def _non_max_suppression(
-        self,
-        result: NDArray[np.float64],
-        locations: tuple[NDArray[Any], NDArray[Any]],
-        width: int,
-        height: int,
-        threshold: float,
-    ) -> list[TemplateMatch]:
-        """Apply non-maximum suppression.
-
-        Args:
-            result: Template matching result.
-            locations: Locations above threshold.
-            width: Template width.
-            height: Template height.
-            threshold: Match threshold.
-
-        Returns:
-            Filtered list of matches.
-        """
-        # Create candidates sorted by confidence
-        candidates = [
-            (locations[0][i], locations[1][i], result[locations[0][i], locations[1][i]])
-            for i in range(len(locations[0]))
-        ]
-        candidates.sort(key=lambda x: x[2], reverse=True)
-
-        matches: list[TemplateMatch] = []
-        used_regions: list[tuple[int, int, int, int]] = []
-
-        for y, x, confidence in candidates:
-            # Check overlap with existing matches
-            is_duplicate = False
-            for uy, ux, uw, uh in used_regions:
-                cx1, cy1 = x + width // 2, y + height // 2
-                cx2, cy2 = ux + uw // 2, uy + uh // 2
-
-                if abs(cx1 - cx2) < width // 2 and abs(cy1 - cy2) < height // 2:
-                    is_duplicate = True
-                    break
-
-            if not is_duplicate:
-                matches.append(
-                    TemplateMatch(
-                        bounds=BoundingBox(
-                            x=int(x), y=int(y), width=width, height=height
-                        ),
-                        confidence=float(confidence),
-                    )
-                )
-                used_regions.append((y, x, width, height))
-
-        return matches
 
     def _deduplicate_matches(
         self,

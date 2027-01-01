@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 
-from ..util.common.template_checks import unmatchable_reason
+from ..util.common.content_check import ContentCheck
+from ..util.common.template_checks import active_mask, unmatchable_reason
 from .validation_types import (
     ChangedRegion,
     ChangeType,
@@ -296,14 +297,14 @@ class VisualValidator:
                 message="No pattern specified for ELEMENT_APPEARS validation",
             )
 
-        pattern = self._prepare_pattern(expected.pattern)
+        pattern, mask = self._prepare_pattern(expected.pattern)
 
         # Check if pattern is in post but not in pre
         pre_match = self._find_pattern(
-            pre_screenshot, pattern, expected.similarity_threshold
+            pre_screenshot, pattern, expected.similarity_threshold, mask
         )
         post_match = self._find_pattern(
-            post_screenshot, pattern, expected.similarity_threshold
+            post_screenshot, pattern, expected.similarity_threshold, mask
         )
 
         if post_match and not pre_match:
@@ -337,14 +338,14 @@ class VisualValidator:
                 message="No pattern specified for ELEMENT_DISAPPEARS validation",
             )
 
-        pattern = self._prepare_pattern(expected.pattern)
+        pattern, mask = self._prepare_pattern(expected.pattern)
 
         # Check if pattern was in pre but not in post
         pre_match = self._find_pattern(
-            pre_screenshot, pattern, expected.similarity_threshold
+            pre_screenshot, pattern, expected.similarity_threshold, mask
         )
         post_match = self._find_pattern(
-            post_screenshot, pattern, expected.similarity_threshold
+            post_screenshot, pattern, expected.similarity_threshold, mask
         )
 
         if pre_match and not post_match:
@@ -399,30 +400,34 @@ class VisualValidator:
                 message=f"Region change {region_diff.change_percentage:.2f}% < threshold {expected.min_change_threshold}%",
             )
 
-    def _prepare_pattern(self, pattern: Any) -> np.ndarray:
+    def _prepare_pattern(self, pattern: Any) -> tuple[np.ndarray, np.ndarray | None]:
         """Prepare pattern for matching.
 
         Args:
             pattern: Pattern (numpy array or Pattern object).
 
         Returns:
-            BGR numpy array.
+            BGR numpy array, and its mask as 0 to 255 or None if it hides nothing.
         """
         # Handle Pattern object
+        mask = None
         if hasattr(pattern, "pixel_data"):
+            mask = getattr(pattern, "mask", None)
             pattern = pattern.pixel_data
+        mask = active_mask(pattern, mask)
 
         # Remove alpha channel if present
         if len(pattern.shape) == 3 and pattern.shape[2] == 4:
             pattern = pattern[:, :, :3]
 
-        return np.asarray(pattern)
+        return np.asarray(pattern), mask
 
     def _find_pattern(
         self,
         screenshot: np.ndarray,
         pattern: np.ndarray,
         threshold: float,
+        mask: np.ndarray | None = None,
     ) -> tuple[int, int, float] | None:
         """Find pattern in screenshot.
 
@@ -430,6 +435,7 @@ class VisualValidator:
             screenshot: Screenshot to search.
             pattern: Pattern to find.
             threshold: Minimum similarity.
+            mask: 0 where the content of the pattern is not compared, or None.
 
         Returns:
             (x, y, similarity) if found, None otherwise.
@@ -441,12 +447,12 @@ class VisualValidator:
 
         try:
             result = cv2.matchTemplate(screenshot, pattern, cv2.TM_CCOEFF_NORMED)
-            min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
+            best = ContentCheck(screenshot).find_best(result, pattern, threshold, mask)
 
-            if max_val >= threshold:
-                x = max_loc[0] + pattern.shape[1] // 2
-                y = max_loc[1] + pattern.shape[0] // 2
-                return (x, y, max_val)
+            if best is not None:
+                x = best.left + pattern.shape[1] // 2
+                y = best.top + pattern.shape[0] // 2
+                return (x, y, best.score)
 
             return None
 
