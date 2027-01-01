@@ -97,7 +97,7 @@ services:
       - CUDA_VISIBLE_DEVICES=0
     volumes:
       - ai-proxy-llama-swap-hf-cache:/root/.cache/huggingface
-      # Hot-reload config without a rebuild.
+      # Changing the config needs a container restart but no rebuild.
       - ../llama-swap/config.yaml:/etc/llama-swap/config.yaml:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8100/running"]
