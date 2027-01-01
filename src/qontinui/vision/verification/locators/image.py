@@ -13,7 +13,13 @@ import numpy as np
 from numpy.typing import NDArray
 from qontinui_schemas.testing.assertions import BoundingBox, LocatorType
 
-from qontinui.util.common.template_checks import is_unscorable, unmatchable_reason
+from qontinui.util.common.best_positions import MAX_MATCHES, ScoreMap, centres_within_half
+from qontinui.util.common.content_check import ContentCheck
+from qontinui.util.common.template_checks import (
+    is_unscorable,
+    mask_of_file,
+    unmatchable_reason,
+)
 from qontinui.vision.verification.errors import UnsearchableTemplateError
 from qontinui.vision.verification.locators.base import BaseLocator, LocatorMatch
 
@@ -81,6 +87,7 @@ class ImageLocator(BaseLocator):
 
         # Load template
         self._template: NDArray[np.uint8] | None = None
+        self._mask: NDArray[np.uint8] | None = None
         self._template_loaded = False
 
     @property
@@ -109,6 +116,7 @@ class ImageLocator(BaseLocator):
             raise ValueError(f"Failed to load template image: {self._image_path}")
 
         self._template = template.astype(np.uint8)
+        self._mask = mask_of_file(self._image_path, template)
         self._template_loaded = True
         return self._template
 
@@ -179,9 +187,13 @@ class ImageLocator(BaseLocator):
 
         # Find matches
         if self._multi_scale:
-            matches = self._find_multi_scale(search_area, template, threshold, method)
+            matches = self._find_multi_scale(
+                search_area, template, threshold, method, self._mask
+            )
         else:
-            matches = self._find_single_scale(search_area, template, threshold, method)
+            matches = self._find_single_scale(
+                search_area, template, threshold, method, self._mask
+            )
 
         # Adjust coordinates for region offset
         for match in matches:
@@ -196,6 +208,8 @@ class ImageLocator(BaseLocator):
         template: NDArray[np.uint8],
         threshold: float,
         method: int,
+        mask: NDArray[np.uint8] | None = None,
+        check: ContentCheck | None = None,
     ) -> list[LocatorMatch]:
         """Find matches at single scale.
 
@@ -204,6 +218,8 @@ class ImageLocator(BaseLocator):
             template: Template image.
             threshold: Match threshold.
             method: OpenCV method.
+            mask: 0 where the content of the template is not compared, or None.
+            check: An earlier search of the same area, whose edges are used again.
 
         Returns:
             List of matches.
@@ -226,20 +242,24 @@ class ImageLocator(BaseLocator):
                 # Normalize
                 result = (result - result.min()) / (result.max() - result.min() + 1e-8)
 
-        # Find all matches above threshold
-        matches = []
-        locations = np.where(result >= threshold)
-
-        # Group nearby matches (non-maximum suppression)
-        if len(locations[0]) > 0:
-            # Cast result to float64 and locations to proper tuple type
-            result_f64 = result.astype(np.float64)
-            locations_tuple = (locations[0], locations[1])
-            matches = self._non_max_suppression(
-                result_f64, locations_tuple, w, h, threshold
+        # Best first, without those that overlap a better one or show other content
+        check = check.again() if check else ContentCheck(search_area)
+        check.add_image(template, mask)
+        positions, limit_reached = check.find(
+            [ScoreMap(result, w, h)], threshold, centres_within_half
+        )
+        if limit_reached and len(positions) >= MAX_MATCHES:
+            logger.warning(
+                "The template has more than %d matches; only the best ones are returned",
+                MAX_MATCHES,
             )
-
-        return matches
+        return [
+            LocatorMatch(
+                bounds=BoundingBox(x=p.left, y=p.top, width=w, height=h),
+                confidence=p.score,
+            )
+            for p in positions
+        ]
 
     def _find_multi_scale(
         self,
@@ -247,6 +267,7 @@ class ImageLocator(BaseLocator):
         template: NDArray[np.uint8],
         threshold: float,
         method: int,
+        mask: NDArray[np.uint8] | None = None,
     ) -> list[LocatorMatch]:
         """Find matches across multiple scales.
 
@@ -255,12 +276,14 @@ class ImageLocator(BaseLocator):
             template: Template image.
             threshold: Match threshold.
             method: OpenCV method.
+            mask: 0 where the content of the template is not compared, or None.
 
         Returns:
             List of matches.
         """
         best_matches: list[LocatorMatch] = []
         searched = False
+        check = ContentCheck(search_area)
         scale_min, scale_max = self._scale_range
 
         scales = np.linspace(scale_min, scale_max, self._scale_steps)
@@ -279,10 +302,16 @@ class ImageLocator(BaseLocator):
                 template, (scaled_w, scaled_h), interpolation=cv2.INTER_AREA
             ).astype(np.uint8)
 
+            scaled_mask = (
+                None
+                if mask is None
+                else cv2.resize(mask, (scaled_w, scaled_h)).astype(np.uint8)
+            )
+
             # Find matches at this scale
             try:
                 matches = self._find_single_scale(
-                    search_area, scaled_template, threshold, method
+                    search_area, scaled_template, threshold, method, scaled_mask, check
                 )
             except UnsearchableTemplateError as e:
                 logger.debug("Skipping scale %s: %s", scale, e)
@@ -302,65 +331,6 @@ class ImageLocator(BaseLocator):
 
         # Remove duplicates from different scales
         return self._deduplicate_matches(best_matches)
-
-    def _non_max_suppression(
-        self,
-        result: NDArray[np.float64],
-        locations: tuple[NDArray[np.intp], NDArray[np.intp]],
-        width: int,
-        height: int,
-        threshold: float,
-    ) -> list[LocatorMatch]:
-        """Apply non-maximum suppression to remove overlapping matches.
-
-        Args:
-            result: Template matching result.
-            locations: Locations above threshold.
-            width: Template width.
-            height: Template height.
-            threshold: Match threshold.
-
-        Returns:
-            Filtered list of matches.
-        """
-        matches: list[LocatorMatch] = []
-
-        # Create list of (y, x, confidence) tuples
-        candidates = [
-            (locations[0][i], locations[1][i], result[locations[0][i], locations[1][i]])
-            for i in range(len(locations[0]))
-        ]
-
-        # Sort by confidence (highest first)
-        candidates.sort(key=lambda x: x[2], reverse=True)
-
-        # Track which regions have been used
-        used_regions: list[tuple[int, int, int, int]] = []
-
-        for y, x, confidence in candidates:
-            # Check overlap with existing matches
-            is_duplicate = False
-            for uy, ux, uw, uh in used_regions:
-                # Check if centers are too close
-                cx1, cy1 = x + width // 2, y + height // 2
-                cx2, cy2 = ux + uw // 2, uy + uh // 2
-
-                if abs(cx1 - cx2) < width // 2 and abs(cy1 - cy2) < height // 2:
-                    is_duplicate = True
-                    break
-
-            if not is_duplicate:
-                matches.append(
-                    LocatorMatch(
-                        bounds=BoundingBox(
-                            x=int(x), y=int(y), width=width, height=height
-                        ),
-                        confidence=float(confidence),
-                    )
-                )
-                used_regions.append((y, x, width, height))
-
-        return matches
 
     def _deduplicate_matches(
         self,

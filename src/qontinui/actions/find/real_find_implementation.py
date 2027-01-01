@@ -942,8 +942,11 @@ class RealFindImplementation:
             for top in data["top_matches"]
         }
         candidates = sorted(by_place.values(), key=confidence, reverse=True)
+        # One crop can have a match while the better candidate of another is refused
+        failed = all(data["why_failed"] for data in per_crop)
         return {
             **best,
+            "why_failed": best["why_failed"] if failed else None,
             "top_matches": [
                 {**top, "rank": rank} for rank, top in enumerate(candidates[:5], 1)
             ],
