@@ -728,7 +728,7 @@ def load_state_image(file_path: Path, metadata_path: Path | None = None) -> Stat
     # Load metadata if available
     metadata = {}
     if metadata_path and metadata_path.exists():
-        with open(metadata_path) as f:
+        with open(metadata_path, encoding="utf-8") as f:
             metadata = json.load(f)
 
     # Extract bbox from image dimensions

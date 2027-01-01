@@ -299,7 +299,7 @@ def run(
 
         if output_dir:
             results_path = Path(output_dir) / "results.json"
-            with open(results_path, "w") as f:
+            with open(results_path, "w", encoding="utf-8") as f:
                 json.dump(
                     {"summary": summary, "workflow": target_workflow.name}, f, indent=2
                 )
@@ -436,7 +436,7 @@ def test(
         if output_dir:
             ext = {"json": ".json", "junit": ".xml", "tap": ".tap"}[output_format]
             results_path = Path(output_dir) / f"results{ext}"
-            with open(results_path, "w") as f:
+            with open(results_path, "w", encoding="utf-8") as f:
                 f.write(output)
             click.echo(f"Results saved to: {results_path}")
         else:
@@ -580,7 +580,7 @@ def integration_test(
         if output_dir:
             ext = ".json" if output_format == "json" else ".txt"
             results_path = Path(output_dir) / f"integration-test-results{ext}"
-            with open(results_path, "w") as f:
+            with open(results_path, "w", encoding="utf-8") as f:
                 f.write(output)
             click.echo(f"Results saved to: {results_path}", err=report_only)
 

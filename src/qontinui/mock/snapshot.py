@@ -430,7 +430,7 @@ class ActionHistory:
             "created": utc_now().isoformat(),
         }
 
-        with open(filepath, "w") as f:
+        with open(filepath, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
 
         logger.info(f"Saved {len(self.snapshots)} records to {filepath}")
@@ -449,7 +449,7 @@ class ActionHistory:
             history = ActionHistory.load_from_file("pattern_history.json")
             print(f"Loaded {len(history.snapshots)} records")
         """
-        with open(filepath) as f:
+        with open(filepath, encoding="utf-8") as f:
             data = json.load(f)
 
         history = ActionHistory()

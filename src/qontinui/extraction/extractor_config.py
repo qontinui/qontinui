@@ -361,7 +361,7 @@ class ExtractorConfig:
         """Load configuration from YAML file."""
         import yaml
 
-        with open(yaml_path) as f:
+        with open(yaml_path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
         return cls.from_dict(data)
 
@@ -369,5 +369,5 @@ class ExtractorConfig:
         """Save configuration to YAML file."""
         import yaml
 
-        with open(yaml_path, "w") as f:
+        with open(yaml_path, "w", encoding="utf-8") as f:
             yaml.dump(self.to_dict(), f, default_flow_style=False)

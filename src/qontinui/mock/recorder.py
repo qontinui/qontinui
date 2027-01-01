@@ -258,7 +258,7 @@ class SnapshotRecorder:
         # Save history.json
         history_file = pattern_dir / "history.json"
         try:
-            with open(history_file, "w") as f:
+            with open(history_file, "w", encoding="utf-8") as f:
                 json.dump(history.to_dict(), f, indent=2)  # type: ignore[attr-defined]
             logger.debug(f"Saved pattern history: {pattern_id}")
         except Exception as e:
@@ -269,7 +269,7 @@ class SnapshotRecorder:
             for j, match in enumerate(record.match_list):
                 match_file = pattern_dir / f"match-{i:03d}-{j:02d}.json"
                 try:
-                    with open(match_file, "w") as f:
+                    with open(match_file, "w", encoding="utf-8") as f:
                         json.dump(self._match_to_dict(match), f, indent=2)
                 except Exception as e:
                     logger.error(f"Failed to save match {match_file}: {e}")
@@ -327,7 +327,7 @@ class SnapshotRecorder:
         if self.config.save_action_log:
             action_log_file = self.run_dir / "action_log.json"
             try:
-                with open(action_log_file, "w") as f:
+                with open(action_log_file, "w", encoding="utf-8") as f:
                     json.dump({"actions": self.action_log}, f, indent=2)
                 logger.debug("Saved action log")
             except Exception as e:
@@ -365,7 +365,7 @@ class SnapshotRecorder:
 
         metadata_file = self.run_dir / "metadata.json"
         try:
-            with open(metadata_file, "w") as f:
+            with open(metadata_file, "w", encoding="utf-8") as f:
                 json.dump(metadata, f, indent=2)
             logger.debug("Saved metadata")
         except Exception as e:

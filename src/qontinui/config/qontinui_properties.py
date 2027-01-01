@@ -163,7 +163,7 @@ class QontinuiProperties(BaseModel):
 
         yaml_str = yaml.dump(self.model_dump(), default_flow_style=False)
         if path:
-            path.write_text(yaml_str)
+            path.write_text(yaml_str, encoding="utf-8")
         return str(yaml_str)
 
     def to_env_file(self, path: Path | None = None) -> str:
@@ -183,7 +183,7 @@ class QontinuiProperties(BaseModel):
         flatten_dict(self.model_dump())
         env_str = "\n".join(lines)
         if path:
-            path.write_text(env_str)
+            path.write_text(env_str, encoding="utf-8")
         return env_str
 
     @classmethod
@@ -191,7 +191,7 @@ class QontinuiProperties(BaseModel):
         """Load configuration from YAML file."""
         import yaml
 
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
         return cls(**data)
 
