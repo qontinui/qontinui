@@ -376,6 +376,10 @@ class MultiStateAdapter:
                 f"activate={trans.activate}"
             )
 
+        # A transition that often fails costs more
+        for multi_id, transition in self.transition_mappings.items():
+            self.manager.transitions[multi_id].path_cost = transition.get_total_cost()
+
         if excluded_transition_ids:
             usable = [
                 multi

@@ -40,19 +40,28 @@ class SettingsState:
 
 def _process(*classes, table=None):
     """Process classes as if they were those of one module."""
-    module = ModuleType("app")
-    for one in classes:
-        setattr(module, one.__name__, one)
     table, service = table or StateTransitionsJointTable(), StateService()
-    event = AnnotationProcessor(
+    event = _processor(table, service).process_annotations(
+        _module(**{one.__name__: one for one in classes})
+    )
+    return table, service, event
+
+
+def _module(**classes):
+    module = ModuleType("app")
+    vars(module).update(classes)
+    return module
+
+
+def _processor(table, service):
+    return AnnotationProcessor(
         table,
         service,
         StateTransitionService(),
         InitialStates(),
         AnnotatedStateBuilder(StateComponentExtractor()),
         StateRegistrationService(service),
-    ).process_annotations(module)
-    return table, service, event
+    )
 
 
 def _open_settings(go, arrive, required=True):
@@ -153,6 +162,36 @@ def test_a_transition_from_an_unknown_state_is_refused():
     assert table.find_transition("Menu", "Settings") is None
     assert table.get_registered_states() == {"Settings"}
     assert table.find_transition("Settings", "Settings").name == "ToSettings.reload"
+
+
+def test_a_state_with_the_name_of_another_is_refused():
+    @state(name="Menu")
+    class OtherMenu:
+        pass
+
+    service = StateService()
+    processor = _processor(StateTransitionsJointTable(), service)
+    with pytest.raises(ExceptionGroup) as raised:
+        processor.process_annotations(
+            _module(MenuState=MenuState, OtherMenu=OtherMenu, Settings=SettingsState)
+        )
+
+    [error] = raised.value.exceptions
+    assert str(error) == "A state named 'Menu' is already registered"
+    assert error.__notes__[0].endswith("OtherMenu")
+    assert {one.name for one in service.get_all_states()} == {"Menu", "Settings"}
+
+
+def test_a_state_that_was_processed_before_is_kept():
+    service = StateService()
+    processor = _processor(StateTransitionsJointTable(), service)
+    processor.process_annotations(_module(MenuState=MenuState))
+    menu = service.get_state_by_name("Menu")
+
+    event = processor.process_annotations(_module(MenuState=MenuState, Settings=SettingsState))
+
+    assert event.state_count == 1
+    assert service.get_state_by_name("Menu") is menu
 
 
 def test_classes_that_cannot_be_constructed_are_reported_together():

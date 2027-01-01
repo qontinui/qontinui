@@ -2,7 +2,7 @@
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -20,6 +20,11 @@ def returned_false(outcome: Any) -> bool:
     comparison of numpy values gives numpy's own False.
     """
     return isinstance(outcome, bool | np.bool_) and not outcome
+
+
+def times_failed(transitions: Iterable["StateTransition"]) -> int:
+    """How often these transitions have failed, all together."""
+    return sum(transition.times_failed for transition in transitions)
 
 
 class StaysVisible(Enum):
@@ -229,6 +234,15 @@ class StateTransition(ABC):
     def record_failure(self) -> None:
         """Record a failed execution."""
         self.times_failed += 1
+
+    def record_failed_arrival(self) -> None:
+        """Count the execution just recorded as a success as a failure instead.
+
+        For a transition that did its part, but the states it leads to did not confirm
+        that they were reached.
+        """
+        self.times_successful -= 1
+        self.record_failure()
 
     def get_total_cost(self) -> float:
         """Get the total cost for pathfinding.

@@ -1,18 +1,231 @@
-"""Tests for TransitionReliability."""
+"""How often transitions succeed, and what that does to the choice of a path."""
 
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 # Add src to path for direct import
 src_path = Path(__file__).parent.parent.parent / "src"
 sys.path.insert(0, str(src_path))
 
-from qontinui.navigation.path_reliability import (
+from qontinui import navigation_api, registry  # noqa: E402
+from qontinui.json_executor.navigation_setup import (  # noqa: E402
+    TransitionWorkflowExecutor,
+)
+from qontinui.model.transition.enhanced_joint_table import (  # noqa: E402
+    StateTransitionsJointTable,
+)
+from qontinui.model.transition.enhanced_state_transition import (  # noqa: E402
+    CodeStateTransition,
+)
+from qontinui.navigation.hybrid_path_finder import (  # noqa: E402
+    HybridPathFinder,
+    PathStrategy,
+)
+from qontinui.navigation.path_reliability import (  # noqa: E402
     TransitionReliability,
     get_transition_reliability,
     set_transition_reliability,
 )
+from qontinui.navigation.transition_executor import TransitionExecutor  # noqa: E402
+from qontinui.state_management.enhanced_active_state_set import (  # noqa: E402
+    EnhancedActiveStateSet,
+)
+
+MENU, SETTINGS = 1, 2
+
+
+def _two_ways():
+    """Two transitions from the menu to the settings, a cheap one and a dear one.
+
+    The settings do not confirm the arrival, if a test makes `arrives` False.
+    """
+    table = StateTransitionsJointTable()
+    arrives = [True]
+    cheap, dear = (
+        CodeStateTransition(
+            name=name, from_states={MENU}, activate={SETTINGS}, exit={MENU}, path_cost=cost
+        )
+        for name, cost in (("cheap", 1), ("dear", 3))
+    )
+    table.add_transition(cheap, MENU)
+    table.add_transition(dear, MENU)
+    table.add_incoming_transition(
+        CodeStateTransition(name="arrive", action=lambda: arrives[0]), SETTINGS
+    )
+    active = EnhancedActiveStateSet()
+    active.add_state(MENU)
+    executor = TransitionExecutor(joint_table=table, active_states=active)
+    return table, executor, arrives, cheap, dear
+
+
+def _outcomes(transition):
+    return transition.times_successful, transition.times_failed
+
+
+def test_a_failed_arrival_counts_as_a_failure():
+    _table, executor, arrives, cheap, _dear = _two_ways()
+    arrives[0] = False
+
+    assert executor.execute_transition(cheap).successful is False
+
+    assert _outcomes(cheap) == (0, 1)
+    assert cheap.get_success_rate() == 0.0
+
+
+def test_an_arrival_counts_once():
+    _table, executor, _arrives, cheap, _dear = _two_ways()
+
+    assert executor.execute_transition(cheap).successful is True
+
+    assert _outcomes(cheap) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    "strategy", [PathStrategy.OPTIMAL, PathStrategy.ALL_PATHS, PathStrategy.MOST_RELIABLE]
+)
+def test_a_route_is_not_taken_from_the_cache_after_it_failed(strategy):
+    table, executor, arrives, cheap, dear = _two_ways()
+    finder = HybridPathFinder(table, strategy=strategy)
+
+    def route():
+        return finder.find_path_to_states({MENU}, {SETTINGS})
+
+    first = route()
+    assert first.transitions == [cheap]
+    assert route() is first
+
+    arrives[0] = False
+    executor.execute_transition(cheap)
+
+    assert route().transitions == [dear]
+
+
+def test_the_cheapest_path_is_found_before_one_that_is_listed_earlier():
+    table = StateTransitionsJointTable()
+
+    def add(name, source, target, cost):
+        table.add_transition(
+            CodeStateTransition(name=name, activate={target}, path_cost=cost), source
+        )
+
+    add("direct", 1, 4, 20)
+    add("dear", 1, 2, 9)
+    add("cheap", 1, 3, 1)
+    add("from the dear one", 2, 4, 1)
+    add("from the cheap one", 3, 4, 1)
+
+    path = HybridPathFinder(table).find_path_to_states({1}, {4})
+
+    assert [one.name for one in path.transitions] == ["cheap", "from the cheap one"]
+
+
+class _Workflows:
+    """Workflow executor; the workflows in `results` give that result."""
+
+    def __init__(self):
+        self.ran = []
+        self.results = {}
+
+    def execute_workflow(self, workflow_id, _context=None):
+        self.ran.append(workflow_id)
+        return self.results.get(workflow_id, {"success": True})
+
+
+@pytest.fixture
+def workflows():
+    """A loaded configuration with a short and a long way from Menu to Settings."""
+
+    def transition(name, **extra):
+        return {
+            "id": name,
+            "inlineWorkflows": [{"id": name, "actions": [{"type": "WAIT"}]}],
+            **extra,
+        }
+
+    navigation_api.reset_for_tests()
+    registry.clear_workflows()
+    navigation_api.load_configuration(
+        {
+            "states": [
+                {"id": name, "name": name, "isInitial": name == "Menu"}
+                for name in ("Menu", "Help", "Settings")
+            ],
+            "transitions": [
+                transition("direct", fromState="Menu", toState="Settings"),
+                transition("to-help", fromState="Menu", toState="Help"),
+                transition("from-help", fromState="Help", toState="Settings"),
+                transition("arrive", toState="Settings", type="IncomingTransition"),
+            ],
+        }
+    )
+    executor = _Workflows()
+    navigation_api.set_workflow_executor(executor)
+    yield executor
+    navigation_api.reset_for_tests()
+    registry.clear_workflows()
+
+
+def _open_settings_from_menu(workflows):
+    navigation_api.reset_to_initial_state()
+    workflows.ran.clear()
+    opened = navigation_api.open_state("Settings")
+    return opened, workflows.ran.copy()
+
+
+def _loaded_outcomes():
+    states = navigation_api._state_service.get_all_states()
+    found = [one for state in states for one in state.transitions]
+    return {one.workflow_ids[0]: _outcomes(one) for one in found if _outcomes(one) != (0, 0)}
+
+
+def test_navigation_takes_another_path_after_a_transition_failed(workflows):
+    assert _open_settings_from_menu(workflows) == (True, ["direct", "arrive"])
+    assert _loaded_outcomes() == {"direct": (1, 0)}
+
+    workflows.results["direct"] = {"success": False}
+    _open_settings_from_menu(workflows)
+    assert _loaded_outcomes()["direct"] == (1, 1)
+    workflows.results.clear()
+
+    assert _open_settings_from_menu(workflows) == (
+        True,
+        ["to-help", "from-help", "arrive"],
+    )
+
+
+def test_navigation_counts_a_failed_arrival_once_for_each_transition(workflows):
+    workflows.results["arrive"] = {"success": False}
+
+    assert _open_settings_from_menu(workflows)[0] is False
+
+    assert _loaded_outcomes() == {"direct": (0, 1), "to-help": (1, 0), "from-help": (0, 1)}
+
+
+def test_a_stopped_run_says_nothing_about_its_transition(workflows):
+    workflows.results["direct"] = {"success": False, "halted": True}
+    workflows.results["to-help"] = {"success": False, "halted": True}
+
+    assert _open_settings_from_menu(workflows)[0] is False
+
+    assert _loaded_outcomes() == {}
+
+
+@pytest.mark.parametrize("reason", [None, TimeoutError("the time limit was reached")])
+def test_a_transition_workflow_says_whether_the_run_was_stopped(reason):
+    async def run_action(_action):
+        return SimpleNamespace(success=False, error=RuntimeError("not clicked"))
+
+    actions = SimpleNamespace(
+        run_action=run_action, context=SimpleNamespace(halt_reason=lambda: reason)
+    )
+
+    result = TransitionWorkflowExecutor(actions).execute_workflow("open")
+
+    assert result["halted"] is (reason is not None)
 
 
 class TestTransitionReliability:

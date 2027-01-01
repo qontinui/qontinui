@@ -12,7 +12,10 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
-from qontinui.model.transition.enhanced_state_transition import TaskSequenceStateTransition
+from qontinui.model.transition.enhanced_state_transition import (
+    TaskSequenceStateTransition,
+    times_failed,
+)
 from qontinui.state_management.state_memory import StateMemory
 
 from .enhanced_transition_executor import EnhancedTransitionExecutor
@@ -40,11 +43,13 @@ class NavigationPath:
     total_cost: float
     estimated_duration: float = 0.0
     complexity: str = "simple"  # simple, moderate, complex
+    times_failed: int = 0  # Failures of the transitions when the path was found
 
     def is_valid(self) -> bool:
-        """Check if path is still valid."""
-        # Would check if transitions are still available
-        return len(self.transitions) > 0
+        """Whether it has transitions, and none has failed since it was found."""
+        return bool(self.transitions) and (
+            times_failed(self.transitions) == self.times_failed
+        )
 
 
 @dataclass
@@ -273,6 +278,7 @@ class PathfindingNavigator:
             total_cost=total_cost,
             estimated_duration=estimated_duration,
             complexity=complexity,
+            times_failed=times_failed(transitions),
         )
 
     def _execute_navigation(self, context: NavigationContext) -> bool:

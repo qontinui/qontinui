@@ -9,7 +9,7 @@ from functools import wraps
 from typing import Any
 
 
-def incoming_transition(description: str = "", timeout: int = 5, required: bool = True) -> Any:
+def incoming_transition(description: str = "", timeout: float = 5, required: bool = True) -> Any:
     """Marks a method as an IncomingTransition.
 
     An IncomingTransition (arrival/finish transition) verifies that we have
@@ -36,6 +36,8 @@ def incoming_transition(description: str = "", timeout: int = 5, required: bool 
         description: Optional description of this arrival verification.
                     Useful for documentation and debugging.
         timeout: Timeout for verifying arrival in seconds. Default is 5 seconds.
+                An ``async`` method is cancelled then. A plain one runs to its
+                end, and the verification fails if that took longer.
         required: Whether this verification is required for the transition
                  to be considered successful. If false, failure of this
                  verification will log a warning but not fail the transition.

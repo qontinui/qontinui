@@ -39,6 +39,7 @@ class TransitionWorkflowExecutor:
         return {
             "success": outcome.success,
             "error": failure_reason(outcome.error) if outcome.error else None,
+            "halted": self.action_executor.context.halt_reason() is not None,
         }
 
 

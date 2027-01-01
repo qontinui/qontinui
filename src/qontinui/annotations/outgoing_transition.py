@@ -10,7 +10,7 @@ from typing import Any
 
 
 def outgoing_transition(
-    from_state: type, priority: int = 0, description: str = "", timeout: int = 10
+    from_state: type, priority: int = 0, description: str = "", timeout: float = 10
 ) -> Any:
     """Marks a method as an OutgoingTransition.
 
@@ -39,6 +39,8 @@ def outgoing_transition(
         description: Optional description of this transition.
                     Useful for documentation and debugging.
         timeout: Timeout for this transition in seconds. Default is 10 seconds.
+                 An ``async`` method is cancelled then. A plain one runs to its
+                 end, and the transition fails if that took longer.
 
     Returns:
         The decorated method with transition metadata attached.

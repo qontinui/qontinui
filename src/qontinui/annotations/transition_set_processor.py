@@ -5,9 +5,11 @@ to configure the state machine transitions.
 Ported from Brobot's TransitionSetProcessor.
 """
 
+import asyncio
 import inspect
 import logging
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 
 from ..execution.coroutine_runner import resolve_awaitable
@@ -22,6 +24,43 @@ from .transition_set import get_transition_metadata as get_transition_set_metada
 from .transition_set import is_transition_set
 
 logger = logging.getLogger(__name__)
+
+
+def _run_within(method: Callable[[], Any], limit: float) -> Any:
+    """Run a method of a transition set to its end, or fail if that takes too long.
+
+    An ``async`` method is cancelled at the limit. A plain one cannot be interrupted:
+    it ends before this fails, so that it never sends input together with a later step.
+
+    Args:
+        method: The method, which may be ``async``
+        limit: Seconds it may take
+
+    Returns:
+        What the method returns
+
+    Raises:
+        TimeoutError: If it took longer
+    """
+    started = time.monotonic()
+    late = TimeoutError(f"{method.__qualname__} took longer than its timeout of {limit} s")
+
+    async def cancelled_at_limit(awaitable: Awaitable[Any]) -> Any:
+        try:
+            async with asyncio.timeout(limit) as scope:
+                return await awaitable
+        except TimeoutError:
+            if scope.expired():
+                raise late from None
+            raise
+
+    outcome = method()
+    if inspect.isawaitable(outcome):
+        outcome = resolve_awaitable(cancelled_at_limit(outcome))
+    # Also one that is async can hold the thread past the limit without a pause
+    if time.monotonic() - started > limit:
+        raise late
+    return outcome
 
 
 class TransitionSetProcessor:
@@ -131,6 +170,7 @@ class TransitionSetProcessor:
                 # Create combined transition function that executes outgoing then incoming
                 transition_function = self._create_combined_transition(
                     outgoing_method,
+                    outgoing_metadata["timeout"],
                     incoming_transition_method,
                     source_state_name,
                     set(target_state_names),
@@ -217,6 +257,7 @@ class TransitionSetProcessor:
     def _create_combined_transition(
         self,
         outgoing_method: Callable[..., Any],
+        outgoing_timeout: float,
         incoming_method: Callable[..., Any] | None,
         source_name: str,
         target_names: set[str],
@@ -227,10 +268,12 @@ class TransitionSetProcessor:
         1. Execute the outgoing transition first
         2. Then execute all incoming transitions for states to activate
 
-        Either method may be ``async``. Only a returned False is a failure.
+        Either method may be ``async``. One fails if it returns False or takes longer
+        than its timeout.
 
         Args:
             outgoing_method: The outgoing_transition method
+            outgoing_timeout: Its limit in seconds
             incoming_method: The incoming_transition method (optional)
             source_name: Source state name
             target_names: Set of target state names to activate
@@ -244,22 +287,31 @@ class TransitionSetProcessor:
 
             # Step 1: Execute the outgoing transition FIRST
             logger.debug(f"Executing outgoing_transition: {source_name} -> {target_names_str}")
-            if returned_false(resolve_awaitable(outgoing_method())):
+            if returned_false(_run_within(outgoing_method, outgoing_timeout)):
                 logger.warning(f"Outgoing transition failed: {source_name} -> {target_names_str}")
                 return False
 
             # Step 2: Execute the incoming transition(s) for verification
-            if incoming_method:
+            incoming_metadata = get_incoming_transition_metadata(incoming_method)
+            if incoming_method and incoming_metadata:
                 logger.debug(
                     f"Executing incoming_transition to verify arrival at {target_names_str}"
                 )
-                if returned_false(resolve_awaitable(incoming_method())):
-                    incoming_metadata = get_incoming_transition_metadata(incoming_method)
-                    if incoming_metadata is None or incoming_metadata["required"]:
-                        logger.error(
-                            f"Required incoming_transition verification failed for {target_names_str}"
-                        )
-                        return False
+                required = incoming_metadata["required"]
+                try:
+                    confirmed = not returned_false(
+                        _run_within(incoming_method, incoming_metadata["timeout"])
+                    )
+                except TimeoutError:
+                    if required:
+                        raise
+                    confirmed = False
+                if not confirmed and required:
+                    logger.error(
+                        f"Required incoming_transition verification failed for {target_names_str}"
+                    )
+                    return False
+                if not confirmed:
                     logger.warning(
                         f"Optional incoming_transition verification failed for {target_names_str}"
                     )

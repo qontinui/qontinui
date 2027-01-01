@@ -20,7 +20,7 @@ class StateRegistrationService:
     ensuring that:
     - States are properly validated before registration
     - Duplicate states are not registered
-    - Registration failures are properly logged
+    - A state that is refused raises an error
     - State counts are accurately tracked
     """
 
@@ -33,57 +33,31 @@ class StateRegistrationService:
         self.state_service = state_service
         self._registered_states: set[str] = set()
 
-    def register_state(self, state: State) -> bool:
+    def register_state(self, state: State) -> None:
         """Register a state with the state service.
 
         Args:
             state: State to register
 
-        Returns:
-            True if registration successful, False otherwise
+        Raises:
+            ValueError: If the state has no name, or one that is registered already
         """
-        if not state:
-            logger.error("Cannot register null state")
-            return False
+        if not state.name:
+            raise ValueError("A state without a name cannot be registered")
+        if state.name in self._registered_states:
+            raise ValueError(f"A state named '{state.name}' is already registered")
+        self._warn_without_components(state)
 
-        state_name = state.name
+        self.state_service.add_state(state)
+        self._registered_states.add(state.name)
+        logger.info(f"Successfully registered state: {state.name}")
 
-        # Check for duplicate registration
-        if state_name in self._registered_states:
-            logger.warning(f"State '{state_name}' is already registered")
-            return False
-
-        # Validate state
-        if not self._validate_state(state):
-            logger.error(f"State '{state_name}' failed validation")
-            return False
-
-        try:
-            # Register with state service
-            self.state_service.add_state(state)
-            self._registered_states.add(state_name)
-
-            logger.info(f"Successfully registered state: {state_name}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to register state '{state_name}'", exc_info=e)
-            return False
-
-    def _validate_state(self, state: State) -> bool:
-        """Validate a state before registration.
+    def _warn_without_components(self, state: State) -> None:
+        """Warn of a state that nothing can identify. It is allowed.
 
         Args:
-            state: State to validate
-
-        Returns:
-            True if valid, False otherwise
+            state: State to check
         """
-        # Basic validation
-        if not state.name:
-            logger.error("State has no name")
-            return False
-
         # Check for at least one component
         has_components = False
 
@@ -96,9 +70,6 @@ class StateRegistrationService:
 
         if not has_components:
             logger.warning(f"State '{state.name}' has no components")
-            # This is allowed but worth warning about
-
-        return True
 
     def get_registered_state_count(self) -> int:
         """Get the number of registered states.
