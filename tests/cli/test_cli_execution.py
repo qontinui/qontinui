@@ -614,6 +614,87 @@ def test_an_inline_workflow_keeps_its_connections(tmp_path: Path, mouse: FakeInp
     assert mouse.clicks == [(1, 1), (3, 3)]
 
 
+def find_any_image(*image_ids: str, wait: bool, workflow_id: str = "helper") -> dict[str, Any]:
+    """The helper as the web app wrote it: each IF is tried when the one before was false."""
+    actions: list[dict[str, Any]] = [
+        {
+            "id": f"if-{number}",
+            "type": "IF",
+            "config": {
+                "condition": {"type": "image_exists", "imageId": image_id},
+                "thenActions": [],
+                "elseActions": [],
+            },
+            "position": [100, 100],
+        }
+        for number, image_id in enumerate(image_ids)
+    ]
+    if wait:
+        config = {"waitFor": "time", "duration": 1}
+        actions.append({"id": "final", "type": "WAIT", "config": config, "position": [400, 100]})
+    connections = {
+        action["id"]: {"false": [[{"action": after["id"], "type": "false", "index": 0}]]}
+        for action, after in zip(actions, actions[1:], strict=False)
+    }
+    return {
+        **workflow(*actions, workflow_id=workflow_id, **connections),
+        "name": "Find Any Image: Menu",
+        "format": "graph",
+    }
+
+
+def helper_config(helper: dict[str, Any], *, inline: bool, loop: bool) -> dict[str, Any]:
+    """A run that reaches the helper by a transition, or by RUN_WORKFLOW inside a LOOP."""
+    config = menu_config(inline=inline)
+    transition = config["transitions"][0]
+    if inline:
+        transition["inlineWorkflows"] = [helper]
+    else:
+        transition["workflows"] = [helper["id"]]
+        config["workflows"][1] = helper
+    if loop:
+        call = {"id": "call", "type": "RUN_WORKFLOW", "config": {"workflowId": helper["id"]}}
+        body = {"loopType": "FOR", "iterations": 1, "actions": ["call"]}
+        config["workflows"][0] = workflow({"id": "loop", "type": "LOOP", "config": body}, call)
+
+    def image(image_id: str, shown: np.ndarray) -> dict[str, Any]:
+        png = io.BytesIO()
+        Image.fromarray(shown).save(png, "PNG")
+        data = base64.b64encode(png.getvalue()).decode()
+        return {"id": image_id, "name": f"{image_id}.png", "data": data}
+
+    gone = np.random.default_rng(8).integers(0, 255, BUTTON.shape, dtype=np.uint8)
+    other = np.random.default_rng(9).integers(0, 255, BUTTON.shape, dtype=np.uint8)
+    config["images"] = [image("button", BUTTON), image("gone", gone), image("other", other)]
+    return config
+
+
+@pytest.mark.parametrize("loop", [False, True], ids=["transition", "loop"])
+@pytest.mark.parametrize("inline", [False, True], ids=["workflows", "inlineWorkflows"])
+@pytest.mark.parametrize("wait", [False, True], ids=["ifs", "ifs-and-wait"])
+@pytest.mark.parametrize(
+    "image_ids, found",
+    [
+        (["button"], True),
+        (["gone", "button"], True),
+        (["gone"], False),
+        (["gone", "other"], False),
+    ],
+    ids=["one-there", "two-one-there", "one-absent", "two-absent"],
+)
+def test_a_find_any_image_helper_fails_when_no_image_is_there(
+    tmp_path: Path, image_ids: list[str], found: bool, wait: bool, inline: bool, loop: bool
+):
+    helper = find_any_image(*image_ids, wait=wait)
+
+    result = invoke(tmp_path, "run", **helper_config(helper, inline=inline, loop=loop))
+
+    assert (result.exit_code == 0) is found, result.output
+    if not found:
+        for image_id in image_ids:
+            assert image_id in result.output
+
+
 def test_nothing_runs_after_a_refused_configuration(tmp_path: Path, mouse: FakeInput):
     good = write_config(tmp_path / "good.json", [workflow(click("a", 1))])
     refused = write_config(tmp_path / "refused.json", [workflow(click("a", 7))], states=[])
