@@ -7,6 +7,7 @@ from the GUI environment discovery.
 
 import logging
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -17,11 +18,11 @@ from numpy.typing import NDArray
 from qontinui_schemas.common import utc_now
 from qontinui_schemas.testing.assertions import AssertionResult, AssertionStatus, BoundingBox
 
+from qontinui.vision.environment.analyzers.states import VisualStateLearner
 from qontinui.vision.verification.assertions.unsearchable import report_unsearchable
 
 if TYPE_CHECKING:
-    from qontinui_schemas.testing.environment import ElementState as SchemaElementState
-    from qontinui_schemas.testing.environment import GUIEnvironment, VisualStates
+    from qontinui_schemas.testing.environment import GUIEnvironment, VisualSignature
 
     from qontinui.vision.verification.config import VisionConfig
     from qontinui.vision.verification.locators.base import BaseLocator
@@ -44,6 +45,61 @@ class ElementState(StrEnum):
     HOVERED = "hovered"
     ACTIVE = "active"
     INACTIVE = "inactive"
+
+
+# The learner names more states than there are here, and hovered differently
+_LEARNED_STATES = {
+    "enabled": ElementState.ENABLED,
+    "disabled": ElementState.DISABLED,
+    "hover": ElementState.HOVERED,
+    "pressed": ElementState.PRESSED,
+    "focused": ElementState.FOCUSED,
+    "checked": ElementState.CHECKED,
+    "unchecked": ElementState.UNCHECKED,
+    "selected": ElementState.SELECTED,
+    "expanded": ElementState.EXPANDED,
+    "collapsed": ElementState.COLLAPSED,
+}
+
+# Distance in BGR space below which two learned colors tell nothing apart
+_CLEAR_COLOR_DIFFERENCE = 30.0
+
+
+def _colors(signature: "VisualSignature") -> list[NDArray[np.float64] | None]:
+    """The background and foreground color of a signature, as far as it has them."""
+    profile = signature.color_profile
+    return [
+        np.array([int(color[i : i + 2], 16) for i in (1, 3, 5)], dtype=float)
+        if color
+        else None
+        for color in (
+            (profile.background, profile.foreground) if profile else (None, None)
+        )
+    ]
+
+
+def _nearness(
+    seen: list[NDArray[np.float64] | None],
+    state: list[NDArray[np.float64] | None],
+    other: list[NDArray[np.float64] | None],
+) -> float:
+    """How much nearer the seen colors are to one state than to another.
+
+    Only the colors in which the two states clearly differ count.
+
+    Returns:
+        1.0 at the state, 0.0 at the other and 0.5 halfway or if they do not differ.
+    """
+    to_state = to_other = 0.0
+    for seen_color, color, other_color in zip(seen, state, other, strict=True):
+        if seen_color is None or color is None or other_color is None:
+            continue
+        if np.linalg.norm(color - other_color) >= _CLEAR_COLOR_DIFFERENCE:
+            to_state += float(np.sum((seen_color - color) ** 2))
+            to_other += float(np.sum((seen_color - other_color) ** 2))
+    if to_state == to_other:
+        return 0.5
+    return float(np.sqrt(to_other) / (np.sqrt(to_state) + np.sqrt(to_other)))
 
 
 @dataclass
@@ -105,102 +161,44 @@ class StateDetector:
             bounds.x : bounds.x + bounds.width,
         ]
 
-    def _get_visual_states(self) -> list["SchemaElementState"]:
-        """Get visual states from environment.
-
-        Returns:
-            List of learned visual states (flattened from all element types).
-        """
-        if self._environment is None:
-            return []
-        visual_states: VisualStates | None = self._environment.visual_states
-        if visual_states is None:
-            return []
-        # Flatten all element states from all element types
-        result: list[SchemaElementState] = []
-        for element_type_states in visual_states.element_states.values():
-            result.extend(element_type_states.states.values())
-        return result
-
-    def _match_visual_signature(
+    def _match_learned_states(
         self,
         region: NDArray[np.uint8],
-        state: "SchemaElementState",
-    ) -> float:
-        """Match region against a visual state signature.
+        names: Collection[str],
+    ) -> tuple[str, float] | None:
+        """Find which of the named learned states an element shows.
+
+        The element is measured as the learner measured its samples. A state
+        matches only if the element is clearly nearer to it than to each other
+        named state of the same element type, so a state learned without an
+        alternative decides nothing.
 
         Args:
             region: Element region.
-            state: Visual state to match against.
+            names: Names of the states to choose from.
 
         Returns:
-            Match confidence (0.0-1.0).
+            Name of the state and confidence (0.5-1.0), or None if undecided.
         """
-        # Check color match if defined via visual_signature
-        confidence = 0.0
-        checks = 0
-        sig = state.visual_signature
+        if self._environment is None or self._environment.visual_states is None:
+            return None
 
-        # Check color profile if defined (background is a hex string like "#RRGGBB")
-        if sig and sig.color_profile and sig.color_profile.background:
-            avg_color_tuple = cv2.mean(region)
-            # cv2.mean returns a tuple/sequence, cast to ensure type checker knows it's indexable
-            from typing import cast
+        seen = _colors(VisualStateLearner().extract_visual_signature(region))
+        matches: list[tuple[str, float]] = []
+        for element_type in self._environment.visual_states.element_states.values():
+            learned = {
+                state.state_type.value: _colors(state.visual_signature)
+                for state in element_type.states.values()
+                if state.state_type.value in names
+            }
+            for name, colors in learned.items():
+                others = [c for other, c in learned.items() if other != name]
+                if others:
+                    confidence = min(_nearness(seen, colors, c) for c in others)
+                    matches.append((name, confidence))
 
-            avg_color_seq = cast(tuple[float, ...], avg_color_tuple)
-            avg_color = (
-                avg_color_seq[0],
-                avg_color_seq[1],
-                avg_color_seq[2],
-            )  # BGR format
-            bg_hex = sig.color_profile.background
-            # Parse hex color to RGB
-            r = int(bg_hex[1:3], 16)
-            g = int(bg_hex[3:5], 16)
-            b = int(bg_hex[5:7], 16)
-
-            # Calculate color distance (avg_color is BGR)
-            distance = np.sqrt(
-                (avg_color[2] - r) ** 2
-                + (avg_color[1] - g) ** 2
-                + (avg_color[0] - b) ** 2
-            )
-
-            # Normalize to 0-1 (max distance is ~441)
-            color_match = 1.0 - min(float(distance) / 200, 1.0)
-            confidence += color_match
-            checks += 1
-
-        # Check saturation if relevant (state_type is ElementStateType enum)
-        state_type_value = state.state_type.value if state.state_type else ""
-        if state_type_value in ["disabled", "enabled"]:
-            hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
-            saturation = hsv[:, :, 1].mean()
-
-            if state_type_value == "disabled":
-                # Disabled typically has low saturation
-                sat_match = 1.0 - min(saturation / 100, 1.0)
-            else:
-                # Enabled typically has normal/high saturation
-                sat_match = min(saturation / 100, 1.0)
-
-            confidence += sat_match
-            checks += 1
-
-        # Check brightness
-        if state_type_value in ["focused", "selected", "hovered"]:
-            gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
-            brightness = gray.mean()
-
-            # These states often have increased brightness
-            bright_match = min(brightness / 200, 1.0)
-            confidence += bright_match
-            checks += 1
-
-        if checks > 0:
-            return confidence / checks
-
-        return 0.5  # Default neutral confidence
+        best = max(matches, key=lambda match: match[1], default=None)
+        return best if best and best[1] > 0.6 else None
 
     def detect_state(
         self,
@@ -227,33 +225,29 @@ class StateDetector:
             )
 
         # Try environment-based detection first
-        visual_states = self._get_visual_states()
-        if visual_states:
-            best_match: ElementState | None = None
-            best_confidence = 0.0
-
-            for vs in visual_states:
-                confidence = self._match_visual_signature(region, vs)
-                if confidence > best_confidence:
-                    best_confidence = confidence
-                    try:
-                        # vs.state_type is ElementStateType enum, get its value
-                        state_value = vs.state_type.value if vs.state_type else None
-                        if state_value:
-                            best_match = ElementState(state_value)
-                    except ValueError:
-                        pass
-
-            if best_match and best_confidence > 0.6:
-                return StateDetectionResult(
-                    detected_state=best_match,
-                    confidence=best_confidence,
-                    method="environment",
-                    details={"matched_signatures": len(visual_states)},
-                )
+        learned = self._match_learned_states(region, _LEARNED_STATES)
+        if learned:
+            name, confidence = learned
+            return StateDetectionResult(
+                detected_state=_LEARNED_STATES[name],
+                confidence=confidence,
+                method="environment",
+                details={},
+            )
 
         # Fall back to heuristic detection
         return self._detect_state_heuristic(region)
+
+    @staticmethod
+    def _saturation_and_brightness(region: NDArray[np.uint8]) -> tuple[float, float]:
+        # The median brightness is that of the background, whatever the text
+        hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
+        return float(hsv[:, :, 1].mean()), float(np.median(hsv[:, :, 2]))
+
+    def _looks_enabled(self, region: NDArray[np.uint8]) -> bool:
+        """Disabled elements are grey: neither colored nor bright."""
+        saturation, brightness = self._saturation_and_brightness(region)
+        return saturation >= 50 or brightness >= 200
 
     def _detect_state_heuristic(
         self,
@@ -267,10 +261,7 @@ class StateDetector:
         Returns:
             State detection result.
         """
-        # Convert to HSV for analysis
-        hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
-        saturation = hsv[:, :, 1].mean()
-        brightness = hsv[:, :, 2].mean()
+        saturation, brightness = self._saturation_and_brightness(region)
 
         # Analyze edges for focus ring detection
         gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
@@ -284,7 +275,7 @@ class StateDetector:
         }
 
         # Determine most likely state
-        if saturation < 30 and brightness < 150:
+        if not self._looks_enabled(region):
             return StateDetectionResult(
                 detected_state=ElementState.DISABLED,
                 confidence=0.7,
@@ -329,19 +320,12 @@ class StateDetector:
         Returns:
             Tuple of (is_enabled, confidence).
         """
-        result = self.detect_state(bounds, screenshot)
-
-        if result.detected_state == ElementState.ENABLED:
-            return True, result.confidence
-        elif result.detected_state == ElementState.DISABLED:
-            return False, result.confidence
-
-        # Use saturation heuristic
         region = self._extract_region(screenshot, bounds)
-        hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
-        saturation = hsv[:, :, 1].mean()
+        learned = self._match_learned_states(region, ("enabled", "disabled"))
+        if learned:
+            return learned[0] == "enabled", learned[1]
 
-        is_enabled = saturation >= 30
+        is_enabled = self._looks_enabled(region)
         confidence = 0.6 if is_enabled else 0.7
 
         return is_enabled, confidence
@@ -378,6 +362,9 @@ class StateDetector:
             Tuple of (is_focused, confidence).
         """
         region = self._extract_region(screenshot, bounds)
+        learned = self._match_learned_states(region, ("focused", "unfocused"))
+        if learned:
+            return learned[0] == "focused", learned[1]
 
         # Check for focus ring (bright border)
         gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
@@ -387,7 +374,7 @@ class StateDetector:
         is_focused = edge_ratio > 0.1
         confidence = min(edge_ratio * 5, 0.9) if is_focused else 0.6
 
-        return is_focused, confidence
+        return bool(is_focused), float(confidence)
 
     def is_checked(
         self,
@@ -403,20 +390,19 @@ class StateDetector:
         Returns:
             Tuple of (is_checked, confidence).
         """
-        result = self.detect_state(bounds, screenshot)
-        if result.method == "environment":
-            if result.detected_state == ElementState.CHECKED:
-                return True, result.confidence
-            if result.detected_state == ElementState.UNCHECKED:
-                return False, result.confidence
+        region = self._extract_region(screenshot, bounds)
+        learned = self._match_learned_states(region, ("checked", "unchecked"))
+        if learned:
+            return learned[0] == "checked", learned[1]
 
         # Only the interior: every box has a border that contrasts with it
-        region = self._extract_region(screenshot, bounds)
         dy, dx = region.shape[0] // 5, region.shape[1] // 5
         interior = region[dy : region.shape[0] - dy, dx : region.shape[1] - dx]
 
         has_mark = cv2.cvtColor(interior, cv2.COLOR_BGR2GRAY).std() > 25
-        has_fill = cv2.cvtColor(interior, cv2.COLOR_BGR2HSV)[:, :, 1].mean() > 50
+        # Not the saturation, which is high for the nearly black boxes of dark themes
+        colorfulness = interior.max(axis=2).astype(int) - interior.min(axis=2)
+        has_fill = colorfulness.mean() > 50
 
         is_checked = bool(has_mark or has_fill)
         confidence = 0.7 if is_checked else 0.6
