@@ -17,7 +17,7 @@ from typing import Any
 
 from .config import FrameworkType as ConfigFrameworkType
 from .config import StaticConfig
-from .matching.matcher import route_of
+from .matching.matcher import ANONYMOUS, route_of
 from .models.base import (
     ConfigError,
     CorrelatedState,
@@ -33,6 +33,7 @@ from .models.base import (
     StaticAnalysisResult,
     StaticAnalyzer,
 )
+from .models.static import ComponentCategory
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +208,10 @@ class ExtractionOrchestrator:
             elif config.mode == ExtractionMode.STATIC_ONLY and result.static_analysis:
                 logger.info("Converting static analysis to preliminary states...")
                 result.states = self._states_from_static(result.static_analysis)
+                if not result.states:
+                    warning = "The source shows no pages, so there are no states"
+                    logger.warning(warning)
+                    result.warnings.append(warning)
                 result.transitions = self._transitions_from_static(
                     result.static_analysis, result.states
                 )
@@ -548,6 +553,7 @@ class ExtractionOrchestrator:
                         "name": c.name,
                         "file_path": str(c.file_path),
                         "line": c.line_number,
+                        "is_page": c.category == ComponentCategory.STATE,
                     }
                     if hasattr(c, "id")
                     else c
@@ -779,7 +785,9 @@ class ExtractionOrchestrator:
                     error = "Correlation threshold not met and require_correlation=True"
                     logger.error(error)
                     result.errors.append(error)
-                    result.states = self._states_from_static(result.static_analysis)
+                    result.states = (
+                        self._states_from_static(result.static_analysis) or result.states
+                    )
 
             # Extract transitions
             result.transitions = self._transitions_from_static(
@@ -819,6 +827,9 @@ class ExtractionOrchestrator:
         states: list[CorrelatedState] = []
 
         component_map = {c["id"]: c for c in static.components}
+        variables: dict[str, list[str]] = {}
+        for variable in static.state_definitions:
+            variables.setdefault(variable["component"], []).append(variable["id"])
 
         # Create states from routes - routes ARE states (navigable screens)
         for i, route in enumerate(static.routes):
@@ -838,7 +849,7 @@ class ExtractionOrchestrator:
                 component_name=component_info.get("name"),
                 source_file=component_info.get("file_path") or route.get("file"),
                 line_number=component_info.get("line"),
-                state_variables=component_info.get("state_vars", []),
+                state_variables=variables.get(component_info.get("id", ""), []),
                 correlation_method="static_only",
                 metadata={
                     "route": route,
@@ -846,6 +857,24 @@ class ExtractionOrchestrator:
                 },
             )
             states.append(state)
+
+        # Without routes, the page-level components are all that shows the screens
+        screens = [] if static.routes else [c for c in static.components if c["is_page"]]
+        for i, component in enumerate(screens):
+            name = component["name"]
+            states.append(
+                CorrelatedState(
+                    id=f"state_{i:04d}",
+                    name=Path(component["file_path"]).stem if name == ANONYMOUS else name,
+                    confidence=0.8,
+                    component_name=name,
+                    source_file=component["file_path"],
+                    line_number=component["line"],
+                    state_variables=variables.get(component["id"], []),
+                    correlation_method="static_only",
+                    metadata={"component": component},
+                )
+            )
 
         # Add visibility-based sub-states as distinct states
         # These represent different UI configurations of the same page
@@ -879,12 +908,9 @@ class ExtractionOrchestrator:
             )
             states.append(state)
 
-        # Note: Widget components (category=WIDGET) are NOT converted to states.
-        # They are UI elements within states. Only page-level components (category=STATE)
-        # that don't have routes should be considered as additional states.
-
         logger.info(
-            f"Created {len(states)} states: {len(static.routes)} route-based states + "
+            f"Created {len(states)} states: {len(static.routes)} routes + "
+            f"{len(screens)} page-level components + "
             f"{len(visibility_states)} visibility sub-states"
         )
         return states
