@@ -270,7 +270,7 @@ class TestPathValidation:
     def test_symlink_handling(self):
         """Test that symlinks are handled safely."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            base_path = Path(tmpdir)
+            base_path = Path(tmpdir).resolve()  # the system may hand out a short (8.3) name
 
             # Create a file and a symlink
             test_file = base_path / "test.txt"

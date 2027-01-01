@@ -138,6 +138,16 @@ class FakeConnection(CdpConnection):
         self._answers.sent.append((method, params))
 
 
+async def settle() -> None:
+    """Let all work run that is ready.
+
+    A short sleep does not: the clock of Windows ticks every 16 ms, and a sleep that is
+    shorter ends after two turns of the event loop if other work is ready.
+    """
+    for _ in range(100):
+        await asyncio.sleep(0)
+
+
 class FrameSocket:
     """A browser with frames of other sites, that answers all but some commands."""
 
@@ -745,7 +755,7 @@ class TestConnection:
         assert socket.sent == ["mousePressed"]
 
         socket.tell({"method": "Page.javascriptDialogClosed"})
-        await asyncio.sleep(0.01)
+        await settle()
         await page.send(mouse, {"type": "mouseMoved"}, timeout=1)
         await page.close()
 
@@ -767,13 +777,13 @@ class TestConnection:
         [dead] = connection.frame_sessions
         waiting = asyncio.create_task(connection.wait_until_ready(dead, 60))
         if when == "waited for":
-            await asyncio.sleep(0.01)
+            await settle()
         socket.unanswered.add("Accessibility.enable")
         socket.tell({"method": "Inspector.targetCrashed", "sessionId": "dead"})
         with pytest.raises(RuntimeError, match="does not answer"):
             async with asyncio.timeout(20):
                 await waiting
-        await asyncio.sleep(0.01)
+        await settle()
         assert not dead.is_answering
         assert dead.reviving
 
@@ -791,17 +801,17 @@ class TestConnection:
         connection = CdpConnection(socket)
         await connection.start()
         socket.attach("closing")
-        await asyncio.sleep(0.01)
+        await settle()
         [closing] = connection.frame_sessions
         await connection.wait_until_ready(closing, 1)
         mouse = "Input.dispatchMouseEvent"
         socket.unanswered.add(mouse)
         pressing = asyncio.create_task(connection.send(mouse, {"type": "mousePressed"}))
-        await asyncio.sleep(0.01)
+        await settle()
         assert not pressing.done()
         if event == "Inspector.targetCrashed":
             socket.tell({"method": event, "sessionId": "closing"})
-            await asyncio.sleep(0.01)
+            await settle()
             assert not pressing.done()
             socket.unanswered.clear()
             socket.answer_late()
@@ -819,7 +829,7 @@ class TestConnection:
         socket.attach("worker", kind="worker")
         socket.attach("outer")
         socket.attach("inner", sessionId="outer")
-        await asyncio.sleep(0.01)
+        await settle()
         [outer, inner] = connection.frame_sessions
         assert (outer.parent, inner.parent) == (connection.page, outer)
         await connection.wait_until_ready(inner, 1)
@@ -829,7 +839,7 @@ class TestConnection:
             asyncio.create_task(connection.send("DOM.getDocument", session=session, timeout=5))
             for session in (outer, inner)
         ]
-        await asyncio.sleep(0.01)
+        await settle()
         socket.tell({"method": "Target.detachedFromTarget", "params": {"sessionId": "outer"}})
         async with asyncio.timeout(1):
             answers = await asyncio.gather(*asked, return_exceptions=True)
@@ -846,7 +856,7 @@ class TestConnection:
         await connection.start()
         socket.attach("old", frame="F")
         socket.attach("new", frame="F")
-        await asyncio.sleep(0.01)
+        await settle()
         assert connection.session_of("F").id == "new"
         await connection.close()
 
@@ -856,7 +866,7 @@ class TestConnection:
         await connection.start()
         socket.unanswered.add("Accessibility.enable")
         socket.attach("dead")
-        await asyncio.sleep(0.01)
+        await settle()
         [dead] = connection.frame_sessions
         waiting = dead.reviving
         assert waiting and not waiting.done()
@@ -868,19 +878,19 @@ class TestConnection:
         connection = CdpConnection(socket)
         await connection.start()
         socket.attach("slow")
-        await asyncio.sleep(0.01)
+        await settle()
         [slow] = connection.frame_sessions
         socket.unanswered |= {"DOM.getDocument", "Page.getFrameTree"}
         with pytest.raises(RuntimeError, match="timeout"):
             await connection.send("DOM.getDocument", session=slow, timeout=0.01)
-        await asyncio.sleep(0.01)
+        await settle()
         socket.unanswered.clear()
         with pytest.raises(RuntimeError, match="does not answer"):
             await connection.send("DOM.getDocument", session=slow)
-        await asyncio.sleep(0.01)
+        await settle()
         assert not slow.is_answering
         socket.answer_late()
-        await asyncio.sleep(0.01)
+        await settle()
         assert slow.is_answering
         assert await connection.send("DOM.getDocument", session=slow) == {}
         await connection.close()
@@ -891,16 +901,16 @@ class TestConnection:
         connection = CdpConnection(socket)
         await connection.start()
         socket.attach("slow")
-        await asyncio.sleep(0.01)
+        await settle()
         [slow] = connection.frame_sessions
         assert slow.read_limit == 3
         socket.unanswered |= {"DOM.getDocument", "Page.getFrameTree"}
         for limit in (6, 8):  # twice as long, up to the longest
             with pytest.raises(RuntimeError, match="timeout"):
                 await connection.send("DOM.getDocument", session=slow, timeout=0.01)
-            await asyncio.sleep(0.01)
+            await settle()
             socket.answer_late()
-            await asyncio.sleep(0.01)
+            await settle()
             assert slow.is_answering
             assert slow.read_limit == pytest.approx(limit, abs=1)
 
@@ -938,7 +948,7 @@ class TestConnection:
         connection._receiving = asyncio.create_task(connection._receive())
         connection.tell("Runtime.releaseObject", {"objectId": "a"}, connection.page)
         disconnecting = asyncio.create_task(capture.disconnect())
-        await asyncio.sleep(0.01)
+        await settle()
         disconnecting.cancel()
         with pytest.raises(asyncio.CancelledError):
             await disconnecting
