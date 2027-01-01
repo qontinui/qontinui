@@ -40,8 +40,9 @@
 #     absolute_x = match_x + virtual_desktop_left  # e.g., 65 + (-1920) = -1855
 #     absolute_y = match_y + virtual_desktop_top   # e.g., 1372 + 0 = 1372
 #
-# This calculation is performed in mcp_api.rs (Rust) and applied in mouse.py (Python).
-# See those files for implementation details.
+# In Python, CoordinateService (coordinates/service.py) does this calculation, through
+# ActionResult.to_screen. TargetResolver (action_executors/target_resolver.py) gives the
+# point that a mouse action acts on.
 """
 
 import time
