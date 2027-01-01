@@ -102,8 +102,8 @@ class Action(BaseModel):
         return {**data, "execution": {**beside, **execution}} if beside else data
 
     @model_validator(mode="after")
-    def _refuse_invalid_search_options(self) -> Self:
-        """Say what is wrong with search options before a run comes to the action."""
+    def _refuse_invalid_options(self) -> Self:
+        """Say what is wrong with search options or a repetition before a run."""
         config_class = ACTION_CONFIG_MAP.get(self.type)
         try:
             if config_class:
@@ -121,7 +121,7 @@ class Action(BaseModel):
                 + problem["msg"]
                 for problem in e.errors()
                 if not problem["loc"]
-                or {"searchOptions", "search_options"} & set(problem["loc"])
+                or _CHECKED_ON_LOADING & set(problem["loc"])
             }
             if problems:
                 raise ValueError(
@@ -129,6 +129,14 @@ class Action(BaseModel):
                 ) from e
         return self
 
+
+# Parts of a config that must be valid for the configuration to load
+_CHECKED_ON_LOADING = {
+    "searchOptions",
+    "search_options",
+    "repetition",
+    "workflowRepetition",
+}
 
 # Mapping of action types to their config models
 ACTION_CONFIG_MAP: dict[str, type[BaseModel]] = {
