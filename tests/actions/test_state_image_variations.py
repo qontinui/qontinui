@@ -486,6 +486,34 @@ async def test_defined_regions_are_found_without_a_search(
     assert find_action.calls == []
 
 
+async def test_defined_regions_are_cut_to_the_monitors_of_the_image():
+    builder = PatternFindOptionsBuilder().set_strategy(Strategy.ALL).set_use_defined_region(True)
+    state_image = _state_image("light")
+    state_image.monitors = [0]
+    regions = SearchRegions([Region(-10, 20, 100, 10), Region(300, 20, 10, 10)])
+    state_image.set_search_regions(regions)
+
+    assert await _found_by(builder, _FindAction(), state_image) == [(-5, 25)]
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+async def test_a_defined_region_off_the_monitors_of_the_image_is_reported(fixed: bool):
+    state_image = _state_image("light")
+    state_image.monitors = [0]
+    regions = SearchRegions([Region(300, 20, 10, 10)])
+    if fixed:
+        regions.set_fixed_region(Region(300, 20, 10, 10))
+    state_image.set_search_regions(regions)
+    builder = PatternFindOptionsBuilder().set_use_defined_region(True)
+    result = ActionResultBuilder(builder.build())
+    await Find(find_action=_FindAction()).perform(result, _collection(state_image))
+
+    failed = result.build()
+    assert not failed.success
+    assert "image 'light': the region" in failed.output_text
+    assert "is outside of" in failed.output_text
+
+
 async def test_a_state_image_without_a_region_has_none_to_use():
     builder = PatternFindOptionsBuilder().set_use_defined_region(True)
     result = ActionResultBuilder(builder.build())

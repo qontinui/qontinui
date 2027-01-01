@@ -374,7 +374,9 @@ An image is searched for on the `monitors` of its state image, else on its own, 
 of a state on its own. More than one means those monitors, together: a match may lie across
 the edge where two of them touch, never on another monitor. `-1` means the whole desktop,
 and none the monitor that the run selects. A place that is linked to an image is where the
-image is, whatever its own `monitors` say.
+image is, whatever its own `monitors` say. With `useDefinedRegion` only the part of a region
+on the monitors that the image would be searched for on counts, and an image that has none
+fails the action.
 
 An image is searched for only in the `searchRegions` of the action, else of its pattern,
 else of its state image, wherever a workflow or navigation looks for it. Those of a pattern

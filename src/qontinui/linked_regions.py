@@ -11,7 +11,7 @@ unless the image is found in another region.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 
 from .config.framework_settings import FrameworkSettings
@@ -19,7 +19,7 @@ from .coordinates import CoordinateService
 from .hal.config import get_config
 from .model.element import Pattern, Region
 from .model.search_regions import SearchRegions
-from .monitor_areas import joined_areas, shared_area
+from .monitor_areas import joined_areas, outermost, shared_area
 from .vision_exceptions import VisualSearchError
 
 
@@ -256,6 +256,43 @@ def captured_areas(
             f"{', '.join(map(str, only_monitors))}"
         )
     return joined_areas(shown)
+
+
+def cut_to_monitors(
+    regions: Sequence[Region],
+    monitor_index: int | None,
+    only_monitors: tuple[int, ...] = (),
+) -> tuple[list[Region], list[str]]:
+    """Get the parts of regions that an image can be in.
+
+    Args:
+        regions: Regions in absolute screen coordinates
+        monitor_index: The monitor that the image is searched for on, None for all
+        only_monitors: The monitors to search if that is None, empty for every one
+
+    Returns:
+        The parts that are on what a search would look at, as captured_areas gives it,
+        and why other regions have none. In mock mode there is no screen, and the
+        regions are returned as they are.
+    """
+    try:
+        areas = captured_areas(monitor_index, only_monitors)
+    except ValueError as e:
+        return [], [str(e)]
+    if areas is None:
+        return list(regions), []
+    kept: list[Region] = []
+    causes: list[str] = []
+    for region in regions:
+        shared = [shared_area(region, area) for area in areas]
+        parts = outermost([part for part in shared if part is not None])
+        kept += parts
+        if not parts:
+            causes.append(
+                f"the region {region} is outside of {' and '.join(map(str, areas))}, "
+                "where the image is searched for"
+            )
+    return kept, causes
 
 
 def _monitor_area(index: int) -> Region:
