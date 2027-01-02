@@ -22,7 +22,7 @@ inputs:
   poetry-version:
     description: 'Poetry version to install'
     required: false
-    default: '1.8.0'
+    default: '2.5.3'
 
 outputs:
   python-version:

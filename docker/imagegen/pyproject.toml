@@ -13,6 +13,8 @@
 
 [tool.poetry]
 package-mode = false
+# 2.4.0 added solver.min-release-age (poetry.toml). An older Poetry ignores it without a word.
+requires-poetry = ">=2.4"
 
 [tool.poetry.dependencies]
 python = ">=3.12,<3.14"

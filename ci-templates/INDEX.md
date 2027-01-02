@@ -123,7 +123,7 @@ ci-templates/
 - `cache-key-suffix` (default: `""`)
 - `install-dev-dependencies` (default: `true`)
 - `install-system-dependencies` (default: `true`)
-- `poetry-version` (default: `1.8.0`)
+- `poetry-version` (default: `2.5.3`)
 
 **Outputs:**
 - `python-version` - Installed Python version
