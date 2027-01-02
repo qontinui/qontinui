@@ -112,11 +112,7 @@ from .state_construction import (
 )
 
 # State detection - import key classes for convenience
-from .state_detection import (
-    DifferentialConsistencyDetector,
-    StateDetector,
-    TransitionDetector,
-)
+from .state_detection import DifferentialConsistencyDetector
 
 # Unified state discovery service
 from .state_discovery import (
@@ -224,8 +220,6 @@ __all__ = [
     "AnalysisResult",
     # State detection (convenience exports)
     "DifferentialConsistencyDetector",
-    "StateDetector",
-    "TransitionDetector",
     # State construction (convenience exports)
     "StateBuilder",
     "ElementIdentifier",

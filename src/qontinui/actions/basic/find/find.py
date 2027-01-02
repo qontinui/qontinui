@@ -6,7 +6,9 @@ MIGRATION NOTE: This class now delegates to FindAction for actual pattern matchi
 The ActionInterface pattern is preserved for compatibility with the Brobot-style model.
 """
 
+import asyncio
 from dataclasses import replace
+from functools import partial
 
 from ....actions.find import FindAction, FindResult
 from ....actions.find import FindOptions as NewFindOptions
@@ -15,6 +17,7 @@ from ....actions.find.state_image_find import find_state_images
 from ....model.element import MatchAdjustmentOptions
 from ....model.match import Match
 from ....model.state.state_image import StateImage
+from ....wrappers.time_wrapper import TimeWrapper
 from ...action_interface import ActionInterface
 from ...action_result import ActionResultBuilder
 from ...action_type import ActionType
@@ -23,6 +26,8 @@ from .base_find_options import BaseFindOptions
 from .defined_regions import defined_regions
 from .find_strategy import FindStrategy
 from .pattern_find_options import DoOnEach, PatternFindOptions
+
+_LOOK_AGAIN_S = 0.5
 
 
 class Find(ActionInterface):
@@ -46,7 +51,6 @@ class Find(ActionInterface):
     - Multi-pattern matching with StateImages containing multiple templates
     - Color-based matching using k-means profiles
     - Text extraction from matched regions (OCR integration)
-    - Match fusion for combining overlapping results
     - Match adjustment: moves or resizes the region and target of every match
     - Defined regions: the search regions of the StateImages are taken as matches
       without a search
@@ -119,7 +123,7 @@ class Find(ActionInterface):
         ]
 
         if state_images:
-            results = await self._find(state_images, find_options_config)
+            results = await self._find_in_time(state_images, find_options_config)
             matches.with_limit_reached(any(result.limit_reached for result in results))
             errors: list[str] = []
             found: list[Match] = []
@@ -156,6 +160,26 @@ class Find(ActionInterface):
         else:
             matches.with_success(False)
 
+    async def _find_in_time(
+        self, state_images: list[StateImage], config: BaseFindOptions
+    ) -> list[FindResult]:
+        """Look as _find() does until something is found or the search duration is over."""
+        clock = TimeWrapper()
+        start = clock.now()
+        duration = 0.0 if config.use_defined_region else config.search_duration
+        while True:
+            # A look shows the screen as it was when the look started
+            waited = (clock.now() - start).total_seconds()
+            results = await self._find(state_images, config)
+            if waited >= duration or any(r.found for r in results):
+                return results
+            left = duration - (clock.now() - start).total_seconds()
+            pause = min(_LOOK_AGAIN_S, max(0.0, left))
+            if clock.is_mock_mode():
+                clock.wait(pause)
+            else:
+                await asyncio.sleep(pause)
+
     async def _find(
         self, state_images: list[StateImage], config: BaseFindOptions
     ) -> list[FindResult]:
@@ -176,9 +200,18 @@ class Find(ActionInterface):
         if strategy == FindStrategy.EACH and isinstance(config, PatternFindOptions):
             find_all = config.do_on_each == DoOnEach.BEST
         options = NewFindOptions(similarity=config.similarity, find_all=find_all)
-        look = find_state_images
-        if config.use_defined_region:
-            look = defined_regions
+        look = defined_regions
+        if not config.use_defined_region:
+            look = find_state_images
+            regions = config.search_regions
+            if regions.unplaced_links:
+                look = partial(find_state_images, instead=regions)
+            else:
+                options = replace(
+                    options,
+                    search_regions=regions.get_regions(fixed=True),
+                    search_regions_monitor=regions.monitor_index,
+                )
 
         if strategy == FindStrategy.FIRST:
             results: list[FindResult] = []

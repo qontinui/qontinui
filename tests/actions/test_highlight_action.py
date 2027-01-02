@@ -45,6 +45,7 @@ def mock_context():
     context.config = Mock()
     context.defaults = Mock()
     context.last_action_result = None
+    context.partly_done = None
     context.variable_context = Mock()
     context.state_executor = None
     context.data_operations_executor = Mock()
@@ -354,7 +355,9 @@ class TestShowingTheOverlay:
 
     @staticmethod
     async def _by_executor():
-        context = SimpleNamespace(config=None, defaults=None)
+        context = SimpleNamespace(
+            config=None, defaults=None, partly_done=None, time_allowed=lambda s: s
+        )
         executor = LiveMouseActionExecutor(context)
         config = live_schema.HighlightActionConfig(
             target=live_schema.CoordinatesTarget(

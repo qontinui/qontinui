@@ -7,7 +7,6 @@ from enum import Enum, auto
 
 from .base_find_options import BaseFindOptions, BaseFindOptionsBuilder
 from .find_strategy import FindStrategy
-from .match_fusion_options import FusionMethod, MatchFusionOptions
 
 
 class Strategy(Enum):
@@ -64,7 +63,6 @@ class PatternFindOptions(BaseFindOptions):
         super().__init__(builder)
         self.strategy = builder.strategy
         self.do_on_each = builder.do_on_each
-        self.match_fusion_options = builder.match_fusion_options
 
     def get_find_strategy(self) -> FindStrategy:
         """Get the find strategy for this pattern find operation.
@@ -91,10 +89,6 @@ class PatternFindOptions(BaseFindOptions):
         """Get the DoOnEach strategy."""
         return self.do_on_each
 
-    def get_match_fusion_options(self) -> MatchFusionOptions:
-        """Get match fusion options."""
-        return self.match_fusion_options
-
     @staticmethod
     def for_quick_search() -> "PatternFindOptions":
         """Create a configuration optimized for quick pattern matching.
@@ -103,7 +97,6 @@ class PatternFindOptions(BaseFindOptions):
         speed is more important than precision. It uses:
         - FIRST strategy (stops after finding one match)
         - Lower similarity threshold (0.7)
-        - Disabled image capture for performance
 
         Returns:
             A PatternFindOptions configured for quick searches
@@ -111,7 +104,6 @@ class PatternFindOptions(BaseFindOptions):
         builder: PatternFindOptionsBuilder = PatternFindOptionsBuilder()
         builder.set_strategy(Strategy.FIRST)
         builder.set_similarity(0.7)
-        builder.set_capture_image(False)
         builder.set_max_matches_to_act_on(1)
         return builder.build()
 
@@ -123,23 +115,13 @@ class PatternFindOptions(BaseFindOptions):
         accuracy is more important than speed. It uses:
         - BEST strategy (finds all matches and returns highest scoring)
         - High similarity threshold (0.9)
-        - Enabled image capture for debugging
-        - Conservative match fusion settings
 
         Returns:
             A PatternFindOptions configured for precise searches
         """
-        fusion_builder = MatchFusionOptions.builder()
-        fusion_builder.set_fusion_method(FusionMethod.ABSOLUTE)
-        fusion_builder.set_max_fusion_distance_x(10)
-        fusion_builder.set_max_fusion_distance_y(10)
-        fusion_options: MatchFusionOptions = fusion_builder.build()
-
         builder: PatternFindOptionsBuilder = PatternFindOptionsBuilder()
         builder.set_strategy(Strategy.BEST)
         builder.set_similarity(0.9)
-        builder.set_capture_image(True)
-        builder.set_match_fusion(fusion_options)
         return builder.build()
 
     @staticmethod
@@ -150,24 +132,15 @@ class PatternFindOptions(BaseFindOptions):
         you need to find multiple instances of an element. It uses:
         - ALL strategy (finds all matches)
         - Balanced similarity threshold (0.8)
-        - Match fusion to combine adjacent matches
         - No limit on match count
 
         Returns:
             A PatternFindOptions configured for finding all matches
         """
-        fusion_builder = MatchFusionOptions.builder()
-        fusion_builder.set_fusion_method(FusionMethod.ABSOLUTE)
-        fusion_builder.set_max_fusion_distance_x(20)
-        fusion_builder.set_max_fusion_distance_y(20)
-        fusion_options: MatchFusionOptions = fusion_builder.build()
-
         builder: PatternFindOptionsBuilder = PatternFindOptionsBuilder()
         builder.set_strategy(Strategy.ALL)
         builder.set_similarity(0.8)
-        builder.set_capture_image(False)
         builder.set_max_matches_to_act_on(-1)
-        builder.set_match_fusion(fusion_options)
         return builder.build()
 
 
@@ -179,7 +152,6 @@ class PatternFindOptionsBuilder(BaseFindOptionsBuilder["PatternFindOptionsBuilde
 
     strategy: Strategy
     do_on_each: DoOnEach
-    match_fusion_options: MatchFusionOptions
 
     def __init__(self, original: PatternFindOptions | None = None) -> None:
         """Initialize builder.
@@ -192,13 +164,9 @@ class PatternFindOptionsBuilder(BaseFindOptionsBuilder["PatternFindOptionsBuilde
         if original:
             self.strategy = original.strategy
             self.do_on_each = original.do_on_each
-            self.match_fusion_options = (
-                original.match_fusion_options.to_builder().build()
-            )
         else:
             self.strategy = Strategy.ALL
             self.do_on_each = DoOnEach.FIRST
-            self.match_fusion_options = MatchFusionOptions.builder().build()
 
     def set_strategy(self, strategy: Strategy) -> "PatternFindOptionsBuilder":
         """Set the pattern matching strategy.
@@ -222,20 +190,6 @@ class PatternFindOptionsBuilder(BaseFindOptionsBuilder["PatternFindOptionsBuilde
             This builder instance for chaining
         """
         self.do_on_each = do_on_each
-        return self
-
-    def set_match_fusion(
-        self, match_fusion_options: MatchFusionOptions
-    ) -> "PatternFindOptionsBuilder":
-        """Set the match fusion options for combining adjacent matches.
-
-        Args:
-            match_fusion_options: The match fusion options
-
-        Returns:
-            This builder instance for chaining
-        """
-        self.match_fusion_options = match_fusion_options
         return self
 
     def build(self) -> PatternFindOptions:

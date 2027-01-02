@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -66,8 +67,13 @@ class ActionOutcome:
     """False if the run was over before the action began."""
 
     halted: bool = False
-    """Whether the run was over when it had failed, by a stop or the time limit: no
-    loop, error connection or setting makes up for such a failure."""
+    """Whether the run was over when it had failed, by a stop or the time limit, or the
+    timeout of an action around it cut it short: no loop, error connection or setting
+    makes up for such a failure."""
+
+    cut_short: bool = False
+    """Whether it failed because the timeout of an action around it ended it or kept
+    something in it from starting."""
 
     def __bool__(self) -> bool:
         """True if it succeeded, as the plain answer of an executor is."""
@@ -77,7 +83,14 @@ class ActionOutcome:
 class TargetNotFoundError(RuntimeError):
     """An action did nothing, because its target is not there."""
 
-    def __init__(self, target: Any) -> None:
+    def __init__(self, target: Any, limit_ms: int | None = None) -> None:
+        """Describe the target.
+
+        Args:
+            target: Target configuration
+            limit_ms: How long it was looked for, if the timeout of the action ended
+                that before the timeout of the target
+        """
         names: list[str] = []
         for name in ("region_id", "location_id", "image_id", "text"):
             names += filter(None, [getattr(target, name, None)])
@@ -90,10 +103,13 @@ class TargetNotFoundError(RuntimeError):
         options = getattr(target, "search_options", None)
         timeout = options and options.timeout
         minimum = options and options.min_matches
+        within = f" with a timeout of {timeout} ms" if timeout else ""
+        if limit_ms is not None:
+            within = f" in the {limit_ms} ms that the timeout of the action left"
         super().__init__(
             f"the {getattr(target, 'type', 'given')} target was not found"
             + (f" at least {minimum} times" if minimum and minimum > 1 else "")
-            + (f" with a timeout of {timeout} ms" if timeout else "")
+            + within
             + (f": {', '.join(names)}" if names else "")
         )
 
@@ -175,6 +191,21 @@ class ExecutionContext:
     # time.monotonic() after which no action starts, however deeply nested
     deadline: float | None = field(default=None)
 
+    # Until when the action under way may wait and try again, by the clock of `time`
+    waits_until: datetime | None = field(default=None)
+
+    # When the action under way began if it has a timeout, until its first wait: see
+    # time_allowed()
+    attempt_began: datetime | None = field(default=None)
+
+    # A limit that is over does not keep the finally actions of a TRY_CATCH from
+    # starting, if it is this one
+    finally_limit: datetime | None = field(default=None)
+
+    # Whether a timeout is why the action under way fails: its own or that of an action
+    # around it. After run_action() only one around the action that ended counts
+    cut_short: bool = field(default=False)
+
     # Once set, by any thread, no action starts, however deeply nested
     stop_event: threading.Event = field(default_factory=threading.Event)
 
@@ -192,6 +223,10 @@ class ExecutionContext:
     # Whether a search of the action under way failed in a way that looking again
     # cannot change, such as without an OCR engine
     search_failed_for_good: bool = field(default=False)
+
+    # The matches that a failed attempt of the action under way was to act on, and how
+    # many of them it did act on
+    partly_done: tuple[list[ActionResult], int] | None = field(default=None)
 
     # How many matches the searches for targets have found so far
     matches_found: int = field(default=0)
@@ -245,6 +280,46 @@ class ExecutionContext:
             calls.pop()
             if calls:
                 variables.local_vars = callers
+
+    def limit_waits(self, timeout_ms: int | None) -> None:
+        """Let the action under way wait and try again only for so long from now.
+
+        An action inside another one has the limit of that one too.
+
+        Args:
+            timeout_ms: Its `execution.timeout`; None or 0 is no limit
+        """
+        self.attempt_began = None
+        if timeout_ms:
+            self.attempt_began = self.time.now()
+            own = self.attempt_began + timedelta(milliseconds=timeout_ms)
+            self.waits_until = min(own, self.waits_until or own)
+
+    def within_action_timeout(self, seconds: float) -> float:
+        """This long, or as long as the action may still wait if that is shorter."""
+        if self.waits_until is None:
+            return seconds
+        left = (self.waits_until - self.time.now()).total_seconds()
+        return float(max(0.0, min(seconds, left)))
+
+    def time_allowed(self, seconds: float) -> float:
+        """This long, or as long as a wait that starts now may take if that is shorter.
+
+        The first wait of an action with a timeout counts from when the action began. So
+        the time it takes to start does not shorten a wait as long as the timeout.
+        """
+        if self.waits_until is None:
+            return seconds
+        began = self.attempt_began or self.time.now()
+        self.attempt_began = None
+        left = (self.waits_until - began).total_seconds()
+        return float(max(0.0, min(seconds, left)))
+
+    def may_try_again_in(self, seconds: float) -> bool:
+        """Whether the timeout of the action is not over yet after a wait this long."""
+        if self.waits_until is None:
+            return True
+        return bool(self.time.now() + timedelta(seconds=seconds) < self.waits_until)
 
     def wait(self, seconds: float) -> None:
         """Wait as an action that takes this long, but no longer than until a stop.

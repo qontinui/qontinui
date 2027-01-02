@@ -210,6 +210,13 @@ class TargetResolver:
             context: Execution context with last_action_result storage
         """
         self.context = context
+        self.cut_short_ms: int | None = None
+        """After how long the timeout of the action ended the last search by
+        wait_for(), or None if it did not."""
+
+    def not_found(self, target: Any) -> TargetNotFoundError:
+        """The error for a target that wait_for() did not find just now."""
+        return TargetNotFoundError(target, self.cut_short_ms)
 
     async def resolve(
         self,
@@ -269,8 +276,8 @@ class TargetResolver:
         A target with fewer matches than its minMatches is not found.
         Without a timeout this is a single look. Otherwise the last look starts
         when the timeout has passed, however long the looks before it took,
-        unless polling.maxAttempts or the deadline of the run ends the wait
-        earlier. A stop ends it without another look. A look that failed counts
+        unless polling.maxAttempts, the timeout of the action or the deadline of
+        the run ends the wait earlier. A stop ends it without another look. A look that failed counts
         as a miss, since a later one can succeed, unless the search can never succeed.
 
         Args:
@@ -304,6 +311,9 @@ class TargetResolver:
             finds=True,
             acts_on_several=acts_on_several,
         )
+        self.cut_short_ms = None
+        # A single look takes time too, so a search after it is not the first wait
+        timeout = self.context.time_allowed(wait.timeout or 0)
         if not wait.timeout:
             return await self._look(target_config, find_all)
 
@@ -328,17 +338,21 @@ class TargetResolver:
                     logger.warning(f"A look for the target failed: {error}")
             looks += 1
 
-            is_over = waited >= wait.timeout or looks == wait.max_attempts
+            is_last = looks == wait.max_attempts
+            is_over = waited >= timeout or is_last
             halted = self.context.halt_reason()
             if is_over or halted:
                 logger.debug(f"Target not found in {looks} looks")
                 self.context.waited_in_vain = True
+                if timeout < wait.timeout and not (is_last or halted):
+                    self.cut_short_ms = round(timeout * 1000)
+                    self.context.cut_short = True
                 if failure is not None:
                     raise failure
                 if halted:
                     raise halted
                 return None
-            left = wait.timeout - (time.now() - start).total_seconds()
+            left = timeout - (time.now() - start).total_seconds()
             if left > 0:
                 pause = min(wait.interval, left)
                 self.context.wait(self.context.within_time_limit(pause))
@@ -421,6 +435,7 @@ class TargetResolver:
         """
         if target is None or isinstance(target, CurrentPositionTarget):
             return None
+        self.cut_short_ms = None
         found: ActionResult | None
         if pick := _type_of(target).pick:
             found = self.context.last_action_result
@@ -495,7 +510,7 @@ class TargetResolver:
         if isinstance(target, AccessibilityTarget):
             located = await self.wait_for(target)
             if located is None:
-                raise TargetNotFoundError(target)
+                raise self.not_found(target)
             return located
         index = 0
         last: ActionResult | None = self.context.last_action_result
@@ -519,21 +534,26 @@ class TargetResolver:
             target: Target configuration
 
         Returns:
-            A result for each match to act on, the best first, or None if the action
-            acts on one match only
+            A result for each match to act on, the best first or in the order of the
+            last action result, or None if the action acts on one match only
 
         Raises:
             TargetNotFoundError: If the target was not found
             ValueError: If more matches are to be acted on than a search returns, and
                 there are more
         """
+        if isinstance(target, AllResultsTarget):
+            last: ActionResult | None = self.context.last_action_result
+            if last is None or not last.matches:
+                raise TargetNotFoundError(target)
+            return [replace(last, matches=(match,)) for match in last.matches]
         options = getattr(target, "search_options", None)
         limit = matches_to_act_on(options)
         if target is None or options is None or limit == 1:
             return None
         found = await self.wait_for(target, find_all=True, acts_on_several=True)
         if found is None:
-            raise TargetNotFoundError(target)
+            raise self.not_found(target)
         count = len(found.matches)
         most = options.max_matches
         if (

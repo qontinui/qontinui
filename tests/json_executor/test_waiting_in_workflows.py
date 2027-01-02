@@ -14,7 +14,16 @@ from qontinui.action_executors.text_search import TextSearch
 from qontinui.actions.find import FindAction, FindOptions
 from qontinui.wrappers.time_wrapper import TimeWrapper
 
-from ..cli.test_cli_execution import BUTTON_CENTRE, FakeInput, FakeScreen, click, mouse, to
+from ..cli.test_cli_execution import (
+    BUTTON_CENTRE,
+    GO_TO_MENU,
+    FakeInput,
+    FakeScreen,
+    click,
+    menu_config,
+    mouse,
+    to,
+)
 from .test_configuration_settings import (
     BUTTON_TARGET,
     PLACE,
@@ -102,6 +111,20 @@ def test_find_waits_for_the_image_that_a_place_is_linked_to(
     assert clock.waits == [0.25] * 4
     assert len(searches) == 5
     assert "without effect" not in caplog.text
+
+
+@pytest.mark.parametrize("timeout, waited", [(1000, [0.7, 0.3]), (None, [0.7, 0.7])])
+def test_the_actions_of_a_transition_have_the_timeout_of_the_navigation(
+    run: Run, mouse: FakeInput, clock: Clock, timeout: int | None, waited: list[float]
+):
+    pause = {"type": "WAIT", "config": {"waitFor": "time", "duration": 700}}
+    config = menu_config({"id": "x", **pause}, {"id": "y", **pause}, click("z", 5), inline=True)
+    opener = config["transitions"][0]["inlineWorkflows"][0]
+    opener["connections"] = {"x": {"main": to("y")}, "y": {"main": to("z")}}
+    del config["workflows"]
+    run({**GO_TO_MENU, "execution": {"timeout": timeout}}, **config)
+    assert [round(w, 6) for w in clock.waits if w][:2] == waited
+    assert mouse.clicks == ([] if timeout else [(5, 5)])
 
 
 @pytest.mark.parametrize("act", ["FIND", "CLICK"])

@@ -19,7 +19,7 @@ class FailureRules:
 
     The first of these that applies decides:
         1. An action that failed or never started when the run was stopped or its time
-           was up ends the run.
+           was up, or because the timeout of an action around it was over, ends the run.
         2. The action has an error connection: the run goes on there.
         3. The action's own continueOnError.
         4. The failure is that of actions inside it, and the run went on after each
