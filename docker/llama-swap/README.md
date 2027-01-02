@@ -8,7 +8,7 @@ Routed by the `model` field in the request body (see `config.yaml`):
 
 | Model | Used by | Notes |
 |-------|---------|-------|
-| `qontinui-grounding-v1` / `-v5` | healing / grounding | LoRA-merged UI-TARS-1.5-7B, local `/models/*` checkpoints |
+| `qontinui-grounding-v1` / `-v5` | healing / grounding | LoRA-merged UI-TARS-1.5-7B, local `/models/*` checkpoints; the alias `qontinui-grounding` names the one that shipped, v5 |
 | `ByteDance-Seed/UI-TARS-{2B,7B,1.5-7B}` | `uitars` provider | GUI grounding; sizes are mutually exclusive |
 | `Zery/CUA_World_State_Model` | runner `WorldStateVerifier` | 7B action-verification judge (2 images/call) |
 | `paddleocr` | runner `OcrClient` (Vision Pipeline Phase 4) | classical PP-OCR behind an OpenAI-compatible shim |

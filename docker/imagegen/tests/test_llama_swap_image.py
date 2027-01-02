@@ -431,6 +431,15 @@ def test_every_vllm_entry_sends_vllm_its_served_name():
     assert "cua-wsm" in models["Zery/CUA_World_State_Model"]["aliases"]
 
 
+def test_the_shipping_alias_is_held_by_grounding_v5_alone():
+    """The entry that holds the alias `qontinui-grounding` is the model that shipped."""
+    models = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))["models"]
+    holders = [
+        mid for mid, entry in models.items() if "qontinui-grounding" in entry.get("aliases", [])
+    ]
+    assert holders == ["qontinui-grounding-v5"]
+
+
 def test_world_state_model_context_holds_two_full_frames():
     """A pre/post pair of 2560x1440 frames plus the judge prompt measured 9,648 prompt tokens on
     vLLM 0.34.0, so a context of 8192 answered every full-resolution pair with HTTP 400."""
