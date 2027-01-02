@@ -1,0 +1,5 @@
+# Lock only releases that have been on PyPI for at least 14 days.
+# For a security fix that is newer, add min-release-age-exclude = ["<package>"]. It must be
+# an array, and it exempts every release of the package, so remove it once the fix is old enough.
+[solver]
+min-release-age = 14

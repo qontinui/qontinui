@@ -85,15 +85,10 @@
 #    for merge yet", its eval step carries `continue-on-error: true`, and it is
 #    path-filtered to the eval-desktop / hal-mcp trees.
 #
-# 7. NO [[tools]] ARE DECLARED, AND THAT IS NOT THE SAME AS "NEEDS NOTHING".
-#    The runner's tool registry (ci_node/tools.rs) provisions exactly one tool,
-#    cargo-nextest, which nothing here wants. Every step below assumes `poetry`
-#    (Python 3.12, per ci.yml's matrix) is already on PATH — the Actions lane
-#    installs it with `curl -sSL https://install.python-poetry.org | python3 -`,
-#    a pipe this lane cannot run and a network install it should not perform on
-#    a user's machine anyway. Until poetry enters the registry this repo is not
-#    a zero-install target; declaring a tool the registry does not know is a
-#    validation ERROR, so the honest move is to say so rather than declare a lie.
+# 7. ci.yml's Poetry install step. The Actions lane installs it with
+#    `curl -sSL https://install.python-poetry.org | python3 -`, a pipe this lane
+#    cannot run. The [[tools]] entry below provisions a pinned Poetry instead.
+#    The Python it runs on (3.12, per ci.yml's matrix) is still the host's.
 #
 # 8. NO actions/cache EQUIVALENT. The Actions lane restores ~/.cache/pypoetry
 #    between runs; a cold CI node resolves and downloads the full dependency set,
@@ -147,6 +142,12 @@ pin = "default-branch"
 # from the host", which is the right answer when the manifest author has no
 # measurement to contribute. A table of no-ops would be a lie about what has
 # been measured.
+
+[[tools]]
+# Every step runs poetry, so the runner provisions it rather than trusting the
+# node's PATH. pyproject.toml's `requires-poetry` refuses anything below 2.4.
+name = "poetry"
+version = "2.5.3"
 
 [[steps]]
 name = "install"
@@ -213,8 +214,8 @@ name = "imagegen-install"
 # carry), installed into its own poetry venv, scoped like the library's.
 # DECLARED ADAPTATION: the Actions job pins Python 3.12 (the facade venv's interpreter, a
 # uv-managed CPython 3.12 in the llama-swap image; docker/imagegen/manifest.yaml `target`)
-# with setup-python; this lane does not pin it, and uses the poetry on PATH and whatever
-# Python it resolves (3.12, per gap 7). docker/imagegen/pyproject.toml admits 3.12-3.13, so
+# with setup-python; this lane does not pin it, and uses the Poetry provisioned above and
+# whatever Python it resolves (3.12, per gap 7). docker/imagegen/pyproject.toml admits 3.12-3.13, so
 # poetry never installs this env into an older interpreter (it looks for a compatible one
 # and fails without it), and the code is linted for 3.12 (docker/imagegen/ruff.toml) by
 # the `lint` step.
