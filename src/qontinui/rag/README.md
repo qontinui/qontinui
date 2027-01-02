@@ -125,13 +125,18 @@ await pipeline.export(
 # Writes {config_dir}/my_app/embeddings.qvdb, which the finder opens
 finder = RuntimeElementFinder(config_dir, "my_app")
 found = await finder.find_element("sign in button", screenshot)
+finder.close()
 ```
 
 Exporting again embeds only new and changed elements, and deletes removed ones.
 A change of embedding model embeds everything again. An element whose image
 cannot be read keeps the image vectors it has from the same models, if any. A
-local database has one user at a time: close a finder (`finder.db.close()`)
+local database has one user at a time: close a finder (`finder.close()`)
 before exporting its project again.
+
+An element's `name` is part of the text it is found by. A match carries it, with
+the element's own `metadata`, as `metadata["name"]` and
+`metadata["element_metadata"]`.
 
 ## API Reference
 

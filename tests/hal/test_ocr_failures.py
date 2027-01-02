@@ -479,6 +479,8 @@ class TestSegments:
             source_app=None,
             element_type=None,
             text_description="",
+            name="",
+            metadata={},
         )
 
         async def search(**_kwargs):
