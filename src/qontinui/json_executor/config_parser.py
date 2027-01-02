@@ -318,7 +318,7 @@ class MatchSettingsConfig(BaseModel):
     """
 
     preferred_backend: str | None = Field(default=None, alias="preferredBackend")
-    min_confidence: float = Field(default=0.8, alias="minConfidence")
+    min_confidence: float | None = Field(default=None, alias="minConfidence")
     max_backends: int = Field(default=5, alias="maxBackends")
     search_region: list[int] | None = Field(default=None, alias="searchRegion")
 

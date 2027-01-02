@@ -1494,7 +1494,7 @@ class RealFindImplementation:
                 ms = MatchSettings(
                     preferred_backend="invariant_template",
                     min_confidence=(
-                        match_settings.min_confidence if match_settings else 0.8
+                        match_settings.min_confidence if match_settings else None
                     ),
                     max_backends=match_settings.max_backends if match_settings else 5,
                     search_region=(

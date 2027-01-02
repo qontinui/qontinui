@@ -23,7 +23,7 @@ from qontinui.actions.find.real_find_implementation import RealFindImplementatio
 from qontinui.cache import ActionCache, get_action_cache, set_action_cache
 from qontinui.config.models.search import SearchOptions
 from qontinui.find.backends.base import DetectionBackend, DetectionResult
-from qontinui.find.backends.cascade import CascadeDetector
+from qontinui.find.backends.cascade import CascadeDetector, MatchSettings
 from qontinui.find.filters import RegionFilter
 from qontinui.find.find_executor import FindExecutor
 from qontinui.find.matchers import CachedTemplateMatcher, TemplateMatcher
@@ -119,8 +119,9 @@ class FixedBackend(DetectionBackend):
 
     name = "fixed"
 
-    def __init__(self, box=None):
+    def __init__(self, box=None, confidence=0.95):
         self.box = box
+        self.confidence = confidence
         self.seen = None
         self.sizes = []
 
@@ -135,7 +136,11 @@ class FixedBackend(DetectionBackend):
             w, h = W, H
             if score < 0.8:
                 return []
-        return [DetectionResult(x, y, w, h, confidence=0.95, backend_name=self.name)]
+        return [
+            DetectionResult(
+                x, y, w, h, confidence=self.confidence, backend_name=self.name
+            )
+        ]
 
     def supports(self, needle_type):
         return True
@@ -1114,6 +1119,30 @@ class TestFindExecutor:
         )
 
         assert executor.execute(pattern, REGION) == []
+
+    @pytest.mark.parametrize("on_the_pattern", [True, False])
+    @pytest.mark.parametrize(
+        "similarity, minimum, found",
+        [(0.9, 0.5, True), (0.5, 0.9, False), (0.5, None, True), (0.9, None, False)],
+    )
+    def test_the_minimum_confidence_replaces_the_similarity(
+        self, pattern, on_the_pattern, similarity, minimum, found
+    ):
+        backend = FixedBackend(box=(10, 10, W, H), confidence=0.7)
+        executor = self._executor(
+            FakeScreen([]), cascade_detector=CascadeDetector(backends=[backend])
+        )
+        settings = MatchSettings(min_confidence=minimum)
+        if on_the_pattern:
+            pattern.match_settings = settings
+            settings = None
+
+        matches = executor.execute(
+            pattern, REGION, similarity=similarity, match_settings=settings
+        )
+
+        assert bool(matches) is found
+        assert backend.sizes
 
     def test_every_region_is_searched_and_nothing_between_them(self, pattern):
         # The middle one is in the bounding box of the regions but in neither

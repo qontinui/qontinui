@@ -29,13 +29,14 @@ class MatchSettings:
 
     Attributes:
         preferred_backend: Try this backend first regardless of cost ordering.
-        min_confidence: Minimum confidence threshold (0.0-1.0).
+        min_confidence: Minimum confidence threshold (0.0-1.0), used instead of the
+            similarity of the search. None keeps that one.
         max_backends: Maximum number of backends to try before giving up.
         search_region: Optional (x, y, width, height) to restrict the search area.
     """
 
     preferred_backend: str | None = None
-    min_confidence: float = 0.8
+    min_confidence: float | None = None
     max_backends: int = 5
     search_region: tuple[int, int, int, int] | None = None
     max_time_ms: float | None = None
@@ -156,7 +157,8 @@ class CascadeDetector(DetectionBackend):
         match_settings: MatchSettings | None = config.get("match_settings")
         if match_settings is not None:
             config = {**config}  # shallow copy to avoid mutating caller's dict
-            config.setdefault("min_confidence", match_settings.min_confidence)
+            if match_settings.min_confidence is not None:
+                config["min_confidence"] = match_settings.min_confidence
             if match_settings.search_region is not None:
                 config.setdefault("search_region", match_settings.search_region)
 

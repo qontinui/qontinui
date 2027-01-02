@@ -44,6 +44,7 @@ from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find import Find as FluentFind
 from qontinui.find import FindImage, search_frame
+from qontinui.find.backends.cascade import CascadeDetector
 from qontinui.hal import config as hal_config
 from qontinui.hal.config import HALConfig
 from qontinui.hal.factory import HALFactory
@@ -66,6 +67,7 @@ from .test_search_region_applied_once import (
     ICON,
     OTHER_ICON,
     FakeScreen,
+    FixedBackend,
     H,
     W,
     _noise,
@@ -1336,6 +1338,36 @@ async def _state_image_places(
     [found] = await find_state_images(FindAction(), [state_image], options)
     assert not (found.debug_data or {}).get("error")
     return [(m.get_region().x, m.get_region().y) for m in found.matches]
+
+
+@pytest.mark.parametrize(
+    "more", [{}, {"scale_invariant": True}], ids=["as-is", "scaled"]
+)
+@pytest.mark.parametrize(
+    "similarity, match_settings, found",
+    [
+        (0.9, {"minConfidence": 0.5}, True),
+        (0.5, {"minConfidence": 0.9}, False),
+        (0.5, {"maxBackends": 1}, True),
+        (0.9, {"maxBackends": 1}, False),
+        (0.5, None, True),
+    ],
+)
+async def test_the_minimum_confidence_of_an_image_replaces_the_similarity(
+    draw, monkeypatch, similarity, match_settings, found, more
+):
+    """In the searches that follow when the image itself is not on screen."""
+    draw()
+    backend = FixedBackend(box=(10, 10, W, H), confidence=0.7)
+    monkeypatch.setattr(
+        RealFindImplementation,
+        "_create_cascade_detector",
+        lambda *_: CascadeDetector(backends=[backend]),
+    )
+    options = FindOptions(similarity=similarity, **more)
+    places = await _state_image_places(options, matchSettings=match_settings)
+    assert bool(places) is found
+    assert backend.sizes
 
 
 async def test_the_find_of_state_images_keeps_to_the_one_monitor_of_each(draw):
