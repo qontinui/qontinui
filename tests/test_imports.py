@@ -25,6 +25,12 @@ def test_the_startup_stand_in_is_gone():
         import_module("qontinui.startup.qontinui_startup")
 
 
+def test_the_physical_screen_module_is_gone():
+    """It set the DPI awareness of the process, which the screen capture sets itself."""
+    with pytest.raises(ModuleNotFoundError, match="physical_screen"):
+        import_module("qontinui.screen.physical_screen")
+
+
 def test_import_perception():
     """Test importing perception modules."""
     # Mock heavy dependencies
