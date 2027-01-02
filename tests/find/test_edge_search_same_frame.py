@@ -16,40 +16,27 @@ from qontinui.find.backends import edge_template_backend
 from qontinui.find.backends.edge_template_backend import EdgeTemplateMatchBackend
 from qontinui.hal.factory import HALFactory
 from qontinui.model.element import Pattern
+from qontinui.util.common import content_check
 
+from .drawn_buttons import (
+    BLUE,
+    DARK,
+    DISABLED,
+    GREEN,
+    GREEN_ON_DARK,
+    HOVERED,
+    LIGHT,
+    OTHER_PLACE,
+    PLACE,
+    WHITE,
+    YELLOW,
+    _button,
+    _screen,
+    _shown,
+)
 from .test_search_region_applied_once import FakeScreen
 
 THRESHOLD = 0.7
-PLACE = (300, 200)
-OTHER_PLACE = (300, 80)
-
-# Screen, face, text and border colours, BGR
-LIGHT = ((250, 250, 250), (225, 225, 225), (30, 30, 30), (150, 150, 150))
-HOVERED = ((250, 250, 250), (205, 205, 205), (30, 30, 30), (120, 120, 120))
-DISABLED = ((250, 250, 250), (238, 238, 238), (165, 165, 165), (205, 205, 205))
-BLUE = ((250, 250, 250), (200, 110, 20), (255, 255, 255), (150, 80, 10))
-GREEN = ((240, 240, 240), (80, 170, 60), (255, 255, 255), (40, 90, 30))
-GREEN_ON_DARK = ((30, 30, 30), (80, 170, 60), (255, 255, 255), (160, 220, 150))
-DARK = ((250, 250, 250), (60, 60, 60), (230, 230, 230), (180, 180, 180))
-YELLOW = ((240, 240, 240), (90, 210, 240), (20, 20, 20), (90, 90, 90))
-WHITE = ((243, 243, 243), (255, 255, 255), (26, 26, 26), (200, 200, 200))
-
-
-def _button(style, label: str) -> np.ndarray:
-    _, face, text, border = style
-    pixels = np.full((56, 180, 3), face, np.uint8)
-    cv2.rectangle(pixels, (0, 0), (179, 55), border, 2)
-    (width, height), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-    corner = ((180 - width) // 2, (56 + height) // 2)
-    cv2.putText(pixels, label, corner, cv2.FONT_HERSHEY_SIMPLEX, 0.5, text, 1, cv2.LINE_AA)
-    return pixels
-
-
-def _screen(style, **labels: tuple[int, int]) -> np.ndarray:
-    screen = np.full((400, 700, 3), style[0], np.uint8)
-    for label, (x, y) in labels.items():
-        screen[y : y + 56, x : x + 180] = _button(style, label)
-    return screen
 
 
 def _score_at(screen: np.ndarray, image: np.ndarray, place: tuple[int, int]) -> float:
@@ -145,13 +132,6 @@ def _thick(style, label: str) -> np.ndarray:
     return pixels
 
 
-def _shown(style, button: np.ndarray) -> np.ndarray:
-    screen = _screen(style)
-    x, y = PLACE
-    screen[y : y + button.shape[0], x : x + button.shape[1]] = button
-    return screen
-
-
 @pytest.mark.parametrize(
     ("draw", "label", "other"),
     [
@@ -230,7 +210,7 @@ def test_a_few_stray_edge_pixels_do_not_refuse_the_match() -> None:
     seen = edges.copy()
     seen[20, 80:85] = 255
 
-    assert edge_template_backend._Content(edges).is_at(seen, 0, 0)
+    assert content_check.Content(edges).is_at(seen, 0, 0)
 
 
 def test_rounded_corners_do_not_refuse_the_match() -> None:
@@ -266,7 +246,7 @@ def test_an_icon_in_the_corner_of_the_image_is_no_rounded_corner() -> None:
     seen = edges.copy()
     cv2.rectangle(edges, (1, 1), (24, 30), 255)
 
-    assert not edge_template_backend._Content(edges).is_at(seen, 0, 0)
+    assert not content_check.Content(edges).is_at(seen, 0, 0)
 
 
 @pytest.mark.parametrize(("label", "other"), [("On", "Off"), ("OK", "On"), ("OK", "Off")])
@@ -766,7 +746,7 @@ def test_a_part_that_is_all_edges_agrees_with_itself() -> None:
     edges = np.zeros((40, 40), np.uint8)
     edges[8:32, 8:32] = 255
 
-    assert edge_template_backend._Content(edges).is_at(edges, 0, 0)
+    assert content_check.Content(edges).is_at(edges, 0, 0)
 
 
 def test_the_edges_of_a_low_image_are_the_same_each_time() -> None:
@@ -787,7 +767,7 @@ def test_the_edges_of_a_low_image_are_the_same_each_time() -> None:
 def test_blurs_as_opencv_does() -> None:
     pixels = np.random.default_rng(1).integers(0, 255, (100, 100), np.uint8)
 
-    blurred = edge_template_backend._blur(pixels)
+    blurred = content_check.blur(pixels)
 
     threads = cv2.getNumThreads()
     cv2.setNumThreads(1)  # on many threads the result of cv2.GaussianBlur varies

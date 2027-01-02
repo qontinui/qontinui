@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ....util.common.content_check import blur
 from ..models import (
     BoundingBox,
     ContourResult,
@@ -68,8 +69,8 @@ class EdgeDetector:
         # Convert to grayscale
         gray = cv2.cvtColor(screenshot, cv2.COLOR_BGR2GRAY)
 
-        # Apply Gaussian blur to reduce noise
-        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+        # Reduce noise
+        blurred = blur(gray)
 
         # Canny edge detection
         edges = cv2.Canny(
