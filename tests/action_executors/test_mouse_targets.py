@@ -199,7 +199,7 @@ class Rig:
             partly_done=None,
             waits_until=None,
             finally_limit=None,
-            times_cut_short=0,
+            cut_short=False,
             limit_waits=lambda _timeout_ms: None,
             may_try_again_in=lambda _seconds: True,
             halt_reason=lambda: None,

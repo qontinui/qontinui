@@ -248,8 +248,7 @@ class VisionActionExecutor(ActionExecutorBase):
                 if elapsed >= timeout_seconds:
                     break
 
-            if timeout_seconds < max_wait_time / 1000.0:
-                self.context.times_cut_short += 1
+            self.context.cut_short = timeout_seconds < max_wait_time / 1000.0
             if undecided is not None:
                 raise undecided
             error_msg = f"the target is still there after {round(timeout_seconds, 3)}s"

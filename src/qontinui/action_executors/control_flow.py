@@ -189,11 +189,13 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
 
         errors = result["errors"]
         if self._tolerant:
-            tolerated = [e for e in errors if e.get("goes_on")]
+            tolerated = [
+                e for e in errors if e.get("goes_on") and not e.get("cut_short")
+            ]
             self._tolerated += [
                 {"action_id": e["action_id"], "error": e["message"]} for e in tolerated
             ]
-            errors = [e for e in errors if not e.get("goes_on")]
+            errors = [e for e in errors if e not in tolerated]
         return self._finish(
             action,
             result["success"],
@@ -310,6 +312,7 @@ class ControlFlowExecutorAdapter(ActionExecutorBase):
             goes_on: Whether the run goes on after the action if it went on after
                 every failure inside it
         """
+        self.context.cut_short = any(e.get("cut_short") for e in errors)
         if self._tolerated:
             details = {**details, "tolerated_errors": self._tolerated}
         error = None

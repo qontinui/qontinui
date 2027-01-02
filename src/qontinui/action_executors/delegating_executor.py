@@ -249,28 +249,33 @@ class DelegatingActionExecutor:
             >>> outcome = await executor.run_action(action)
         """
         context = self.context
-        limit, cut_short_before = context.waits_until, context.times_cut_short
+        limit = context.waits_until
         try:
             outcome = await self._with_retries(action)
+            # The actions around it go on if it was its own timeout
+            is_own_limit = context.waits_until != limit
         finally:
             context.waits_until = limit
-            context.attempt_began = None
+        if outcome.success or is_own_limit:
+            context.cut_short = False
         if outcome.success:
             return outcome
+        outcome = replace(outcome, cut_short=context.cut_short)
         if context.halt_reason():
             # Whatever it says itself, a stop may have made it fail
             return replace(outcome, halted=True)
-        if context.times_cut_short == cut_short_before or context.may_try_again_in(0):
+        if not context.cut_short:
             return outcome
         if limit == context.finally_limit:
             # The other finally actions still run
-            return replace(outcome, cut_short=True, goes_on=True)
-        return replace(outcome, cut_short=True, halted=True)
+            return replace(outcome, goes_on=True)
+        return replace(outcome, halted=True)
 
     async def _with_retries(self, action: Action) -> ActionOutcome:
         """Run the action as run_action() does, without a look at why the run is over."""
         import time
 
+        self.context.cut_short = False
         if halted := self._why_none_may_start(action):
             return self._not_started(halted)
 
@@ -383,6 +388,7 @@ class DelegatingActionExecutor:
                     return replace(outcome, error=outcome.error or halted)
                 self.context.attempt_began = None
             self._reported_errors.pop(action.id, None)
+            self.context.cut_short = False
             self.context.waited_in_vain = False
             self.context.search_failed_for_good = False
             logger.debug(f"Retry attempt {attempt + 1}/{total_attempts}")
@@ -516,8 +522,7 @@ class DelegatingActionExecutor:
         return outcome
 
     def _not_started(self, halted: Exception) -> ActionOutcome:
-        if not self.context.halt_reason():
-            self.context.times_cut_short += 1
+        self.context.cut_short = not self.context.halt_reason()
         return ActionOutcome(
             success=False, error=type(halted)(f"not started: {halted}"), started=False
         )

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from qontinui import navigation_api
 from qontinui.action_executors.delegating_executor import (
     ActionOutcome,
     DelegatingActionExecutor,
@@ -375,6 +376,15 @@ def test_a_wait_as_long_as_the_timeout_is_not_cut_short(duration: int, succeeds:
     assert run(wait).success is succeeds
 
 
+@pytest.mark.parametrize("around, succeeds", [(20, False), (60, True)])
+def test_the_timeout_of_an_action_around_it_must_be_longer_than_a_wait(
+    around: int, succeeds: bool
+):
+    run = Run(waiting("w", 20))
+    run.time = run.executor.time_wrapper = run.executor.context.time = SlowTime()  # type: ignore[assignment]
+    assert run(loop(around, "w", iterations=1)).success is succeeds
+
+
 def test_only_the_first_wait_counts_from_the_start_of_the_action():
     context = Run().executor.context
     context.limit_waits(5000)
@@ -494,6 +504,345 @@ def test_another_action_starts_at_its_own_first_match(monkeypatch: pytest.Monkey
     assert "1 of 3 matches were clicked" in str(outcome.error)
     assert run(action("CLICK", None, target=plain_image("y"))).success
     assert clicked == ["x1", "y1", "y2", "y3"]
+
+
+@pytest.fixture
+def slow_look(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A look for "there" takes three seconds and finds it, one for "gone" never does."""
+
+    async def look(self: TargetResolver, target: Any, *_: Any) -> Any:
+        if target.image_ids == ["gone"]:
+            return None
+        self.context.time.wait(3)
+        return SimpleNamespace(matches=[1])
+
+    async def place(*_: Any) -> Any:
+        return SimpleNamespace(x=1, y=1)
+
+    monkeypatch.setattr(TargetResolver, "_look", look)
+    monkeypatch.setattr(TargetResolver, "screen_point", place)
+
+
+@pytest.mark.parametrize("options", [{}, {"timeout": 4000}])
+def test_a_search_after_another_has_only_the_time_that_is_left(
+    slow_look: None, options: dict[str, Any]
+):
+    run = Run()
+    drag = action(
+        "DRAG",
+        5000,
+        source=plain_image("there", **options),
+        destination=plain_image("gone", timeout=5000),
+    )
+    assert "in the 2000 ms that the timeout of the action left" in str(run(drag).error)
+    assert run.time.elapsed == 5.0
+
+
+def test_the_wait_of_a_retry_does_not_count_from_the_first_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    run = Run()
+    allowed: list[float] = []
+
+    async def attempt(*_: Any) -> bool:
+        run.time.wait(2)
+        if run.time.elapsed > 2:
+            allowed.append(run.executor.context.time_allowed(9))
+        return False
+
+    monkeypatch.setattr(run.executor, "_delegate_to_executor", attempt)
+    run(action("WAIT", 9000, retries=1))
+    assert allowed == [9 - run.time.elapsed]
+
+
+@pytest.fixture
+def still_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def resolve(*_args: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(success=True, matches=[1])
+
+    monkeypatch.setattr(TargetResolver, "resolve", resolve)
+
+
+@pytest.fixture
+def navigation(monkeypatch: pytest.MonkeyPatch) -> list[Run]:
+    """GO_TO_STATE runs a transition that waits five seconds, in the run put in here."""
+    runs: list[Run] = []
+
+    async def navigate(*_args: Any, **_kwargs: Any) -> bool:
+        return (await runs[0].executor.run_action(waiting("t", 5000))).success
+
+    monkeypatch.setattr(navigation_api, "open_states_async", navigate)
+    return runs
+
+
+REPEATED = {"enabled": True, "maxRepeats": 5, "delay": 1000}
+ENDED_BY_A_TIMEOUT = {
+    "wait": (
+        {"act": "WAIT", "waitFor": "time", "duration": 5000},
+        "the timeout ended the wait after 500 of 5000 ms",
+    ),
+    "search": (
+        {"act": "CLICK", "target": plain_image("desktop", timeout=5000)},
+        "in the 500 ms that the timeout of the action left",
+    ),
+    "search for several": (
+        {"act": "CLICK", "target": plain_image("desktop", timeout=5000, maxMatchesToActOn=2)},
+        "in the 500 ms that the timeout of the action left",
+    ),
+    "vanish": (
+        {"act": "VANISH", "target": plain_image("desktop"), "maxWaitTime": 5000},
+        "the target is still there after 0.5s",
+    ),
+    "repetition": (
+        {"act": "RUN_WORKFLOW", "workflowId": "quick", "repetition": REPEATED},
+        "the timeout ended the repetition after 1 of 6 runs",
+    ),
+    "repetition until success": (
+        {
+            "act": "RUN_WORKFLOW",
+            "workflowId": "failing",
+            "repetition": REPEATED | {"untilSuccess": True},
+        },
+        "the timeout ended the repetition after 1 of 6 runs; run 1 of 6",
+    ),
+    "called workflow": (
+        {"act": "RUN_WORKFLOW", "workflowId": "slow"},
+        "workflow 'slow': action 'in-slow' failed: the timeout ended the wait",
+    ),
+    "loop": (
+        {"act": "LOOP", "loopType": "FOR", "iterations": 9, "actions": ["100 ms"]},
+        "the timeout ended the loop after 5 of 9 iterations",
+    ),
+    "matches": (
+        {
+            "act": "LOOP",
+            "loopType": "FOREACH",
+            "collection": {"type": "matches", "target": plain_image("desktop", timeout=5000)},
+            "actions": ["100 ms"],
+        },
+        "the timeout ended the search for the matches after 500 ms",
+    ),
+    "if": (
+        {
+            "act": "IF",
+            "condition": {"type": "expression", "expression": "True"},
+            "thenActions": ["5 s"],
+        },
+        "action '5 s' failed: the timeout ended the wait",
+    ),
+    "try": (
+        {"act": "TRY_CATCH", "tryActions": ["5 s"]},
+        "action '5 s' failed: the timeout ended the wait",
+    ),
+    "navigation": (
+        {"act": "GO_TO_STATE", "stateIds": ["s"]},
+        "Navigation failed to reach target states",
+    ),
+}
+
+
+def called_workflow(name: str, *actions: Action) -> Workflow:
+    steps = zip(actions, actions[1:], strict=False)
+    return Workflow(
+        id=name,
+        name=name,
+        version="1.0",
+        format="graph",
+        actions=list(actions),
+        connections={a.id: {"main": to(b.id)} for a, b in steps},
+    )
+
+
+@pytest.fixture
+def runner(
+    request: pytest.FixtureRequest, looks: list[str], navigation: list[Run]
+) -> Any:
+    """Builds a Run with these actions and all that ENDED_BY_A_TIMEOUT refers to."""
+    if "vanish" in request.node.callspec.id:
+        request.getfixturevalue("still_there")
+
+    def build(*nested: Action) -> Run:
+        run = Run(
+            waiting("100 ms", 100),
+            waiting("5 s", 5000),
+            *nested,
+            quick=called_workflow("quick", setting("in-quick")),
+            slow=called_workflow("slow", waiting("in-slow", 5000)),
+            failing=called_workflow(
+                "failing", waiting("none", 5, execution={"timeout": 1})
+            ),
+        )
+        config = run.executor.context.config
+        config.state_map = {"s": SimpleNamespace(name="s", identifying_images=[])}
+        run.executor.context.state_executor = SimpleNamespace()
+        navigation.append(run)
+        return run
+
+    return build
+
+
+def ended_early(kind: str, timeout: int | None, retries: int = 0) -> Action:
+    config = dict(ENDED_BY_A_TIMEOUT[kind][0])
+    act = action(config.pop("act"), timeout, retries=retries, **config)
+    return act.model_copy(update={"id": "x"})
+
+
+KINDS = pytest.mark.parametrize("kind", ENDED_BY_A_TIMEOUT)
+
+
+@KINDS
+@pytest.mark.parametrize("own", [None, 9000, 500])
+@pytest.mark.parametrize("retries", [0, 3])
+def test_what_the_timeout_of_the_loop_ends_makes_the_loop_fail(
+    runner: Any, kind: str, own: int | None, retries: int
+):
+    run = runner(ended_early(kind, own, retries))
+    outcome = run(loop(500, "x", iterations=1, breakOnError=False))
+    assert not outcome.success
+    assert "the timeout ended the loop in iteration 1 of 1: action 'x' failed" in str(
+        outcome.error
+    )
+    assert ENDED_BY_A_TIMEOUT[kind][1] in str(outcome.error)
+    assert run.time.elapsed <= 0.505
+
+
+@KINDS
+@pytest.mark.parametrize("around", [None, 9000])
+def test_what_its_own_timeout_ends_is_an_ordinary_failure_in_a_loop(
+    runner: Any, kind: str, around: int | None
+):
+    run = runner(ended_early(kind, 500), setting("n"))
+    outcome = run(loop(around, "x", "n", iterations=2, breakOnError=False))
+    assert outcome.success
+    failures = [failure["error"] for failure in outcome.tolerated if failure["action_id"] == "x"]
+    assert len(failures) == 2
+    assert all(ENDED_BY_A_TIMEOUT[kind][1] in failure for failure in failures)
+    assert was_set(run, "n")
+
+
+@KINDS
+def test_what_has_no_time_left_in_finally_actions_makes_the_action_fail(
+    runner: Any, kind: str
+):
+    late = Action(id="late", type="KEY_PRESS", config={"keys": ["a"]})
+    run = runner(late, ended_early(kind, None), setting("n"))
+
+    async def press(*_: Any) -> bool:
+        run.time.wait(1)
+        return True
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(KeyboardActionExecutor, "execute", press)
+        outcome = run(guarded("late", timeout=1000, finallyActions=["x", "n"]))
+    assert not outcome.success
+    assert not outcome.goes_on
+    assert "action 'x' failed" in str(outcome.error)
+    assert was_set(run, "n")
+
+
+@pytest.mark.parametrize("signal", [None, "BREAK"])
+def test_a_tolerant_loop_in_finally_actions_fails_if_its_wait_is_cut_short(
+    signal: str | None,
+):
+    release = {"finallyActions": ["signal"]} if signal else {}
+    run = Run(
+        waiting("t", 600),
+        waiting("w", 5000),
+        Action(id="signal", type=signal or "WAIT", config={}),
+        guarded("w", **release),
+        loop(None, "try", iterations=1, breakOnError=False),
+    )
+    outer = guarded("t", timeout=1000, finallyActions=["a"])
+    outcome = run(outer.model_copy(update={"id": "outer"}))
+    assert not outcome.success
+    assert "action 'w' failed: the timeout ended the wait after 400 of 5000 ms" in str(
+        outcome.error
+    )
+
+
+def test_an_inner_timeout_is_not_taken_for_that_of_the_loop(failing: Action):
+    run = Run(
+        waiting("w", 5000, execution={"timeout": 500}),
+        failing,
+        guarded("w", catchActions=["k"]),
+    )
+    outcome = run(loop(1200, "try", iterations=1, breakOnError=False))
+    assert outcome.success
+    assert run.time.elapsed == 1.5
+    assert "no keyboard" in outcome.tolerated[-1]["error"]
+
+
+def test_the_error_names_the_action_that_the_timeout_cut_short(failing: Action):
+    run = Run(failing, waiting("w", 5000))
+    outcome = run(loop(3000, "k", "w", iterations=1, breakOnError=False))
+    assert str(outcome.error).endswith(
+        "the timeout ended the loop in iteration 1 of 1: action 'w' failed: "
+        "the timeout ended the wait after 2000 of 5000 ms"
+    )
+    assert [failure["action_id"] for failure in outcome.tolerated] == ["k"]
+
+
+def test_a_called_workflow_names_the_action_that_the_timeout_cut_short(failing: Action):
+    failing = failing.model_copy(update={"execution": {"continueOnError": True}})
+    tolerant = Action.model_validate(
+        failing.model_dump(by_alias=True, exclude_none=True)
+    )
+    run = Run(w=called_workflow("w", tolerant, waiting("cut", 5000)))
+    outcome = run(action("RUN_WORKFLOW", 3000, workflowId="w"))
+    assert "workflow 'w': action 'cut' failed: the timeout ended the wait" in str(
+        outcome.error
+    )
+
+
+def test_a_repetition_names_the_run_that_the_timeout_cut_short():
+    runs = [
+        ActionOutcome(success=False, error=ValueError("no keyboard"), goes_on=True),
+        ActionOutcome(success=False, error=ValueError("out of time"), cut_short=True),
+    ]
+    run = Run(w=called_workflow("w", setting("n")))
+
+    async def once(*_: Any) -> ActionOutcome:
+        return runs.pop(0)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(NavigationActionExecutor, "_execute_workflow_once", once)
+        repetition = {"enabled": True, "maxRepeats": 1}
+        outcome = run(action("RUN_WORKFLOW", 1000, workflowId="w", repetition=repetition))
+    assert "run 2 of 2: out of time (2 runs failed)" in str(outcome.error)
+
+
+def test_the_error_of_catch_actions_names_what_the_timeout_cut_short():
+    run = Run(waiting("w", 5000), setting("c"))
+    outcome = run(guarded("w", timeout=1000, catchActions=["c"]))
+    assert "action 'w' failed: the timeout ended the wait after 1000 of 5000 ms" in str(
+        outcome.error
+    )
+    assert "action 'c' failed: not started" in str(outcome.error)
+
+
+def test_an_action_after_finally_actions_does_not_start_after_the_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    press = Action(id="late", type="KEY_PRESS", config={"keys": ["a"]})
+    run = Run(press, setting("f"), setting("n"), guarded("late", finallyActions=["f"]))
+
+    async def late(*_: Any) -> bool:
+        run.time.wait(1)
+        return True
+
+    monkeypatch.setattr(KeyboardActionExecutor, "execute", late)
+    assert not run(loop(1000, "try", "n", iterations=1)).success
+    assert was_set(run, "f")
+    assert not was_set(run, "n")
+
+
+def test_catch_actions_inside_finally_actions_start_after_the_timeout():
+    run = Run(
+        waiting("t", 5000), waiting("w", 1), setting("c"), guarded("w", catchActions=["c"])
+    )
+    outer = guarded("t", timeout=1000, finallyActions=["try"])
+    assert not run(outer.model_copy(update={"id": "outer"})).success
+    assert was_set(run, "c")
 
 
 @pytest.mark.parametrize("pause", ["pauseBeforeBegin", "pauseAfterEnd"])
