@@ -195,9 +195,9 @@ class DelegatingActionExecutor:
                 click_release_delay=100,  # ms
                 click_safety_release=True,
                 safety_release_delay=0.05,  # seconds (50ms) - used directly without ms conversion
-                drag_default_duration=1.0,  # seconds
-                drag_start_delay=0.1,  # seconds
-                drag_end_delay=0.1,  # seconds
+                drag_default_duration=1000,  # ms
+                drag_start_delay=100,  # ms
+                drag_end_delay=100,  # ms
             ),
             keyboard=SimpleNamespace(
                 key_press_duration=50,  # ms

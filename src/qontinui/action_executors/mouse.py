@@ -687,15 +687,18 @@ class MouseActionExecutor(ActionExecutorBase):
         # Get timing values (convert milliseconds to seconds)
         duration = (
             typed_config.drag_duration
-            or self._get_default_timing("mouse", "drag_default_duration", 500)
+            if typed_config.drag_duration is not None
+            else self._get_default_timing("mouse", "drag_default_duration", 500)
         ) / 1000.0
         start_delay = (
             typed_config.delay_before_move
-            or self._get_default_timing("mouse", "drag_start_delay", 100)
+            if typed_config.delay_before_move is not None
+            else self._get_default_timing("mouse", "drag_start_delay", 100)
         ) / 1000.0
         end_delay = (
             typed_config.delay_after_drag
-            or self._get_default_timing("mouse", "drag_end_delay", 100)
+            if typed_config.delay_after_drag is not None
+            else self._get_default_timing("mouse", "drag_end_delay", 100)
         ) / 1000.0
 
         logger.debug(f"From {start} to {end}")
