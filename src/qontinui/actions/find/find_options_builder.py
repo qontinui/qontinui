@@ -23,7 +23,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from ...config.models.search import SearchOptions
+from qontinui_schemas.config.models.search import SearchOptions
+
 from ...model.element import Pattern, Region
 
 if TYPE_CHECKING:
@@ -222,9 +223,6 @@ def cascade_search_regions(
         Pattern are relative to the monitor stored with them, else absolute, so
         they can lie on different monitors. Those given explicitly or by
         SearchOptions are relative to the monitor when one is targeted.
-
-    Raises:
-        ValueError: If a region of SearchOptions has no area
     """
     # Priority 1: Explicit override
     if explicit is not None:
@@ -232,10 +230,6 @@ def cascade_search_regions(
 
     # Priority 2: SearchOptions
     if ctx.search_options and ctx.search_options.search_regions:
-        for region in ctx.search_options.search_regions:
-            # Region gives one of size 0x0 the size of the screen
-            if region.width <= 0 or region.height <= 0:
-                raise ValueError(f"The search region {region} has no area")
         # The config model's region has no geometry methods
         return CascadedRegions(
             [

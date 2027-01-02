@@ -9,39 +9,29 @@ allowing the system to recognize when the application is in different states and
 understand the transitions between them.
 
 Key Components:
-    - State signature extraction
-    - State matching and classification
-    - Transition detection
-    - State stability analysis
-    - Probabilistic state inference
+    - Regions that change consistently in transitions
     - Multi-frame state validation
 
 Example:
     >>> from qontinui.discovery.state_detection import DifferentialConsistencyDetector
     >>> detector = DifferentialConsistencyDetector()
-    >>> result = detector.analyze_screenshots(screenshots)
-    >>> print(f"Detected {len(result.consistent_regions)} consistent regions")
+    >>> # A screenshot before and one after each of at least 10 transitions
+    >>> regions = detector.detect_state_regions(pairs)
+    >>> print(f"Detected {len(regions)} consistent regions")
 """
 
 from .detector import (
                        DetectionMethod,
                        MultiFrameValidator,
                        StateDetectionResult,
-                       StateDetector,
-                       StateSignature,
-                       TransitionDetector,
 )
 from .differential_consistency_detector import DifferentialConsistencyDetector, StateRegion
 
 __all__ = [
     # Core detectors
     "DifferentialConsistencyDetector",
-    "TransitionDetector",
-    # Base classes
-    "StateDetector",
     # Data models
     "StateRegion",
-    "StateSignature",
     "StateDetectionResult",
     "DetectionMethod",
     # Validators

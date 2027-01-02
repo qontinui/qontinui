@@ -194,6 +194,14 @@ class Rig:
             matches_found=0,
             wait=lambda seconds: self.context.time.wait(seconds),
             within_time_limit=lambda seconds: seconds,
+            within_action_timeout=lambda seconds: seconds,
+            time_allowed=lambda seconds: seconds,
+            partly_done=None,
+            waits_until=None,
+            finally_limit=None,
+            cut_short=False,
+            limit_waits=lambda _timeout_ms: None,
+            may_try_again_in=lambda _seconds: True,
             halt_reason=lambda: None,
             warn_once=logging.getLogger(__name__).warning,
             emit_action_event=lambda *_args, **_kwargs: None,
@@ -457,7 +465,7 @@ class TestWhereEachTargetLeads:
         )
 
     def test_there_is_a_case_for_each_type(self):
-        assert WHERE_EACH_TARGET_LEADS.keys() == set(get_args(targets.TargetConfig))
+        assert WHERE_EACH_TARGET_LEADS.keys() == set(get_args(get_args(targets.TargetConfig)[0]))
 
     @pytest.mark.parametrize(
         "target, point",
@@ -535,7 +543,7 @@ def test_these_targets_cannot_be_looked_for(rig: Rig, target: Any):
 
 
 def test_every_target_type_has_a_row():
-    kinds = set(get_args(targets.TargetConfig))
+    kinds = set(get_args(get_args(targets.TargetConfig)[0]))
     assert target_resolver._TARGET_TYPES.keys() == kinds
 
 
@@ -1349,13 +1357,17 @@ class TestAccessibilityClick:
         [
             {},
             {"target": LAST},
-            {"target": {"type": "allResults"}},
             {"target": {"type": "resultIndex", "index": 0}},
         ],
     )
     def test_is_used_for_the_first_match(self, rig: Rig, config: dict[str, Any]):
         assert rig.run("CLICK", **config) is True
         assert [(e.ref, e.snapshot) for e in rig.a11y_clicks] == [("e1", "s1")]
+        assert rig.mouse.log == []
+
+    def test_is_used_for_each_match_of_all_results(self, rig: Rig):
+        assert rig.run("CLICK", target=ALL_RESULTS) is True
+        assert [e.ref for e in rig.a11y_clicks] == ["e1", "e2"]
         assert rig.mouse.log == []
 
     @pytest.mark.parametrize(
@@ -1577,6 +1589,119 @@ def test_as_many_matches_are_acted_on_as_the_options_say(
     each = {"HIGHLIGHT": 0, "DOUBLE_CLICK": 2}.get(action_type, 1)
     assert presses == each * len(points)
     assert "without effect" not in caplog.text
+
+
+ALL_RESULTS = {"type": "allResults"}
+
+
+@pytest.fixture
+def three_found(rig: Rig) -> Rig:
+    rig.on_screen = {"desktop": list(THREE)}
+    assert rig.run("FIND", target=plain_image("desktop"), searchOptions={"maxMatches": 3})
+    assert rig.context.matches_found == 3
+    return rig
+
+
+@pytest.mark.parametrize("presses, action_type", [(1, "CLICK"), (2, "DOUBLE_CLICK")])
+def test_click_on_all_results_clicks_each_match(
+    three_found: Rig,
+    caplog: pytest.LogCaptureFixture,
+    presses: int,
+    action_type: str,
+):
+    rig = three_found
+    assert rig.run(action_type, target=ALL_RESULTS) is True
+    assert rig.mouse.moves == [(-1855, 72), (-1755, 72), (-1655, 72)]
+    assert [e for e, *_ in rig.mouse.log].count("down") == 3 * presses
+    assert len(rig.searches) == 1
+    assert "used only the first" not in caplog.text
+
+
+def test_highlight_on_all_results_shows_each_match(three_found: Rig):
+    assert three_found.run("HIGHLIGHT", target=ALL_RESULTS) is True
+    assert three_found.highlights == [(-1855, 72), (-1755, 72), (-1655, 72)]
+
+
+def test_a_move_to_all_results_goes_to_the_first_and_says_so(
+    three_found: Rig, caplog: pytest.LogCaptureFixture
+):
+    assert three_found.run("MOUSE_MOVE", target=ALL_RESULTS) is True
+    assert three_found.mouse.moves == [(-1855, 72)]
+    assert "first" in caplog.text
+
+
+def test_a_click_on_all_results_ends_with_the_click_that_fails(
+    three_found: Rig, monkeypatch: pytest.MonkeyPatch
+):
+    rig = three_found
+    move = rig.mouse.move
+
+    def fail_at_the_second(x: int, y: int, duration: float = 0.0) -> bool:
+        if x == -1755:
+            raise InputControlError("move", "no pointer")
+        return move(x, y, duration)
+
+    monkeypatch.setattr(rig.mouse, "move", fail_at_the_second)
+    with pytest.raises(ActionExecutionError, match="1 of 3 matches were clicked, then: .*no pointer"):
+        rig.run("CLICK", target=ALL_RESULTS)
+    assert rig.mouse.moves == [(-1855, 72)]
+
+
+@pytest.mark.parametrize("target", [ALL_RESULTS, plain_image("desktop", maxMatchesToActOn=3)])
+@pytest.mark.parametrize("act, done", [("CLICK", "clicked"), ("HIGHLIGHT", "highlighted")])
+def test_another_attempt_goes_on_with_the_match_that_failed(
+    three_found: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    target: dict[str, Any],
+    act: str,
+    done: str,
+):
+    rig = three_found
+    acted_on: list[int] = []
+    failures = [1, 1]
+    screen_point = TargetResolver.screen_point
+
+    async def fail_twice(self: Any, result: Any, match: Any) -> Any:
+        point = await screen_point(self, result, match)
+        if point.x == -1755 and failures:
+            failures.pop()
+            raise InputControlError("move", "no pointer")
+        acted_on.append(point.x)
+        return point
+
+    monkeypatch.setattr(TargetResolver, "screen_point", fail_twice)
+    for _ in range(2):
+        with pytest.raises(ActionExecutionError, match=f"1 of 3 matches were {done}, then"):
+            rig.run(act, target=target)
+    searches = len(rig.searches)
+    assert rig.run(act, target=target) is True
+    assert acted_on == [-1855, -1755, -1655]
+    assert len(rig.searches) == searches
+
+
+def test_a_click_on_all_results_ends_with_the_run(three_found: Rig):
+    rig = three_found
+    over = TimeoutError("the run is over")
+    rig.context.halt_reason = lambda: over if len(rig.mouse.moves) == 2 else None
+    with pytest.raises(ActionExecutionError, match="2 of 3 matches were clicked.*run is over"):
+        rig.run("CLICK", target=ALL_RESULTS)
+    assert len(rig.mouse.moves) == 2
+
+
+def test_each_click_on_all_results_has_its_pause(three_found: Rig):
+    waits: list[float] = []
+    three_found.context.time.wait = waits.append
+    assert three_found.run("CLICK", target=ALL_RESULTS, pauseAfterRelease=700) is True
+    assert waits.count(0.7) == 3
+
+
+@pytest.mark.parametrize("searched", [False, True])
+def test_a_click_on_no_results_fails(rig: Rig, searched: bool):
+    rig.on_screen = {}
+    if searched:
+        assert rig.run("FIND", target=plain_image("desktop")) is False
+    assert rig.fails("CLICK", target=ALL_RESULTS)
+    assert rig.mouse.log == []
 
 
 @pytest.mark.parametrize("wanted", [0, 4])

@@ -13,13 +13,19 @@ from typing import TYPE_CHECKING, Any
 from qontinui.config import LoopActionConfig, LoopCollection
 
 from .condition_evaluator import ConditionEvaluator
-from .context import ControlFlowContext
+from .context import ControlFlowContext, describe_failures
 from .exceptions import BreakLoop, ContinueLoop, loop_iterators
 
 if TYPE_CHECKING:
     from qontinui.actions.action_result import ActionResult
 
 logger = logging.getLogger(__name__)
+
+
+def _count(result: dict[str, Any], wanted: int | None) -> str:
+    """How many iterations the loop had, of how many if that is known."""
+    done = str(result["iterations_completed"])
+    return done if wanted is None else f"{done} of {wanted}"
 
 
 class LoopExecutor:
@@ -123,13 +129,21 @@ class LoopExecutor:
             # raised before result.update() could run).
             result["iterations_completed"] = e.iterations_completed
             errors_list.extend(e.errors)
-            if e.errors and config.break_on_error is not False:
+            is_cut_short = any(error.get("cut_short") for error in e.errors)
+            if is_cut_short or (e.errors and config.break_on_error is not False):
                 result["success"] = False
 
         except Exception as e:
             logger.error("Loop could not run: %s", e, exc_info=True)
             result["success"] = False
-            errors_list.append({"type": type(e).__name__, "message": str(e)})
+            is_cut_short = bool(self.action_context and self.action_context.cut_short)
+            errors_list.append(
+                {
+                    "type": type(e).__name__,
+                    "message": str(e),
+                    "cut_short": is_cut_short,
+                }
+            )
 
         finally:
             loop_iterators.reset(token)
@@ -161,6 +175,29 @@ class LoopExecutor:
         self._fail(result, type(halted).__name__, str(halted))
         return True
 
+    def _is_out_of_time(
+        self, result: dict[str, Any], wanted: int | None = None
+    ) -> bool:
+        """Whether a timeout ends the loop before the next iteration.
+
+        Args:
+            result: Result of the loop so far. If a timeout ends the loop, it has failed
+            wanted: How many iterations it was to have, None if that is not known
+        """
+        if self.action_context is None or self.action_context.may_try_again_in(0):
+            return False
+        self._fail_by_timeout(result, f"after {_count(result, wanted)} iterations")
+        return True
+
+    @staticmethod
+    def _fail_by_timeout(result: dict[str, Any], where: str) -> None:
+        """Record that a timeout ended the loop, as the first reason to report."""
+        result["success"] = False
+        message = f"the timeout ended the loop {where}"
+        result["errors"].insert(
+            0, {"type": "TimeoutError", "message": message, "cut_short": True}
+        )
+
     def _fail_at_limit(self, result: dict[str, Any], max_iterations: int) -> None:
         logger.warning("Loop cut short at max_iterations (%d)", max_iterations)
         self._fail(
@@ -170,9 +207,17 @@ class LoopExecutor:
         )
 
     async def _run_iteration(
-        self, config: LoopActionConfig, result: dict[str, Any]
+        self,
+        config: LoopActionConfig,
+        result: dict[str, Any],
+        wanted: int | None = None,
     ) -> bool:
         """Run the loop's body once and count it, with its failures, in result.
+
+        Args:
+            config: Loop configuration
+            result: Result of the loop so far
+            wanted: How many iterations it was to have, None if that is not known
 
         Returns:
             Whether the loop goes on
@@ -192,9 +237,15 @@ class LoopExecutor:
             raise
 
         result["iterations_completed"] += 1
-        result["errors"].extend(errors)
         if not errors:
             return True
+        cut_short = [e for e in errors if e.get("cut_short")]
+        if cut_short:
+            result["errors"].extend(e for e in errors if e not in cut_short)
+            where = f"in iteration {_count(result, wanted)}"
+            self._fail_by_timeout(result, f"{where}: {describe_failures(cut_short)}")
+            return False
+        result["errors"].extend(errors)
         ended = config.break_on_error or not all(e.get("goes_on") for e in errors)
         if ended or config.break_on_error is None:
             result["success"] = False
@@ -224,7 +275,7 @@ class LoopExecutor:
         result: dict[str, Any] = {"iterations_completed": 0, "errors": errors_list}
 
         for i in range(min(iterations, max_iterations)):
-            if self._is_halted(result):
+            if self._is_halted(result) or self._is_out_of_time(result, iterations):
                 break
             logger.debug("FOR loop iteration %d/%d", i + 1, iterations)
 
@@ -233,7 +284,7 @@ class LoopExecutor:
                 self.context.variables.set(config.iterator_variable, i)
                 logger.debug("Set %s = %d", config.iterator_variable, i)
 
-            if not await self._run_iteration(config, result):
+            if not await self._run_iteration(config, result, iterations):
                 break
         else:
             if iterations > max_iterations:
@@ -290,6 +341,9 @@ class LoopExecutor:
                 self._fail_at_limit(result, max_iterations)
                 break
 
+            if self._is_out_of_time(result):
+                break
+
             logger.debug("WHILE loop iteration %d", iteration)
 
             # Set iterator variable if specified
@@ -330,7 +384,7 @@ class LoopExecutor:
         result: dict[str, Any] = {"iterations_completed": 0, "errors": errors_list}
 
         for index, item in enumerate(items[:max_iterations]):
-            if self._is_halted(result):
+            if self._is_halted(result) or self._is_out_of_time(result, len(items)):
                 break
             logger.debug("FOREACH iteration %d/%d", index + 1, len(items))
 
@@ -341,7 +395,7 @@ class LoopExecutor:
             if config.iterator_variable:
                 self.context.variables.set(config.iterator_variable, item)
 
-            if not await self._run_iteration(config, result):
+            if not await self._run_iteration(config, result, len(items)):
                 break
         else:
             if len(items) > max_iterations:
@@ -422,6 +476,7 @@ class LoopExecutor:
                 target cannot be searched for, or it has more matches than a search
                 returns
             VisualSearchError: If the screen could not be searched
+            TimeoutError: If a timeout ended the search before its own
         """
         target = collection_config.target
         if target is None:
@@ -434,10 +489,14 @@ class LoopExecutor:
         # Import here to avoid circular dependencies
         from ...action_executors.target_resolver import TargetResolver
 
-        found = await TargetResolver(self.action_context).resolve(
-            target, find_all=True, wait=True
-        )
+        targets = TargetResolver(self.action_context)
+        found = await targets.resolve(target, find_all=True, wait=True)
         if found is None:
+            if targets.cut_short_ms is not None:
+                raise TimeoutError(
+                    "the timeout ended the search for the matches after "
+                    f"{targets.cut_short_ms} ms"
+                )
             return []
 
         search_options = getattr(target, "search_options", None)

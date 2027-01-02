@@ -375,7 +375,7 @@ Two fundamental base classes provide the foundation for all detection algorithms
 ### Enhanced State Detection Module
 
 New implementations in `state_detection/`:
-- **detector.py**: Core state detection interfaces and data models
+- **detector.py**: Detection result and its validation over several frames
 - **differential_consistency_detector.py**: Main detection algorithm
 - Transition detection and validation
 - Multi-frame stability analysis
@@ -440,7 +440,7 @@ discovery/
 ### State Detection (NEW)
 ```
 state_detection/
-├── detector.py                            # Core interfaces (300 lines)
+├── detector.py                            # Result and multi-frame validation
 └── differential_consistency_detector.py   # Main algorithm (571 lines)
 ```
 

@@ -45,7 +45,6 @@ class BaseFindOptions(ActionConfig, ABC):
         super().__init__(builder)
         self.similarity: float = builder.similarity
         self.search_regions: SearchRegions = builder.search_regions
-        self.capture_image: bool = builder.capture_image
         self.use_defined_region: bool = builder.use_defined_region
         self.max_matches_to_act_on: int = builder.max_matches_to_act_on
         self.match_adjustment_options: MatchAdjustmentOptions = (
@@ -73,10 +72,6 @@ class BaseFindOptions(ActionConfig, ABC):
     def get_search_regions(self) -> SearchRegions:
         """Get the search regions."""
         return self.search_regions
-
-    def get_capture_image(self) -> bool:
-        """Check if image capture is enabled."""
-        return self.capture_image
 
     def get_use_defined_region(self) -> bool:
         """Check if using defined regions."""
@@ -116,7 +111,6 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
         if original:
             self.similarity = original.similarity
             self.search_regions = SearchRegions(original.search_regions)
-            self.capture_image = original.capture_image
             self.use_defined_region = original.use_defined_region
             self.max_matches_to_act_on = original.max_matches_to_act_on
             self.match_adjustment_options = original.match_adjustment_options.copy()
@@ -124,11 +118,10 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
         else:
             self.similarity = DEFAULT_MIN_SIMILARITY
             self.search_regions = SearchRegions()
-            self.capture_image = True
             self.use_defined_region = False
             self.max_matches_to_act_on = -1
             self.match_adjustment_options = MatchAdjustmentOptions()
-            self.search_duration = 3.0  # Default 3 seconds, same as SikuliX default
+            self.search_duration = 0.0
 
     def _self(self) -> TBuilder:
         """Return self cast to the concrete builder type.
@@ -158,8 +151,10 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
     def set_search_regions(self, search_regions: SearchRegions) -> TBuilder:
         """Set the regions of the screen to search within.
 
-        By default, the entire screen is searched. This can be restricted to improve
-        performance and accuracy by limiting the search area.
+        They replace the search regions of every StateImage. Without them each image
+        is searched in its own, and one that has none on the entire screen. They have
+        no effect with use_defined_region, which takes those of the StateImages.
+        Regions that are linked to a StateImage are where that one is found.
 
         Args:
             search_regions: The regions to search within
@@ -168,20 +163,6 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
             This builder instance for chaining
         """
         self.search_regions = search_regions
-        return self._self()
-
-    def set_capture_image(self, capture_image: bool) -> TBuilder:
-        """Set whether to capture an image of the match for logging and debugging.
-
-        Captured images can be useful for troubleshooting but may impact performance.
-
-        Args:
-            capture_image: True to capture match images, False otherwise
-
-        Returns:
-            This builder instance for chaining
-        """
-        self.capture_image = capture_image
         return self._self()
 
     def set_use_defined_region(self, use_defined_region: bool) -> TBuilder:
@@ -233,13 +214,13 @@ class BaseFindOptionsBuilder[TBuilder: "BaseFindOptionsBuilder[Any]"](
         return self._self()
 
     def set_search_duration(self, seconds: float) -> TBuilder:
-        """Set the search duration (in seconds) for finding a match.
+        """Set how long to look again while nothing is found.
 
-        The search will continue until a match is found or this duration is reached.
-        This replaces the deprecated ActionOptions.maxWait parameter.
+        The last look starts when this time is over, so the find can take as much
+        longer as that look does.
 
         Args:
-            seconds: The maximum duration to search for a match (default: 3.0 seconds)
+            seconds: How long to look again (default: 0, which is a single look)
 
         Returns:
             This builder instance for chaining

@@ -78,6 +78,7 @@ class NavigationActionExecutor(ActionExecutorBase):
             return await self._execute_go_to_state(action, typed_config)
         elif action.type == "RUN_WORKFLOW":
             outcome = await self._execute_run_workflow(action, typed_config)
+            self.context.cut_short = outcome.cut_short
             if name := typed_config.output_variable:
                 self.context.variable_context.set(name, outcome.success)
             return outcome
@@ -222,7 +223,8 @@ class NavigationActionExecutor(ActionExecutorBase):
             How the action ended. Without untilSuccess it succeeds if every run does;
             a failed run ends the repetition unless the run goes on after such a
             failure, past this action and not at an error connection of it. With
-            untilSuccess the failures before the success are tolerated.
+            untilSuccess the failures before the success are tolerated. A timeout that
+            ends the repetition before the last run is a failure too.
 
         Raises:
             ActionExecutionError: If workflow_id is missing or unknown
@@ -281,6 +283,7 @@ class NavigationActionExecutor(ActionExecutorBase):
 
         tolerated: list[dict[str, str]] = []
         failed_runs: list[tuple[int, ActionOutcome]] = []
+        cut_short = None
         run_num = 0
         while run_num < total_runs:
             run_num += 1
@@ -290,7 +293,9 @@ class NavigationActionExecutor(ActionExecutorBase):
             tolerated.extend(outcome.tolerated)
             if not outcome.success:
                 failed_runs.append((run_num, outcome))
-                if not until_success and not self._repeats_after(action, outcome):
+                if not until_success and (
+                    outcome.cut_short or not self._repeats_after(action, outcome)
+                ):
                     break
             elif until_success:
                 break
@@ -299,11 +304,21 @@ class NavigationActionExecutor(ActionExecutorBase):
                 if halted := self.context.halt_reason():
                     failed_runs.append((run_num + 1, ActionOutcome(False, halted)))
                     break
+                if not self.context.may_try_again_in(delay_seconds):
+                    cut_short = (
+                        f"the timeout ended the repetition after {run_num} of "
+                        f"{total_runs} runs"
+                    )
+                    logger.warning(f"Action {action.id}: {cut_short}")
+                    break
                 if delay_seconds > 0:
                     logger.debug(f"Waiting {delay_ms}ms before next run")
                     self.context.time.wait(delay_seconds, self.context.stop_event)
 
         logger.info(f"Completed {run_num}/{total_runs} runs, {len(failed_runs)} failed")
+        if not until_success:
+            # The run that a timeout cut short is the one to report
+            failed_runs.sort(key=lambda run: not run[1].cut_short)
         reasons = [
             f"run {number} of {total_runs}: {_reason_of(outcome)}"
             for number, outcome in failed_runs
@@ -311,19 +326,24 @@ class NavigationActionExecutor(ActionExecutorBase):
         if until_success and outcome.success:
             tolerated += [{"action_id": action.id, "error": r} for r in reasons]
             reasons = []
+        if cut_short and not until_success:
+            reasons.insert(0, cut_short)
         if not reasons:
             return ActionOutcome(success=True, tolerated=tuple(tolerated))
 
         # The last run is the one that untilSuccess gave up after
         reason = reasons[-1 if until_success else 0]
-        if len(reasons) > 1:
-            reason += f" ({len(reasons)} runs failed)"
+        if cut_short and until_success:
+            reason = f"{cut_short}; {reason}"
+        if len(failed_runs) > 1 or (failed_runs and reason == cut_short):
+            reason += f" ({len(failed_runs)} runs failed)"
         return ActionOutcome(
             success=False,
             error=ActionExecutionError(
                 action_type=action.type, reason=reason, action_id=action.id
             ),
             tolerated=tuple(tolerated),
+            cut_short=bool(cut_short) or any(run.cut_short for _, run in failed_runs),
         )
 
     def _repeats_after(self, action: Action, outcome: ActionOutcome) -> bool:
@@ -370,12 +390,13 @@ class NavigationActionExecutor(ActionExecutorBase):
         )
 
         failures: list[str] = []
+        is_cut_short = False
         tolerated: list[dict[str, str]] = []
         executed_count = 0
         state = ExecutionState(workflow)
 
         async def run_nested(nested_action: Action) -> ActionOutcome:
-            nonlocal executed_count
+            nonlocal executed_count, is_cut_short
             outcome = await self.context.run_action(nested_action)
             executed_count += outcome.started
             tolerated.extend(outcome.tolerated)
@@ -385,7 +406,12 @@ class NavigationActionExecutor(ActionExecutorBase):
             else:
                 reason = _reason_of(outcome)
                 state.mark_failed(nested_action.id, reason)
-                failures.append(f"action '{nested_action.id}' failed: {reason}")
+                failure = f"action '{nested_action.id}' failed: {reason}"
+                if outcome.cut_short and not is_cut_short:
+                    is_cut_short = True
+                    failures.insert(0, failure)
+                else:
+                    failures.append(failure)
             return outcome
 
         try:
@@ -439,7 +465,10 @@ class NavigationActionExecutor(ActionExecutorBase):
                 reason=_shortened(f"workflow '{workflow.name}': {failures[0]}{more}"),
             )
         return ActionOutcome(
-            success=not failures, error=error, tolerated=tuple(tolerated)
+            success=not failures,
+            error=error,
+            tolerated=tuple(tolerated),
+            cut_short=bool(failures) and is_cut_short,
         )
 
 

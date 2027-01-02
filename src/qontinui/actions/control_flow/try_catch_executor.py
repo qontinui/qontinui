@@ -22,6 +22,7 @@ def _try_block_error(errors: list[dict[str, Any]]) -> dict[str, Any]:
         "message": describe_failures(errors),
         "details": errors,
         "goes_on": all(error["goes_on"] for error in errors),
+        "cut_short": any(error.get("cut_short") for error in errors),
     }
 
 
@@ -158,9 +159,13 @@ class TryCatchExecutor:
                 result["error_caught"] = error_caught
 
                 # Propagate catch errors to main errors list
-                if catch_result["errors"]:
-                    if isinstance(result["errors"], list):
-                        result["errors"].extend(catch_result["errors"])
+                if errors := catch_result["errors"]:
+                    if error_caught.get("cut_short"):
+                        # Else the error would not say what the timeout ended
+                        caught = error_caught["message"]
+                        message = f"{caught}; catchActions: {describe_failures(errors)}"
+                        errors = [{**error_caught, "message": message}]
+                    result["errors"].extend(errors)
                     result["success"] = False
 
             except (BreakLoop, ContinueLoop) as e:
@@ -189,6 +194,10 @@ class TryCatchExecutor:
 
         # Execute finally block (always executed)
         if config.finally_actions:
+            running = self.context.action_context
+            limit_around = running.finally_limit if running else None
+            if running:
+                running.finally_limit = running.waits_until
             try:
                 logger.debug(
                     "Executing FINALLY block with %d actions",
@@ -200,6 +209,9 @@ class TryCatchExecutor:
                 result["finally_actions_executed"] = finally_result["actions_executed"]
 
                 if finally_result["errors"]:
+                    for error in finally_result["errors"]:
+                        # Only the finally actions themselves go on after a timeout
+                        error["goes_on"] &= not error.get("cut_short")
                     result["errors"].extend(finally_result["errors"])
                     result["success"] = False
 
@@ -221,6 +233,10 @@ class TryCatchExecutor:
                     )
                 # Finally failures always mark as failed
                 result["success"] = False
+
+            finally:
+                if running:
+                    running.finally_limit = limit_around
 
         if loop_signal is not None:
             # Every failure that no CATCH handled, whichever block sent the signal

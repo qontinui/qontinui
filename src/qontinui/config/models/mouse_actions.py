@@ -5,13 +5,14 @@ This module provides configuration models for all mouse-related actions
 including clicks, movements, drags, and scrolling.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from qontinui_schemas.config.models.geometry import Coordinates, Region
 
 from .base_types import MouseButton
-from .geometry import Coordinates, Region
-from .targets import TargetConfig
+from .geometry import ScreenCoordinates, ScreenRegion
+from .targets import TargetConfig, read_target
 from .verification import VerificationConfig
 
 
@@ -69,7 +70,7 @@ class MouseDownActionConfig(BaseModel):
     """
 
     target: TargetConfig | None = None
-    coordinates: Coordinates | None = None
+    coordinates: ScreenCoordinates | None = None
     mouse_button: MouseButton | None = Field(None, alias="mouseButton")
 
     model_config = {"populate_by_name": True}
@@ -82,7 +83,7 @@ class MouseUpActionConfig(BaseModel):
     """
 
     target: TargetConfig | None = None
-    coordinates: Coordinates | None = None
+    coordinates: ScreenCoordinates | None = None
     mouse_button: MouseButton | None = Field(None, alias="mouseButton")
 
     model_config = {"populate_by_name": True}
@@ -96,7 +97,7 @@ class DragActionConfig(BaseModel):
     """
 
     source: TargetConfig
-    destination: TargetConfig | Coordinates | Region
+    destination: TargetConfig | ScreenCoordinates | ScreenRegion
     mouse_button: MouseButton | None = Field(None, alias="mouseButton")
     drag_duration: int | None = Field(None, alias="dragDuration")
     delay_before_move: int | None = Field(None, alias="delayBeforeMove")
@@ -104,6 +105,15 @@ class DragActionConfig(BaseModel):
     verify: VerificationConfig | None = None
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("destination", mode="before")
+    @classmethod
+    def _read_a_place_as_one(cls, destination: Any) -> Any:
+        """Else a region that is refused would be read as its first corner."""
+        if isinstance(destination, dict) and {"x", "y"} & destination.keys():
+            has_size = {"width", "height"} & destination.keys()
+            return (Region if has_size else Coordinates).model_validate(destination)
+        return read_target(destination)
 
 
 class ScrollActionConfig(BaseModel):

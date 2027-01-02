@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import AliasChoices, BaseModel, Field
 
-from .geometry import Region
+from .geometry import ScreenRegion
 
 
 class GoToStateActionConfig(BaseModel):
@@ -77,7 +77,7 @@ class ScreenshotSaveConfig(BaseModel):
 class ScreenshotActionConfig(BaseModel):
     """SCREENSHOT action configuration."""
 
-    region: Region | None = None
+    region: ScreenRegion | None = None
     output_variable: str | None = Field(None, alias="outputVariable")
     save_to_file: ScreenshotSaveConfig | None = Field(None, alias="saveToFile")
 

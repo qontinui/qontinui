@@ -35,6 +35,7 @@ class Rig:
             keyboard=keyboard,
             mouse=mouse,
             time=SimpleNamespace(wait=lambda s: self.log.append(("wait", s))),
+            time_allowed=lambda seconds: seconds,
             defaults=None,
             variable_context=None,
             accessibility=None,

@@ -4,11 +4,8 @@ This module provides functionality for detecting and matching application states
 from screenshots using various detection strategies.
 """
 
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
-
-import numpy as np
 
 
 class DetectionMethod(Enum):
@@ -19,34 +16,6 @@ class DetectionMethod(Enum):
     FEATURE = "feature"  # Feature-based matching
     ML = "ml"  # Machine learning classification
     HYBRID = "hybrid"  # Combination of methods
-
-
-@dataclass
-class StateSignature:
-    """Represents a visual signature of a state.
-
-    A signature defines the unique visual characteristics that identify a state,
-    including required elements, layout patterns, and visual features.
-
-    Attributes:
-        state_id: Unique identifier for the state
-        required_elements: Element IDs that must be present
-        optional_elements: Element IDs that may be present
-        negative_elements: Element IDs that should NOT be present
-        layout_constraints: Spatial relationships between elements
-        visual_features: Additional visual features (colors, patterns, etc.)
-    """
-
-    state_id: str
-    required_elements: set[str]
-    optional_elements: set[str] | None = None
-    negative_elements: set[str] | None = None
-    layout_constraints: dict | None = None
-    visual_features: dict | None = None
-
-    def __repr__(self) -> str:
-        """String representation of signature."""
-        return f"StateSignature(id={self.state_id}, required={len(self.required_elements)})"
 
 
 @dataclass
@@ -75,119 +44,6 @@ class StateDetectionResult:
             f"StateDetectionResult(state={self.state_id}, "
             f"confidence={self.confidence:.3f}, method={self.method.value})"
         )
-
-
-class StateDetector(ABC):
-    """Abstract base class for state detection."""
-
-    @abstractmethod
-    def detect(self, screenshot: np.ndarray) -> StateDetectionResult:
-        """Detect the current state from a screenshot.
-
-        Args:
-            screenshot: Screenshot image
-
-        Returns:
-            Detection result with state ID and confidence
-        """
-        pass
-
-    @abstractmethod
-    def register_state(self, state_id: str, signature: StateSignature) -> None:
-        """Register a state signature for detection.
-
-        Args:
-            state_id: Unique state identifier
-            signature: State signature to register
-        """
-        pass
-
-
-class TransitionDetector:
-    """Detects state transitions between frames.
-
-    Analyzes sequences of frames to identify when the application
-    transitions from one state to another.
-    """
-
-    def __init__(self) -> None:
-        """Initialize transition detector."""
-        self.previous_state: str | None = None
-        self.state_detector: StateDetector | None = None
-        self.stability_threshold = 3  # Frames to confirm stable state
-
-    def detect_transition(
-        self, current_frame: np.ndarray, previous_frame: np.ndarray | None = None
-    ) -> tuple[str, str] | None:
-        """Detect if a state transition occurred.
-
-        Args:
-            current_frame: Current screenshot
-            previous_frame: Previous screenshot (optional)
-
-        Returns:
-            Tuple of (from_state, to_state) if transition detected, None otherwise
-        """
-        if self.state_detector is None or previous_frame is None:
-            return None
-
-        # Detect state in both frames
-        previous_result = self.state_detector.detect(previous_frame)
-        current_result = self.state_detector.detect(current_frame)
-
-        # Check if we have valid detections with sufficient confidence
-        if (
-            previous_result.state_id is None
-            or current_result.state_id is None
-            or previous_result.confidence < 0.5
-            or current_result.confidence < 0.5
-        ):
-            return None
-
-        # Check if state changed
-        if previous_result.state_id != current_result.state_id:
-            # Update tracked previous state
-            from_state = self.previous_state or previous_result.state_id
-            to_state = current_result.state_id
-            self.previous_state = to_state
-            return (from_state, to_state)
-
-        # Update previous state even if no transition
-        self.previous_state = current_result.state_id
-        return None
-
-    def is_stable_state(self, frames: list[np.ndarray]) -> bool:
-        """Check if the state is stable across multiple frames.
-
-        Args:
-            frames: List of recent frames
-
-        Returns:
-            True if state is stable
-        """
-        if len(frames) < self.stability_threshold:
-            return False
-
-        if self.state_detector is None:
-            return False
-
-        # Detect state in all frames
-        detected_states: list[str | None] = []
-        for frame in frames:
-            result = self.state_detector.detect(frame)
-            # Only consider high-confidence detections
-            if result.confidence >= 0.7:
-                detected_states.append(result.state_id)
-            else:
-                detected_states.append(None)
-
-        # Check if all detections are valid and identical
-        if None in detected_states:
-            return False
-
-        # All frames should detect the same state
-        unique_states = set(detected_states)
-        return len(unique_states) == 1 and None not in unique_states
 
 
 class MultiFrameValidator:

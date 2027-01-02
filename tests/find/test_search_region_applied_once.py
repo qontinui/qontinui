@@ -21,7 +21,7 @@ from qontinui.actions.find.find_options_builder import (
 )
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
 from qontinui.cache import ActionCache, get_action_cache, set_action_cache
-from qontinui.config.models.search import SearchOptions
+from qontinui.config import SearchOptions
 from qontinui.find.backends.base import DetectionBackend, DetectionResult
 from qontinui.find.backends.cascade import CascadeDetector
 from qontinui.find.filters import RegionFilter

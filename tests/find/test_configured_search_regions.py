@@ -28,7 +28,6 @@ from qontinui.actions.find import FindAction, FindOptions, undecided
 from qontinui.actions.find.find_options_builder import (
     CascadeContext,
     CascadedRegions,
-    cascade_search_regions,
 )
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
 from qontinui.actions.find.state_image_find import find_state_images
@@ -37,7 +36,6 @@ from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.actions.screen_points import find_on_screen
 from qontinui.config import Action, ImageTarget, get_typed_config
 from qontinui.config.framework_settings import FrameworkSettings
-from qontinui.config.models.search import SearchOptions
 from qontinui.config_exceptions import NavigationConfigurationError
 from qontinui.configured_search import SearchedMonitors, monitor_to_search
 from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
@@ -171,6 +169,9 @@ def _context(
     state_map = {state.id: state for state in states}
     return SimpleNamespace(
         config=SimpleNamespace(state_map=state_map, states=states, image_map={}),
+        within_action_timeout=lambda seconds: seconds,
+        time_allowed=lambda seconds: seconds,
+        partly_done=None,
         matches_found=0,
         state_executor=object(),
         monitor_index=monitor,
@@ -948,6 +949,31 @@ async def test_the_finds_of_the_library_follow_the_linked_image(draw, pointer, m
         assert "linked to image 'panel'" in why
 
 
+async def test_the_options_of_the_basic_find_can_have_a_linked_region(draw, pointer):
+    load(button(box(ELSEWHERE)), panel())
+    state_image = registry.get_state_image("button")
+    assert state_image is not None
+    regions = SearchRegions()
+    regions.linked_images = ["panel"]
+    options = PatternFindOptionsBuilder().set_search_regions(regions).build()
+
+    async def find() -> ActionResult:
+        found = ActionResultBuilder(options)
+        objects = ObjectCollectionBuilder().with_images(state_image).build()
+        await Find().perform(found, objects)
+        return found.build()
+
+    put(draw(COPY), (-700, 300))
+    assert (await find()).success
+    put(draw(COPY), (-700, 300), icon=False)
+    result = await find()
+    assert (result.success, result.output_text) == (False, "")
+    draw(COPY)
+    result = await find()
+    assert not result.success
+    assert "linked to image 'panel'" in result.output_text
+
+
 @pytest.mark.parametrize("more", [(), (box(ELSEWHERE),)], ids=["alone", "and-more"])
 async def test_the_linked_image_is_searched_for_in_the_picture(monkeypatch, more):
     def no_screen(*_: Any, **__: Any) -> None:
@@ -1688,13 +1714,6 @@ def test_the_regions_of_the_action_win(draw):
     assert locate(state_image, searchRegions=[around]) == [(1400, 550)]
 
 
-def test_an_action_does_not_search_the_screen_for_a_region_without_an_area(draw):
-    draw(ON_PRIMARY)
-    nowhere = {"x": 0, "y": 0, "width": 0, "height": 0}
-    with pytest.raises(ValueError, match="has no area"):
-        locate(button(), searchRegions=[nowhere])
-
-
 @EVERY_SEARCH
 def test_each_pattern_has_its_own_regions(draw, finds):
     screen = draw(ON_PRIMARY)
@@ -1772,9 +1791,9 @@ async def test_the_basic_find_keeps_to_the_monitors_of_a_state_image(draw):
 @pytest.mark.parametrize("size", [(0, 0), (0, 50), (50, 0), (-5, 50)], ids=str)
 def test_a_region_without_an_area_is_not_the_whole_screen(size: tuple[int, int]):
     region = {"x": 1, "y": 2, "width": size[0], "height": size[1]}
-    options = SearchOptions.model_validate({"searchRegions": [region]})
-    with pytest.raises(ValueError, match="has no area"):
-        cascade_search_regions(CascadeContext(search_options=options))
+    target = {"type": "image", "imageIds": ["i"], "searchOptions": {"searchRegions": [region]}}
+    with pytest.raises(ValueError, match="greater than 0"):
+        get_typed_config(Action(id="a", type="CLICK", config={"target": target}))
 
 
 async def test_the_fluent_find_uses_the_regions_of_its_pattern(draw):
