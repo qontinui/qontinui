@@ -355,7 +355,9 @@ class TestShowingTheOverlay:
 
     @staticmethod
     async def _by_executor():
-        context = SimpleNamespace(config=None, defaults=None, partly_done=None)
+        context = SimpleNamespace(
+            config=None, defaults=None, partly_done=None, time_allowed=lambda s: s
+        )
         executor = LiveMouseActionExecutor(context)
         config = live_schema.HighlightActionConfig(
             target=live_schema.CoordinatesTarget(
