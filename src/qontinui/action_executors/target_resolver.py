@@ -640,7 +640,7 @@ class TargetResolver:
             searched for, and every search region of a pattern is a match of it
 
         Raises:
-            ValueError: If no image has a file to search for
+            ValueError: If no image has a file that can be read
             VisualSearchError: If the target was not found and an image could not be
                 searched for, so whether the target is on screen is unknown. An
                 UnplacedRegionError if that was in a region linked to another image
@@ -667,7 +667,9 @@ class TargetResolver:
 
         patterns, errors = self._load_patterns(image_ids, owner_state_name)
         if not patterns:
-            raise ValueError(f"No image file to search for in {image_ids}")
+            raise ValueError(
+                f"No image file to search for in {image_ids}: {'; '.join(errors)}"
+            )
 
         logger.debug(f"  Strategy {strategy} with {len(patterns)} patterns")
         action = FindAction()
@@ -868,11 +870,13 @@ class TargetResolver:
 
         for image_id in image_ids:
             configured = self._configured_state_image(image_id)
-            pattern_ids = registry.get_state_image_pattern_ids(image_id) or [
+            # The registry may list only the images that could be loaded, which would
+            # hide that one is missing
+            pattern_ids = [
                 p.image_id
                 for p in (configured.patterns if configured else [])
                 if p.image_id
-            ]
+            ] or registry.get_state_image_pattern_ids(image_id)
             searched_ids = list(dict.fromkeys(pattern_ids or [image_id]))
             for settings in image_settings(image_id, configured, searched_ids):
                 pattern_id = settings.image_id
@@ -886,9 +890,14 @@ class TargetResolver:
                     errors.append(f"image '{pattern_id}': no image file")
                     continue
                 name = metadata.get("name") or getattr(asset, "name", None)
-                pattern = Pattern.from_file(
-                    img_path=str(file_path), name=name or pattern_id
-                )
+                try:
+                    pattern = Pattern.from_file(
+                        img_path=str(file_path), name=name or pattern_id
+                    )
+                except ValueError as e:
+                    logger.warning(f"Cannot read image '{pattern_id}', skipping it: {e}")
+                    errors.append(f"image '{pattern_id}': {e}")
+                    continue
                 pattern.owner_state_name = owner_state_name
                 if configured is not None:
                     pattern.similarity = settings.similarity

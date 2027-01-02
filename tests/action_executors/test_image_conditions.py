@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from qontinui import registry
 from qontinui.action_executors.control_flow import ControlFlowExecutorAdapter
 from qontinui.action_executors.delegating_executor import DelegatingActionExecutor
 from qontinui.config import Action, get_typed_config
@@ -147,6 +149,47 @@ def test_an_if_fails_when_an_image_has_no_file(
     success, event = run(rig, _if(condition_type, "button"))
     assert not success
     assert "no image file" in str(event).lower()
+
+
+@CONDITIONS
+def test_an_if_cannot_tell_when_one_image_was_never_loaded(
+    rig: Rig, configure: Any, condition_type: str
+):
+    configure(state_image("button", "light", "nowhere"))
+    # A host lists only the images that it could load
+    registry.register_state_image_patterns("button", ["light"])
+    rig.on_screen = {}
+    success, event = run(rig, _if(condition_type, "button"))
+    assert not success
+    assert "Could not tell whether" in str(event) and "'nowhere'" in str(event)
+
+
+@CONDITIONS
+def test_an_if_searches_the_other_images_when_one_cannot_be_read(
+    rig: Rig, configure: Any, files: dict[str, str], condition_type: str
+):
+    Path(files["light"]).write_text("no image")
+    configure(state_image("button", "light", "dark"))
+    rig.on_screen = {"dark": match_at(300, 400)}
+    success, event = run(rig, _if(condition_type, "button"))
+    assert success
+    assert event["condition_result"] is (condition_type == "image_exists")
+
+    rig.on_screen = {}
+    success, event = run(rig, _if(condition_type, "button"))
+    assert not success
+    assert "Could not tell whether" in str(event) and "'light'" in str(event)
+
+
+@CONDITIONS
+def test_an_if_names_its_only_image_when_it_cannot_be_read(
+    rig: Rig, configure: Any, files: dict[str, str], condition_type: str
+):
+    Path(files["light"]).write_text("no image")
+    configure(state_image("button", "light"))
+    success, event = run(rig, _if(condition_type, "button"))
+    assert not success
+    assert "image 'light': Could not extract pixel data" in str(event)
 
 
 @CONDITIONS

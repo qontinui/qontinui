@@ -842,24 +842,7 @@ def test_a_threshold_can_be_a_number_in_a_string(draw, finds):
     assert finds(button(threshold="0.8"), None) is True
 
 
-DEFECT_22 = pytest.mark.xfail(
-    strict=True,
-    reason="Defect 22 of 2026-12-30-defects-found-by-the-ten-repo-srp-audit",
-)
-DEFECT_23 = pytest.mark.xfail(
-    strict=True,
-    reason="Defect 23 of 2026-12-30-defects-found-by-the-ten-repo-srp-audit",
-)
-
-
-@pytest.mark.parametrize(
-    "finds",
-    [
-        pytest.param(action_finds, marks=DEFECT_22),
-        find_state_finds,
-        navigation_finds,
-    ],
-)
+@EVERY_SEARCH
 def test_an_image_without_pixels_does_not_hide_another_one(draw, tmp_path, finds):
     broken = tmp_path / "broken.png"
     broken.write_text("no image")
@@ -871,14 +854,7 @@ def test_an_image_without_pixels_does_not_hide_another_one(draw, tmp_path, finds
     assert outcome(finds, button(patterns=patterns)) is True
 
 
-@pytest.mark.parametrize(
-    "finds",
-    [
-        pytest.param(action_finds, marks=DEFECT_23),
-        find_state_finds,
-        navigation_finds,
-    ],
-)
+@EVERY_SEARCH
 def test_an_image_that_was_never_registered_is_not_an_absent_one(draw, finds):
     registry.register_state_image_patterns("button", ["icon"])
     draw()
