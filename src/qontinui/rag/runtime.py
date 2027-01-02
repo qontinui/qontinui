@@ -128,7 +128,8 @@ class FoundElement:
         text_similarity: Text embedding similarity (if available)
         ocr_similarity: OCR text match ratio (if enabled)
         ocr_text: Extracted OCR text from the matched segment
-        metadata: Additional metadata about the match
+        metadata: Additional metadata about the match, with the element's
+            ``name`` and its own metadata as ``element_metadata``
     """
 
     element_id: str
@@ -340,6 +341,10 @@ class RuntimeElementFinder:
                 enable_ocr=self._enable_ocr,
             )
         return self._segment_vectorizer
+
+    def close(self) -> None:
+        """Close the project's database, so that it can be exported again."""
+        self.db.close()
 
     def _resolve_threshold(
         self,
@@ -588,6 +593,8 @@ class RuntimeElementFinder:
                         ocr_text=best_match.ocr_text,
                         metadata=(
                             {
+                                "name": element.name,
+                                "element_metadata": element.metadata,
                                 "element_type": (
                                     element.element_type.value
                                     if element.element_type

@@ -9,11 +9,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from PIL import Image
 
 from qontinui.rag import export
+from qontinui.rag.embeddings.text import TextDescriptionGenerator
+from qontinui.rag.models import GUIElementChunk
 from qontinui.rag.runtime import RuntimeElementFinder
+from qontinui.rag.segment_vectorizer import SegmentVector, SegmentVectorizer
 from qontinui.rag.vector_db import RAGIndex
 
 SIZES = {name: config["size"] for name, config in RAGIndex.VECTOR_CONFIGS.items()}
@@ -295,3 +299,79 @@ async def test_name_metadata_and_threshold_are_kept(pipeline, tmp_path: Path):
     assert elements["own"].metadata == {"k": 1}
     assert elements["own"].similarity_threshold == 0.9
     assert elements["none"].similarity_threshold is None
+
+
+def test_the_description_names_the_element(pipeline):
+    described = pipeline._generate_description(element("a", name="Sign in"))
+
+    assert described == "element named Sign in"
+
+
+def test_null_fields_are_left_out_of_the_description(pipeline):
+    described = pipeline._generate_description(
+        element("a", name=None, parent_region=None, semantic_action=None)
+    )
+
+    assert described == "element"
+
+
+async def test_null_text_fields_are_indexed_as_empty(pipeline, tmp_path: Path):
+    await run(
+        pipeline, element("a", name=None, source_app=None, semantic_action=None)
+    )
+
+    indexed_element = (await indexed(tmp_path))["a"]
+
+    assert indexed_element.name == ""
+    assert indexed_element.source_app == ""
+    assert indexed_element.semantic_action == ""
+
+
+async def test_an_element_described_otherwise_is_embedded_again(
+    pipeline, monkeypatch: pytest.MonkeyPatch
+):
+    await run(pipeline, element("a"))
+    monkeypatch.setattr(pipeline, "_generate_description", lambda _: "otherwise")
+
+    assert (await run(pipeline, element("a"))).elements_embedded == 1
+
+
+async def test_a_match_carries_the_name_and_metadata(pipeline, tmp_path: Path):
+    await run(pipeline, element("a", name="Sign in", metadata={"k": 1}))
+
+    class Vectorizer:
+        def vectorize_screenshot(self, *_: Any, **__: Any) -> list[SegmentVector]:
+            return [
+                SegmentVector(
+                    mask=np.ones((10, 20)),
+                    bbox=(0, 0, 20, 10),
+                    image_embedding=clip_vector(Image.new("RGB", (1, 1), "blue")),
+                )
+            ]
+
+        find_matches = SegmentVectorizer().find_matches
+
+    class Embedder:
+        def encode_query(self, _: str) -> list[float]:
+            return [0.1] * SIZES["text_embedding"]
+
+    finder = RuntimeElementFinder(tmp_path, "project")
+    finder._segment_vectorizer = Vectorizer()
+    finder.embedder = Embedder()
+    try:
+        (found,) = await finder.find_element("sign in", Image.new("RGB", (40, 40)))
+    finally:
+        finder.close()
+
+    assert found.metadata["name"] == "Sign in"
+    assert found.metadata["element_metadata"] == {"k": 1}
+    # Closed, so the project can be exported again
+    await run(pipeline, element("a"))
+
+
+def test_a_generated_description_names_the_element():
+    described = TextDescriptionGenerator().generate(
+        GUIElementChunk(id="a", name="Sign in")
+    )
+
+    assert described == "unknown named Sign in"

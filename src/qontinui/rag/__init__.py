@@ -19,7 +19,6 @@ from .export import (
                          check_model_compatibility,
                          load_config_metadata,
 )
-from .filters import PredictedFilters, SearchQuery, build_filter_query
 from .models import (
                          BoundingBox,
                          ElementType,
@@ -64,10 +63,6 @@ __all__ = [
     "ConfigMetadata",
     "check_model_compatibility",
     "load_config_metadata",
-    # Filters
-    "PredictedFilters",
-    "SearchQuery",
-    "build_filter_query",
     # Vector DB
     "QdrantLocalDB",
     "RAGIndex",

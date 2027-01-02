@@ -130,7 +130,7 @@ class ConfigExportPipeline:
             force_reembed: Force re-embedding even if elements unchanged
 
         Returns:
-            ExportResult with paths and statistics
+            ConfigExportResult with paths and statistics
         """
         try:
             logger.info(
@@ -250,11 +250,14 @@ class ConfigExportPipeline:
             screenshots_dir: Directory containing screenshots
 
         Returns:
-            SHA256 hash of the element and of the screenshot it is cropped from
+            SHA256 hash of the element, of the description made of it and of the
+            screenshot it is cropped from
         """
         digest = hashlib.sha256(
             json.dumps(element, sort_keys=True, default=str).encode()
         )
+        # So a change in how elements are described embeds them again
+        digest.update(self._generate_description(element).encode())
         screenshot = self._find_screenshot(element, screenshots_dir)
         if screenshot is not None:
             digest.update(screenshot.read_bytes())
@@ -399,9 +402,9 @@ class ConfigExportPipeline:
         # Create chunk
         return GUIElementChunk(
             id=element.get("id", ""),
-            name=element.get("name", ""),
+            name=element.get("name") or "",
             metadata=element.get("metadata") or {},
-            source_app=element.get("source_app", ""),
+            source_app=element.get("source_app") or "",
             source_state_id=element.get("state_id"),
             source_screenshot_id=element.get("screenshot_path")
             or element.get("source_screenshot_id"),
@@ -420,7 +423,7 @@ class ConfigExportPipeline:
             state_id=element.get("state_id"),
             parent_region=element.get("parent_region"),
             similarity_threshold=element.get("similarity_threshold"),
-            semantic_action=element.get("semantic_action", ""),
+            semantic_action=element.get("semantic_action") or "",
         )
 
     async def _store_embeddings(
@@ -600,16 +603,20 @@ class ConfigExportPipeline:
         element_type = element.get("element_type") or element.get("type") or "element"
         parts.append(element_type.replace("_", " "))
 
+        name = element.get("name")
+        if name:
+            parts.append(f"named {name}")
+
         # OCR text
         ocr_text = element.get("ocr_text") or element.get("text")
         if ocr_text:
             parts.append(f'with text "{ocr_text}"')
 
         # Additional metadata
-        if "parent_region" in element:
+        if element.get("parent_region"):
             parts.append(f"in {element['parent_region']}")
 
-        if "semantic_action" in element:
+        if element.get("semantic_action"):
             parts.append(f"for {element['semantic_action']}")
 
         description = " ".join(parts)

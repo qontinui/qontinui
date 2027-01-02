@@ -96,7 +96,6 @@ src/qontinui/rag/
 ├── IMPLEMENTATION_SUMMARY.md        ✅
 ├── CHECKLIST.md                     ✅ (this file)
 ├── runtime.py                       ✅
-├── filters.py                       ✅
 ├── export.py                        ✅
 └── embeddings/
     ├── __init__.py                  ✅
