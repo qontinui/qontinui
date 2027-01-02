@@ -119,6 +119,9 @@ class TextDescriptionGenerator:
         if element.element_subtype:
             parts.append(element.element_subtype)
 
+        if element.name:
+            parts.append(f"named {element.name}")
+
         # Add visual state if not normal
         if element.visual_state and element.visual_state.lower() != "normal":
             parts.append(element.visual_state.lower())

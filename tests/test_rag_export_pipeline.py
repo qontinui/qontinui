@@ -14,6 +14,8 @@ import pytest
 from PIL import Image
 
 from qontinui.rag import export
+from qontinui.rag.embeddings.text import TextDescriptionGenerator
+from qontinui.rag.models import GUIElementChunk
 from qontinui.rag.runtime import RuntimeElementFinder
 from qontinui.rag.segment_vectorizer import SegmentVector, SegmentVectorizer
 from qontinui.rag.vector_db import RAGIndex
@@ -365,3 +367,11 @@ async def test_a_match_carries_the_name_and_metadata(pipeline, tmp_path: Path):
     assert found.metadata["element_metadata"] == {"k": 1}
     # Closed, so the project can be exported again
     await run(pipeline, element("a"))
+
+
+def test_a_generated_description_names_the_element():
+    described = TextDescriptionGenerator().generate(
+        GUIElementChunk(id="a", name="Sign in")
+    )
+
+    assert described == "unknown named Sign in"
