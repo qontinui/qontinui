@@ -243,3 +243,38 @@ def test_images_are_found_where_they_are_found_alone(make_find):
         [match.similarity for result in alone for match in result.matches],
         atol=1e-3,
     )
+
+
+def test_cached_locations_are_used_by_a_find_of_several_images(
+    make_find, action_cache, monkeypatch
+):
+    find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+    patterns = [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")]
+    options = FindOptions(use_cache=True, store_in_cache=True)
+    wanted = [[ICON_BOX], [(500, 100, W, H)]]
+
+    first, _ = _together(find, patterns, options)
+    assert [_boxes(result) for result in first] == wanted
+
+    hits: list[str] = []
+    try_get = action_cache.try_get
+
+    def spy(key, screenshot, pattern):
+        result = try_get(key, screenshot, pattern)
+        if result.hit:
+            hits.append(pattern.name)
+        return result
+
+    monkeypatch.setattr(action_cache, "try_get", spy)
+    searched: list[dict] = []
+    search = find.template_matcher.find_matches_with_debug
+    monkeypatch.setattr(
+        find.template_matcher,
+        "find_matches_with_debug",
+        lambda **k: searched.append(k) or search(**k),
+    )
+
+    second, _ = _together(find, patterns, options)
+    assert [_boxes(result) for result in second] == wanted
+    assert sorted(hits) == ["a", "b"]
+    assert searched == []
