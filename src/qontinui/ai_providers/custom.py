@@ -51,7 +51,7 @@ import warnings
 from collections.abc import AsyncIterator
 
 from ..util.process_tree import END_LIMIT_SECONDS, kill_process_tree, run_command
-from ..util.shell_command import shell_command_line
+from ..util.shell_command import find_bash, shell_command_line
 from .base import AIProvider, AnalysisRequest, AnalysisResult
 
 logger = logging.getLogger(__name__)
@@ -680,8 +680,13 @@ class CustomScriptProvider(CustomCommandProvider):
             script_path: Path to script file
             interpreter: Script interpreter, one program (e.g., "python", "bash")
             args: Additional arguments for the script
+
+        Raises:
+            FileNotFoundError: For "bash", if Windows has no bash but that of WSL
         """
         if interpreter:
+            if interpreter == "bash" and sys.platform == "win32":
+                interpreter = find_bash()
             command = f"{shlex.quote(interpreter)} {shlex.quote(script_path)} {args}"
         else:
             command = f"{shlex.quote(script_path)} {args}"

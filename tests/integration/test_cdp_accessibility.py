@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from playwright.async_api import async_playwright
 from qontinui_schemas.accessibility import (
     AccessibilityBackend,
     AccessibilityCaptureOptions,
@@ -20,6 +19,7 @@ from qontinui_schemas.accessibility import (
 )
 
 from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
+from tests.real_browser import playwright_browser
 
 # One browser serves all tests, as starting and closing it is slow
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -32,22 +32,13 @@ PAGE = """<title>Shop</title>
 <input aria-label="Email" value="a@b.c">"""
 
 
-@pytest.fixture(scope="module")
-def free_port() -> int:
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        return int(free.getsockname()[1])
-
-
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def browser(free_port: int) -> AsyncIterator[int]:
+async def browser() -> AsyncIterator[int]:
     """Show the page in a browser of our own, and get its port."""
-    async with async_playwright() as playwright:
-        chromium = await playwright.chromium.launch(args=[f"--remote-debugging-port={free_port}"])
+    async with playwright_browser() as (chromium, port):
         page = await chromium.new_page()
         await page.set_content(PAGE)
-        yield free_port
-        await chromium.close()
+        yield port
 
 
 @pytest_asyncio.fixture(loop_scope="module")
