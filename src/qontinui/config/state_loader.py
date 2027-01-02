@@ -318,7 +318,7 @@ def _load_single_state(
                     ms_config = MatchSettingsConfig(**match_settings_dict)
                     state_image.set_match_settings(ms_config.to_match_settings())
                 except Exception as e:
-                    logger.debug(
+                    logger.warning(
                         f"State '{state_id}': failed to parse matchSettings: {e}"
                     )
 

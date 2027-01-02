@@ -870,13 +870,13 @@ class TargetResolver:
 
         for image_id in image_ids:
             configured = self._configured_state_image(image_id)
-            # The registry may list only the images that could be loaded, which would
-            # hide that one is missing
+            # Both lists: the registry may have only the images that could be loaded,
+            # which would hide that one is missing, and a host may add images to it
             pattern_ids = [
                 p.image_id
                 for p in (configured.patterns if configured else [])
                 if p.image_id
-            ] or registry.get_state_image_pattern_ids(image_id)
+            ] + (registry.get_state_image_pattern_ids(image_id) or [])
             searched_ids = list(dict.fromkeys(pattern_ids or [image_id]))
             for settings in image_settings(image_id, configured, searched_ids):
                 pattern_id = settings.image_id
@@ -896,7 +896,7 @@ class TargetResolver:
                     )
                 except ValueError as e:
                     logger.warning(f"Cannot read image '{pattern_id}', skipping it: {e}")
-                    errors.append(f"image '{pattern_id}': {e}")
+                    errors.append(f"image '{pattern_id}' ({file_path}): {e}")
                     continue
                 pattern.owner_state_name = owner_state_name
                 if configured is not None:

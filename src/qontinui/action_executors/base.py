@@ -469,7 +469,7 @@ class ActionExecutorBase(ABC):
             default: Default value if not found
 
         Returns:
-            Timing value in seconds
+            Timing value, in milliseconds or seconds as the default of that key is
         """
         try:
             category_obj = getattr(self.context.defaults, category, None)

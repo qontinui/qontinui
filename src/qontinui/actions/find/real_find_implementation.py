@@ -496,6 +496,7 @@ class RealFindImplementation:
                     pattern=pattern,
                     matches=matches_list,
                     options=options,
+                    threshold=options.similarity,
                     duration_ms=total_ms,
                     debug_data=None,
                     screenshot_timestamp=start_time,
@@ -613,6 +614,7 @@ class RealFindImplementation:
             cache_hit = False
             healed = False
             limit_reached = False
+            threshold = options.similarity  # The one that the matches passed
 
             if options.use_cache:
                 matches, cache_hit = self._try_cache_lookup(
@@ -707,6 +709,9 @@ class RealFindImplementation:
                     cascade_matches = merge_areas(per_crop, options.find_all)
                     if cascade_matches:
                         matches = cascade_matches
+                        settings = pattern.match_settings
+                        if settings and settings.min_confidence is not None:
+                            threshold = settings.min_confidence
                         limit_reached = is_cut_short(cascade_matches)
                         if debug_data is None:
                             debug_data = {}
@@ -770,7 +775,7 @@ class RealFindImplementation:
                     screenshot=screenshot_array,
                     matches=matches,
                     debug_data=debug_data,
-                    threshold=options.similarity,
+                    threshold=threshold,
                 )
                 if visual_debug_image:
                     logger.info("[REAL_FIND] Visual debug image generated successfully")
@@ -800,6 +805,7 @@ class RealFindImplementation:
                 pattern=pattern,
                 matches=matches,
                 options=options,
+                threshold=threshold,
                 duration_ms=duration_ms,
                 debug_data=debug_data if collect_debug else None,
                 visual_debug_image=visual_debug_image,
@@ -835,6 +841,7 @@ class RealFindImplementation:
                 pattern=pattern,
                 matches=[],
                 options=options,
+                threshold=options.similarity,
                 duration_ms=duration_ms,
                 debug_data={"error": _cause(e)},
             )
@@ -954,6 +961,7 @@ class RealFindImplementation:
         pattern: Pattern,
         matches: list,
         options: FindOptions,
+        threshold: float,
         duration_ms: float,
         debug_data: dict[str, Any] | None,
         visual_debug_image: str | None = None,
@@ -969,6 +977,7 @@ class RealFindImplementation:
             pattern: Pattern that was searched for
             matches: List of Match objects found
             options: Find options used
+            threshold: The least confidence of a match
             duration_ms: Time taken in milliseconds
             debug_data: Debug information dictionary
             visual_debug_image: Base64-encoded PNG image with annotated matches
@@ -1019,7 +1028,7 @@ class RealFindImplementation:
             "pattern_name": pattern_name,
             "image_path": pattern_name,  # Frontend expects image_path for display name
             "template_size": template_size,
-            "threshold": options.similarity,
+            "threshold": threshold,
             "found": len(matches) > 0,
             "confidence": matches[0].similarity if matches else 0.0,
             "location": location,

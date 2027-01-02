@@ -14,6 +14,7 @@ from typing import Any
 import cv2
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from qontinui import navigation_api, registry
 from qontinui.action_executors.find_state import FindStateExecutor
@@ -48,6 +49,7 @@ from qontinui.find.backends.cascade import CascadeDetector
 from qontinui.hal import config as hal_config
 from qontinui.hal.config import HALConfig
 from qontinui.hal.factory import HALFactory
+from qontinui.json_executor.config_parser import MatchSettingsConfig
 from qontinui.json_executor.config_parser import State as ConfigState
 from qontinui.linked_regions import UnplacedRegionError
 from qontinui.mock import MockModeManager
@@ -60,6 +62,7 @@ from qontinui.navigation_visibility import (
     VisualSearchError,
     loaded_image_searches,
 )
+from qontinui.reporting import EventCollector, EventType
 from qontinui.wrappers.find_wrapper import FindWrapper
 from qontinui.wrappers.mouse import Mouse
 
@@ -1365,9 +1368,20 @@ async def test_the_minimum_confidence_of_an_image_replaces_the_similarity(
         lambda *_: CascadeDetector(backends=[backend]),
     )
     options = FindOptions(similarity=similarity, **more)
-    places = await _state_image_places(options, matchSettings=match_settings)
+    with EventCollector([EventType.MATCH_ATTEMPTED]) as collector:
+        places = await _state_image_places(options, matchSettings=match_settings)
     assert bool(places) is found
     assert backend.sizes
+    [event] = collector.get_events()
+    assert (event.data["found"], event.data["confidence"]) == (found, 0.7 * found)
+    if found:
+        assert event.data["threshold"] == 0.5
+
+
+@pytest.mark.parametrize("minimum", [-0.1, 80])
+def test_a_minimum_confidence_is_from_zero_to_one(minimum):
+    with pytest.raises(ValidationError, match="minConfidence"):
+        MatchSettingsConfig(minConfidence=minimum)
 
 
 async def test_the_find_of_state_images_keeps_to_the_one_monitor_of_each(draw):

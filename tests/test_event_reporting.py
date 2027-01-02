@@ -2,7 +2,8 @@
 
 This test verifies that MATCH_ATTEMPTED events are emitted with complete data
 including confidence, sizes and threshold - even when matches fail to meet the
-similarity threshold.
+similarity threshold. The confidence is that of the best match, 0.0 if there is none:
+the event does not report the best score of a miss.
 """
 
 import numpy as np
@@ -34,7 +35,7 @@ class TestEventReporting:
     async def test_match_attempted_event_emitted_with_full_data(self):
         """A search that finds nothing is reported, with sizes and threshold."""
         # Create a simple test image (small red square)
-        test_image_data = np.zeros((50, 50, 3), dtype=np.uint8)
+        test_image_data = np.zeros((50, 60, 3), dtype=np.uint8)
         test_image_data[10:40, 10:40] = [255, 0, 0]  # Red square
         test_image = Image.from_numpy(test_image_data, name="test-red-square")
 
@@ -81,7 +82,7 @@ class TestEventReporting:
 
         assert event_data["pattern_name"] == "test-red-square"
         # Sizes are (width, height), where the shape of an array is (height, width)
-        assert event_data["template_size"] == (50, 50)
+        assert event_data["template_size"] == (60, 50)
         assert event_data["screenshot_size"] == (1080, 1920)
         assert event_data["threshold"] == 0.90
         assert event_data["found"] is False
@@ -90,13 +91,13 @@ class TestEventReporting:
     async def test_match_attempted_event_with_successful_match(self):
         """Test that MATCH_ATTEMPTED events are emitted even for successful matches."""
         # Create identical template and screenshot
-        test_image_data = np.zeros((50, 50, 3), dtype=np.uint8)
+        test_image_data = np.zeros((50, 60, 3), dtype=np.uint8)
         test_image_data[10:40, 10:40] = [255, 0, 0]  # Red square
         test_image = Image.from_numpy(test_image_data, name="test-red-square")
 
         # Create screenshot that contains the exact image
         screenshot_data = np.zeros((200, 200, 3), dtype=np.uint8)
-        screenshot_data[0:50, 0:50] = test_image_data  # Place template at top-left
+        screenshot_data[0:50, 0:60] = test_image_data  # Place template at top-left
         screenshot = Image.from_numpy(screenshot_data)
 
         # Set up event collector
@@ -120,7 +121,7 @@ class TestEventReporting:
         assert event_data["found"] is True
         assert event_data["confidence"] > 0.95
         assert event_data["threshold"] == 0.70
-        assert event_data["template_size"] == (50, 50)
+        assert event_data["template_size"] == (60, 50)
         assert event_data["screenshot_size"] == (200, 200)
 
     async def test_event_collector_captures_match_attempts(self):

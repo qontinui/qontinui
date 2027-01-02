@@ -56,6 +56,8 @@ class FindActionDefaults:
 
     Similarity Threshold Cascade (priority order, highest to lowest):
     1. FindOptions.similarity (action-level, explicit override) - HIGHEST
+       Only in the cascade, which searches after the template match found nothing,
+       matchSettings.minConfidence of the image replaces it
     2. Pattern.similarity (image-level override)
     3. StateImage.threshold (state image-level from JSON config)
     4. recognition.defaultThreshold of the configuration, if its file sets it

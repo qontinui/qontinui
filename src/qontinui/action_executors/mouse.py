@@ -485,11 +485,13 @@ class MouseActionExecutor(ActionExecutorBase):
         # Get timing values (convert milliseconds to seconds)
         hold_duration = (
             typed_config.press_duration
-            or self._get_default_timing("mouse", "click_hold_duration", 100)
+            if typed_config.press_duration is not None
+            else self._get_default_timing("mouse", "click_hold_duration", 100)
         ) / 1000.0
         release_delay = (
             typed_config.pause_after_release
-            or self._get_default_timing("mouse", "click_release_delay", 0)
+            if typed_config.pause_after_release is not None
+            else self._get_default_timing("mouse", "click_release_delay", 0)
         ) / 1000.0
 
         # Safety settings
@@ -688,7 +690,7 @@ class MouseActionExecutor(ActionExecutorBase):
         duration = (
             typed_config.drag_duration
             if typed_config.drag_duration is not None
-            else self._get_default_timing("mouse", "drag_default_duration", 500)
+            else self._get_default_timing("mouse", "drag_default_duration", 1000)
         ) / 1000.0
         start_delay = (
             typed_config.delay_before_move

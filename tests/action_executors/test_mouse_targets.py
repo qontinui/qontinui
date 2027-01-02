@@ -1187,6 +1187,28 @@ def test_drag_to_a_raw_point_or_rectangle(rig: Rig, destination: Any, end: Any):
 @pytest.mark.parametrize(
     "times, expected",
     [
+        ({}, [0.05, 0.1]),
+        ({"pressDuration": 70, "pauseAfterRelease": 30}, [0.07, 0.03]),
+        ({"pressDuration": 0, "pauseAfterRelease": 0}, [0.0, 0.0]),
+    ],
+    ids=["default", "stated", "none"],
+)
+def test_a_click_takes_its_time(
+    rig: Rig, times: dict[str, int], expected: list[float]
+):
+    waits: list[float] = []
+    rig.context.time.wait = waits.append
+    executor = DelegatingActionExecutor(SimpleNamespace(workflows=[]))
+    rig.context.defaults = executor.context.defaults
+    rig.context.defaults.mouse.click_safety_release = False
+
+    assert rig.run("CLICK", target=plain_image("desktop"), **times) is True
+    assert waits[-2:] == expected
+
+
+@pytest.mark.parametrize(
+    "times, expected",
+    [
         ({}, (0.1, 0.1, 1.0, 0.1)),
         (
             {"dragDuration": 700, "delayBeforeMove": 200, "delayAfterDrag": 300},

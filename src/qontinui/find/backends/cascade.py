@@ -29,8 +29,9 @@ class MatchSettings:
 
     Attributes:
         preferred_backend: Try this backend first regardless of cost ordering.
-        min_confidence: Minimum confidence threshold (0.0-1.0), used instead of the
-            similarity of the search. None keeps that one.
+        min_confidence: Minimum confidence threshold (0.0-1.0) of the cascade, used
+            instead of the similarity of the search. None keeps that one. The template
+            match before the cascade always uses the similarity.
         max_backends: Maximum number of backends to try before giving up.
         search_region: Optional (x, y, width, height) to restrict the search area.
     """
