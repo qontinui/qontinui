@@ -293,7 +293,9 @@ class NavigationActionExecutor(ActionExecutorBase):
             tolerated.extend(outcome.tolerated)
             if not outcome.success:
                 failed_runs.append((run_num, outcome))
-                if not until_success and not self._repeats_after(action, outcome):
+                if not until_success and (
+                    outcome.cut_short or not self._repeats_after(action, outcome)
+                ):
                     break
             elif until_success:
                 break
