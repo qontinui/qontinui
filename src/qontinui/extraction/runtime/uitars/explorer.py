@@ -128,6 +128,9 @@ class UITARSExplorer(RuntimeExtractor):
         A state is a screen that an action was taken on, so the screen after the
         last action is not one of them.
 
+        The ``x`` and ``y`` of a transition are in its screenshot, not absolute
+        screen coordinates as `simulate_interaction` takes them.
+
         Args:
             target: The application to explore
             config: Not used: the limits come from the UI-TARS settings
