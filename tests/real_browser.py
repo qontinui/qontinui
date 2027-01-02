@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import threading
 import time
 import urllib.request
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from playwright.async_api import Browser, async_playwright
 from playwright.sync_api import sync_playwright
 
 
@@ -72,6 +74,34 @@ def chosen_port(profile: Path) -> int | None:
     except (FileNotFoundError, PermissionError):
         return None  # Windows lets no one read it while it is being written
     return int(port) if ended else None
+
+
+@asynccontextmanager
+async def playwright_browser() -> AsyncIterator[tuple[Browser, int]]:
+    """Run a browser of Playwright, which has no tab yet, and get its port for devtools too.
+
+    The browser chooses the port: one that is chosen here can be taken before it starts.
+    """
+    # It tells its command line, which has the folder of its profile, only to automation
+    options = ["--remote-debugging-port=0", "--enable-automation"]
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(args=options)
+        try:
+            session = await browser.new_browser_cdp_session()
+            command_line = await session.send("Browser.getBrowserCommandLine")
+            await session.detach()
+            [profile] = [
+                Path(argument.partition("=")[2])
+                for argument in command_line["arguments"]
+                if argument.startswith("--user-data-dir=")
+            ]
+            end = time.monotonic() + 60
+            while (port := chosen_port(profile)) is None:
+                assert time.monotonic() < end, "The browser did not write down its port"
+                await asyncio.sleep(0.05)
+            yield browser, port
+        finally:
+            await browser.close()
 
 
 @contextmanager

@@ -1,6 +1,5 @@
 """The browser capture against a real page: what it clicks and what gets the text."""
 
-import socket
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -8,10 +7,11 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from playwright.async_api import Browser as Chromium
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import Page
 from qontinui_schemas.accessibility import AccessibilityNode, AccessibilityRole
 
 from qontinui.hal.implementations.accessibility.cdp_capture import CDPAccessibilityCapture
+from tests.real_browser import playwright_browser
 
 # One browser serves all tests, as starting and closing it is slow
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -81,15 +81,8 @@ class Browser:
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def chromium() -> AsyncIterator[tuple[Chromium, int]]:
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
-    async with async_playwright() as playwright:
-        chromium = await playwright.chromium.launch(
-            args=[f"--remote-debugging-port={port}"]
-        )
-        yield chromium, port
-        await chromium.close()
+    async with playwright_browser() as started:
+        yield started
 
 
 @pytest_asyncio.fixture(loop_scope="module")

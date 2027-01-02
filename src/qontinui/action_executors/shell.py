@@ -22,7 +22,7 @@ from ..config.models.shell_actions import (
 from ..config.schema import Action
 from ..exceptions import ActionExecutionError
 from ..util.process_tree import run_command
-from ..util.shell_command import shell_command_line
+from ..util.shell_command import find_bash, shell_command_line
 from .base import ActionExecutorBase
 from .registry import register_executor
 
@@ -149,9 +149,6 @@ class ShellActionExecutor(ActionExecutorBase):
         description = typed_config.description or command[:50]
         logger.info(f"Executing SHELL: {description}")
 
-        # Build shell command
-        shell_executable, shell_flag = self._get_shell_executable(typed_config.shell)
-
         # Prepare subprocess arguments
         timeout_seconds = (typed_config.timeout or 30000) / 1000.0
         env = self._build_environment(typed_config.environment)
@@ -159,6 +156,8 @@ class ShellActionExecutor(ActionExecutorBase):
         cwd = self._normalize_path(typed_config.working_directory)
 
         try:
+            shell_executable, shell_flag = self._get_shell_executable(typed_config.shell)
+
             # Execute command
             result = run_command(
                 shell_command_line(shell_executable, shell_flag, command),
@@ -372,6 +371,9 @@ class ShellActionExecutor(ActionExecutorBase):
 
         Returns:
             Tuple of (executable, flag)
+
+        Raises:
+            FileNotFoundError: If Windows has no bash but that of WSL
         """
         system = platform.system()
 
@@ -382,8 +384,11 @@ class ShellActionExecutor(ActionExecutorBase):
             else:
                 return ("/bin/sh", "-c")
 
+        if shell == "bash" and system == "Windows":
+            return (find_bash(), "-c")
+
         shell_map = {
-            "bash": ("/bin/bash" if system != "Windows" else "bash.exe", "-c"),
+            "bash": ("/bin/bash", "-c"),
             "sh": ("/bin/sh" if system != "Windows" else "sh.exe", "-c"),
             "zsh": ("/bin/zsh" if system != "Windows" else "zsh.exe", "-c"),
             "powershell": (
