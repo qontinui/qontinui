@@ -104,12 +104,13 @@ models:
     ttl: 300
     useModelName: "qontinui-grounding-v1"
     aliases:
-      - qontinui-grounding
       - grounding-v1
 
   # --- Qontinui Grounding v5: Balanced web + runner + iso training set ---
   # LoRA-merged checkpoint, 2,504 samples (runner/web/iso balanced), 1 epoch,
   # train loss 0.4153, eval loss 0.2407. Successor to v1's isolated-only set.
+  # It holds `qontinui-grounding`, the alias of the model that shipped. On a host
+  # that runs the correction loop, a ship moves that alias to the shipped entry.
   qontinui-grounding-v5:
     cmd: >
       /opt/venvs/vllm/bin/vllm serve /models/qontinui-grounding-v5
@@ -123,6 +124,7 @@ models:
     ttl: 300
     useModelName: "qontinui-grounding-v5"
     aliases:
+      - qontinui-grounding
       - grounding-v5
 
   # The shape of an entry for v6. Do not uncomment it for an evaluation: the
