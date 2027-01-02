@@ -21,10 +21,13 @@ whether a timeout made it fail.
 
 
 def describe_failures(errors: list[dict[str, Any]]) -> str:
-    """Say in one line what the first of these failures is, and how many there are."""
+    """Say in one line what the first of these failures is, and how many there are.
+
+    One that a timeout cut short comes first: that is what ended the run of the actions.
+    """
     if not errors:
         return "it gave no reason"
-    first = errors[0]
+    first = next((e for e in errors if e.get("cut_short")), errors[0])
     text = str(first["message"])
     if "action_id" in first:
         text = f"action '{first['action_id']}' failed: {text}"

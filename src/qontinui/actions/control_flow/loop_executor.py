@@ -129,13 +129,21 @@ class LoopExecutor:
             # raised before result.update() could run).
             result["iterations_completed"] = e.iterations_completed
             errors_list.extend(e.errors)
-            if e.errors and config.break_on_error is not False:
+            is_cut_short = any(error.get("cut_short") for error in e.errors)
+            if is_cut_short or (e.errors and config.break_on_error is not False):
                 result["success"] = False
 
         except Exception as e:
             logger.error("Loop could not run: %s", e, exc_info=True)
             result["success"] = False
-            errors_list.append({"type": type(e).__name__, "message": str(e)})
+            is_cut_short = bool(self.action_context and self.action_context.cut_short)
+            errors_list.append(
+                {
+                    "type": type(e).__name__,
+                    "message": str(e),
+                    "cut_short": is_cut_short,
+                }
+            )
 
         finally:
             loop_iterators.reset(token)
@@ -178,7 +186,6 @@ class LoopExecutor:
         """
         if self.action_context is None or self.action_context.may_try_again_in(0):
             return False
-        self.action_context.times_cut_short += 1
         self._fail_by_timeout(result, f"after {_count(result, wanted)} iterations")
         return True
 
@@ -187,7 +194,9 @@ class LoopExecutor:
         """Record that a timeout ended the loop, as the first reason to report."""
         result["success"] = False
         message = f"the timeout ended the loop {where}"
-        result["errors"].insert(0, {"type": "TimeoutError", "message": message})
+        result["errors"].insert(
+            0, {"type": "TimeoutError", "message": message, "cut_short": True}
+        )
 
     def _fail_at_limit(self, result: dict[str, Any], max_iterations: int) -> None:
         logger.warning("Loop cut short at max_iterations (%d)", max_iterations)
@@ -230,12 +239,14 @@ class LoopExecutor:
         result["iterations_completed"] += 1
         if not errors:
             return True
-        ended = config.break_on_error or not all(e.get("goes_on") for e in errors)
-        if ended and any(e.get("cut_short") for e in errors):
+        cut_short = [e for e in errors if e.get("cut_short")]
+        if cut_short:
+            result["errors"].extend(e for e in errors if e not in cut_short)
             where = f"in iteration {_count(result, wanted)}"
-            self._fail_by_timeout(result, f"{where}: {describe_failures(errors)}")
+            self._fail_by_timeout(result, f"{where}: {describe_failures(cut_short)}")
             return False
         result["errors"].extend(errors)
+        ended = config.break_on_error or not all(e.get("goes_on") for e in errors)
         if ended or config.break_on_error is None:
             result["success"] = False
         if ended:

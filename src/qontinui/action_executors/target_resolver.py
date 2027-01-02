@@ -314,12 +314,14 @@ class TargetResolver:
             acts_on_several=acts_on_several,
         )
         self.cut_short_ms = None
+        self.context.cut_short = False
+        # A single look takes time too, so a search after it is not the first wait
+        timeout = self.context.time_allowed(wait.timeout or 0)
         if not wait.timeout:
             return await self._look(target_config, find_all)
 
         time = self.context.time
         start = time.now()
-        timeout = self.context.time_allowed(wait.timeout)
         looks = 0
         reported: set[str] = set()
         while True:
@@ -347,7 +349,7 @@ class TargetResolver:
                 self.context.waited_in_vain = True
                 if timeout < wait.timeout and not (is_last or halted):
                     self.cut_short_ms = round(timeout * 1000)
-                    self.context.times_cut_short += 1
+                    self.context.cut_short = True
                 if failure is not None:
                     raise failure
                 if halted:

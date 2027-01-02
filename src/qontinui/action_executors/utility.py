@@ -122,7 +122,7 @@ class UtilityActionExecutor(ActionExecutorBase):
             logger.info(f"Waiting {duration_ms}ms ({duration_seconds}s)")
             self.context.wait(duration_seconds)
             if duration_ms < wanted_ms:
-                self.context.times_cut_short += 1
+                self.context.cut_short = True
                 cut_short = ActionExecutionError(
                     action_type="WAIT",
                     reason=f"the timeout ended the wait after {duration_ms} of "

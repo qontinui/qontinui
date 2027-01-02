@@ -202,8 +202,9 @@ class ExecutionContext:
     # starting, if it is this one
     finally_limit: datetime | None = field(default=None)
 
-    # How often a timeout has ended something early or kept it from starting so far
-    times_cut_short: int = field(default=0)
+    # Whether a timeout is why the action under way fails: its own or that of an action
+    # around it. After run_action() only one around the action that ended counts
+    cut_short: bool = field(default=False)
 
     # Once set, by any thread, no action starts, however deeply nested
     stop_event: threading.Event = field(default_factory=threading.Event)
@@ -307,10 +308,10 @@ class ExecutionContext:
         The first wait of an action with a timeout counts from when the action began. So
         the time it takes to start does not shorten a wait as long as the timeout.
         """
-        began = self.attempt_began or self.time.now()
-        self.attempt_began = None
         if self.waits_until is None:
             return seconds
+        began = self.attempt_began or self.time.now()
+        self.attempt_began = None
         left = (self.waits_until - began).total_seconds()
         return float(max(0.0, min(seconds, left)))
 

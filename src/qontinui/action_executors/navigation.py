@@ -78,6 +78,7 @@ class NavigationActionExecutor(ActionExecutorBase):
             return await self._execute_go_to_state(action, typed_config)
         elif action.type == "RUN_WORKFLOW":
             outcome = await self._execute_run_workflow(action, typed_config)
+            self.context.cut_short = outcome.cut_short
             if name := typed_config.output_variable:
                 self.context.variable_context.set(name, outcome.success)
             return outcome
@@ -306,7 +307,6 @@ class NavigationActionExecutor(ActionExecutorBase):
                         f"the timeout ended the repetition after {run_num} of "
                         f"{total_runs} runs"
                     )
-                    self.context.times_cut_short += 1
                     logger.warning(f"Action {action.id}: {cut_short}")
                     break
                 if delay_seconds > 0:
@@ -314,6 +314,9 @@ class NavigationActionExecutor(ActionExecutorBase):
                     self.context.time.wait(delay_seconds, self.context.stop_event)
 
         logger.info(f"Completed {run_num}/{total_runs} runs, {len(failed_runs)} failed")
+        if not until_success:
+            # The run that a timeout cut short is the one to report
+            failed_runs.sort(key=lambda run: not run[1].cut_short)
         reasons = [
             f"run {number} of {total_runs}: {_reason_of(outcome)}"
             for number, outcome in failed_runs
@@ -338,6 +341,7 @@ class NavigationActionExecutor(ActionExecutorBase):
                 action_type=action.type, reason=reason, action_id=action.id
             ),
             tolerated=tuple(tolerated),
+            cut_short=bool(cut_short) or any(run.cut_short for _, run in failed_runs),
         )
 
     def _repeats_after(self, action: Action, outcome: ActionOutcome) -> bool:
@@ -384,12 +388,13 @@ class NavigationActionExecutor(ActionExecutorBase):
         )
 
         failures: list[str] = []
+        is_cut_short = False
         tolerated: list[dict[str, str]] = []
         executed_count = 0
         state = ExecutionState(workflow)
 
         async def run_nested(nested_action: Action) -> ActionOutcome:
-            nonlocal executed_count
+            nonlocal executed_count, is_cut_short
             outcome = await self.context.run_action(nested_action)
             executed_count += outcome.started
             tolerated.extend(outcome.tolerated)
@@ -399,7 +404,12 @@ class NavigationActionExecutor(ActionExecutorBase):
             else:
                 reason = _reason_of(outcome)
                 state.mark_failed(nested_action.id, reason)
-                failures.append(f"action '{nested_action.id}' failed: {reason}")
+                failure = f"action '{nested_action.id}' failed: {reason}"
+                if outcome.cut_short and not is_cut_short:
+                    is_cut_short = True
+                    failures.insert(0, failure)
+                else:
+                    failures.append(failure)
             return outcome
 
         try:
@@ -453,7 +463,10 @@ class NavigationActionExecutor(ActionExecutorBase):
                 reason=_shortened(f"workflow '{workflow.name}': {failures[0]}{more}"),
             )
         return ActionOutcome(
-            success=not failures, error=error, tolerated=tuple(tolerated)
+            success=not failures,
+            error=error,
+            tolerated=tuple(tolerated),
+            cut_short=bool(failures) and is_cut_short,
         )
 
 

@@ -344,7 +344,9 @@ look. EXISTS, FIND_STATE and conditions look once.
 
 The `timeout` in the `execution` settings of an action limits all its waits together, in
 milliseconds, a year at most; 0 is no limit. After it the action does not wait for its
-target any longer and is not tried again. An attempt that is under way goes on.
+target any longer and is not tried again. An attempt that is under way goes on. A wait as long
+as the timeout of its own action is not cut short. One inside another action is, unless the
+timeout of that action is longer than the wait, since its time starts earlier.
 
 The actions inside a LOOP, an IF, a TRY_CATCH, a workflow or a GO_TO_STATE have this limit
 too: after it none of them starts, not even those in `catchActions`. Only BREAK and CONTINUE do,
@@ -355,7 +357,8 @@ no other run.
 The `finallyActions` start after a timeout too, so that they can release what the action holds,
 such as a mouse button, but not after the run was stopped. They have no time left: a search looks
 once, a wait ends at once and a loop starts no iteration. What a timeout cuts short there fails,
-and the other `finallyActions` still run.
+and the other `finallyActions` still run. Inside them the `catchActions` of a TRY_CATCH start after
+the timeout as well.
 
 An action that could not do all that it was to do because of its timeout has failed, and the
 error says how far it came: "the timeout ended the loop after 3 of 8 iterations". That holds
@@ -369,7 +372,8 @@ the actions inside it count, and end with its timeout. So does the pause before 
 
 Where an action with a `retryCount` acts on several matches, by `allResults` or
 `maxMatchesToActOn`, a retry goes on with the match that failed, where the first attempt found
-it, and does not act on those before it again.
+it, and does not act on those before it again. It does all of the action to that match: after a
+DOUBLE_CLICK whose second press failed, the match has had three presses.
 
 An action with a `retryCount` of its own waits again for each retry. After a wait
 `execution.defaultRetryCount` does not try the action again.
