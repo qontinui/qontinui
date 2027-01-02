@@ -614,7 +614,7 @@ class RealFindImplementation:
             cache_hit = False
             healed = False
             limit_reached = False
-            threshold = options.similarity  # The one that the matches passed
+            threshold = options.similarity  # A cached match keeps this one too
 
             if options.use_cache:
                 matches, cache_hit = self._try_cache_lookup(
@@ -775,7 +775,7 @@ class RealFindImplementation:
                     screenshot=screenshot_array,
                     matches=matches,
                     debug_data=debug_data,
-                    threshold=threshold,
+                    threshold=options.similarity,  # What the candidates were held to
                 )
                 if visual_debug_image:
                     logger.info("[REAL_FIND] Visual debug image generated successfully")

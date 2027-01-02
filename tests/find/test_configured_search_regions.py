@@ -1384,6 +1384,13 @@ def test_a_minimum_confidence_is_from_zero_to_one(minimum):
         MatchSettingsConfig(minConfidence=minimum)
 
 
+async def test_match_settings_that_cannot_be_read_are_named_in_the_log(draw, caplog):
+    draw(ON_PRIMARY)
+    settings = {"minConfidence": 80}
+    assert await _state_image_places(FindOptions(), matchSettings=settings)
+    assert "failed to parse matchSettings" in caplog.text
+
+
 async def test_the_find_of_state_images_keeps_to_the_one_monitor_of_each(draw):
     options = FindOptions(similarity=0.8)
 
