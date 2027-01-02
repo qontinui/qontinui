@@ -159,6 +159,8 @@ class FindStateExecutor(ActionExecutorBase):
             return False
 
         active_states = [sid for sid in searches if sid in visibility.found]
+        # A state that was found is a match of the run, as min_matches counts them
+        self.context.matches_found += len(active_states)
 
         # Store result
         if config.output_variable:

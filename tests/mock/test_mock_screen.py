@@ -180,6 +180,7 @@ async def test_mock_find_state_misses_a_state_not_shown():
         config=SimpleNamespace(state_map={"id-B": state_b}),
         monitor_index=None,
         variable_context=None,
+        matches_found=0,
         emit_action_event=lambda *_: None,
     )
     action = Action(id="act", type="FIND_STATE", config={"stateIds": ["id-B"]})

@@ -514,6 +514,35 @@ the run goes on after the failed action (see below).
 `maxIterations` is a safety limit: a loop that it cuts short has failed. To act on fewer
 matches, set `maxMatches` in the target's search options instead.
 
+## Success criteria and expectations
+
+A workflow succeeds if every action that ran did. A success criterion, in
+`expectations.success_criteria` of the workflow, takes the place of that rule: a run that
+meets it succeeds although actions failed, and one that does not fails although none did.
+A run that ended early meets no criterion.
+
+The counts of actions cover the workflow's own actions: a control-flow action counts once,
+by its own result, and the actions it runs are not counted. Only `checkpoint_passed`, and
+the checkpoint names of a custom expression, also see those.
+
+| `type` | Met if |
+|--------|--------|
+| `all_actions_pass` | no action failed |
+| `min_matches` | what the run's actions found, and the states `FIND_STATE` found, come to at least `min_matches`. What `VANISH` searches and the state checks of `GO_TO_STATE` find is not counted; what the transition workflows it runs find is |
+| `max_failures` | at most `max_failures` actions failed. The run only reaches a later action if it goes on after a failure (see below) |
+| `checkpoint_passed` | every action named by `checkpoint_name` or `checkpoints` succeeded |
+| `required_states` | every state named in `required_states` was reached |
+| `custom` | the Python comparison in `custom_expression` is true |
+
+A custom expression can read the numbers `total_actions`, `successful_actions`,
+`failed_actions` (or `failures`), `skipped_actions` and `match_count`, the number
+`len(matches)`, and the sets of names `states_reached` (or `states`),
+`checkpoints_passed` (or `checkpoints`) and `checkpoints_failed`.
+
+The only expectation of an action is `checkpoint_name`, which `checkpoint_passed` can name
+beside the action's own name. A configuration that asks for an expectation or a criterion
+that cannot be checked does not load, and the error names it.
+
 ## What a run does after a failure
 
 A failed action makes the run fail. Whether the run goes on is decided by the first of
