@@ -783,9 +783,8 @@ def test_the_error_names_the_action_that_the_timeout_cut_short(failing: Action):
 
 
 def test_a_called_workflow_names_the_action_that_the_timeout_cut_short(failing: Action):
-    failing = failing.model_copy(update={"execution": {"continueOnError": True}})
-    tolerant = Action.model_validate(
-        failing.model_dump(by_alias=True, exclude_none=True)
+    tolerant = Action(
+        id="k", type="KEY_PRESS", config=failing.config, execution={"continueOnError": True}
     )
     run = Run(w=called_workflow("w", tolerant, waiting("cut", 5000)))
     outcome = run(action("RUN_WORKFLOW", 3000, workflowId="w"))
