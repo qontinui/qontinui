@@ -19,12 +19,9 @@ from .export import (
                          check_model_compatibility,
                          load_config_metadata,
 )
-from .filters import PredictedFilters, SearchQuery, build_filter_query
 from .models import (
                          BoundingBox,
                          ElementType,
-                         EmbeddedElement,
-                         ExportResult,
                          GUIElementChunk,
                          SearchResult,
 )
@@ -47,9 +44,7 @@ __all__ = [
     "BoundingBox",
     "ElementType",
     "GUIElementChunk",
-    "EmbeddedElement",
     "SearchResult",
-    "ExportResult",
     # Embeddings - Text
     "TextEmbedder",
     "TextDescriptionGenerator",
@@ -64,10 +59,6 @@ __all__ = [
     "ConfigMetadata",
     "check_model_compatibility",
     "load_config_metadata",
-    # Filters
-    "PredictedFilters",
-    "SearchQuery",
-    "build_filter_query",
     # Vector DB
     "QdrantLocalDB",
     "RAGIndex",
