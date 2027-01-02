@@ -243,3 +243,18 @@ def test_images_are_found_where_they_are_found_alone(make_find):
         [match.similarity for result in alone for match in result.matches],
         atol=1e-3,
     )
+
+
+def test_cached_locations_are_used_by_a_find_of_several_images(make_find, action_cache):
+    find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
+    patterns = [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")]
+    options = FindOptions(use_cache=True, store_in_cache=True)
+    wanted = [[ICON_BOX], [(500, 100, W, H)]]
+
+    first, _ = _together(find, patterns, options)
+    assert [_boxes(result) for result in first] == wanted
+
+    find.template_matcher = None  # a second search would fail
+
+    second, _ = _together(find, patterns, options)
+    assert [_boxes(result) for result in second] == wanted
