@@ -1,8 +1,6 @@
 """The Next.js analyzer reports what small Next.js projects declare."""
 
 import asyncio
-import os
-import shutil
 from pathlib import Path
 
 import pytest
@@ -33,17 +31,7 @@ from qontinui.extraction.static.nextjs import NextJSStaticAnalyzer
 from qontinui.extraction.static.react.hint_generator import HintGenerator
 from qontinui.extraction.static.react.route_analyzer import RouteAnalyzer
 
-PARSER_DIR = Path(typescript.__file__).parent
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _parser_can_run() -> None:
-    if shutil.which("node") and (PARSER_DIR / "node_modules/@babel/parser").is_dir():
-        return
-    message = f"needs Node.js and `npm install` in {PARSER_DIR}"
-    if os.environ.get("CI"):
-        pytest.fail(message)
-    pytest.skip(message)
+pytestmark = pytest.mark.usefixtures("parser_can_run")
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:
@@ -466,6 +454,21 @@ SHELL = "const Shell = () => <p />;\n"
             "export default class extends React.Component { render() { return <p />; } }",
             "default",
         ),
+        ("export default withAuth(() => <p />);", "default"),
+        ("export default Sentry.withProfiler(() => <p />);", "default"),
+        ("export default connect(state)(withUser(() => <p />));", "default"),
+        ("export default withAuth(function Page() { return <p />; });", "Page"),
+        ("const Page = withAuth(() => <p />);\nexport default Page;", "Page"),
+        ("const Page = class extends Component {};\nexport default Page;", "Page"),
+        ("export default withAuth(class Page extends React.Component {});", "Page"),
+        ("export default () => user ? <p /> : <b />;", "default"),
+        ("export default () => { return user && (open ? null : <b />); };", "default"),
+        # These functions are no components
+        ("export default withAuth((request, response) => response.end());", None),
+        ("const Rows = items.map(item => <li />);\nexport default Rows;", None),
+        ("const Page = lazy(() => import('./view'));\nexport default Page;", None),
+        ("const Rows = map(items, item => <li />);\nexport default Rows;", None),
+        ("export default debounce(() => <p />);", None),
         ("export { default } from './view';", None),
         ("import View from './view';\nexport default memo(View);", None),
         ("const total = useMemo(() => 1);\nexport default total;", None),
@@ -527,6 +530,20 @@ def test_app_router_hooks(tmp_path: Path) -> None:
     ]
     # The router of next/navigation holds no state
     assert _hook(result, "useRouter") == []
+    # No variable counts a second time as the state of a custom hook
+    assert len(result.state_variables) == 4
+
+
+def test_a_part_of_a_page_has_the_route_of_the_page(tmp_path: Path) -> None:
+    source = (
+        "'use client';\n"
+        "export default function About() {\n"
+        "  const [isOpen, setIsOpen] = useState(false);\n"
+        "  return <p>{isOpen && <Menu />}</p>;\n}\n"
+    )
+    result = _analyze(tmp_path, {"app/about/page.tsx": source})
+
+    assert [s.parent_route for s in result.visibility_states] == ["/about", "/about"]
 
 
 def test_pages_router_hook(tmp_path: Path) -> None:
@@ -566,7 +583,7 @@ def test_hooks_of_other_libraries_do_not_count(tmp_path: Path) -> None:
         },
     )
 
-    assert result.state_variables == []
+    assert [v.name for v in result.state_variables if v.scope == StateScope.ROUTE] == []
 
 
 def test_a_file_with_a_syntax_error_is_named(tmp_path: Path) -> None:
@@ -675,6 +692,139 @@ def test_a_parser_that_cannot_run_is_an_error(tmp_path: Path) -> None:
 
     with pytest.raises(OSError):
         asyncio.run(analyzer.analyze(StaticConfig(source_root=tmp_path)))
+
+
+BOTH = "basePath and i18n.locales"
+
+
+@pytest.mark.parametrize(
+    "name, source",
+    [
+        ("js", "module.exports = { basePath: '/docs', i18n: { locales: ['en', 'de'] } };"),
+        (
+            "mjs",
+            "const base = '/docs';\nconst locales = ['en', 'de'];\n"
+            "const config = { 'basePath': base, i18n: { locales, domains } };\n"
+            "export default withBundle({ enabled })(withMDX(config, { a: 1 }));",
+        ),
+        (
+            "ts",
+            "const locales = ['en', 'de'] as const;\n"
+            "const config: NextConfig = { ...rest, basePath: '/docs/', i18n: { locales } };\n"
+            "export default async () => { return config satisfies NextConfig; };",
+        ),
+    ],
+)
+def test_the_base_path_and_the_locales(tmp_path: Path, name: str, source: str) -> None:
+    result = _analyze(tmp_path, {f"next.config.{name}": source})
+
+    assert (result.base_path, result.locales) == ("/docs", ["en", "de"])
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "exports = module.exports = { basePath: '/docs' };",
+        "const config = { basePath: '/docs' };\nconfig.env = { a: 1 };\n"
+        "config.i18n.locales.push('de');\nconfig.env.list.map(log);\nmodule.exports = config;",
+        "module.exports = { basePath: '/docs' };\nmodule.exports.env = { a: 1 };",
+        "module.exports = withPlugins([withImages], { basePath: '/docs' });",
+        "const withBase = config => ({ ...config, basePath: '/docs' });\n"
+        "module.exports = withBase({ output: 'export' });",
+        "module.exports = withSentryConfig({ basePath: '/docs' }, sentry);",
+        "const basePath = '/docs';\nconst assets = basePath.replace('/', '');\n"
+        "if (!basePath.startsWith('/')) fail(basePath);\nmodule.exports = { basePath };",
+        "const c = { basePath: '/docs' };\nconst name = c.basePath.slice(1);\nmodule.exports = c;",
+        "const withLog = c => { log(c); return c; };\n"
+        "module.exports = withLog({ basePath: '/docs' });",
+        "const c = { basePath: '/docs' };\nconst d = c;\nd.env = {};\nshow(c);\n"
+        "function show(x) { print(x); x.env.a = 1; }\nconsole.log(c);\nexport default withX(c);",
+    ],
+)
+def test_a_base_path_that_the_file_shows(tmp_path: Path, source: str) -> None:
+    result = _analyze(tmp_path, {"next.config.js": source})
+
+    assert result.base_path == "/docs"
+    assert [w for w in result.warnings if "basePath" in w] == []
+
+
+@pytest.mark.parametrize(
+    "source, names",
+    [
+        ("module.exports = { output: 'export' };", ""),
+        ("module.exports = withSentryConfig({ output: 'export' }, { org: 'a' });", ""),
+        (
+            "import base from './base';\nexport default withSentryConfig(base, { org: 'a' });",
+            BOTH,
+        ),
+        ("module.exports = withSentryConfig(require('./base'), { org: 'a' });", BOTH),
+        (
+            "module.exports = withX(async phase => {\n"
+            "  if (phase) return { basePath: '/a' };\n  return {};\n}, { org: 'a' });",
+            BOTH,
+        ),
+        ("module.exports = Object.assign({}, base, { output: 'export' });", BOTH),
+        ("module.exports = withX({}, ...more);", BOTH),
+        ("module.exports = withX({ enabled: true }, { basePath: '/a', i18n: {} });", "basePath"),
+        ("const c = { basePath: '/a' };\nc.basePath = process.env.BP;\nexport default c;", "basePath"),
+        ("const c = {};\nif (a) c.basePath = '/a';\nmodule.exports = c;", "basePath"),
+        ("const c = {};\nObject.assign(c, more);\nmodule.exports = c;", BOTH),
+        ("const c = {};\nc[name] = '/a';\nmodule.exports = c;", BOTH),
+        (
+            "const locales = ['en'];\nlocales.push('de');\nexport default { i18n: { locales } };",
+            "i18n.locales",
+        ),
+        (
+            "const c = { i18n: { locales: ['en'] } };\nc.i18n.locales.push('de');\n"
+            "export default c;",
+            "i18n.locales",
+        ),
+        (
+            "const i18n = { locales: ['en'] };\ndelete i18n.locales;\nexport default { i18n };",
+            "i18n.locales",
+        ),
+        ("const c = {};\nconst d = c;\nd.basePath = '/a';\nmodule.exports = c;", "basePath"),
+        ("const c = {};\nlet d;\nd = c;\nd.basePath = '/a';\nmodule.exports = c;", "basePath"),
+        ("const c = module.exports = {};\nc.basePath = '/a';", "basePath"),
+        ("module.exports = {};\nconst c = module.exports;\nc.basePath = '/a';", "basePath"),
+        (
+            "const c = { i18n: { locales: ['en'] } };\nconst { i18n } = c;\n"
+            "i18n.locales.push('de');\nmodule.exports = c;",
+            "i18n.locales",
+        ),
+        ("const c = {};\nsetup(c);\nmodule.exports = c;", BOTH),
+        (
+            "const c = {};\nsetup(1, c);\nfunction setup(n, x) { x.basePath = '/a'; }\n"
+            "module.exports = c;",
+            "basePath",
+        ),
+        (
+            "const withBase = c => { c.basePath = '/a'; return c; };\n"
+            "module.exports = withBase({});",
+            "basePath",
+        ),
+        ("const f = x => x(x);\nf(f);\nmodule.exports = f();", BOTH),
+        ("module.exports = {};\nmodule.exports.basePath = '/a';", "basePath"),
+        ("module.exports = {};\nexports.basePath = '/a';", "basePath"),
+        ("module.exports = {};\nif (a) module.exports = { basePath: '/a' };", BOTH),
+        ("if (a) module.exports = { basePath: '/a' };", BOTH),
+        ("a && (module.exports = { basePath: '/a' });", BOTH),
+        ("module.exports = { basePath: process.env.BASE };", "basePath"),
+        ("let base = '/a'; base = '/b';\nexport default { basePath: base };", "basePath"),
+        ("module.exports = { i18n };", "i18n.locales"),
+        ("module.exports = { basePath: '/a', ...rest, i18n: {} };", "basePath"),
+        ("module.exports = require('./base');", BOTH),
+    ],
+)
+def test_a_computed_setting_is_a_warning(tmp_path: Path, source: str, names: str) -> None:
+    result = _analyze(tmp_path, {"next.config.js": source})
+
+    assert (result.base_path, result.locales) == ("", [])
+    file = tmp_path / "next.config.js"
+    assert [w.split(". ")[0] for w in result.warnings] == (
+        [f"{file} does not show the value of {names}"] if names else []
+    )
 
 
 @pytest.mark.parametrize("mode", [ExtractionMode.STATIC_ONLY, ExtractionMode.WHITE_BOX])

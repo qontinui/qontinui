@@ -14,7 +14,7 @@ from pathlib import Path
 
 from qontinui.extraction.config import FrameworkType
 from qontinui.extraction.models.static import RouteType
-from qontinui.extraction.static.models import StaticConfig
+from qontinui.extraction.static.models import StaticAnalysisResult, StaticConfig
 from qontinui.extraction.static.react.analyzer import ReactStaticAnalyzer
 
 from .app_router import (
@@ -43,13 +43,37 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
     Handles both App Router (app/) and Pages Router (pages/).
     """
 
-    def _add_framework_results(self, config: StaticConfig) -> None:
-        """
-        Add what the conventions of Next.js say about the parsed files.
+    async def analyze(self, config: StaticConfig) -> StaticAnalysisResult:
+        """Analyze a Next.js project, with what its configuration says about its URLs."""
+        result = await super().analyze(config)
+        await self._read_next_config(config.source_root, result)
+        return result
 
-        The routes come from the file system, so they replace those that the React
-        analyzer reads from the path of each file.
-        """
+    async def _read_next_config(self, source_root: Path, result: StaticAnalysisResult) -> None:
+        """Read the base path and the locales, and warn of those that the file computes."""
+        # Next.js reads the first of these that exists
+        files = [source_root / f"next.config.{suffix}" for suffix in ("js", "mjs", "ts")]
+        file = next((file for file in files if file.is_file()), None)
+        if file is None:
+            return
+        assert self.parser is not None  # Created by the analysis
+        parsed = await self.parser.parse_files(
+            [file], extract=[], settings=["basePath", "i18n.locales"]
+        )
+        [found] = parsed.files.values()
+        if found.error:
+            self._warn(f"{file} was not parsed: {found.error}")
+            return
+        result.base_path = (found.settings.get("basePath") or "").rstrip("/")
+        result.locales = found.settings.get("i18n.locales") or []
+        if found.computed_settings:
+            self._warn(
+                f"{file} does not show the value of {' and '.join(found.computed_settings)}. "
+                "Pages whose URL begins with it may not be matched to their routes."
+            )
+
+    def _add_framework_results(self, config: StaticConfig) -> None:
+        """Add what the conventions of Next.js say about the parsed files."""
         router_root = _find_router_root(config.source_root)
         app_dir = router_root / "app"
         pages_dir = router_root / "pages"
@@ -82,6 +106,8 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
         page_paths = {route.component: route.path for route in routes if route.is_page}
         for component in components:
             component.route_path = page_paths.get(component.id)
+        for visibility in self.state_analyzer.visibility_states:
+            visibility.parent_route = page_paths.get(visibility.parent_component)
 
         for file_path, result in parsed.items():
             with self._only_this_file(file_path):
@@ -91,12 +117,16 @@ class NextJSStaticAnalyzer(ReactStaticAnalyzer):
                     *extract_get_server_side_props(pages_dir, file),
                     *extract_get_static_props(pages_dir, file),
                 ]
-                self.state_analyzer.state_variables += [
+                route_state = [
                     *extract_use_router(file),
                     *extract_use_search_params(file),
                     *extract_use_pathname(file),
                     *extract_use_params(file),
                 ]
+                # The React analyzer takes them for the state of any custom hook
+                ids = {variable.id for variable in route_state}
+                variables = self.state_analyzer.state_variables
+                variables[:] = [v for v in variables if v.id not in ids] + route_state
 
     @classmethod
     def supports_framework(cls, framework: FrameworkType) -> bool:

@@ -48,8 +48,7 @@ class ReactStaticAnalyzer(StaticAnalyzer):
     3. Extracts state variables (useState, useReducer, useContext, custom hooks)
     4. Extracts conditional rendering patterns (logical AND, ternary, early returns, switch)
     5. Extracts event handlers and traces state mutations
-    6. Builds component hierarchies
-    7. Correlates state variables with conditional renders
+    6. Correlates state variables with conditional renders
     """
 
     def __init__(self, parser: TypeScriptParser | None = None):
@@ -80,8 +79,7 @@ class ReactStaticAnalyzer(StaticAnalyzer):
         1. Find all files matching patterns
         2. Parse with TypeScript parser
         3. Extract components, state, conditionals, handlers
-        4. Build relationships between components
-        5. Return StaticAnalysisResult
+        4. Return StaticAnalysisResult
 
         Args:
             config: Configuration specifying source paths and analysis options
@@ -146,11 +144,8 @@ class ReactStaticAnalyzer(StaticAnalyzer):
 
         self._add_framework_results(config)
 
-        # Build component relationships
-        self.component_analyzer.build_relationships()
-
         # Classify components as states (page-level) or widgets (UI elements)
-        self.component_analyzer.classify_components()
+        self.component_analyzer.classify_components(source_root)
 
         # Get statistics
         stats = self.component_analyzer.get_stats()
@@ -239,14 +234,14 @@ class ReactStaticAnalyzer(StaticAnalyzer):
 
     def _process_parse_result(
         self,
-        parse_result: FileParseResult,  # type: ignore
+        parse_result: FileParseResult,
         file_path: Path,
     ) -> None:
         """
         Process a parse result for a single file.
 
         This method extracts components, state, conditionals, handlers,
-        API calls, and routes from the parse result.
+        and API calls from the parse result.
 
         Args:
             parse_result: The FileParseResult from the batch parser
@@ -256,28 +251,26 @@ class ReactStaticAnalyzer(StaticAnalyzer):
 
         # Extract components
         all_components = self.component_analyzer.extract_components(
-            parse_result.to_dict(), file_path
+            parse_result, file_path
         )
 
         # For each component, extract state, conditionals, and handlers
-        for component in all_components:
-            component_parse = self._get_component_parse_result(
-                parse_result.to_dict(), component.name
-            )
-
+        # Of components with the same name, which their parts do not tell apart, one counts
+        for component in {c.name: c for c in all_components}.values():
             # Extract state variables
             state_vars = self.state_analyzer.extract_state_for_component(
-                component_parse, component.name, file_path
+                parse_result, component.name, file_path
             )
+            component.state_variables_used = [var.id for var in state_vars]
 
             # Extract conditional renders
             conditionals = self.event_analyzer.extract_conditionals_for_component(
-                component_parse, component.name, file_path
+                parse_result, component.name, file_path, state_vars
             )
 
             # Extract event handlers
             handlers = self.event_analyzer.extract_event_handlers_for_component(
-                component_parse, component.name, file_path, state_vars
+                parse_result, component.name, file_path, state_vars
             )
 
             # Extract visibility-based sub-states
@@ -286,10 +279,7 @@ class ReactStaticAnalyzer(StaticAnalyzer):
             )
 
         # Extract API calls
-        self.route_analyzer.extract_api_calls(parse_result.to_dict(), file_path)
-
-        # Extract routes (for Next.js App Router, Pages Router, etc.)
-        self.route_analyzer.extract_routes(file_path, parse_result.to_dict())
+        self.route_analyzer.extract_api_calls(parse_result, file_path)
 
         # Extract navigation links (Link elements with href)
         self.route_analyzer.extract_navigation_links(parse_result, file_path)
@@ -372,24 +362,6 @@ class ReactStaticAnalyzer(StaticAnalyzer):
                     files.append(file_path)
 
         return files
-
-    def _get_component_parse_result(
-        self, parse_result: dict, component_name: str
-    ) -> dict:
-        """
-        Get parse result scoped to a specific component.
-
-        Args:
-            parse_result: Full file parse result
-            component_name: Name of component to scope to
-
-        Returns:
-            Parse result containing only nodes within the component
-        """
-        # For now, return the full parse result
-        # A more sophisticated implementation would filter to only nodes
-        # within the component's function/class body
-        return parse_result
 
     # Implement abstract methods from StaticAnalyzer
 

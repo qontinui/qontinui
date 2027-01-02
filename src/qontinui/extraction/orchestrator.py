@@ -17,6 +17,7 @@ from typing import Any
 
 from .config import FrameworkType as ConfigFrameworkType
 from .config import StaticConfig
+from .matching.matcher import ANONYMOUS, route_of
 from .models.base import (
     ConfigError,
     CorrelatedState,
@@ -32,6 +33,7 @@ from .models.base import (
     StaticAnalysisResult,
     StaticAnalyzer,
 )
+from .models.static import ComponentCategory
 
 logger = logging.getLogger(__name__)
 
@@ -206,8 +208,12 @@ class ExtractionOrchestrator:
             elif config.mode == ExtractionMode.STATIC_ONLY and result.static_analysis:
                 logger.info("Converting static analysis to preliminary states...")
                 result.states = self._states_from_static(result.static_analysis)
+                if not result.states:
+                    warning = "The source shows no pages, so there are no states"
+                    logger.warning(warning)
+                    result.warnings.append(warning)
                 result.transitions = self._transitions_from_static(
-                    result.static_analysis
+                    result.static_analysis, result.states
                 )
 
             # Handle BLACK_BOX mode - convert runtime results to CorrelatedState
@@ -532,7 +538,10 @@ class ExtractionOrchestrator:
             # The analyzers return models.static.StaticAnalysisResult
             # The orchestrator expects models.base.StaticAnalysisResult
             result = StaticAnalysisResult(
-                framework=framework, warnings=analyzer_result.warnings
+                framework=framework,
+                base_path=analyzer_result.base_path,
+                locales=analyzer_result.locales,
+                warnings=analyzer_result.warnings,
             )
 
             # Convert components
@@ -544,6 +553,7 @@ class ExtractionOrchestrator:
                         "name": c.name,
                         "file_path": str(c.file_path),
                         "line": c.line_number,
+                        "is_page": c.category == ComponentCategory.STATE,
                     }
                     if hasattr(c, "id")
                     else c
@@ -600,54 +610,42 @@ class ExtractionOrchestrator:
                 for h in handlers
             ]
 
-            # Convert navigation links to navigation flows
-            # Navigation links come from Link elements in JSX
-            if hasattr(analyzer, "get_navigation_links"):
-                nav_links = analyzer.get_navigation_links()
-                # Build route path to state mapping for resolving from/to
-                route_map = {}
-                for r in routes:
-                    path = r.path if hasattr(r, "path") else r.get("path", "")
-                    state_id = (
-                        f"state_{path.replace('/', '_').strip('_')}" if path else ""
-                    )
-                    route_map[path] = state_id
-                    # Also store normalized versions
-                    normalized = path.rstrip("/") or "/"
-                    route_map[normalized] = state_id
-
-                for link in nav_links:
-                    target = link.get("target", "")
-                    source_file = link.get("file", "")
-                    # Try to find source state from the file path
-                    from_state = ""
-                    for r in routes:
-                        route_file = str(r.file_path) if hasattr(r, "file_path") else ""
-                        if route_file and source_file and route_file in source_file:
-                            from_path = (
-                                r.path if hasattr(r, "path") else r.get("path", "")
-                            )
-                            from_state = route_map.get(from_path, "")
-                            break
-
-                    # Find target state from the href target
-                    to_state = route_map.get(target, "")
-                    # Try normalized version
-                    if not to_state:
-                        normalized_target = target.rstrip("/") or "/"
-                        to_state = route_map.get(normalized_target, "")
-
-                    if to_state:  # Only add if we can resolve the target
-                        result.navigation_flows.append(
-                            {
-                                "from": from_state,
-                                "to": to_state,
-                                "target": target,
-                                "type": link.get("type", "link"),
-                                "source_file": source_file,
-                                "line": link.get("line", 0),
-                            }
-                        )
+            # Each link to a page, and each event handler that opens one
+            page_of_file = {str(r.file_path): r.path for r in routes}
+            openings = [
+                {
+                    "target": link["target"],
+                    "type": link["type"],
+                    "trigger": "navigation",
+                    "handler": None,
+                    "source_file": link["file"],
+                    "line": link["line"],
+                }
+                for link in analyzer.get_navigation_links()
+            ] + [
+                {
+                    "target": handler.navigation,
+                    "type": "handler",
+                    "trigger": handler.event_type,
+                    "handler": handler.handler_name,
+                    "source_file": str(handler.file_path),
+                    "line": handler.line_number,
+                }
+                for handler in handlers
+                if handler.navigation
+            ]
+            for opening in openings:
+                # Only one whose page can be told is a flow. Next.js adds the base path to
+                # the target, but not to that of an `<a>`.
+                to_path = route_of(
+                    opening["target"],
+                    [r.path for r in routes],
+                    result.base_path if opening["type"] == "anchor" else "",
+                    result.locales,
+                )
+                if to_path is not None:
+                    from_path = page_of_file.get(opening["source_file"])
+                    result.navigation_flows.append({"from": from_path, "to": to_path, **opening})
 
             # Track file count
             result.analyzed_files = len(components) if components else 0
@@ -737,7 +735,9 @@ class ExtractionOrchestrator:
 
             # Fallback: use static results as preliminary states
             result.states = self._states_from_static(result.static_analysis)
-            result.transitions = self._transitions_from_static(result.static_analysis)
+            result.transitions = self._transitions_from_static(
+                result.static_analysis, result.states
+            )
             return
 
         try:
@@ -751,7 +751,7 @@ class ExtractionOrchestrator:
             logger.info(f"Correlated {len(correlated_states)} states")
 
             # Such a page may not have been visited, or its URL may not fit its route, as
-            # with a base path that the source does not show
+            # with a base path that the source computes
             shown = {state.route_path for state in correlated_states}
             missing = [
                 route["path"]
@@ -759,14 +759,17 @@ class ExtractionOrchestrator:
                 if route["path"] not in shown
             ]
             if missing:
-                warning = f"No state was found for these routes: {', '.join(missing)}"
+                warning = (
+                    f"No running page was matched to these routes: {', '.join(missing)}"
+                )
                 logger.warning(warning)
                 result.warnings.append(warning)
 
-            # Calculate average correlation score, which is 0 if nothing correlates
-            avg_score = sum(s.correlation_score for s in correlated_states) / max(
-                1, len(correlated_states)
-            )
+            # Calculate average correlation score, which is 0 if nothing correlates. Where
+            # there are pages, they are the states; what they show does not count.
+            pages = [s for s in correlated_states if s.route_path is not None]
+            scores = [s.correlation_score for s in pages or correlated_states]
+            avg_score = sum(scores) / max(1, len(scores))
             logger.info(f"Average correlation score: {avg_score:.2f}")
 
             # Warn if correlation is low
@@ -782,10 +785,14 @@ class ExtractionOrchestrator:
                     error = "Correlation threshold not met and require_correlation=True"
                     logger.error(error)
                     result.errors.append(error)
-                    result.states = self._states_from_static(result.static_analysis)
+                    result.states = (
+                        self._states_from_static(result.static_analysis) or result.states
+                    )
 
             # Extract transitions
-            result.transitions = self._transitions_from_static(result.static_analysis)
+            result.transitions = self._transitions_from_static(
+                result.static_analysis, result.states
+            )
 
         except Exception as e:
             error = f"Correlation failed: {e}"
@@ -794,7 +801,9 @@ class ExtractionOrchestrator:
 
             # Fallback to static results
             result.states = self._states_from_static(result.static_analysis)
-            result.transitions = self._transitions_from_static(result.static_analysis)
+            result.transitions = self._transitions_from_static(
+                result.static_analysis, result.states
+            )
 
     def _states_from_static(
         self, static: StaticAnalysisResult
@@ -818,6 +827,9 @@ class ExtractionOrchestrator:
         states: list[CorrelatedState] = []
 
         component_map = {c["id"]: c for c in static.components}
+        variables: dict[str, list[str]] = {}
+        for variable in static.state_definitions:
+            variables.setdefault(variable["component"], []).append(variable["id"])
 
         # Create states from routes - routes ARE states (navigable screens)
         for i, route in enumerate(static.routes):
@@ -837,7 +849,7 @@ class ExtractionOrchestrator:
                 component_name=component_info.get("name"),
                 source_file=component_info.get("file_path") or route.get("file"),
                 line_number=component_info.get("line"),
-                state_variables=component_info.get("state_vars", []),
+                state_variables=variables.get(component_info.get("id", ""), []),
                 correlation_method="static_only",
                 metadata={
                     "route": route,
@@ -845,6 +857,24 @@ class ExtractionOrchestrator:
                 },
             )
             states.append(state)
+
+        # Without routes, the page-level components are all that shows the screens
+        screens = [] if static.routes else [c for c in static.components if c["is_page"]]
+        for i, component in enumerate(screens):
+            name = component["name"]
+            states.append(
+                CorrelatedState(
+                    id=f"state_{i:04d}",
+                    name=Path(component["file_path"]).stem if name == ANONYMOUS else name,
+                    confidence=0.8,
+                    component_name=name,
+                    source_file=component["file_path"],
+                    line_number=component["line"],
+                    state_variables=variables.get(component["id"], []),
+                    correlation_method="static_only",
+                    metadata={"component": component},
+                )
+            )
 
         # Add visibility-based sub-states as distinct states
         # These represent different UI configurations of the same page
@@ -878,12 +908,9 @@ class ExtractionOrchestrator:
             )
             states.append(state)
 
-        # Note: Widget components (category=WIDGET) are NOT converted to states.
-        # They are UI elements within states. Only page-level components (category=STATE)
-        # that don't have routes should be considered as additional states.
-
         logger.info(
-            f"Created {len(states)} states: {len(static.routes)} route-based states + "
+            f"Created {len(states)} states: {len(static.routes)} routes + "
+            f"{len(screens)} page-level components + "
             f"{len(visibility_states)} visibility sub-states"
         )
         return states
@@ -1030,7 +1057,7 @@ class ExtractionOrchestrator:
         return transitions
 
     def _transitions_from_static(
-        self, static: StaticAnalysisResult
+        self, static: StaticAnalysisResult, states: list[CorrelatedState]
     ) -> list[InferredTransition]:
         """
         Extract transitions from static analysis.
@@ -1041,40 +1068,35 @@ class ExtractionOrchestrator:
 
         Args:
             static: Static analysis results
+            states: The states of the result that the transitions are for
 
         Returns:
-            List of inferred transitions
+            List of inferred transitions. A page to which there is no state is left out;
+            `from_state_id` is empty if the page that a transition starts on has none, or
+            is not known, as for a link in a component that several pages show.
         """
         transitions: list[InferredTransition] = []
+        state_ids: dict[str, str] = {}
+        for state in states:
+            if state.route_path is not None:
+                # The sub-states of a page come after the page
+                state_ids.setdefault(state.route_path, state.id)
 
         # Create transitions from navigation flows
         for i, flow in enumerate(static.navigation_flows):
+            if flow["to"] not in state_ids:
+                continue
             transition = InferredTransition(
                 id=f"trans_{i:04d}",
-                from_state_id=flow.get("from", ""),
-                to_state_id=flow.get("to", ""),
-                trigger_type=flow.get("trigger", "navigation"),
-                event_handler=flow.get("handler"),
-                source_location=flow.get("location"),
+                from_state_id=state_ids.get(flow["from"], ""),
+                to_state_id=state_ids[flow["to"]],
+                trigger_type=flow["trigger"],
+                event_handler=flow["handler"],
+                source_location=f"{flow['source_file']}:{flow['line']}",
                 confidence=0.6,  # Lower confidence for inferred transitions
                 metadata=flow,
             )
             transitions.append(transition)
-
-        # Create transitions from event handlers
-        for i, handler in enumerate(static.event_handlers):
-            if handler.get("navigates_to"):
-                transition = InferredTransition(
-                    id=f"handler_trans_{i:04d}",
-                    from_state_id=handler.get("component", ""),
-                    to_state_id=handler.get("navigates_to", ""),
-                    trigger_type=handler.get("event_type", "click"),
-                    event_handler=handler.get("name"),
-                    source_location=f"{handler.get('file')}:{handler.get('line')}",
-                    confidence=0.7,
-                    metadata=handler,
-                )
-                transitions.append(transition)
 
         # Create transitions between visibility states
         # Each visibility state pair (e.g., modal_closed <-> modal_open) has bidirectional transitions

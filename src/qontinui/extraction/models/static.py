@@ -154,8 +154,8 @@ class ConditionalRender:
     controlling_variables: list[str] = field(default_factory=list)  # State variable IDs
 
     # Rendered elements
-    renders_when_true: list[str] = field(default_factory=list)  # Component/element IDs
-    renders_when_false: list[str] = field(default_factory=list)  # Component/element IDs
+    renders_when_true: list[str] = field(default_factory=list)  # Component/element names
+    renders_when_false: list[str] = field(default_factory=list)  # Component/element names
 
     # Pattern
     pattern_type: ConditionalPattern = ConditionalPattern.TERNARY
@@ -236,7 +236,7 @@ class EventHandler:
     event_type: str  # click, submit, change, etc.
 
     # Trigger
-    trigger_element: str | None = None  # Component/element ID
+    trigger_element: str | None = None  # Component/element name
     trigger_selector: str | None = None  # CSS selector if available
 
     # Effects
@@ -257,7 +257,7 @@ class APICallDefinition:
     id: str
     file_path: Path
     line_number: int
-    method: str  # GET, POST, etc.
+    method: str | None  # GET, POST, etc.; None if the code does not write it out
     endpoint: str  # API endpoint or pattern
 
     # Context
@@ -473,6 +473,11 @@ class StaticAnalysisResult:
     state_hints: list[StateHint] = field(default_factory=list)
     state_image_hints: list[StateImageHint] = field(default_factory=list)
     transition_hints: list[TransitionHint] = field(default_factory=list)
+
+    # What a URL has before the path of a route: the path that the site is served under,
+    # such as "/docs", and then maybe one of the locales
+    base_path: str = ""
+    locales: list[str] = field(default_factory=list)
 
     # Files that could not be parsed, and why
     warnings: list[str] = field(default_factory=list)
