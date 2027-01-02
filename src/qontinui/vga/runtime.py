@@ -144,7 +144,7 @@ class VgaRuntime:
         self._drift = drift_detector or DriftDetector()
         self._active = active_state_set or EnhancedActiveStateSet()
         # Optional shadow-sample writer. When present, every successful
-        # grounding call is mirrored to ``runner.vga_shadow_samples`` so
+        # grounding call is mirrored to ``project.vga_shadow_samples`` so
         # the v6 trainer has production-distribution data for its no-
         # regression gate. Respects the SM's ``private`` flag — private
         # SMs never leak here.
@@ -431,7 +431,7 @@ class VgaRuntime:
         pred: BBox,
         confidence: float,
     ) -> None:
-        """Best-effort write to ``runner.vga_shadow_samples``.
+        """Best-effort write to ``project.vga_shadow_samples``.
 
         A capture failure or encode failure is swallowed — the shadow
         log is advisory, not load-bearing.
