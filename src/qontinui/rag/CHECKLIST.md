@@ -55,7 +55,7 @@
 - [x] GUIElementChunk dataclass with all required fields
 - [x] SearchResult dataclass
 - [x] Conversion methods (to/from Qdrant format)
-- [x] Additional models: BoundingBox, ElementType, EmbeddedElement, ExportResult
+- [x] Additional models: BoundingBox, ElementType
 
 ### Documentation
 
@@ -96,7 +96,6 @@ src/qontinui/rag/
 ├── IMPLEMENTATION_SUMMARY.md        ✅
 ├── CHECKLIST.md                     ✅ (this file)
 ├── runtime.py                       ✅
-├── filters.py                       ✅
 ├── export.py                        ✅
 └── embeddings/
     ├── __init__.py                  ✅

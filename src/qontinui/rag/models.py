@@ -438,21 +438,6 @@ class GUIElementChunk:
 
 
 @dataclass
-class EmbeddedElement:
-    """
-    Result of embedding a GUI element.
-
-    Contains the original element plus computed embeddings.
-    """
-
-    element: GUIElementChunk
-    text_embedding: list[float] | None = None
-    image_embedding: list[float] | None = None
-    embedding_model: str = ""  # Model used for embedding
-    embedding_timestamp: datetime = field(default_factory=datetime.now)
-
-
-@dataclass
 class SearchResult:
     """
     Result from a vector database search query.
@@ -472,22 +457,3 @@ class SearchResult:
     # Metadata
     query_text: str = ""
     query_timestamp: datetime = field(default_factory=datetime.now)
-
-
-@dataclass
-class ExportResult:
-    """
-    Result from the export pipeline.
-
-    Tracks what was exported and any errors that occurred.
-    """
-
-    success: bool
-    exported_count: int = 0
-    failed_count: int = 0
-    skipped_count: int = 0
-    errors: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    export_timestamp: datetime = field(default_factory=datetime.now)
-    export_path: str = ""
-    format: str = "json"  # "json", "csv", "parquet", etc.

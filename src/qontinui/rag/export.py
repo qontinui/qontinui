@@ -130,7 +130,7 @@ class ConfigExportPipeline:
             force_reembed: Force re-embedding even if elements unchanged
 
         Returns:
-            ExportResult with paths and statistics
+            ConfigExportResult with paths and statistics
         """
         try:
             logger.info(
