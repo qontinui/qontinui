@@ -245,7 +245,9 @@ def test_images_are_found_where_they_are_found_alone(make_find):
     )
 
 
-def test_cached_locations_are_used_by_a_find_of_several_images(make_find, action_cache):
+def test_cached_locations_are_used_by_a_find_of_several_images(
+    make_find, action_cache, monkeypatch
+):
     find = make_find(_screen((RED_BLUE, 100, 100), (OTHER, 500, 100)))
     patterns = [_pattern(RED_BLUE, "a"), _pattern(OTHER, "b")]
     options = FindOptions(use_cache=True, store_in_cache=True)
@@ -254,7 +256,17 @@ def test_cached_locations_are_used_by_a_find_of_several_images(make_find, action
     first, _ = _together(find, patterns, options)
     assert [_boxes(result) for result in first] == wanted
 
-    find.template_matcher = None  # a second search would fail
+    hits: list[str] = []
+    try_get = action_cache.try_get
+
+    def spy(key, screenshot, pattern):
+        result = try_get(key, screenshot, pattern)
+        if result.hit:
+            hits.append(pattern.name)
+        return result
+
+    monkeypatch.setattr(action_cache, "try_get", spy)
 
     second, _ = _together(find, patterns, options)
     assert [_boxes(result) for result in second] == wanted
+    assert sorted(hits) == ["a", "b"]
