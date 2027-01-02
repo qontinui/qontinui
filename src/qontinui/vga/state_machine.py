@@ -1,7 +1,7 @@
 """VGA state machine Pydantic models.
 
 This module defines the **DTO** shape of a VGA state machine: what gets
-persisted to PG's ``runner.vga_state_machines.state_graph`` JSONB column,
+persisted to PG's ``project.vga_state_machines.state_graph`` JSONB column,
 what the web's ``GET /api/vga/state/{id}.json`` endpoint returns, and what
 the Python worker loads at runtime.
 
