@@ -17,6 +17,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING, Any
 
 import cv2
+from qontinui_schemas.config.models.search import SearchOptions, TextSearchOptions
 
 from ..actions.action_result import ActionResult, ActionResultBuilder
 from ..actions.basic.find.implementations.find_text import (
@@ -42,7 +43,6 @@ from ..actions.find.find_options import FindOptions
 from ..actions.find.mock_find_implementation import MockFindImplementation
 from ..config import StateStringTarget, TextTarget
 from ..config.framework_settings import FrameworkSettings
-from ..config.models.search import SearchOptions, TextSearchOptions
 from ..configured_search import SearchedMonitors, monitor_to_search
 from ..coordinates import CoordinateService
 from ..exceptions import OCRUnavailableError, PermanentSearchError, VisualSearchError
@@ -421,10 +421,6 @@ class TextSearch:
     def _search_regions(target: TextTarget) -> list[Region]:
         options = target.search_options
         regions = (options and options.search_regions) or []
-        for region in regions:
-            # Region would take the size of the screen instead
-            if region.width <= 0 or region.height <= 0:
-                raise ValueError(f"The search region {region} has no area")
         return [Region(r.x, r.y, r.width, r.height) for r in regions]
 
     async def find(

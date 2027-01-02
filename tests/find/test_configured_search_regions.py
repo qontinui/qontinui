@@ -28,7 +28,6 @@ from qontinui.actions.find import FindAction, FindOptions, undecided
 from qontinui.actions.find.find_options_builder import (
     CascadeContext,
     CascadedRegions,
-    cascade_search_regions,
 )
 from qontinui.actions.find.real_find_implementation import RealFindImplementation
 from qontinui.actions.find.state_image_find import find_state_images
@@ -37,7 +36,6 @@ from qontinui.actions.object_collection import ObjectCollectionBuilder
 from qontinui.actions.screen_points import find_on_screen
 from qontinui.config import Action, ImageTarget, get_typed_config
 from qontinui.config.framework_settings import FrameworkSettings
-from qontinui.config.models.search import SearchOptions
 from qontinui.config_exceptions import NavigationConfigurationError
 from qontinui.configured_search import SearchedMonitors, monitor_to_search
 from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
@@ -1716,13 +1714,6 @@ def test_the_regions_of_the_action_win(draw):
     assert locate(state_image, searchRegions=[around]) == [(1400, 550)]
 
 
-def test_an_action_does_not_search_the_screen_for_a_region_without_an_area(draw):
-    draw(ON_PRIMARY)
-    nowhere = {"x": 0, "y": 0, "width": 0, "height": 0}
-    with pytest.raises(ValueError, match="has no area"):
-        locate(button(), searchRegions=[nowhere])
-
-
 @EVERY_SEARCH
 def test_each_pattern_has_its_own_regions(draw, finds):
     screen = draw(ON_PRIMARY)
@@ -1800,9 +1791,9 @@ async def test_the_basic_find_keeps_to_the_monitors_of_a_state_image(draw):
 @pytest.mark.parametrize("size", [(0, 0), (0, 50), (50, 0), (-5, 50)], ids=str)
 def test_a_region_without_an_area_is_not_the_whole_screen(size: tuple[int, int]):
     region = {"x": 1, "y": 2, "width": size[0], "height": size[1]}
-    options = SearchOptions.model_validate({"searchRegions": [region]})
-    with pytest.raises(ValueError, match="has no area"):
-        cascade_search_regions(CascadeContext(search_options=options))
+    target = {"type": "image", "imageIds": ["i"], "searchOptions": {"searchRegions": [region]}}
+    with pytest.raises(ValueError, match="greater than 0"):
+        get_typed_config(Action(id="a", type="CLICK", config={"target": target}))
 
 
 async def test_the_fluent_find_uses_the_regions_of_its_pattern(draw):

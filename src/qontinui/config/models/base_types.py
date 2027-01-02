@@ -16,15 +16,6 @@ class MouseButton(StrEnum):
     MIDDLE = "MIDDLE"
 
 
-class SearchStrategy(StrEnum):
-    """Search strategy for finding targets."""
-
-    FIRST = "FIRST"
-    ALL = "ALL"
-    BEST = "BEST"
-    EACH = "EACH"
-
-
 class LogLevel(StrEnum):
     """Logging levels."""
 

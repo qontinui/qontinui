@@ -2,7 +2,8 @@
 
 from collections.abc import Sequence
 
-from ..config.models.search import MatchAdjustment, SearchOptions
+from qontinui_schemas.config.models.search import MatchAdjustment, SearchOptions
+
 from ..find.filters import NMSFilter
 from ..find.match import Match
 from ..model.element import Location, MatchAdjustmentOptions, Position

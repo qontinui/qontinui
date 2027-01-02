@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -136,6 +137,13 @@ class FakeConnection(CdpConnection):
 
     def tell(self, method: str, params: dict[str, Any], session: Any) -> None:
         self._answers.sent.append((method, params))
+
+
+async def until(condition: Callable[[], object]) -> None:
+    """Wait for it, however coarse the clock of the event loop is."""
+    async with asyncio.timeout(20):
+        while not condition():
+            await asyncio.sleep(0.001)
 
 
 class FrameSocket:
@@ -891,29 +899,27 @@ class TestConnection:
         connection = CdpConnection(socket)
         await connection.start()
         socket.attach("slow")
-        await asyncio.sleep(0.01)
+        await until(lambda: connection.frame_sessions)
         [slow] = connection.frame_sessions
+        await until(lambda: slow.is_ready and not slow.reviving)
         assert slow.read_limit == 3
         socket.unanswered |= {"DOM.getDocument", "Page.getFrameTree"}
-        for limit in (6, 8):  # twice as long, up to the longest
+        for at_least in (6, 8):  # twice as long, up to the longest
             with pytest.raises(RuntimeError, match="timeout"):
                 await connection.send("DOM.getDocument", session=slow, timeout=0.01)
-            await asyncio.sleep(0.01)
+            await until(lambda: socket.sent[-1] == "Page.getFrameTree")
             socket.answer_late()
-            await asyncio.sleep(0.01)
-            assert slow.is_answering
-            assert slow.read_limit == pytest.approx(limit, abs=1)
+            await until(lambda: slow.is_answering)
+            assert at_least <= slow.read_limit <= 8
 
         monkeypatch.setattr(cdp_connection, "_LONGEST_READ_S", 0.05)
         with pytest.raises(RuntimeError, match="timeout"):
             await connection.send("DOM.getDocument", session=slow, timeout=0.01)
-        await asyncio.sleep(0.2)
+        await until(lambda: slow.read_limit == 3)
         assert not slow.is_answering
-        assert slow.read_limit == 3
         monkeypatch.setattr(cdp_connection, "_LONGEST_READ_S", 8.0)
         socket.unanswered.clear()
-        await asyncio.sleep(0.5)
-        assert slow.is_answering
+        await until(lambda: slow.is_answering)
         assert slow.read_limit == 3
         await connection.close()
 

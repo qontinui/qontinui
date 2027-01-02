@@ -173,6 +173,10 @@ except ActionValidationError as e:
 
 Actions can target different types of screen elements:
 
+The `type` of a target says how the rest of it is read. Without one its keys do: `imageIds` are
+those of a `stateImage`, `region`, `coordinates` and `text` those of the type with that name. If a
+target has another type, or none and no key that tells it, the action is refused.
+
 ### Image Target
 
 ```python
@@ -430,6 +434,10 @@ it is on screen: the action or the navigation fails, and the message names the l
 It never searches the whole screen instead. An action with a `timeout`, and a VANISH, look
 again until their time is up. There is one exception. A state is simply not shown if the
 linked image is not on screen and is itself one of the images that identify the state.
+
+A region or point of an action has no other `system` than `screen`: with another one, or with a
+`monitorIndex`, the action is refused. Those in `searchRegions` and `targetOffset` can have
+neither, and a region needs a width and height above 0.
 
 ### Options without effect
 

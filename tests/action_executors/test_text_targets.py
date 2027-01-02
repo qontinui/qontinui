@@ -726,12 +726,6 @@ def test_character_lists_share_the_loaded_model(rig: Rig, screen: Screen):
     assert screen.loaded == [("easyocr", "en")]
 
 
-def test_a_search_region_needs_an_area(rig: Rig, screen: Screen):
-    for region in ((10, 20, 0, 30), (10, 20, 30, 0)):
-        assert "has no area" in why_not(rig, text("OK", regions=[region]))
-    assert screen.captured == []
-
-
 def test_tesseract_reads_rgb_and_the_others_bgr(rig: Rig, screen: Screen):
     for engine in ("EASYOCR", "PADDLEOCR", "TESSERACT"):
         found(rig, text("OK", ocrEngine=engine))

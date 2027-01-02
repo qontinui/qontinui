@@ -465,7 +465,7 @@ class TestWhereEachTargetLeads:
         )
 
     def test_there_is_a_case_for_each_type(self):
-        assert WHERE_EACH_TARGET_LEADS.keys() == set(get_args(targets.TargetConfig))
+        assert WHERE_EACH_TARGET_LEADS.keys() == set(get_args(get_args(targets.TargetConfig)[0]))
 
     @pytest.mark.parametrize(
         "target, point",
@@ -543,7 +543,7 @@ def test_these_targets_cannot_be_looked_for(rig: Rig, target: Any):
 
 
 def test_every_target_type_has_a_row():
-    kinds = set(get_args(targets.TargetConfig))
+    kinds = set(get_args(get_args(targets.TargetConfig)[0]))
     assert target_resolver._TARGET_TYPES.keys() == kinds
 
 

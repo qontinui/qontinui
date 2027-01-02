@@ -6,15 +6,16 @@ targets that actions can operate on (images, regions, text, coordinates, etc.).
 """
 
 from collections.abc import Iterator
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
+from pydantic.alias_generators import to_camel
+from qontinui_schemas.config.models.search import SearchOptions, TextSearchOptions
 from qontinui_schemas.config.models.targets import (
     AccessibilityTarget as SchemaAccessibilityTarget,
 )
 
-from .geometry import Coordinates, Region
-from .search import SearchOptions, TextSearchOptions
+from .geometry import ScreenCoordinates, ScreenRegion
 
 
 class ImageTarget(BaseModel):
@@ -35,7 +36,7 @@ class RegionTarget(BaseModel):
     """Region target configuration."""
 
     type: Literal["region"] = "region"
-    region: Region
+    region: ScreenRegion
 
 
 class TextTarget(BaseModel):
@@ -53,7 +54,7 @@ class CoordinatesTarget(BaseModel):
     """Coordinates target configuration."""
 
     type: Literal["coordinates"] = "coordinates"
-    coordinates: Coordinates
+    coordinates: ScreenCoordinates
 
 
 class StateStringTarget(BaseModel):
@@ -335,8 +336,7 @@ class AccessibilityTarget(SchemaAccessibilityTarget):
         return self
 
 
-# Union type for all target configurations
-TargetConfig = (
+_AnyTarget = (
     ImageTarget
     | RegionTarget
     | TextTarget
@@ -352,3 +352,69 @@ TargetConfig = (
     | ResultByImageTarget
     | AccessibilityTarget
 )
+
+_BY_TYPE: dict[str, type[BaseModel]] = {
+    model.model_fields["type"].default: model for model in get_args(_AnyTarget)
+}
+# What StateImageTarget also reads
+_BY_TYPE["StateImage"] = StateImageTarget
+
+_BY_KEYS: list[tuple[set[str], type[BaseModel]]] = [
+    ({"region"}, RegionTarget),
+    ({"coordinates"}, CoordinatesTarget),
+    ({"stateId", "stringIds"}, StateStringTarget),
+    ({"imageIds"}, StateImageTarget),
+    ({"imageId"}, StateImageTarget),
+    ({"text"}, TextTarget),
+    ({"regionId"}, StateRegionTarget),
+    ({"locationId"}, StateLocationTarget),
+    ({"ref"}, AccessibilityTarget),
+    ({"role"}, AccessibilityTarget),
+    ({"name"}, AccessibilityTarget),
+    ({"nameContains"}, AccessibilityTarget),
+    ({"isInteractive"}, AccessibilityTarget),
+    ({"stringIds"}, StateStringTarget),
+    ({"stateId"}, StateImageTarget),
+    ({"stateName"}, StateImageTarget),
+    ({"imageNames"}, StateImageTarget),
+    ({"index"}, ResultIndexTarget),
+]
+"""The model of a target without a type: that of the first row whose keys it has all."""
+
+
+def read_target(target: Any) -> Any:
+    """The target that a configuration describes, read with the one model that fits it.
+
+    A union would try the other models when that one refuses the target, and some of them
+    need no fields at all.
+
+    Args:
+        target: A dictionary. A target that has been read, and None, are returned as
+            they are
+
+    Raises:
+        ValueError: If it is no dictionary, or if the type is unknown or there is none
+            and no model has these keys
+        ValidationError: If the model refuses the target
+    """
+    if target is None or isinstance(target, BaseModel):
+        return target
+    if not isinstance(target, dict):
+        model = None
+        problem = f"a target is an object with a type, not a {type(target).__name__}"
+    elif "type" in target:
+        given = target["type"]
+        model = _BY_TYPE.get(given) if isinstance(given, str) else None
+        problem = f"{given!r} is no type of a target"
+    else:
+        keys = {to_camel(str(key)) for key, value in target.items() if value is not None}
+        model = next((model for needed, model in _BY_KEYS if needed <= keys), None)
+        problem = "a target without a type has none of the keys that tell its type"
+    if model is None:
+        types = ", ".join(name for name in _BY_TYPE if name != "StateImage")
+        raise ValueError(f"{problem}; the types are {types}")
+    return model.model_validate(target)
+
+
+TargetConfig = Annotated[_AnyTarget, BeforeValidator(read_target)]
+"""Any target of an action."""

@@ -45,7 +45,8 @@ from qontinui.model.element import Image, Pattern, Region
 from qontinui.model.search_regions import SearchRegions
 
 if TYPE_CHECKING:
-    from qontinui.config.models.search import SearchOptions
+    from qontinui_schemas.config.models.search import SearchOptions
+
     from qontinui.json_executor.config_parser import RecognitionSettings
     from qontinui.json_executor.config_parser import StateImage as ConfigStateImage
     from qontinui.model.state.state_image import StateImage

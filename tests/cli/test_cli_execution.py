@@ -544,7 +544,8 @@ def test_an_error_without_a_message_is_a_failure(
 
 
 def test_a_tap_report_keeps_an_error_on_its_line(tmp_path: Path):
-    bad = {"id": "a", "type": "CLICK", "config": {"target": {"type": "coordinates"}}}
+    config = {"target": {"type": "coordinates"}, "numberOfClicks": "two"}
+    bad = {"id": "a", "type": "CLICK", "config": config}
 
     result = invoke(tmp_path, "test", "-f", "tap", workflows=[workflow(bad)])
 

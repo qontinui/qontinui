@@ -8,8 +8,8 @@ on screen, including finding, waiting, and checking existence/disappearance.
 from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
+from qontinui_schemas.config.models.search import SearchOptions
 
-from .search import SearchOptions
 from .targets import (
     AccessibilityTarget,
     ImageTarget,

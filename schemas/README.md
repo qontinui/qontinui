@@ -85,6 +85,8 @@ There is a definition for each name that `qontinui.config.models` exports:
 - The configuration of each type of action, such as `ClickActionConfig` and `ExistsActionConfig`.
   `ACTION_CONFIG_MAP` in `src/qontinui/config/models/action.py` says which belongs to which type
 - Each type of target, and `TargetConfig` for any of them
+  Always write its `type`: the loader is stricter than the schema, which also allows targets
+  without one that the loader refuses
 - Search options, verification, geometry and the other parts that these share
 - The enums, such as `MouseButton` and `SearchStrategy`
 
