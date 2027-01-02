@@ -14,6 +14,7 @@ from typing import Any
 import cv2
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from qontinui import navigation_api, registry
 from qontinui.action_executors.find_state import FindStateExecutor
@@ -44,9 +45,11 @@ from qontinui.coordinates import CoordinateService, VirtualDesktopInfo
 from qontinui.exceptions import ActionExecutionError
 from qontinui.find import Find as FluentFind
 from qontinui.find import FindImage, search_frame
+from qontinui.find.backends.cascade import CascadeDetector
 from qontinui.hal import config as hal_config
 from qontinui.hal.config import HALConfig
 from qontinui.hal.factory import HALFactory
+from qontinui.json_executor.config_parser import MatchSettingsConfig
 from qontinui.json_executor.config_parser import State as ConfigState
 from qontinui.linked_regions import UnplacedRegionError
 from qontinui.mock import MockModeManager
@@ -59,6 +62,7 @@ from qontinui.navigation_visibility import (
     VisualSearchError,
     loaded_image_searches,
 )
+from qontinui.reporting import EventCollector, EventType
 from qontinui.wrappers.find_wrapper import FindWrapper
 from qontinui.wrappers.mouse import Mouse
 
@@ -66,6 +70,7 @@ from .test_search_region_applied_once import (
     ICON,
     OTHER_ICON,
     FakeScreen,
+    FixedBackend,
     H,
     W,
     _noise,
@@ -842,24 +847,7 @@ def test_a_threshold_can_be_a_number_in_a_string(draw, finds):
     assert finds(button(threshold="0.8"), None) is True
 
 
-DEFECT_22 = pytest.mark.xfail(
-    strict=True,
-    reason="Defect 22 of 2026-12-30-defects-found-by-the-ten-repo-srp-audit",
-)
-DEFECT_23 = pytest.mark.xfail(
-    strict=True,
-    reason="Defect 23 of 2026-12-30-defects-found-by-the-ten-repo-srp-audit",
-)
-
-
-@pytest.mark.parametrize(
-    "finds",
-    [
-        pytest.param(action_finds, marks=DEFECT_22),
-        find_state_finds,
-        navigation_finds,
-    ],
-)
+@EVERY_SEARCH
 def test_an_image_without_pixels_does_not_hide_another_one(draw, tmp_path, finds):
     broken = tmp_path / "broken.png"
     broken.write_text("no image")
@@ -871,14 +859,7 @@ def test_an_image_without_pixels_does_not_hide_another_one(draw, tmp_path, finds
     assert outcome(finds, button(patterns=patterns)) is True
 
 
-@pytest.mark.parametrize(
-    "finds",
-    [
-        pytest.param(action_finds, marks=DEFECT_23),
-        find_state_finds,
-        navigation_finds,
-    ],
-)
+@EVERY_SEARCH
 def test_an_image_that_was_never_registered_is_not_an_absent_one(draw, finds):
     registry.register_state_image_patterns("button", ["icon"])
     draw()
@@ -1360,6 +1341,54 @@ async def _state_image_places(
     [found] = await find_state_images(FindAction(), [state_image], options)
     assert not (found.debug_data or {}).get("error")
     return [(m.get_region().x, m.get_region().y) for m in found.matches]
+
+
+@pytest.mark.parametrize(
+    "more", [{}, {"scale_invariant": True}], ids=["as-is", "scaled"]
+)
+@pytest.mark.parametrize(
+    "similarity, match_settings, found",
+    [
+        (0.9, {"minConfidence": 0.5}, True),
+        (0.5, {"minConfidence": 0.9}, False),
+        (0.5, {"maxBackends": 1}, True),
+        (0.9, {"maxBackends": 1}, False),
+        (0.5, None, True),
+    ],
+)
+async def test_the_minimum_confidence_of_an_image_replaces_the_similarity(
+    draw, monkeypatch, similarity, match_settings, found, more
+):
+    """In the searches that follow when the image itself is not on screen."""
+    draw()
+    backend = FixedBackend(box=(10, 10, W, H), confidence=0.7)
+    monkeypatch.setattr(
+        RealFindImplementation,
+        "_create_cascade_detector",
+        lambda *_: CascadeDetector(backends=[backend]),
+    )
+    options = FindOptions(similarity=similarity, **more)
+    with EventCollector([EventType.MATCH_ATTEMPTED]) as collector:
+        places = await _state_image_places(options, matchSettings=match_settings)
+    assert bool(places) is found
+    assert backend.sizes
+    [event] = collector.get_events()
+    assert (event.data["found"], event.data["confidence"]) == (found, 0.7 * found)
+    if found:
+        assert event.data["threshold"] == 0.5
+
+
+@pytest.mark.parametrize("minimum", [-0.1, 80])
+def test_a_minimum_confidence_is_from_zero_to_one(minimum):
+    with pytest.raises(ValidationError, match="minConfidence"):
+        MatchSettingsConfig(minConfidence=minimum)
+
+
+async def test_match_settings_that_cannot_be_read_are_named_in_the_log(draw, caplog):
+    draw(ON_PRIMARY)
+    settings = {"minConfidence": 80}
+    assert await _state_image_places(FindOptions(), matchSettings=settings)
+    assert "failed to parse matchSettings" in caplog.text
 
 
 async def test_the_find_of_state_images_keeps_to_the_one_monitor_of_each(draw):

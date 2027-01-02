@@ -1184,6 +1184,81 @@ def test_drag_to_a_raw_point_or_rectangle(rig: Rig, destination: Any, end: Any):
     assert rig.mouse.moves == [(120, 210), end]
 
 
+@pytest.mark.parametrize(
+    "times, expected",
+    [
+        ({}, [0.05, 0.1]),
+        ({"pressDuration": 70, "pauseAfterRelease": 30}, [0.07, 0.03]),
+        ({"pressDuration": 0, "pauseAfterRelease": 0}, [0.0, 0.0]),
+    ],
+    ids=["default", "stated", "none"],
+)
+def test_a_click_takes_its_time(
+    rig: Rig, times: dict[str, int], expected: list[float]
+):
+    waits: list[float] = []
+    rig.context.time.wait = waits.append
+    executor = DelegatingActionExecutor(SimpleNamespace(workflows=[]))
+    rig.context.defaults = executor.context.defaults
+    rig.context.defaults.mouse.click_safety_release = False
+
+    assert rig.run("CLICK", target=plain_image("desktop"), **times) is True
+    assert waits[-2:] == expected
+
+
+@pytest.mark.parametrize(
+    "times, expected",
+    [
+        ({}, (0.1, 0.1, 1.0, 0.1)),
+        (
+            {"dragDuration": 700, "delayBeforeMove": 200, "delayAfterDrag": 300},
+            (0.2, 0.2, 0.7, 0.3),
+        ),
+        (
+            {"dragDuration": 0, "delayBeforeMove": 0, "delayAfterDrag": 0},
+            (0.0, 0.0, 0.0, 0.0),
+        ),
+    ],
+    ids=["default", "stated", "none"],
+)
+def test_a_drag_takes_its_time(
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    times: dict[str, int],
+    expected: tuple[float, ...],
+):
+    steps: list[Any] = []
+    move = rig.mouse.move
+
+    def timed_move(x: int, y: int, duration: float = 0.0) -> bool:
+        steps.append(("move", duration))
+        return move(x, y, duration)
+
+    monkeypatch.setattr(rig.mouse, "move", timed_move)
+    for event in ("down", "up"):
+        monkeypatch.setattr(
+            rig.mouse, event, lambda *_a, event=event, **_k: steps.append(event) or True
+        )
+    rig.context.time.wait = lambda seconds: steps.append(("wait", seconds))
+    executor = DelegatingActionExecutor(SimpleNamespace(workflows=[]))
+    rig.context.defaults = executor.context.defaults
+    executor.context = rig.context
+    config = {"source": region("absolute"), "destination": {"x": 3, "y": 4}} | times
+    action = Action(id="a1", type="DRAG", config=config)
+
+    assert asyncio.run(executor.execute_action(action)) is True
+    before_press, before_move, duration, before_release = expected
+    assert steps == [
+        ("move", 0.0),
+        ("wait", before_press),
+        "down",
+        ("wait", before_move),
+        ("move", duration),
+        ("wait", before_release),
+        "up",
+    ]
+
+
 def test_a_drag_that_breaks_releases_the_button(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ):

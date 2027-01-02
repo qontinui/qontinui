@@ -255,6 +255,6 @@ class TestMatchSettingsConfig:
         config = MatchSettingsConfig()
         ms = config.to_match_settings()
         assert ms.preferred_backend is None
-        assert ms.min_confidence == 0.8
+        assert ms.min_confidence is None
         assert ms.max_backends == 5
         assert ms.search_region is None
