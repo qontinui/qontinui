@@ -312,7 +312,6 @@ class TargetResolver:
             acts_on_several=acts_on_several,
         )
         self.cut_short_ms = None
-        self.context.cut_short = False
         # A single look takes time too, so a search after it is not the first wait
         timeout = self.context.time_allowed(wait.timeout or 0)
         if not wait.timeout:

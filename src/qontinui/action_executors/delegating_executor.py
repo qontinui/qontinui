@@ -250,15 +250,21 @@ class DelegatingActionExecutor:
         """
         context = self.context
         limit = context.waits_until
+        signal: BreakLoop | ContinueLoop | None = None
         try:
             outcome = await self._with_retries(action)
-            # The actions around it go on if it was its own timeout
-            is_own_limit = context.waits_until != limit
+        except (BreakLoop, ContinueLoop) as e:
+            signal = e
+            raise
         finally:
+            if context.waits_until != limit:
+                # What its own timeout cut short is an ordinary failure around it
+                context.cut_short = False
+                if signal:
+                    signal.errors = [{**e, "cut_short": False} for e in signal.errors]
             context.waits_until = limit
-        if outcome.success or is_own_limit:
-            context.cut_short = False
         if outcome.success:
+            context.cut_short = False
             return outcome
         outcome = replace(outcome, cut_short=context.cut_short)
         if context.halt_reason():

@@ -760,6 +760,126 @@ def test_a_tolerant_loop_in_finally_actions_fails_if_its_wait_is_cut_short(
     )
 
 
+@pytest.mark.parametrize("breaks", [True, False])
+@pytest.mark.parametrize("around", [None, 9000])
+def test_a_signal_does_not_carry_the_inner_timeout_to_the_loop(
+    breaks: bool, around: int | None
+):
+    run = Run(
+        waiting("w", 5000),
+        Action(id="signal", type="BREAK" if breaks else "CONTINUE", config={}),
+        guarded("w", timeout=500, finallyActions=["signal"]),
+    )
+    outcome = run(loop(around, "try", iterations=3, breakOnError=False))
+    assert run.time.elapsed == 0.5
+    if breaks:
+        assert outcome.success
+    else:
+        # As after any failure before a CONTINUE in finallyActions
+        assert "action: action 'try' failed: action 'w' failed" in str(outcome.error)
+        assert "ended the loop" not in str(outcome.error)
+
+
+@pytest.mark.parametrize("signal", ["BREAK", "CONTINUE"])
+def test_a_signal_in_finally_actions_does_not_make_up_for_the_timeout_of_the_loop(
+    signal: str,
+):
+    run = Run(
+        waiting("w", 5000),
+        Action(id="signal", type=signal, config={}),
+        guarded("w", finallyActions=["signal"]),
+    )
+    outcome = run(loop(500, "try", iterations=3, breakOnError=False))
+    assert not outcome.success
+    assert "the timeout ended the wait after 500 of 5000 ms" in str(outcome.error)
+
+
+def repeating(workflow_id: str, **more: Any) -> Action:
+    repetition = {"enabled": True, "maxRepeats": 4, **more}
+    return Action(
+        id=f"call {workflow_id}",
+        type="RUN_WORKFLOW",
+        config={"workflowId": workflow_id, "repetition": repetition},
+        execution={"continueOnError": True},
+    )
+
+
+def test_no_run_starts_after_one_that_was_cut_short():
+    """The inner repetition has no time for its delay, but there is some left."""
+    run = Run(
+        repeating("outer"),
+        outer=called_workflow("outer", waiting("w", 100), repeating("inner", delay=5000)),
+        inner=called_workflow("inner", setting("n")),
+    )
+    outcome = run(loop(1000, "call outer", iterations=1, breakOnError=False))
+    assert run.time.elapsed == 0.1
+    assert not outcome.success
+    assert "the timeout ended the loop in iteration 1 of 1" in str(outcome.error)
+    assert "run 1 of 5: workflow 'outer': action 'call inner' failed" in str(outcome.error)
+
+
+@pytest.mark.parametrize(
+    "nest",
+    [
+        {
+            "act": "IF",
+            "condition": {"type": "expression", "expression": "True"},
+            "thenActions": ["k", "w"],
+        },
+        {"act": "TRY_CATCH", "tryActions": ["k", "w"]},
+    ],
+)
+def test_the_body_of_an_action_names_what_the_timeout_cut_short(
+    failing: Action, nest: dict[str, Any]
+):
+    tolerant = Action(
+        id="k", type="KEY_PRESS", config=failing.config, execution={"continueOnError": True}
+    )
+    config = dict(nest)
+    outcome = Run(tolerant, waiting("w", 5000))(action(config.pop("act"), 3000, **config))
+    assert "action 'w' failed: the timeout ended the wait after 2000 of 5000 ms (and 1 more)" in str(
+        outcome.error
+    )
+
+
+def test_what_cut_an_attempt_short_is_not_said_of_the_next_one(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    run = Run()
+    context = run.executor.context
+    context.limit_waits(90_000)
+    attempts: list[int] = []
+
+    async def attempt(*_: Any) -> bool:
+        attempts.append(1)
+        if len(attempts) == 1:
+            context.cut_short = True
+        return False
+
+    monkeypatch.setattr(run.executor, "_delegate_to_executor", attempt)
+    outcome = run(action("WAIT", None, retries=1))
+    assert len(attempts) == 2
+    assert not outcome.cut_short
+    assert not outcome.halted
+
+
+def test_what_cut_an_action_short_is_not_said_of_an_invalid_one_after_it():
+    invalid = Action(id="invalid", type="WAIT", config={"waitFor": 5})
+    run = Run(waiting("t", 5000), waiting("w", 5000), invalid)
+    outcome = run(guarded("t", timeout=1000, finallyActions=["w", "invalid"]))
+    assert outcome.children["w"].outcome.cut_short
+    assert "Validation failed" in str(outcome.children["invalid"].outcome.error)
+    assert not outcome.children["invalid"].outcome.cut_short
+
+
+def test_what_a_stop_kept_from_starting_was_not_cut_short_by_a_timeout():
+    run = Run()
+    run.executor.context.stop_event.set()
+    outcome = run(waiting("w", 1))
+    assert outcome.halted
+    assert not outcome.cut_short
+
+
 def test_an_inner_timeout_is_not_taken_for_that_of_the_loop(failing: Action):
     run = Run(
         waiting("w", 5000, execution={"timeout": 500}),
