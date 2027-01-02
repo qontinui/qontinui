@@ -55,7 +55,7 @@
 - [x] GUIElementChunk dataclass with all required fields
 - [x] SearchResult dataclass
 - [x] Conversion methods (to/from Qdrant format)
-- [x] Additional models: BoundingBox, ElementType
+- [x] Additional models: BoundingBox, ElementType, EmbeddedElement, ExportResult
 
 ### Documentation
 

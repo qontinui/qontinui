@@ -22,6 +22,8 @@ from .export import (
 from .models import (
                          BoundingBox,
                          ElementType,
+                         EmbeddedElement,
+                         ExportResult,
                          GUIElementChunk,
                          SearchResult,
 )
@@ -44,7 +46,9 @@ __all__ = [
     "BoundingBox",
     "ElementType",
     "GUIElementChunk",
+    "EmbeddedElement",
     "SearchResult",
+    "ExportResult",
     # Embeddings - Text
     "TextEmbedder",
     "TextDescriptionGenerator",
