@@ -163,7 +163,7 @@ The `setup-qontinui` action handles all environment setup. It's used by all work
 | `cache-key-suffix` | Additional cache key suffix | `""` | No |
 | `install-dev-dependencies` | Install dev dependencies | `true` | No |
 | `install-system-dependencies` | Install system deps (Linux) | `true` | No |
-| `poetry-version` | Poetry version to install | `1.8.0` | No |
+| `poetry-version` | Poetry version to install | `2.5.3` | No |
 
 **Outputs:**
 
