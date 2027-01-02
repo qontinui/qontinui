@@ -13,15 +13,22 @@ import logging
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from ....primary_monitor import marked_primary
-from ...models.base import BoundingBox, Screenshot, Viewport
-from ...web.models import ExtractedElement
+from ...models.base import (
+    BoundingBox,
+    InferredTransition,
+    RuntimeExtractionResult,
+    Screenshot,
+    Viewport,
+)
+from ...web.models import BoundingBox as WebBoundingBox
+from ...web.models import ExtractedElement, ExtractedState, StateType
 from ..base import DetectedRegion, InteractionAction, RuntimeExtractor, StateChange
 from ..types import ExtractionTarget, RuntimeStateCapture, RuntimeType
 from .config import UITARSSettings
@@ -110,13 +117,145 @@ class UITARSExplorer(RuntimeExtractor):
             self._provider = create_provider(self.settings)
         return self._provider
 
+    async def extract(
+        self, target: ExtractionTarget, config: Any = None
+    ) -> RuntimeExtractionResult:
+        """Explore the target and return the states and transitions it showed.
+
+        This moves the mouse and types on the keyboard of this machine, for as
+        many steps and as long as the UI-TARS settings allow.
+
+        A state is a screen that an action was taken on, so the screen after the
+        last action is not one of them.
+
+        The ``x`` and ``y`` of a transition are in its screenshot, not absolute
+        screen coordinates as `simulate_interaction` takes them.
+
+        Args:
+            target: The application to explore
+            config: Not used: the limits come from the UI-TARS settings
+
+        Returns:
+            States, transitions and screenshots of the exploration, with the
+            errors of the steps that failed
+        """
+        from .trajectory_converter import TrajectoryConverter
+
+        extraction_id = str(uuid.uuid4())
+        # Readers find a screenshot at <extraction>/screenshots/<screenshot_id>.png
+        output_dir = (
+            Path.home() / ".qontinui" / "extraction" / extraction_id / "screenshots"
+        )
+
+        try:
+            await self.connect(target)
+            trajectory = await self.explore(
+                config=UITARSExplorationConfig(
+                    goal="Explore this application and discover all available features",
+                    output_dir=output_dir,
+                )
+            )
+        finally:
+            await self.disconnect()
+
+        # A step that failed before it saw the screen shows no state
+        seen = [
+            step
+            for step in trajectory.steps
+            if step.screenshot_before_path or step.screenshot_before is not None
+        ]
+        converted = TrajectoryConverter().convert(replace(trajectory, steps=seen))
+
+        # Without the step that was dropped, a transition over it would name the
+        # wrong action and lose a screen
+        seen_indices = {step.step_index for step in seen}
+        transitions = [
+            transition
+            for transition in converted.transitions
+            if transition.metadata["step_index"] + 1 in seen_indices
+        ]
+
+        errors = [
+            f"Step {step.step_index}: {step.error or 'the action failed'}"
+            for step in trajectory.steps
+            if not step.success
+        ]
+        if not converted.states:
+            errors.append(
+                f"Exploration saw no state (ended with: {trajectory.final_status})"
+            )
+
+        return RuntimeExtractionResult(
+            states=[
+                ExtractedState(
+                    id=state.id,
+                    name=state.name,
+                    bbox=self._screen_box(state.screenshot_path),
+                    state_type=StateType.PAGE,
+                    element_ids=[],
+                    screenshot_id=(
+                        state.screenshot_path.stem if state.screenshot_path else None
+                    ),
+                    detection_method="uitars_exploration",
+                    confidence=state.confidence,
+                    metadata={
+                        **state.metadata,
+                        "screenshot_path": (
+                            str(state.screenshot_path)
+                            if state.screenshot_path
+                            else None
+                        ),
+                    },
+                )
+                for state in converted.states
+            ],
+            transitions=[
+                InferredTransition(
+                    id=transition.id,
+                    from_state_id=transition.from_state_id,
+                    to_state_id=transition.to_state_id,
+                    trigger_type=transition.action_type,
+                    confidence=transition.confidence,
+                    metadata={
+                        "x": transition.target_x,
+                        "y": transition.target_y,
+                        "value": transition.action_value,
+                        "thought": transition.thought,
+                        **transition.metadata,
+                    },
+                )
+                for transition in transitions
+            ],
+            screenshots=[
+                str(step.screenshot_before_path)
+                for step in seen
+                if step.screenshot_before_path
+            ],
+            extraction_id=extraction_id,
+            errors=errors,
+        )
+
+    @staticmethod
+    def _screen_box(screenshot_path: Path | None) -> WebBoundingBox:
+        """The box of the whole screen, of size zero if no screenshot was saved."""
+        if screenshot_path is None:
+            return WebBoundingBox(x=0, y=0, width=0, height=0)
+
+        from PIL import Image
+
+        with Image.open(screenshot_path) as image:
+            width, height = image.size
+        return WebBoundingBox(x=0, y=0, width=width, height=height)
+
     async def connect(self, target: ExtractionTarget) -> None:
         """Connect to the target application.
 
         For UI-TARS, this initializes screen capture for the target.
         """
         self._target = target
-        logger.info(f"Connecting to target: {target.runtime_type}")
+        logger.info(
+            f"Connecting to target: {getattr(target, 'runtime_type', None)}"
+        )
 
         # Initialize screen capture
         try:
@@ -250,7 +389,8 @@ class UITARSExplorer(RuntimeExtractor):
 
         UI-TARS supports desktop applications via screen capture.
         """
-        return target.runtime_type in (
+        # The orchestrator's own target has no runtime type
+        return getattr(target, "runtime_type", None) in (
             RuntimeType.NATIVE,
             RuntimeType.TAURI,
             RuntimeType.ELECTRON,
